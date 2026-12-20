@@ -50,7 +50,11 @@ Two independent methods are supported. Either can be used to obtain a JWT.
 **Single-use:** Once a token is used, `used = TRUE` and any later attempt with the same token is rejected, including a concurrent one (#566).
 **Legacy links:** links emailed before #566 used `/login/?token=…`. `login.js` still accepts that form, then POSTs it, so they keep working for their 15-minute lifetime.
 **At-rest protection:** Only the bcrypt hash of the token is persisted, so a stolen DB dump cannot be replayed to forge magic-link logins (#134).
-**Rate limit:** `/auth/email/send` is limited to 5 requests/hour/IP (DB-backed, survives restarts).
+**Rate limits** (DB-backed, survive restarts; per client IP):
+
+- `/auth/email/send` (request a link, sends mail): 5 per hour (`keyType` `email`).
+- `GET`/`POST /auth/email/verify` (use a link): 20 per hour (`keyType` `email-verify`). This is a separate budget (#581), so link clicks and post-deploy regression probes can't lock the admin out of requesting a link. Random, hashed, single-use, 15-minute tokens make 20/h useless for guessing.
+- Every block logs `[rateLimit] Blocked — <keyType> limit (…) exceeded` with the path and reset time, and no IP. To see the current window: `SELECT key_type, count, window_start + interval '1 hour' AS expires_at FROM rate_limits WHERE key_type LIKE 'email%';`
 
 **Email transport:** Outlook OAuth2 via the Microsoft Graph API (`/v1.0/me/sendMail`). Microsoft has disabled SMTP basic auth, so a long-lived refresh token (delegated `Mail.Send` scope, personal-account `/consumers/` endpoint) is exchanged for a short-lived access token on each send. The refresh token is stored in `.env` only. SMTP basic auth (`nodemailer`) is retained as a fallback for non-Outlook providers.
 
@@ -161,7 +165,7 @@ All response security headers come from one snippet, `scripts/config/nginx-secur
 
 | Area | Trade-off |
 |------|-----------|
-| Rate limiting scope | Contact form and auth endpoints (`/auth/email/send`, passkey register/login) are rate-limited; other admin routes rely on JWT expiry |
+| Rate limiting scope | Contact form and auth endpoints (`/auth/email/send`, `/auth/email/verify` (separate budgets, #581), passkey register/login) are rate-limited; other admin routes rely on JWT expiry |
 | CSRF | Not implemented — admin actions use JWT Bearer tokens (not cookies by default), so standard CSRF attacks are not applicable |
 | Email delivery | Outlook OAuth2 (Graph API) credentials in `.env`; if email is unavailable, magic links fail (fallback: use passkey) |
 | Refresh token | Outlook refresh token in `.env` is long-lived; if leaked it allows sending mail as the admin until revoked in Azure |

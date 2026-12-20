@@ -1,5 +1,6 @@
 import { PostgresStore } from './postgresStore.js';
 import { exemptIfTrusted } from '../utils/serviceKey.js';
+import { logger } from '../utils/logger.js';
 
 // ── Shared rate-limiter options (#522 M2)
 // Single source of truth for the ~10-line options block previously duplicated
@@ -41,5 +42,14 @@ export function rateLimiterOptions({
     legacyHeaders:   false,
     validate:        { positiveHits: false },
     store:           new PostgresStore({ windowMs, keyType }),
+    // Say WHICH limiter blocked a request (#581) — a bare 429 in the access
+    // log can't tell "email send" from "email verify". No IP or body logged.
+    handler: (req, res, _next, options) => {
+      logger.warn(
+        { keyType, limit, windowMs, method: req.method, path: req.originalUrl.split('?')[0], resetTime: req.rateLimit?.resetTime },
+        `[rateLimit] Blocked — ${keyType} limit (${limit}/${Math.round(windowMs / 60000)} min) exceeded`,
+      );
+      res.status(options.statusCode).json(options.message);
+    },
   };
 }
