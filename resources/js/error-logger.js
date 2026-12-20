@@ -64,6 +64,18 @@ function withCorrelation(payload) {
 // extensions) bubble to our handlers. They are not site errors — discard them
 // before they reach the dedup/send pipeline so they never pollute /debug/errors
 // or contribute to alert thresholds (#333).
+// Report the page as origin + path only. Query strings and fragments can carry
+// secrets (e.g. /login/?token=<magic-link token>) and must never be sent (#567).
+function pageUrl() {
+  return window.location.origin + window.location.pathname;
+}
+
+function stripQuery(u) {
+  if (typeof u !== 'string') return u;
+  const cut = u.search(/[?#]/);
+  return cut === -1 ? u : u.slice(0, cut);
+}
+
 const EXTENSION_URL = /^(chrome|moz|safari)-extension:\/\//;
 
 function isExtensionUrl(url) {
@@ -169,11 +181,11 @@ window.addEventListener('error', (event) => {
     type: 'uncaught-error',
     timestamp: new Date().toISOString(),
     message: event.message,
-    filename: event.filename,
+    filename: stripQuery(event.filename),
     lineno: event.lineno,
     colno: event.colno,
     stack: event.error?.stack || 'no stack trace',
-    url: window.location.href,
+    url: pageUrl(),
   }));
 });
 
@@ -193,8 +205,8 @@ window.addEventListener('error', (event) => {
     timestamp: new Date().toISOString(),
     // message + filename map onto the fields /debug/errors already logs.
     message: `Failed to load <${tag}>: ${resourceUrl}`,
-    filename: resourceUrl,
-    url: window.location.href,
+    filename: stripQuery(resourceUrl),
+    url: pageUrl(),
   }));
 }, true); // capture: true — required for non-bubbling resource errors
 
@@ -205,7 +217,7 @@ window.addEventListener('unhandledrejection', (event) => {
     timestamp: new Date().toISOString(),
     reason: String(event.reason),
     stack: event.reason?.stack || 'no stack trace',
-    url: window.location.href,
+    url: pageUrl(),
   }));
 });
 
@@ -240,7 +252,7 @@ console.error = function (...args) {
     type: 'console-error',
     timestamp: new Date().toISOString(),
     message,
-    url: window.location.href,
+    url: pageUrl(),
     stack: new Error().stack,
   }));
 };
@@ -252,7 +264,7 @@ console.warn = function (...args) {
     type: 'console-warn',
     timestamp: new Date().toISOString(),
     message,
-    url: window.location.href,
+    url: pageUrl(),
   }));
 };
 
