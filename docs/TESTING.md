@@ -62,6 +62,12 @@ Vitest remains part of the normal `npm test` flow (locally and in CI), but it is
 bash scripts/tests/test-deploy-rollback.sh   # expect: Passed: 18  Failed: 0
 ```
 
+`scripts/tests/test-log-rotate.sh` (#559) covers `scripts/ops/rotate-log.sh`: the threshold, the `.1` / `.N.gz` shifting, the keep limit, idempotency, and that an open writer finishes into `.1`. It runs in the same workflow. Backend side: `tests/utils/deployLogRotation.test.js` checks that the live deploy stream follows a rotated or truncated log and that deploy history reads only the log's tail, plus `.1`.
+
+```bash
+bash scripts/tests/test-log-rotate.sh        # expect: Passed: 12  Failed: 0
+```
+
 ---
 
 ## Supplementary: Unit & Integration Tests
