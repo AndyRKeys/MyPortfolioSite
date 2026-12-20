@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ## Unreleased (dev)
 
+### Security
+
+- **#567:** `GET /api/debug/errors` now requires an admin JWT in every environment. It was open whenever `NODE_ENV` wasn't `production`, and `NODE_ENV` was never set, so prod ran as dev. The backend now gets `NODE_ENV` from compose (default `production`; `.env.example` sets `production`, `.env.dev-server.example` sets `development`), and dev-only debug endpoints need an explicit `development`. Client error reports and CSP reports no longer include URL query strings or fragments, `login.js` clears the magic-link token from the address bar on load, and migration `003` strips queries from already-stored error URLs. Regression run checks anonymous `GET /api/debug/errors` → 401.
+
 ### Added
 
 - Lightweight SQL migration runner (`backend/db/migrate.js`) — tracks applied migrations in `schema_migrations` table, applies numbered files from `backend/db/migrations/` on startup; no new npm packages (#169)

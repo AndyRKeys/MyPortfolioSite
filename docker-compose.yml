@@ -51,6 +51,9 @@ services:
     restart: always
     environment:
       PORT: ${PORT}
+      # Fail closed: anything other than an explicit "development" is treated as
+      # production (#567 — NODE_ENV was previously never set, so prod ran as dev).
+      NODE_ENV: ${NODE_ENV:-production}
       DEPLOY_ENV: ${DEPLOY_ENV}
       REPO_DIR: /repo
       DEPLOY_QUEUE_DIR: /deploy-queue
