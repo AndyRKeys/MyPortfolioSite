@@ -1,5 +1,57 @@
 # Release Notes
 
+## 🔥 Hotfix 2026-12-20 (PR #573)
+
+**Released:** 2026-12-20  
+**Branch:** hotfix/issue-564-csp-headers  
+**PR:** #573 (cherry-pick of #570 from `dev`)
+
+### Security
+
+- fix(#564): security headers were never sent. Every nginx location set its own `Cache-Control` `add_header`, which drops the inherited server-level headers, so pages, JS and assets went out with no CSP, `X-Frame-Options`, `nosniff`, `Referrer-Policy` or `Permissions-Policy`. Each such location now re-includes the security-headers snippet.
+- fix(#564): third-party frontend libraries (Leaflet, marked, DOMPurify, @simplewebauthn/browser, exifr) are self-hosted under `resources/vendor/`. CSP `script-src` is `'self'` only (unpkg, jsDelivr and esm.sh removed). Added `base-uri 'self'`, `form-action 'self'` and `object-src 'none'`.
+- Vendored versions are pinned in `scripts/vendor/package.json`. Dependabot proposes weekly updates, and `vendor-sync.yml` fills in the files.
+
+### Breaking Changes / Deployment Notes
+
+- The CSP is **enforced for the first time**. Anything it blocks has never been seen in prod: check pages in DevTools after the deploy. Images in blog posts hosted on other sites no longer load.
+- nginx templates change; the deploy validates them with `nginx -t` before reloading. No backend or DB changes.
+
+---
+
+## 🔥 Hotfix 2026-12-20 (PR #568)
+
+**Released:** 2026-12-20  
+**Branch:** hotfix/issue-567-debug-errors-auth  
+**PR:** #568
+
+### Security
+
+- fix(#567): `GET /api/debug/errors` requires an admin JWT in every environment. It was open because `NODE_ENV` was never set, so prod ran as dev. Client error and CSP reports no longer store URL query strings, and the magic-link token is cleared from the address bar.
+
+### Breaking Changes / Deployment Notes
+
+- Env sync adds `NODE_ENV=production` to the prod `.env`, and compose defaults to `production`. Backend logs switch to JSON.
+- Migration `003_strip_client_error_url_queries.sql` runs on boot (idempotent).
+
+---
+
+## 🔥 Hotfix 2026-12-20 (PR #561)
+
+**Released:** 2026-12-20  
+**Branch:** hotfix/issue-560-nginx-public-root  
+**PR:** #561
+
+### Security
+
+- fix(#560): nginx served the whole repo, including `.env` and `.git/`. It now mounts only public page directories and keeps fail-closed deny rules; the regression run asserts internal paths return 404. All prod secrets rotated. See `docs/INCIDENTS.md` (2026-12-20).
+
+### Breaking Changes / Deployment Notes
+
+- None beyond the secret rotation already done (`docs/RUNBOOK.md` §8).
+
+---
+
 ## Release 2026-07-06
 
 **Released:** 2026-07-06
