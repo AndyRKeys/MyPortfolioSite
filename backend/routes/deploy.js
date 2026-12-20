@@ -8,6 +8,10 @@ import { parseDeployRuns } from '../utils/deployLogParser.js';
 import { logger }        from '../utils/logger.js';
 import { logAudit }      from '../utils/audit.js';
 import { writeQueueTrigger, tailLogFile } from '../utils/deployQueue.js';
+import {
+  DEPLOY_READ_RATE_WINDOW_MS,  DEPLOY_READ_RATE_LIMIT,
+  DEPLOY_WRITE_RATE_WINDOW_MS, DEPLOY_WRITE_RATE_LIMIT,
+} from '../utils/constants.js';
 
 const router   = Router();
 
@@ -18,14 +22,14 @@ let branchCache = null; // { data: { branches: string[] }, expiresAt: number }
 // Limiter precedes authenticateDeploy on every route so CodeQL's
 // js/missing-rate-limiting detector sees it before the authorization step.
 const deployReadLimit = rateLimit(rateLimiterOptions({
-  windowMs: 60 * 1000,
-  limit:    60,
+  windowMs: DEPLOY_READ_RATE_WINDOW_MS,
+  limit:    DEPLOY_READ_RATE_LIMIT,
   keyType:  'deploy-read',
 }));
 
 const deployWriteLimit = rateLimit(rateLimiterOptions({
-  windowMs: 60 * 1000,
-  limit:    10,
+  windowMs: DEPLOY_WRITE_RATE_WINDOW_MS,
+  limit:    DEPLOY_WRITE_RATE_LIMIT,
   keyType:  'deploy-write',
 }));
 

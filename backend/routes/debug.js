@@ -6,6 +6,7 @@ import { resolveUser } from '../middleware/resolveUser.js';
 import { rateLimit } from 'express-rate-limit';
 import { rateLimiterOptions } from '../middleware/rateLimiter.js';
 import { isEmailConfigured, sendErrorAlertEmail } from '../utils/email.js';
+import { DEBUG_RATE_WINDOW_MS, DEBUG_RATE_LIMIT } from '../utils/constants.js';
 
 const router = Router();
 
@@ -14,8 +15,8 @@ const IS_DEV = process.env.NODE_ENV !== 'production';
 
 // ── Rate limiting ─────────────────────────────────────────────────────────────
 const debugRateLimit = rateLimit(rateLimiterOptions({
-  windowMs: 60 * 1000,
-  limit:    50,
+  windowMs: DEBUG_RATE_WINDOW_MS,
+  limit:    DEBUG_RATE_LIMIT,
   keyType:  'debug',
   message:  'Rate limited',
 }));

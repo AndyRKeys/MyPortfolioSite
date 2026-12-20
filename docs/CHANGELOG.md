@@ -295,6 +295,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ### Changed
 
+- Extracted hard-coded values into env vars/named constants: `GITHUB_REPO` (backend + scheduler), `ANTHROPIC_MODEL` and `AI_GENERATE_TIMEOUT_MS` for AI generation, `CV_PUBLIC_FILENAME`, and rate-limit windows/limits for deploy/debug/stats/search/audit routes. WebAuthn challenge and magic-link TTL SQL now bind the interval as a query parameter instead of string-interpolating it. Consolidated dev-environment detection (hostname + port) into a single `isDev` export in `config.js` (#522)
 - Deduplicated ~15 near-identical rate-limiter config blocks into a shared `rateLimiterOptions()` options builder in `backend/middleware/rateLimiter.js` (posts, travel, ai-blog, auth ×3, cv, upload, contact, stats, search, audit, debug, deploy ×2). Preserves the inline `rateLimit(rateLimiterOptions({...}))` call shape at every site so CodeQL's `js/missing-rate-limiting` detector still traces each route correctly (#522)
 - `TRAVEL_COLS`/`TRAVEL_COLS_PUBLIC` in `backend/routes/travel.js` are now generated from a single `travelCols({ publicCoords })` template function instead of two duplicated 20-line SQL fragments (#522)
 

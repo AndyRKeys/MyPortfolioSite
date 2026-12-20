@@ -9,12 +9,13 @@ import { rateLimiterOptions } from '../middleware/rateLimiter.js';
 import { pool }          from '../db/pool.js';
 import { authenticate }  from '../middleware/authenticate.js';
 import { logger }        from '../utils/logger.js';
+import { AUDIT_RATE_WINDOW_MS, AUDIT_RATE_LIMIT } from '../utils/constants.js';
 
 const router = Router();
 
 const auditRateLimit = rateLimit(rateLimiterOptions({
-  windowMs: 60 * 1000,
-  limit:    120,
+  windowMs: AUDIT_RATE_WINDOW_MS,
+  limit:    AUDIT_RATE_LIMIT,
   keyType:  'audit',
 }));
 

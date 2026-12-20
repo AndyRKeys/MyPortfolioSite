@@ -12,12 +12,13 @@ import { rateLimiterOptions } from '../middleware/rateLimiter.js';
 import { pool }          from '../db/pool.js';
 import { logger }        from '../utils/logger.js';
 import { publicCache }   from '../middleware/cacheHeaders.js';
+import { SEARCH_RATE_WINDOW_MS, SEARCH_RATE_LIMIT } from '../utils/constants.js';
 
 const router = Router();
 
 const searchRateLimit = rateLimit(rateLimiterOptions({
-  windowMs: 60 * 1000,
-  limit:    60,
+  windowMs: SEARCH_RATE_WINDOW_MS,
+  limit:    SEARCH_RATE_LIMIT,
   keyType:  'search',
 }));
 

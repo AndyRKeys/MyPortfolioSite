@@ -4,12 +4,13 @@ import { rateLimiterOptions } from '../middleware/rateLimiter.js';
 import { pool } from '../db/pool.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { getMetrics } from '../utils/metrics.js';
+import { STATS_RATE_WINDOW_MS, STATS_RATE_LIMIT } from '../utils/constants.js';
 
 const router = Router();
 
 const statsRateLimit = rateLimit(rateLimiterOptions({
-  windowMs: 60 * 1000,
-  limit:    60,
+  windowMs: STATS_RATE_WINDOW_MS,
+  limit:    STATS_RATE_LIMIT,
   keyType:  'stats',
 }));
 
