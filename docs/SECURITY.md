@@ -86,6 +86,8 @@ Two independent methods are supported. Either can be used to obtain a JWT.
 | `GET /api/stats` | Yes | Page visit counts |
 | `POST /api/contact` | No | Rate-limited |
 | `POST /api/auth/*` | No | Auth endpoints |
+| `POST /api/debug/errors` | No | Client error reports. Rate-limited; URL query strings and fragments are stripped before storing and logging (#567) |
+| `GET /api/debug/errors` | Yes | Stored client errors. Admin JWT in **every** environment; it never depends on `NODE_ENV` (#567) |
 | `GET /health` | No | **Internal only** — direct backend port; nginx does not proxy this path (#279) |
 
 ---

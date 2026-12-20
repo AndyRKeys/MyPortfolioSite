@@ -5,6 +5,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
 import jwt from 'jsonwebtoken';
 import { createApp } from '../../app.js';
+import { stripUrlQuery } from '../../routes/debug.js';
 
 // ── DB mock ───────────────────────────────────────────────────────────────────
 const mockQuery = vi.hoisted(() => vi.fn());
@@ -19,9 +20,10 @@ vi.mock('../../utils/email.js', () => ({
 }));
 
 process.env.JWT_SECRET  = 'test-secret-test-secret-test-secret-32';
-process.env.NODE_ENV    = 'test'; // treated as non-production → GET /debug/errors open
+process.env.NODE_ENV    = 'test'; // not 'development' → dev-only test endpoints are off
 
 const app = createApp();
+const adminAuth = () => `Bearer ${jwt.sign({ id: 'admin-1' }, process.env.JWT_SECRET)}`;
 
 beforeEach(() => {
   mockQuery.mockReset();
@@ -126,14 +128,14 @@ describe('GET /debug/errors', () => {
   });
 
   it('returns paginated errors and total', async () => {
-    const res = await request(app).get('/debug/errors');
+    const res = await request(app).get('/debug/errors').set('Authorization', adminAuth());
     expect(res.status).toBe(200);
     expect(res.body).toHaveProperty('total', 1);
     expect(res.body.errors).toHaveLength(1);
   });
 
   it('respects limit and offset query params', async () => {
-    await request(app).get('/debug/errors?limit=10&offset=5');
+    await request(app).get('/debug/errors?limit=10&offset=5').set('Authorization', adminAuth());
     const selectCall = mockQuery.mock.calls.find(([sql]) => sql.includes('LIMIT'));
     expect(selectCall[1]).toEqual([10, 5]);
   });
@@ -144,9 +146,57 @@ describe('GET /debug/errors', () => {
     mockQuery
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [{ total: 0 }] });
-    await request(app).get('/debug/errors?limit=9999');
+    await request(app).get('/debug/errors?limit=9999').set('Authorization', adminAuth());
     const selectCall = mockQuery.mock.calls.find(([sql]) => sql.includes('LIMIT'));
     expect(selectCall[1][0]).toBe(200);
+  });
+});
+
+// ── #567: auth gating and URL stripping ───────────────────────────────────────
+
+describe('GET /debug/errors — authentication (#567)', () => {
+  it('returns 401 without a JWT, whatever NODE_ENV is', async () => {
+    const res = await request(app).get('/debug/errors');
+    expect(res.status).toBe(401);
+    expect(mockQuery.mock.calls.some(([sql]) => sql.includes('FROM client_errors'))).toBe(false);
+  });
+
+  it('returns 401 with an invalid JWT', async () => {
+    const res = await request(app).get('/debug/errors').set('Authorization', 'Bearer not.a.jwt');
+    expect(res.status).toBe(401);
+  });
+});
+
+describe('stripUrlQuery (#567)', () => {
+  it('drops the query string and fragment', () => {
+    expect(stripUrlQuery('https://andykeys.me/login/?token=abc#x')).toBe('https://andykeys.me/login/');
+    expect(stripUrlQuery('https://andykeys.me/blog/#top')).toBe('https://andykeys.me/blog/');
+  });
+  it('leaves clean URLs and non-strings alone', () => {
+    expect(stripUrlQuery('https://andykeys.me/')).toBe('https://andykeys.me/');
+    expect(stripUrlQuery(undefined)).toBeUndefined();
+    expect(stripUrlQuery(42)).toBe(42);
+  });
+});
+
+describe('POST /debug/errors — never stores query strings (#567)', () => {
+  it('strips the query from url and filename before the INSERT', async () => {
+    await request(app).post('/debug/errors').send({
+      type: 'Error', message: 'boom',
+      url: 'https://andykeys.me/login/?token=secret-token',
+      filename: 'https://andykeys.me/resources/js/login.js?v=abc123',
+    });
+    const insert = mockQuery.mock.calls.find(([sql]) => sql.includes('INSERT INTO client_errors'));
+    expect(insert[1][2]).toBe('https://andykeys.me/login/');
+    expect(insert[1][3]).toBe('https://andykeys.me/resources/js/login.js');
+    expect(JSON.stringify(insert[1])).not.toContain('secret-token');
+  });
+});
+
+describe('dev-only test endpoints (#567)', () => {
+  it('GET /debug/test-errors is 403 unless NODE_ENV is exactly development', async () => {
+    const res = await request(app).get('/debug/test-errors');
+    expect(res.status).toBe(403);
   });
 });
 
