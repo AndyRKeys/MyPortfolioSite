@@ -17,11 +17,17 @@ export const EXCERPT_LENGTH = 300;
 
 // Rate-limit windows (milliseconds)
 export const EMAIL_RATE_WINDOW_MS   = 60 * 60 * 1000; // 1 hour
+export const EMAIL_VERIFY_RATE_WINDOW_MS = 60 * 60 * 1000; // 1 hour
 export const PASSKEY_RATE_WINDOW_MS = 60 * 60 * 1000; // 1 hour
 export const ACCOUNT_RATE_WINDOW_MS = 60 * 1000;       // 1 minute
 
 // Rate-limit request caps
-export const EMAIL_RATE_LIMIT   = 5;  // per EMAIL_RATE_WINDOW_MS
+export const EMAIL_RATE_LIMIT   = 5;  // per EMAIL_RATE_WINDOW_MS — /email/send only
+// Separate budget for /email/verify (#581): link clicks and deploy/regression
+// probes must not use up the admin's allowance for REQUESTING a link. Tokens
+// are random, bcrypt-hashed, single-use and expire in MAGIC_LINK_TTL, so 20/h
+// per IP still makes guessing hopeless.
+export const EMAIL_VERIFY_RATE_LIMIT = 20; // per EMAIL_VERIFY_RATE_WINDOW_MS
 export const PASSKEY_RATE_LIMIT = 10; // per PASSKEY_RATE_WINDOW_MS
 export const ACCOUNT_RATE_LIMIT = 60; // per ACCOUNT_RATE_WINDOW_MS
 
