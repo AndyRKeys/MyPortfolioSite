@@ -213,6 +213,11 @@ else
   log "/etc/letsencrypt/live/andykeys.me already present — skipping."
 fi
 
+# Copying the certs is not enough: without certbot + hooks on the new system
+# nothing renews them. Missing this step let the prod cert expire on
+# 2026-08-05 unnoticed (#554).
+bash "$REPO_DIR/scripts/infra/install-certbot-hooks.sh"
+
 # ── 9. Docker volumes (Postgres + Ollama) ─────────────────────────────────────
 section "9. Docker volumes"
 
