@@ -11,7 +11,11 @@ import { DEBUG_RATE_WINDOW_MS, DEBUG_RATE_LIMIT } from '../utils/constants.js';
 const router = Router();
 
 // ── Environment checks ────────────────────────────────────────────────────────
-const IS_DEV = process.env.NODE_ENV !== 'production';
+// Dev-only test endpoints (/test-errors, /test-complete) are enabled ONLY when
+// NODE_ENV is explicitly 'development'. Unset or any other value fails closed
+// (#567: NODE_ENV was never set in prod, so the old !== 'production' check
+// treated prod as dev). GET /errors no longer depends on NODE_ENV at all.
+const IS_DEV = process.env.NODE_ENV === 'development';
 
 // ── Rate limiting ─────────────────────────────────────────────────────────────
 const debugRateLimit = rateLimit(rateLimiterOptions({
@@ -122,6 +126,15 @@ function sanitizeForDb(str, maxLen) {
   return str.slice(0, maxLen);
 }
 
+// Drop query string and fragment from a reported URL before storing it.
+// Page URLs can carry secrets (e.g. /login/?token=<magic-link token>) and the
+// stored rows are readable by the admin and included in alert emails (#567).
+export function stripUrlQuery(v) {
+  if (typeof v !== 'string') return v;
+  const cut = v.search(/[?#]/);
+  return cut === -1 ? v : v.slice(0, cut);
+}
+
 function isValidUuid(v) {
   return typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 }
@@ -131,7 +144,9 @@ function isValidUuid(v) {
  * Persists to client_errors table and triggers threshold alerting (#333).
  */
 router.post('/errors', debugRateLimit, resolveUser, async (req, res) => {
-  const { type, message, timestamp, url, filename, lineno, colno, stack, sessionId, requestId } = req.body;
+  const { type, message, timestamp, lineno, colno, stack, sessionId, requestId } = req.body;
+  const url      = stripUrlQuery(req.body.url);
+  const filename = stripUrlQuery(req.body.filename);
 
   if (!type || !message) {
     const bodySample = sanitizeForLog(JSON.stringify(req.body));
@@ -192,10 +207,10 @@ router.post('/csp-violations', debugRateLimit, resolveUser, async (req, res) => 
 
   logger.warn(
     {
-      url:       sanitizeForLog(url, 200),
+      url:       sanitizeForLog(stripUrlQuery(url), 200),
       directive: sanitizeForLog(directive, 100),
-      blocked:   sanitizeForLog(blocked, 200),
-      source:    source ? sanitizeForLog(source, 200) : 'unknown',
+      blocked:   sanitizeForLog(stripUrlQuery(blocked), 200),
+      source:    source ? sanitizeForLog(stripUrlQuery(source), 200) : 'unknown',
     },
     '[debug/csp-violations] CSP violation reported'
   );
@@ -204,10 +219,10 @@ router.post('/csp-violations', debugRateLimit, resolveUser, async (req, res) => 
 });
 
 /**
- * GET /debug/errors — Return persisted frontend errors.
- * Dev: open. Prod: requires admin JWT.
+ * GET /debug/errors — Return persisted frontend errors. Admin JWT required in
+ * every environment (#567). Limiter precedes authenticate for CodeQL.
  */
-router.get('/errors', IS_DEV ? (_req, res, next) => next() : authenticate, async (req, res, next) => {
+router.get('/errors', debugRateLimit, authenticate, async (req, res, next) => {
   try {
     const limit  = Math.min(parseInt(req.query.limit  || '50'), 200);
     const offset = Math.max(parseInt(req.query.offset || '0'),  0);

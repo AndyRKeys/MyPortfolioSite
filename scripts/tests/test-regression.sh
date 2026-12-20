@@ -346,6 +346,10 @@ check "DELETE /api/posts/1 without auth returns 401" \
 
 check "DELETE /api/travel/1 without auth returns 401" \
   DELETE "$BASE_URL/api/travel/1" 401
+# #567: the client error log must never be readable anonymously, in any env.
+# Expect only the status (the body could contain stored URLs).
+check "GET /api/debug/errors without auth returns 401" \
+  GET "$BASE_URL/api/debug/errors?limit=1" 401
 
 say ""
 

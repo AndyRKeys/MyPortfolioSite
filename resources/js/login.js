@@ -20,6 +20,9 @@ if (isAdminSession()) {
 const params = new URLSearchParams(location.search);
 const emailToken = params.get('token');
 if (emailToken) {
+    // Remove the token from the address bar and history before anything else
+    // runs, so it can't leak via error reports, CSP reports or bookmarks (#567).
+    history.replaceState(null, '', location.pathname);
     const statusEl = document.getElementById('verify-status');
     statusEl.style.display = '';
     statusEl.textContent = 'Verifying your login link…';

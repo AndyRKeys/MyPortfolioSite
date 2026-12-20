@@ -32,6 +32,7 @@ services:
       dockerfile: Dockerfile
     environment:
       PORT: ${PORT:-8080}
+      NODE_ENV: ${NODE_ENV:-development}  # local Docker = dev mode (#567)
       DB_HOST: postgres
       DB_PORT: 5432
       DB_NAME: ${DB_NAME:-portfolio_dev}
