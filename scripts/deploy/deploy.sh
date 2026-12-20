@@ -219,8 +219,14 @@ dstatus log-rotate "${_rotate_msg#\[log-rotate\] }"
 _DEPLOY_REPORT_PRINTED=0
 _deploy_exit_handler() {
   if [ "$_DEPLOY_REPORT_PRINTED" = "0" ]; then
-    print_deploy_report "${DEPLOY_ENV:-unknown} — FAILED"
-    print_deploy_status "FAILED" "${DEPLOY_ENV:-unknown}"
+    _DEPLOY_REPORT_PRINTED=1
+    if [ "${DEPLOY_ROLLED_BACK:-0}" = "1" ]; then
+      # A check failed, _do_rollback succeeded, then ddie exited (#584)
+      print_rolled_back_verdict "${DEPLOY_ENV:-unknown}"
+    else
+      print_deploy_report "${DEPLOY_ENV:-unknown} — FAILED"
+      print_deploy_status "FAILED" "${DEPLOY_ENV:-unknown}"
+    fi
   fi
 }
 trap '_deploy_exit_handler' EXIT
@@ -329,6 +335,10 @@ if [ -n "$ROLLBACK_SHA" ]; then
   dlog "$(date -u +'%Y-%m-%dT%H:%M:%SZ') rollback $PRE_SHA → $POST_SHA" >> "$LOG_FILE"
   dsection "Rollback complete"
   dok "Rollback to $POST_SHA complete."
+  # Report it as a rollback, not via the EXIT trap's FAILED default (#584)
+  ROLLBACK_FROM_SHA="$PRE_SHA"; ROLLBACK_TO_SHA="$POST_SHA"
+  _DEPLOY_REPORT_PRINTED=1
+  print_rolled_back_verdict "$DEPLOY_ENV"
   exit 0
 fi
 
@@ -454,9 +464,7 @@ docker compose -f "$COMPOSE_FILE" ps 2>&1 | tee -a "$LOG_FILE"
 
 _DEPLOY_REPORT_PRINTED=1  # suppress exit trap — we're printing explicitly below
 if [ "$DEPLOY_ROLLED_BACK" = "1" ]; then
-  dwarn "Rolled back: ${ROLLBACK_FROM_SHA:0:7} (failed) → ${ROLLBACK_TO_SHA:0:7} (now serving)"
-  print_deploy_report "$DEPLOY_ENV — ROLLED BACK ${ROLLBACK_FROM_SHA:0:7} → ${ROLLBACK_TO_SHA:0:7}"
-  print_deploy_status "ROLLED BACK" "$DEPLOY_ENV"
+  print_rolled_back_verdict "$DEPLOY_ENV"
 elif [ "$REGRESSION_RC" -ne 0 ]; then
   print_deploy_report "$DEPLOY_ENV — REGRESSION FAILED"
   print_deploy_status "FAILED" "$DEPLOY_ENV"

@@ -419,7 +419,7 @@ When any deploy check fails (compose up, health, Vitest, browser/CSP checks, reg
 2. **stable branch** — `ROLLBACK_BRANCH` (e.g. `dev` when a feature branch was deployed to dev), if it differs from the deployed branch.
 3. **previous commit** — whatever was deployed before this run. `switch-branch.sh` records it in `.git/pre-deploy-sha` before resetting; `record_deploy_sha` loads it as `PRE_SHA`.
 
-If none of them differ, **nothing is rolled back**: the log shows `status=no-rollback-available` plus `NO ROLLBACK PERFORMED … STILL SERVING`, and the report says FAILED. Roll back by hand (below). A successful rollback logs `method=<which> from=<failed sha> target=<sha>` and the report title reads `ROLLED BACK <failed> → <target>`.
+If none of them differ, **nothing is rolled back**: the log shows `status=no-rollback-available` plus `NO ROLLBACK PERFORMED … STILL SERVING`, and the report says FAILED. Roll back by hand (below). A successful rollback logs `method=<which> from=<failed sha> target=<sha>`. The report title reads `ROLLED BACK <failed> → <target>`, and the final banner reads `↩️ DEPLOY ROLLED BACK — <env>` (#584). This holds whether the failure was regression, Vitest, browser checks or admin E2E, and for a manual `--rollback <sha>`. The deploy still exits non-zero for automatic rollbacks. The admin console's deploy history lists these runs as **↩️ rolled back**, and dry runs as **🧪 dry run**.
 
 ```bash
 # Which commit is the last-good state? (server)

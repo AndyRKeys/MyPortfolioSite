@@ -46,6 +46,18 @@ print_deploy_status() {
   _print_box "$colour" "${icon}  DEPLOY ${status} — ${label} — $(_deploy_timestamp)"
 }
 
+# Final report + verdict for a deploy that rolled back (#584). Shared by the
+# normal end of deploy.sh, its EXIT trap (rollback then ddie, e.g. Vitest
+# failure) and the manual --rollback path, so every rollback is reported as
+# ROLLED BACK <from> → <to>, never as FAILED. Exit status is the caller's.
+print_rolled_back_verdict() {
+  local env_name="${1:-unknown}"
+  local from="${ROLLBACK_FROM_SHA:-unknown}" to="${ROLLBACK_TO_SHA:-unknown}"
+  dwarn "Rolled back: ${from:0:7} (failed) → ${to:0:7} (now serving)"
+  print_deploy_report "$env_name — ROLLED BACK ${from:0:7} → ${to:0:7}"
+  print_deploy_status "ROLLED BACK" "$env_name"
+}
+
 # Print a human-readable final deploy report by extracting all [deploy:*] and
 # [regression] checkpoint lines written to LOG_FILE during this run.
 # Always printed — not suppressed by DEPLOY_QUIET.
