@@ -1,0 +1,27 @@
+# Unit tests for the deploy shell libraries (#579).
+#
+# The backend suite runs inside the deployed container (see ci.yml), but the
+# deploy scripts' own logic — e.g. which commit a failed deploy rolls back to —
+# can't be tested by the deploy that depends on it. These tests need only bash
+# and git (Docker and HTTP are stubbed), so they run here on every PR that
+# touches the deploy scripts.
+name: Deploy scripts
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/deploy/**'
+      - 'scripts/tests/test-deploy-rollback.sh'
+      - '.github/workflows/deploy-scripts.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rollback target selection
+        run: bash scripts/tests/test-deploy-rollback.sh

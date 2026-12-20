@@ -384,6 +384,25 @@ If it looks like a regression from a recent change, see **Rolling back a bad dep
 
 ## Rolling Back a Bad Deploy
 
+### Automatic rollback (what the deploy script does)
+
+When any deploy check fails (compose up, health, Vitest, browser/CSP checks, regression), `_do_rollback` in `scripts/deploy/deploy-lib-docker.sh` redeploys the first of these that is **a different commit from the one that just failed** (#579):
+
+1. **last-good state** — `~/.last-good-deploy-{dev,prod}`, written by `mark_deploy_good` at the very end of `deploy.sh`, only when every check passed. (Before #579 it was written as soon as health passed, so a later failure "rolled back" to the failing commit.)
+2. **stable branch** — `ROLLBACK_BRANCH` (e.g. `dev` when a feature branch was deployed to dev), if it differs from the deployed branch.
+3. **previous commit** — whatever was deployed before this run. `switch-branch.sh` records it in `.git/pre-deploy-sha` before resetting; `record_deploy_sha` loads it as `PRE_SHA`.
+
+If none of them differ, **nothing is rolled back**: the log shows `status=no-rollback-available` plus `NO ROLLBACK PERFORMED … STILL SERVING`, and the report says FAILED. Roll back by hand (below). A successful rollback logs `method=<which> from=<failed sha> target=<sha>` and the report title reads `ROLLED BACK <failed> → <target>`.
+
+```bash
+# Which commit is the last-good state? (server)
+cat ~/.last-good-deploy-prod        # BRANCH=… / SHA=…
+# Which commit was deployed before the latest deploy?
+cat ~/MyPortfolioSite/.git/pre-deploy-sha
+```
+
+### Manual rollback
+
 If a prod deploy introduces a serious regression and you need to roll back quickly:
 
 1. Identify the last known-good release in **docs/RELEASE_NOTES.md** and its commit/branch.

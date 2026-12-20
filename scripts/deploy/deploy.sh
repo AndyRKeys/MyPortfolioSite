@@ -423,6 +423,12 @@ run_regression_tests
 
 [ "$RUN_SSL_CHECK" = "1" ] && check_ssl_cert_health
 
+# ── Last-good state (#579) ────────────────────────────────────────────────────
+# Only now — after tests, browser checks and regression — is this commit a
+# safe rollback target. mark_deploy_good skips it if anything rolled back/failed.
+
+mark_deploy_good
+
 # ── Post-deploy email (prod) ──────────────────────────────────────────────────
 # Real email to ADMIN_EMAIL proving mail delivery — only after a clean deploy.
 
@@ -437,7 +443,8 @@ docker compose -f "$COMPOSE_FILE" ps 2>&1 | tee -a "$LOG_FILE"
 
 _DEPLOY_REPORT_PRINTED=1  # suppress exit trap — we're printing explicitly below
 if [ "$DEPLOY_ROLLED_BACK" = "1" ]; then
-  print_deploy_report "$DEPLOY_ENV — ROLLED BACK"
+  dwarn "Rolled back: ${ROLLBACK_FROM_SHA:0:7} (failed) → ${ROLLBACK_TO_SHA:0:7} (now serving)"
+  print_deploy_report "$DEPLOY_ENV — ROLLED BACK ${ROLLBACK_FROM_SHA:0:7} → ${ROLLBACK_TO_SHA:0:7}"
   print_deploy_status "ROLLED BACK" "$DEPLOY_ENV"
 elif [ "$REGRESSION_RC" -ne 0 ]; then
   print_deploy_report "$DEPLOY_ENV — REGRESSION FAILED"

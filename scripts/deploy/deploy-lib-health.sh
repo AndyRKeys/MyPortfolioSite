@@ -55,12 +55,8 @@ wait_for_health() {
         fi
       fi
 
-      # Save this as the last-good deployment
-      cd "$REPO_DIR"
-      local current_branch current_sha
-      current_branch=$(git rev-parse --abbrev-ref HEAD)
-      current_sha=$(git rev-parse HEAD)
-      _save_last_good_state "$current_branch" "$current_sha"
+      # NOT saved as last-good here (#579): tests/regression haven't run yet.
+      # deploy.sh calls mark_deploy_good only after every check passes.
 
       dstatus health status=ok url="$url" attempts="$i"
       return

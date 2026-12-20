@@ -54,6 +54,14 @@ You can skip the regression smoke tests (for example, during quick iteration) by
 
 Vitest remains part of the normal `npm test` flow (locally and in CI), but it is now also executed automatically inside the dev/prod backend containers during every deploy.
 
+### Deploy-script unit tests (`test-deploy-rollback.sh`, #579)
+
+`scripts/tests/test-deploy-rollback.sh` sources the real `deploy-lib.sh` in a throwaway git repo with Docker and HTTP stubbed out. It checks which commit `_do_rollback` picks, that it never "rolls back" to the failing commit, that `record_deploy_sha` loads the pre-deploy commit, and that `mark_deploy_good` saves last-good only after a fully passing deploy. It needs only bash and git, and runs on every PR touching `scripts/deploy/` (`.github/workflows/deploy-scripts.yml`). Run it locally (Git Bash or the server) after changing rollback logic:
+
+```bash
+bash scripts/tests/test-deploy-rollback.sh   # expect: Passed: 18  Failed: 0
+```
+
 ---
 
 ## Supplementary: Unit & Integration Tests
