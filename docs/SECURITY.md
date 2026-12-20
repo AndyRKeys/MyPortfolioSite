@@ -129,6 +129,30 @@ Other routes have no rate limiting. This is a known trade-off for a low-traffic 
 
 ---
 
+## Static file serving
+
+nginx serves the public site straight from disk, so **anything mounted into its web root is public**. Since #560 (2026-12-20 incident, see `docs/INCIDENTS.md`):
+
+- `docker-compose.yml` / `docker-compose.local.yml` mount only `index.html` and the public page directories (`admin`, `ai-blog`, `blog`, `github`, `login`, `resources`, `search`, `setup`, `travel`) plus the uploads volume. **Never mount the repo root (`.`) into nginx.** It holds `.env`, `.git` and backend source. A new top-level public page directory must be added to both compose files.
+- The nginx templates keep fail-closed deny rules as a backstop. Dot-paths (except `/.well-known/acme-challenge/`), `backend|scripts|docs|tests|node_modules`, and internal file types (`.md`, `.yml`, `.sh`, `.env`, `.sql`, `.template` …) return 404. They are regex locations, so they must stay above the caching regexes; `/api/` is `^~` so they never apply to API paths.
+- `scripts/tests/test-regression.sh` asserts on every deploy that internal paths return 404, using HEAD requests only so a failure can't copy file contents into the deploy log.
+
+If `.env` is ever exposed, treat every secret in it as stolen and rotate them all: `docs/RUNBOOK.md` §8.
+
+---
+
+## Security headers & CSP
+
+All response security headers come from one snippet, `scripts/config/nginx-security-headers.conf`: CSP, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy` and `Permissions-Policy`.
+
+- **nginx `add_header` inheritance:** a location inherits server-level `add_header` directives **only if it defines none of its own**. Every location that sets one (for example `Cache-Control`) must also `include /etc/nginx/snippets/security-headers.conf;`. Before #564 no location did, so pages, JS and assets were served with **no** CSP or other security headers at all. `test-regression.sh` now asserts the CSP on `/` after every deploy.
+- **CSP `script-src 'self'` only.** Third-party libraries are self-hosted under `resources/vendor/` (#564; see `docs/DEPENDENCIES.md`). There is no `'unsafe-inline'` for scripts, so no inline `<script>` blocks and no `on*=` attributes.
+- `base-uri 'self'`, `form-action 'self'`, `object-src 'none'` and `frame-ancestors 'none'` are set.
+- `img-src` allows `'self'`, `data:` and OpenStreetMap tiles only. A blog post that embeds an image from another host will not load it: upload the image instead.
+- Violations are reported to `/api/debug/csp-violations` (logged, query strings stripped).
+
+---
+
 ## Known Trade-offs / Out of Scope
 
 | Area | Trade-off |

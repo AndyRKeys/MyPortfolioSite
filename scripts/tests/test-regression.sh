@@ -314,6 +314,21 @@ done
 check "HEAD / still serves the homepage (200)" HEAD "$BASE_URL/" 200 "" -I
 check "HEAD /resources/js/config.js still served (200)" HEAD "$BASE_URL/resources/js/config.js" 200 "" -I
 
+# ── Vendored libraries + CSP (#564) ───────────────────────────────────────────────
+# Third-party JS is self-hosted; CSP script-src must stay 'self' only. With -I,
+# curl writes the response headers to the body file, so the CSP is matchable.
+
+say "${C_CYAN}${C_BOLD}🔷 ── Vendored libraries + CSP ──────────────────────────────${C_RESET}"
+
+for path in /resources/vendor/leaflet@1.9.4/leaflet.js /resources/vendor/leaflet@1.9.4/leaflet.css \
+            /resources/vendor/leaflet@1.9.4/images/marker-icon.png \
+            /resources/vendor/marked@9.1.6/marked.min.js /resources/vendor/dompurify@3.4.7/purify.es.js \
+            /resources/vendor/simplewebauthn-browser@7.4.0/index.js /resources/vendor/exifr@7.1.3/full.esm.js; do
+  check "HEAD $path served (200)" HEAD "$BASE_URL$path" 200 "" -I
+done
+check "CSP script-src is 'self' only (no CDN origins)" HEAD "$BASE_URL/" 200 "script-src 'self';" -I
+check "CSP sets object-src 'none'" HEAD "$BASE_URL/" 200 "object-src 'none'" -I
+
 # ── Auth gating (protected routes must reject anonymous requests) ─────────────────
 # One cheap request each — catches the worst regression: a protected mutating
 # route going public. No token sent; all must be 401.

@@ -218,6 +218,7 @@ The whole stack is containerised, so a deploy rebuilds and recreates the affecte
 | `backend/db/schema.sql` | Auto: re-runs schema (uses `IF NOT EXISTS`) on boot |
 | `scripts/config/nginx-*.conf.template` | Auto: rendered + validated with `nginx -t` before the Nginx container reloads |
 | `.env` | Edit on server manually, then re-run the deploy (Compose reloads env on recreate) |
+| `resources/vendor/` (self-hosted frontend libraries) | None at deploy. Dependabot proposes bumps weekly and `vendor-sync.yml` fills in the files; see `docs/DEPENDENCIES.md` → Frontend vendored libraries |
 
 ### Useful server commands
 
