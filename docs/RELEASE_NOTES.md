@@ -1,10 +1,10 @@
 # Release Notes
 
-## 🔥 Hotfix 2026-12-20 (PR #PR564)
+## 🔥 Hotfix 2026-12-20 (PR #573)
 
 **Released:** 2026-12-20  
 **Branch:** hotfix/issue-564-csp-headers  
-**PR:** #PR564 (cherry-pick of #570 from `dev`)
+**PR:** #573 (cherry-pick of #570 from `dev`)
 
 ### Security
 
