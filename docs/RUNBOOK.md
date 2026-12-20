@@ -275,6 +275,57 @@ Runs `apt-get update` then `apt-get upgrade --with-new-pkgs` over SSH (`sudo` ma
 - **Reboot required?** The script reports it but only reboots with `-Reboot`. Prod is down for a minute or two; check it is back with `ssh ak-home-server uptime`, then step 1 above.
 - **Log:** `~/logs/server-update.log` on the server.
 
+### 8. Rotate secrets
+
+**When:** a secret may have leaked (see the 2026-12-20 incident in `docs/INCIDENTS.md`), someone who had access should lose it, or as routine hygiene. If `.env` leaked, rotate **everything** in it. Rotate prod and dev separately, with different values; dev is LAN-only, so it only needs its shared third-party credentials updated.
+
+**1. Generate random values** (run once per environment):
+
+```bash
+# On the server (bash)
+for n in JWT_SECRET SERVICE_JWT_SECRET SERVICE_KEY DB_PASSWORD; do echo "$n=$(openssl rand -hex 32)"; done
+```
+
+```powershell
+# Or on Windows (PowerShell)
+foreach ($n in 'JWT_SECRET','SERVICE_JWT_SECRET','SERVICE_KEY','DB_PASSWORD') { $b = [byte[]]::new(32); [Security.Cryptography.RandomNumberGenerator]::Fill($b); "$n=" + [Convert]::ToHexString($b).ToLower() }
+```
+
+**2. Rotate third-party credentials.** Create the new one, then **delete the old one at the provider**. Replacing it in `.env` alone leaves a stolen copy working.
+
+| Variable | Where |
+|---|---|
+| `ANTHROPIC_API_KEY` | Claude Console → API keys (check Usage for unexpected spend) |
+| `GITHUB_TOKEN` | GitHub → Settings → Developer settings → Personal access tokens (fine-grained, public repos read-only); check Settings → Security log |
+| `OUTLOOK_CLIENT_SECRET` | Azure Portal → App registrations → _All applications_ → the app → Certificates & secrets. Copy the **Value** column; deleting the old secret also invalidates refresh tokens issued with it |
+| `OUTLOOK_REFRESH_TOKEN` | §6 above (`node scripts/generate-outlook-refresh-token.js` on Windows, with Docker Desktop stopped so port 3001 is free) |
+| `SMTP_PASS` | Mail provider → app passwords |
+| `ERROR_WEBHOOK_URL` | Delete and recreate the webhook (Discord/Slack) |
+
+`unauthorized_client … not enabled for consumers` from the Outlook script means the wrong ID was entered, or the app is in another directory or doesn't allow personal accounts. Use the **Application (client) ID** (it should match `grep ^OUTLOOK_CLIENT_ID= .env`), check _Switch directory_, and on the app's Overview check that _Supported account types_ includes personal Microsoft accounts.
+
+**3. Change the DB password first**, then `.env`:
+
+```bash
+cd ~/MyPortfolioSite
+docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+# at the =# prompt:
+#   ALTER ROLE CURRENT_USER WITH PASSWORD '<new DB_PASSWORD>';
+#   \q
+```
+
+**4. Update `.env`, remove stale backups, apply:**
+
+```bash
+micro ~/MyPortfolioSite/.env        # replace each value; no quotes or spaces around them
+rm ~/MyPortfolioSite/.env.bak*       # old backups still hold the old secrets
+cd ~/MyPortfolioSite && docker compose up -d   # `restart` does NOT reload .env
+docker compose ps                    # all Up/healthy
+docker compose logs backend --tail=40   # no "password authentication failed" / "invalid_grant"
+```
+
+**5. Verify:** `/api/health` returns 200 (it queries the DB); log in again (the new `JWT_SECRET` ends every session); request a magic link (Outlook); send a contact-form test. Any service tokens made with `scripts/ops/generate-service-token.js` must be regenerated after `SERVICE_JWT_SECRET` changes. The regression runner reads `SERVICE_KEY` from the container and needs nothing.
+
 ---
 
 ## When Something Is Broken
