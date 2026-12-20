@@ -301,6 +301,19 @@ check "GET /api/health with site-host Origin is not CORS-rejected" \
 
 say ""
 
+# ── Non-public files (2026-12-20 exposure) ───────────────────────────────────────
+# nginx must never serve repo internals. HEAD-only (-I) so a failure can never
+# copy file contents (e.g. .env secrets) into the deploy log via the failure detail.
+
+say "${C_CYAN}${C_BOLD}🔷 ── Non-public files ──────────────────────────────────────${C_RESET}"
+
+for path in /.env /.env.example /.git/HEAD /.git/config /docker-compose.yml \
+            /CLAUDE.md /backend/package.json /scripts/deploy/deploy.sh /docs/RUNBOOK.md; do
+  check "HEAD $path is not served (404)" HEAD "$BASE_URL$path" 404 "" -I
+done
+check "HEAD / still serves the homepage (200)" HEAD "$BASE_URL/" 200 "" -I
+check "HEAD /resources/js/config.js still served (200)" HEAD "$BASE_URL/resources/js/config.js" 200 "" -I
+
 # ── Auth gating (protected routes must reject anonymous requests) ─────────────────
 # One cheap request each — catches the worst regression: a protected mutating
 # route going public. No token sent; all must be 401.
