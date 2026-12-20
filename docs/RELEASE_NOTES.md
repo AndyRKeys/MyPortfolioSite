@@ -1,5 +1,22 @@
 # Release Notes
 
+## 🔥 Hotfix 2026-12-20 (PR #PR565)
+
+**Released:** 2026-12-20  
+**Branch:** hotfix/issue-565-hsts  
+**PR:** #PR565
+
+### Security
+
+- fix(#565): HSTS on prod (`max-age=300` to start, HTTPS only, no `includeSubDomains`). Browsers now remember to use HTTPS for andykeys.me. Dev and local never send it.
+
+### Breaking Changes / Deployment Notes
+
+- nginx templates only. The deploy runs `nginx -t` before reloading.
+- **Follow-up:** after a week with no certificate or HTTPS problems, raise to `max-age=31536000` (see `docs/SECURITY.md`).
+
+---
+
 ## 🔥 Hotfix 2026-12-20 (PR #573)
 
 **Released:** 2026-12-20  

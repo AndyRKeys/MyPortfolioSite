@@ -3,6 +3,12 @@
 # HTTP on port 80 redirects to HTTPS on port 3001.
 # Rendered by envsubst with: DOMAIN, REPO_DIR, APP_PORT, BACKEND_HOST, DEPLOY_VERSION
 
+# ── HSTS for the shared security-headers snippet (#565): OFF here.
+# Dev uses a self-signed cert; HSTS would make its warning un-bypassable.
+map $scheme $hsts_header {
+    default "";
+}
+
 # HTTP → HTTPS redirect
 server {
     listen 80;

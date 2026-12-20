@@ -329,6 +329,21 @@ done
 check "CSP script-src is 'self' only (no CDN origins)" HEAD "$BASE_URL/" 200 "script-src 'self';" -I
 check "CSP sets object-src 'none'" HEAD "$BASE_URL/" 200 "object-src 'none'" -I
 
+# HSTS (#565): sent only where the cert is trusted. Dev runs with --insecure
+# (self-signed) and must NOT send it — HSTS would lock browsers out of dev.
+if [ -z "$INSECURE" ]; then
+  check "HSTS header sent (trusted cert)" HEAD "$BASE_URL/" 200 "Strict-Transport-Security: max-age=" -I
+else
+  hsts=$(curl -sI $INSECURE "${RESOLVE_ARGS[@]}" "$BASE_URL/" 2>/dev/null | grep -i '^strict-transport-security' || true)
+  if [ -z "$hsts" ]; then
+    say "  ${C_GREEN}${C_BOLD}✅ [PASS]${C_RESET}  No HSTS on self-signed env"
+    PASS=$((PASS + 1))
+  else
+    echo -e "  ${C_RED}${C_BOLD}❌ [FAIL]${C_RESET}  No HSTS on self-signed env — ${C_DIM}got: ${hsts}${C_RESET}"
+    FAIL=$((FAIL + 1))
+  fi
+fi
+
 # ── Auth gating (protected routes must reject anonymous requests) ─────────────────
 # One cheap request each — catches the worst regression: a protected mutating
 # route going public. No token sent; all must be 401.
