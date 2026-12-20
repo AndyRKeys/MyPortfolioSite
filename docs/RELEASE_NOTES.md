@@ -1,10 +1,10 @@
 # Release Notes
 
-## 🔥 Hotfix 2026-12-20 (PR #PR566)
+## 🔥 Hotfix 2026-12-20 (PR #575)
 
 **Released:** 2026-12-20  
 **Branch:** hotfix/issue-566-atomic-magic-link  
-**PR:** #PR566
+**PR:** #575
 
 ### Security
 
