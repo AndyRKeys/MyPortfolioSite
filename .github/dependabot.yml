@@ -1,0 +1,53 @@
+# Dependabot configuration (#556)
+#
+# Security updates are enabled in the repo settings; this file only shapes
+# how they are grouped. Before it existed, Dependabot bundled every security
+# bump into one "npm_and_yarn" PR, which slipped a breaking
+# @simplewebauthn/server 7 → 13 major in among 15 patch bumps and left
+# passkey registration broken on dev.
+#
+# - open-pull-requests-limit: 0 → no routine version-update PRs, security
+#   updates only (they ignore this limit).
+# - Minor/patch security fixes stay grouped; MAJOR bumps arrive as their own
+#   PR so the breaking change gets its own review (docs/DEPENDENCIES.md).
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /backend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    groups:
+      backend-security-minor-patch:
+        applies-to: security-updates
+        update-types: [minor, patch]
+
+  # Self-hosted frontend libraries (#564). scripts/vendor/package.json is the
+  # manifest of record for resources/vendor/. Unlike the backend, these get
+  # scheduled VERSION updates: the libraries ship to every visitor's browser,
+  # and nothing else would ever tell us they are out of date.
+  # .github/workflows/vendor-sync.yml copies the new files into each PR.
+  - package-ecosystem: npm
+    directory: /scripts/vendor
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 5
+    labels: [dependencies]
+    commit-message:
+      prefix: "chore(vendor)"
+    groups:
+      # One PR per week for all routine bumps; majors stay separate.
+      frontend-vendor-minor-patch:
+        update-types: [minor, patch]
+    ignore:
+      # marked > 9 made parse() async-capable in ways blog-post.js does not
+      # handle; it is pinned to v9 for the synchronous API (see post pages).
+      - dependency-name: marked
+        update-types: [version-update:semver-major]
+      # Browser and server WebAuthn libraries must change major together;
+      # upgrade both by hand (backend/package.json + this manifest).
+      - dependency-name: "@simplewebauthn/browser"
+        update-types: [version-update:semver-major]

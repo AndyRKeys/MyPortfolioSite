@@ -118,27 +118,39 @@ A few packages are load-bearing for cross-cutting concerns and worth knowing abo
 
 ## Frontend vendored libraries (#564)
 
-The frontend has no build step and **loads no third-party script from a CDN**. CSP `script-src` is `'self'` only. Libraries are committed under `resources/vendor/<lib>@<exact-version>/` together with their licence:
+The frontend has no build step and **loads no third-party script from a CDN**. CSP `script-src` is `'self'` only. Libraries are committed under `resources/vendor/<slug>@<exact-version>/` together with their licence. The version is part of the path, so the long-cached CSS and images refresh after an upgrade.
+
+**Source of truth:** `scripts/vendor/package.json` and its lockfile pin the exact versions. `scripts/vendor/sync-vendor.mjs` has a `LIBS` table that says which files each package contributes. `scripts/` is never served, so the manifest isn't public.
 
 | Library | Path | Used by |
 |---------|------|---------|
-| Leaflet 1.9.4 (JS, CSS, marker images) | `resources/vendor/leaflet@1.9.4/` | `travel/`, `travel/post/`, `admin/travel.html` |
-| marked 9.1.6 (UMD, global `marked`) | `resources/vendor/marked@9.1.6/marked.min.js` | `blog/post/`, `ai-blog/post/` |
-| DOMPurify 3.4.7 (ESM) | `resources/vendor/dompurify@3.4.7/purify.es.js` | `blog-post.js`, `ai-blog-post.js` |
-| @simplewebauthn/browser 7.4.0 (ESM) | `resources/vendor/simplewebauthn-browser@7.4.0/index.js` | `login.js`, `admin/passkeys.js` |
-| exifr 7.1.3 (full ESM build) | `resources/vendor/exifr@7.1.3/full.esm.js` | `admin/travel.js` |
+| Leaflet (JS, CSS, marker images) | `resources/vendor/leaflet@1.9.4/` | `travel/`, `travel/post/`, `admin/travel.html` |
+| marked (UMD, global `marked`), held on v9 | `resources/vendor/marked@9.1.6/marked.min.js` | `blog/post/`, `ai-blog/post/` |
+| DOMPurify (ESM) | `resources/vendor/dompurify@3.4.7/purify.es.js` | `blog-post.js`, `ai-blog-post.js` |
+| @simplewebauthn/browser (ESM), held on v7 | `resources/vendor/simplewebauthn-browser@7.4.0/index.js` | `login.js`, `admin/passkeys.js` |
+| exifr (full ESM build) | `resources/vendor/exifr@7.1.3/full.esm.js` | `admin/travel.js` |
 
-ESM files are saved with a `.js` extension (not `.mjs`), so nginx serves them with a JavaScript MIME type, which module scripts require.
+ESM files are saved as `.js` rather than `.mjs`, so nginx serves them with a JavaScript MIME type, which module scripts require. The sync script rejects an ESM file that has imports of its own, because self-hosting can't resolve those.
 
-**Upgrading a vendored library:**
+### Automatic updates
 
-1. Download the exact version from the npm registry into a scratch folder (not the repo): `npm pack <lib>@<version>` then `tar -xzf <lib>-<version>.tgz`.
-2. Copy the same dist file(s) into a **new** folder, `resources/vendor/<lib>@<new-version>/`, with the LICENSE. Delete the old folder.
-3. Update every reference: `grep -rn "vendor/<lib>@" --include=*.html --include=*.js .`.
-4. Check the file has no imports of its own: `grep -n "^import\|from '" <file>`. Self-hosting doesn't work for a file that pulls in other modules.
-5. Load every page that uses it with DevTools open: no 404s and no CSP violations.
+1. **Every Monday, 06:00 UTC:** Dependabot checks `scripts/vendor/package.json` (`.github/dependabot.yml`). Minor and patch bumps arrive together in one PR to `dev`; majors arrive as separate PRs. It never proposes majors for **marked** (blog pages rely on v9's synchronous `parse()`) or **@simplewebauthn/browser** (it must change major together with the backend's `@simplewebauthn/server`, by hand).
+2. **On that PR**, `.github/workflows/vendor-sync.yml` runs `sync-vendor.mjs`. It copies the new files into `resources/vendor/<slug>@<new>/`, rewrites every `vendor/<slug>@<old>/` reference in tracked files (HTML, JS, the regression script, these docs; never CHANGELOG/RELEASE_NOTES), deletes the old folder, and pushes the result to the PR. Packages are installed with `--ignore-scripts`, so the new code is copied, never run.
+3. **You review and merge.** After the dev deploy, load the pages that use the library with DevTools open: no 404s and no CSP violations. The regression run also checks the new paths return 200.
+4. **Drift guard:** any other PR touching vendor files, and a weekly scheduled run on `dev`, run `sync-vendor.mjs --check`. It fails if a vendored file differs from the npm package, an old version folder is left behind, or anything references a version the manifest doesn't pin.
 
-Don't re-add a CDN origin to `script-src` to get a library working. Vendor it instead.
+Security alerts for these packages come through Dependabot alerts, the same as the backend.
+
+### Manual upgrade (majors, or adding a library)
+
+```bash
+cd scripts/vendor
+npm install --save-exact --ignore-scripts <package>@<version>   # bump the manifest
+npm run sync                                                       # copy files + rewrite references
+npm run check                                                      # expect: OK
+```
+
+To add a new library, add it to the manifest **and** to `LIBS` in `sync-vendor.mjs`; the check fails if the two disagree. Then reference `/resources/vendor/<slug>@<version>/…` from the page. Don't re-add a CDN origin to `script-src` to get a library working. Vendor it instead.
 
 ## Security
 
