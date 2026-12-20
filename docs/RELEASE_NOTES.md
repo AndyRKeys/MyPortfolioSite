@@ -9,10 +9,11 @@
 ### Bug Fixes
 
 - fix(#566): the prod deploy of #575/#576 failed and rolled back at step 19 (backend Vitest). The new magic-link email test ran inside the prod container with the real `OUTLOOK_*` settings, took the Microsoft Graph path, sent a real email to `admin@example.com` from the prod mailbox, and never reached the mocked SMTP transport. A Vitest setup file now removes outbound-messaging credentials and blocks real `fetch` in all tests.
+- feat: every successful prod deploy sends a real test email to `ADMIN_EMAIL` (subject `✅ prod deploy OK — <branch>@<commit>`), proving mail delivery end to end. Warn-only; runs after the regression suite.
 
 ### Breaking Changes / Deployment Notes
 
-- Test-only change. Redeploy prod to complete the #575 and #576 deploy.
+- Redeploy prod to complete the #575 and #576 deploy. **Expect a `✅ prod deploy OK` email** at `ADMIN_EMAIL` at the end. No email means mail delivery is broken; the deploy log's `deploy-email` line says why.
 
 ---
 
