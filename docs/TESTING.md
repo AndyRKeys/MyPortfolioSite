@@ -60,6 +60,8 @@ The backend test suite uses [Vitest](https://vitest.dev/) as the test runner and
 
 These tests catch regressions quickly but **do not replace server-based testing**.
 
+> **Tests never touch real services (#566 follow-up).** Deploy-time Vitest runs inside the deployed container, whose environment is the real `.env`. `tests/setup/isolate-external-services.js` (Vitest `setupFiles`) removes `OUTLOOK_*`, `SMTP_*` and `ERROR_WEBHOOK_URL` before each test file, and replaces `fetch` with a guard that throws `[test] real network call blocked: <url>`. A test that needs a mail transport sets fake `SMTP_*` values itself. A test that needs HTTP stubs `fetch` (`vi.stubGlobal`). If you see that error, stub `fetch` in that test; don't remove the guard.
+
 ### Quick start
 
 ```powershell

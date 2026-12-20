@@ -1,5 +1,21 @@
 # Release Notes
 
+## 🔥 Hotfix 2026-12-20 (PR #PRISO)
+
+**Released:** 2026-12-20  
+**Branch:** hotfix/issue-566-test-env-isolation  
+**PR:** #PRISO
+
+### Bug Fixes
+
+- fix(#566): the prod deploy of #575/#576 failed and rolled back at step 19 (backend Vitest). The new magic-link email test ran inside the prod container with the real `OUTLOOK_*` settings, took the Microsoft Graph path, sent a real email to `admin@example.com` from the prod mailbox, and never reached the mocked SMTP transport. A Vitest setup file now removes outbound-messaging credentials and blocks real `fetch` in all tests.
+
+### Breaking Changes / Deployment Notes
+
+- Test-only change. Redeploy prod to complete the #575 and #576 deploy.
+
+---
+
 ## 🔥 Hotfix 2026-12-20 (PR #576)
 
 **Released:** 2026-12-20  
