@@ -5,8 +5,16 @@ const ANSI_RE    = /\x1b\[[0-9;]*m/g;
 const stripAnsi  = s => s.replace(ANSI_RE, '');
 
 const START_RE    = /║\s+🚀\s+(?:Dev|Prod) Deploy\s+—\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/;
-const END_OK_RE   = /║\s+✅\s+DEPLOY COMPLETE\s+—\s+\w+\s+—\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/;
-const END_FAIL_RE = /║\s+❌\s+DEPLOY FAILED\s+—\s+\w+\s+—\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/;
+// End-of-run verdict banner from print_deploy_status (deploy-lib-report.sh).
+// Matched on the TEXT, not the icon: the ↩️ icon carries a variation selector
+// and icons may change; the status words are the contract (#584).
+const END_RE = /║\s+\S+\s+DEPLOY (COMPLETE|FAILED|ROLLED BACK|DRY RUN)\s+—\s+\w+\s+—\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/;
+const END_STATUS = {
+  'COMPLETE':    'ok',
+  'FAILED':      'failed',
+  'ROLLED BACK': 'rolled_back',
+  'DRY RUN':     'dry_run',
+};
 
 export function parseDeployRuns(logText, limit = 2) {
   if (!limit) return [];
@@ -21,14 +29,12 @@ export function parseDeployRuns(logText, limit = 2) {
     }
     if (current) {
       current.lines.push(line);
-      const okMatch   = line.match(END_OK_RE);
-      const failMatch = line.match(END_FAIL_RE);
-      if (okMatch || failMatch) {
-        const m = okMatch || failMatch;
+      const end = line.match(END_RE);
+      if (end) {
         runs.push({
           started_at: current.started_at,
-          ended_at:   m[1],
-          status:     okMatch ? 'ok' : 'failed',
+          ended_at:   end[2],
+          status:     END_STATUS[end[1]],
           raw:        stripAnsi(current.lines.join('\n')),
         });
         current = null;

@@ -39,6 +39,40 @@ describe('parseDeployRuns', () => {
     expect(runs[0].ended_at).toBe('2026-01-01 00:01:00');
   });
 
+  // Banners exactly as print_deploy_status renders them (#584)
+  const runWithBanner = (banner) => [
+    '║  🚀 Dev Deploy — 2026-12-20 10:00:00  ║',
+    '[deploy:rollback] step=20 reason=test suite failed post-deploy from=1a30b9b target=dev@e046e16 method=last-good-state',
+    banner,
+  ].join('\n');
+
+  it('parses a rolled-back run with status "rolled_back" (#584)', () => {
+    const runs = parseDeployRuns(runWithBanner('║  ↩️   DEPLOY ROLLED BACK — dev — 2026-12-20 10:05:00  ║'));
+    expect(runs).toHaveLength(1);
+    expect(runs[0].status).toBe('rolled_back');
+    expect(runs[0].ended_at).toBe('2026-12-20 10:05:00');
+    expect(runs[0].raw).toContain('from=1a30b9b target=dev@e046e16');
+  });
+
+  it('parses a dry run with status "dry_run" (#584)', () => {
+    const runs = parseDeployRuns(runWithBanner('║  🧪  DEPLOY DRY RUN — prod — 2026-12-20 10:01:00  ║'));
+    expect(runs[0].status).toBe('dry_run');
+  });
+
+  it('a rolled-back run counts as the newest run, not skipped in favour of older ones (#584)', () => {
+    const log = [makeRun(1), makeRun(2), runWithBanner('║  ↩️   DEPLOY ROLLED BACK — dev — 2026-12-20 10:05:00  ║')].join('\n');
+    const runs = parseDeployRuns(log);
+    expect(runs.map(r => r.status)).toEqual(['rolled_back', 'ok']);
+  });
+
+  it('does not end a run on the "Deploy Report — … ROLLED BACK" title line', () => {
+    const runs = parseDeployRuns([
+      '║  🚀 Dev Deploy — 2026-12-20 10:00:00  ║',
+      '║  Deploy Report — dev — ROLLED BACK 1a30b9b → e046e16 — 2026-12-20 10:04:00  ║',
+    ].join('\n'));
+    expect(runs).toEqual([]);
+  });
+
   it('returns the last 2 runs newest-first from a log with 3 runs', () => {
     const log = [makeRun(1), makeRun(2), makeRun(3)].join('\n');
     const runs = parseDeployRuns(log);

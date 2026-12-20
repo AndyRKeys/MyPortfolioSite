@@ -129,6 +129,30 @@ else
   pass "wait_for_health does not save last-good state"
 fi
 
+echo "── Final verdict after a rollback (#584)"
+
+# The real print_deploy_status renders the banner the history parser reads.
+DEPLOY_SH="$LIB_DIR/deploy.sh"
+print_deploy_report() { echo "REPORT: $*"; }
+eval "$(sed -n '/^_deploy_exit_handler() {/,/^}/p' "$DEPLOY_SH")"
+
+# 10. Check failed → rollback succeeded → ddie: EXIT trap must say ROLLED BACK
+DEPLOY_ENV=dev; _DEPLOY_REPORT_PRINTED=0
+DEPLOY_ROLLED_BACK=1; ROLLBACK_FROM_SHA="$C3"; ROLLBACK_TO_SHA="$C2"
+out=$(_deploy_exit_handler 2>&1)
+grep -q "DEPLOY ROLLED BACK — dev" <<<"$out" && pass "exit trap after a rollback prints DEPLOY ROLLED BACK" || fail "exit trap after a rollback did not print ROLLED BACK: $out"
+grep -q "REPORT: dev — ROLLED BACK ${C3:0:7} → ${C2:0:7}" <<<"$out" && pass "  report title shows from → to" || fail "  report title missing from → to"
+! grep -q "DEPLOY FAILED" <<<"$out" && pass "  and not DEPLOY FAILED" || fail "  still prints DEPLOY FAILED"
+
+# 11. Failure with no rollback still reports FAILED
+_DEPLOY_REPORT_PRINTED=0; DEPLOY_ROLLED_BACK=0
+out=$(_deploy_exit_handler 2>&1)
+grep -q "DEPLOY FAILED — dev" <<<"$out" && pass "exit trap without a rollback still prints DEPLOY FAILED" || fail "exit trap without rollback: $out"
+
+# 12. Manual --rollback path reports through the shared verdict, never the trap
+sed -n '/^if \[ -n "\$ROLLBACK_SHA" \]; then/,/^fi/p' "$DEPLOY_SH" | grep -q "print_rolled_back_verdict" \
+  && pass "manual --rollback path prints the rolled-back verdict" || fail "manual --rollback path does not use print_rolled_back_verdict"
+
 echo
 echo "Passed: $PASS  Failed: $FAIL"
 [ "$FAIL" -eq 0 ]

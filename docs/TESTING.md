@@ -59,7 +59,7 @@ Vitest remains part of the normal `npm test` flow (locally and in CI), but it is
 `scripts/tests/test-deploy-rollback.sh` sources the real `deploy-lib.sh` in a throwaway git repo with Docker and HTTP stubbed out. It checks which commit `_do_rollback` picks, that it never "rolls back" to the failing commit, that `record_deploy_sha` loads the pre-deploy commit, and that `mark_deploy_good` saves last-good only after a fully passing deploy. It needs only bash and git, and runs on every PR touching `scripts/deploy/` (`.github/workflows/deploy-scripts.yml`). Run it locally (Git Bash or the server) after changing rollback logic:
 
 ```bash
-bash scripts/tests/test-deploy-rollback.sh   # expect: Passed: 18  Failed: 0
+bash scripts/tests/test-deploy-rollback.sh   # expect: Passed: 23  Failed: 0
 ```
 
 `scripts/tests/test-log-rotate.sh` (#559) covers `scripts/ops/rotate-log.sh`: the threshold, the `.1` / `.N.gz` shifting, the keep limit, idempotency, and that an open writer finishes into `.1`. It runs in the same workflow. Backend side: `tests/utils/deployLogRotation.test.js` checks that the live deploy stream follows a rotated or truncated log and that deploy history reads only the log's tail, plus `.1`.

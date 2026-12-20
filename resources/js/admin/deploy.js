@@ -94,7 +94,10 @@ export function initDeploy() {
     // ── Deploy history ─────────────────────────────────────────────────────────
 
     function formatRunSummary(run) {
-        const icon = run.status === 'ok' ? '✅' : run.status === 'failed' ? '❌' : '⚠️';
+        // Statuses from deployLogParser END_STATUS (#584)
+        const RUN_ICONS = { ok: '✅', failed: '❌', rolled_back: '↩️', dry_run: '🧪' };
+        const RUN_LABELS = { rolled_back: ' rolled back', dry_run: ' dry run' };
+        const icon = RUN_ICONS[run.status] || '⚠️';
         let duration = '';
         if (run.started_at && run.ended_at) {
             const start = new Date(run.started_at.replace(' ', 'T'));
@@ -104,7 +107,7 @@ export function initDeploy() {
                 ? ` (${Math.floor(secs / 60)}m ${secs % 60}s)`
                 : ` (${secs}s)`;
         }
-        return `${icon} ${escapeHtml(run.started_at)} → ${escapeHtml(run.ended_at || '?')}${duration}`;
+        return `${icon} ${escapeHtml(run.started_at)} → ${escapeHtml(run.ended_at || '?')}${duration}${RUN_LABELS[run.status] || ''}`;
     }
 
     function renderLog(data) {
