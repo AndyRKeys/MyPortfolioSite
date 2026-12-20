@@ -1,10 +1,10 @@
 # Release Notes
 
-## 🔥 Hotfix 2026-12-20 (PR #PRISO)
+## 🔥 Hotfix 2026-12-20 (PR #577)
 
 **Released:** 2026-12-20  
 **Branch:** hotfix/issue-566-test-env-isolation  
-**PR:** #PRISO
+**PR:** #577
 
 ### Bug Fixes
 
