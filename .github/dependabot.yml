@@ -1,0 +1,23 @@
+# Dependabot configuration (#556)
+#
+# Security updates are enabled in the repo settings; this file only shapes
+# how they are grouped. Before it existed, Dependabot bundled every security
+# bump into one "npm_and_yarn" PR, which slipped a breaking
+# @simplewebauthn/server 7 → 13 major in among 15 patch bumps and left
+# passkey registration broken on dev.
+#
+# - open-pull-requests-limit: 0 → no routine version-update PRs, security
+#   updates only (they ignore this limit).
+# - Minor/patch security fixes stay grouped; MAJOR bumps arrive as their own
+#   PR so the breaking change gets its own review (docs/DEPENDENCIES.md).
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /backend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    groups:
+      backend-security-minor-patch:
+        applies-to: security-updates
+        update-types: [minor, patch]

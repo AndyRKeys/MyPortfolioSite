@@ -185,20 +185,25 @@ router.post('/passkey/register/finish', passkeyRateLimit, authenticate, validate
       return res.status(400).json({ error: 'Verification failed' });
     }
 
-    const { credentialPublicKey, credentialID, counter, credentialDeviceType, credentialBackedUp } =
-      verification.registrationInfo;
+    // @simplewebauthn/server v13 (#556): credential data lives under
+    // registrationInfo.credential. credential.id is already a base64url
+    // string — the same encoding we always stored — and publicKey is a
+    // Uint8Array that we store base64url-encoded, exactly as before.
+    const { credential, credentialDeviceType, credentialBackedUp } = verification.registrationInfo;
+    logger.info({ userId: req.user.id, deviceType: credentialDeviceType, backedUp: credentialBackedUp },
+      '[auth] passkey registered');
 
     await pool.query(
       `INSERT INTO passkeys (user_id, credential_id, public_key, counter, device_type, backed_up, transports, name)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
       [
         req.user.id,
-        Buffer.from(credentialID).toString('base64url'),
-        Buffer.from(credentialPublicKey).toString('base64url'),
-        counter,
+        credential.id,
+        Buffer.from(credential.publicKey).toString('base64url'),
+        credential.counter,
         credentialDeviceType,
         credentialBackedUp,
-        response.response?.transports ?? [],
+        credential.transports ?? response.response?.transports ?? [],
         passkeyName || 'My passkey',
       ]
     );
@@ -288,11 +293,13 @@ router.post('/passkey/login/finish', passkeyRateLimit, validate(PasskeyLoginFini
       expectedChallenge:  challengeRow.rows[0].challenge,
       expectedOrigin:     ORIGIN,
       expectedRPID:       RP_ID,
-      authenticator: {
-        credentialID:        Buffer.from(passkey.credential_id, 'base64url'),
-        credentialPublicKey: Buffer.from(passkey.public_key, 'base64url'),
-        counter:             passkey.counter,
-        transports:          passkey.transports,
+      // v13 (#556): `credential` replaces v7's `authenticator`; id is the
+      // stored base64url string, publicKey the decoded bytes.
+      credential: {
+        id:         passkey.credential_id,
+        publicKey:  new Uint8Array(Buffer.from(passkey.public_key, 'base64url')),
+        counter:    Number(passkey.counter),
+        transports: passkey.transports ?? undefined,
       },
     });
 
