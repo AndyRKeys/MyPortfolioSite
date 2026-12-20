@@ -19,6 +19,7 @@ import { logAudit } from '../utils/audit.js';
 import {
   validate,
   EmailSendSchema,
+  EmailVerifySchema,
   PasskeyRegisterFinishSchema,
   PasskeyLoginFinishSchema,
 } from '../middleware/validate.js';
@@ -394,41 +395,59 @@ router.post('/email/send', emailRateLimit, validate(EmailSendSchema), async (req
   }
 });
 
-router.get('/email/verify', emailRateLimit, async (req, res, next) => {
-  try {
-    const { token } = req.query;
-    // Never log the raw token — it is a bearer credential.
-    logger.info({ tokenPresent: Boolean(token) }, '[auth/email/verify] Request received');
-    if (!token) {
-      logger.info('[auth/email/verify] Rejected — no token in query');
-      return res.status(400).json({ error: 'Token required' });
-    }
+// Retired (#566): GET put the bearer token in the URL, where nginx access
+// logs record it. Kept only to answer stale clients with a clear pointer.
+router.get('/email/verify', emailRateLimit, (req, res) => {
+  logger.info({ tokenPresent: Boolean(req.query.token) }, '[auth/email/verify] GET rejected — retired (#566)');
+  res.status(410).json({ error: 'This login link format is retired. Request a new link.' });
+});
 
-    // Filter to unused, unexpired, bcrypt-shaped rows BEFORE calling crypt().
-    // pgcrypto's crypt() raises a hard "invalid salt" error if et.token is not
-    // a valid bcrypt hash (e.g. a legacy plaintext token). A single such row
-    // would otherwise break verification for every token. The CTE narrows the
-    // candidate set so crypt() only ever sees valid bcrypt hashes (#134).
+router.post('/email/verify', emailRateLimit, validate(EmailVerifySchema), async (req, res, next) => {
+  try {
+    const { token } = req.body;
+    // Never log the raw token — it is a bearer credential.
+    logger.info({ tokenPresent: true }, '[auth/email/verify] Request received');
+
+    // Find AND consume the token in ONE statement (#566). Previously a SELECT
+    // then a separate UPDATE let two concurrent requests both pass the lookup
+    // and both get a JWT. Here the UPDATE re-checks `used = FALSE` on the row
+    // it locks: if a concurrent request consumed it first, Postgres re-evaluates
+    // the condition after that commit and this statement returns no row.
+    //
+    // The candidates CTE filters to unused, unexpired, bcrypt-shaped rows
+    // BEFORE calling crypt(): pgcrypto's crypt() raises a hard "invalid salt"
+    // error on a non-bcrypt value, so one legacy plaintext row would otherwise
+    // break verification for every token (#134).
     const result = await pool.query(
       `WITH candidates AS (
-         SELECT et.id, et.user_id, et.token
+         SELECT et.id, et.token
          FROM email_tokens et
          WHERE et.used = FALSE
            AND et.expires_at > NOW()
            AND et.token LIKE '$2%'
+       ),
+       claimed AS (
+         UPDATE email_tokens et
+            SET used = TRUE
+           FROM candidates c
+          WHERE et.id = c.id
+            AND c.token = crypt($1, c.token)
+            AND et.used = FALSE
+            AND et.expires_at > NOW()
+         RETURNING et.id, et.user_id
        )
-       SELECT c.id, c.user_id, u.email, u.username
-       FROM candidates c
-       JOIN users u ON c.user_id = u.id
-       WHERE c.token = crypt($1, c.token)`,
+       SELECT cl.id, cl.user_id, u.email, u.username
+       FROM claimed cl
+       JOIN users u ON cl.user_id = u.id`,
       [token]
     );
 
     if (!result.rows.length) {
       // Diagnostic breakdown so a failed login is explainable from logs
       // alone: distinguishes "no valid candidates" (expired/used/none) from
-      // "candidates exist but none match" (wrong/forged token), and surfaces
-      // legacy non-bcrypt rows that should have been purged on boot.
+      // "candidates exist but none match" (wrong/forged token, or lost a
+      // race to a concurrent request), and surfaces legacy non-bcrypt rows
+      // that should have been purged on boot.
       const diag = await pool.query(
         `SELECT
            count(*)                                                          AS total,
@@ -448,7 +467,7 @@ router.get('/email/verify', emailRateLimit, async (req, res, next) => {
           used: Number(d.used),
           legacy_plaintext: Number(d.legacy_plaintext),
         },
-        '[auth/email/verify] No match'
+        '[auth/email/verify] No match (wrong, expired or already-used token)'
       );
       if (Number(d.legacy_plaintext) > 0) {
         logger.warn(
@@ -461,8 +480,7 @@ router.get('/email/verify', emailRateLimit, async (req, res, next) => {
     }
 
     const row = result.rows[0];
-    await pool.query('UPDATE email_tokens SET used = TRUE WHERE id = $1', [row.id]);
-    logger.info({ userId: row.user_id }, '[auth/email/verify] Match — token consumed; issuing JWT');
+    logger.info({ userId: row.user_id }, '[auth/email/verify] Match — token consumed atomically; issuing JWT');
 
     const jwtToken = signJWT({ id: row.user_id, email: row.email, username: row.username });
     await logAudit(req, 'auth.login', 'user', row.user_id, { method: 'email_magic_link' }, { userId: row.user_id });

@@ -1,5 +1,22 @@
 # Release Notes
 
+## 🔥 Hotfix 2026-12-20 (PR #PR566)
+
+**Released:** 2026-12-20  
+**Branch:** hotfix/issue-566-atomic-magic-link  
+**PR:** #PR566
+
+### Security
+
+- fix(#566): magic-link tokens are consumed atomically, so two concurrent requests with one token can no longer both get a JWT. Verify is POST-only, with the token in the body. Links put the token in the URL fragment, so it never reaches nginx access logs.
+
+### Breaking Changes / Deployment Notes
+
+- `GET /api/auth/email/verify` returns 410. The login page already uses POST, and links emailed before the deploy (`?token=`) still work for their 15-minute lifetime.
+- No DB migration. Backend restart only (handled by the deploy).
+
+---
+
 ## 🔥 Hotfix 2026-12-20 (PR #573)
 
 **Released:** 2026-12-20  
