@@ -95,6 +95,11 @@ export const EmailSendSchema = z.object({
   email: z.string().email('Valid email required'),
 });
 
+// Magic-link verify (#566): the token travels in the POST body, never a URL.
+export const EmailVerifySchema = z.object({
+  token: z.string().min(1, 'Token required').max(200, 'Token too long'),
+});
+
 export const PasskeyRegisterFinishSchema = z.object({
   response:     z.object({}).passthrough(),
   session_key:  z.string().min(1, 'session_key is required'),

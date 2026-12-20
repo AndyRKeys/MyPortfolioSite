@@ -123,3 +123,35 @@ check_outlook_token() {
     dwarn "Could not find Outlook preflight log line — check backend logs manually."
   fi
 }
+
+# ── Post-deploy email smoke test (prod)
+# Sends a REAL email to ADMIN_EMAIL from inside the backend container, through
+# the live transport (Outlook Graph or SMTP), so every prod deploy proves mail
+# delivery end to end. Warn-only: a mail failure doesn't roll back a healthy
+# deploy, but it is reported loudly (status line + deploy report warning).
+# Tests never send mail — see backend/tests/setup/isolate-external-services.js.
+send_deploy_test_email() {
+  local backend_service="${1:-backend}"
+  local commit branch out rc=0
+  commit=$(git -C "${REPO_DIR}" rev-parse --short HEAD 2>/dev/null || echo unknown)
+  branch="${BRANCH:-unknown}"
+
+  dsection "Post-deploy email check — real email to ADMIN_EMAIL"
+  out=$(dc exec -T "$backend_service" node scripts/send-deploy-email.js "${DEPLOY_ENV:-unknown}" "$commit" "$branch" 2>&1) || rc=$?
+  printf '%s\n' "$out" | tee -a "$LOG_FILE" >/dev/null
+
+  local line
+  line=$(printf '%s\n' "$out" | grep -o '\[deploy-email\] status=.*' | tail -1)
+  case "$line" in
+    *status=ok*)
+      dstatus deploy-email status=ok commit="$commit"
+      dok "Deploy test email sent to ADMIN_EMAIL — check your inbox" ;;
+    *status=skipped*)
+      dstatus deploy-email status=skipped reason="${line##*reason=}"
+      dwarn "Deploy test email skipped (${line##*reason=}) — email delivery NOT verified" ;;
+    *)
+      dstatus deploy-email status=warn rc="$rc"
+      dwarn "Deploy test email FAILED — magic-link and alert emails may not deliver."
+      dwarn "  ${line:-no [deploy-email] line; see output above in $LOG_FILE}" ;;
+  esac
+}
