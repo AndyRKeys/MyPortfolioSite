@@ -6,6 +6,47 @@ Each new incident should be appended as a new section at the top of this file.
 
 ---
 
+### Incident 2026-12-20 — nginx served non-public repo files, including prod `.env`
+
+**Summary**  
+The nginx container mounted the entire repository as its web root (`docker-compose.yml`: `- .:/usr/share/nginx/html:ro`) and the config had no deny rules. Any file in the prod checkout could be fetched over HTTPS, including `/.env` (every prod secret), `/.git/` (full repo and history), `docker-compose.yml`, `CLAUDE.md` and backend source. Found during a security review on 2026-12-20, confirmed with header-only requests, contained within minutes, and fixed permanently the same day (#560).
+
+**Impact**  
+
+- **Prod `.env` was downloaded** by automated scanners: 105 successful `GET /.env` requests from 63 distinct IPs in the surviving nginx logs, the first on 2026-07-22. `/.git/*` returned 200 for 2,422 requests, so the repo and its history could be rebuilt. Treated as a full compromise of every prod secret: `JWT_SECRET` alone allows minting an admin JWT, which reaches the deploy routes (backend has `docker.sock`).
+- Logs only cover parts of July and December (Docker's json-file rotation), so earlier exposure can't be ruled out. The mount predates the logs, so exposure likely began with the Docker migration.
+- Git history held no real secrets (scanned 2026-12-20: only `.example` templates were ever committed; no API keys, tokens, private keys or webhook URLs in any commit).
+- Dev (`:3001`) had the same misconfiguration, including its self-signed TLS key, but was LAN-only: `dev.andykeys.me` is not in public DNS (hosts-file entry only) and port 3001 is not forwarded on the router.
+- Post-rotation checks of `audit_log`, passkeys and the host were **not** performed. The owner judged there was nothing of value on prod to compromise.
+
+**Timeline** (UTC)
+
+- `2026-05` — Docker migration; nginx mounts the repo root as web root (likely start of exposure)
+- `2026-07-22 03:20` — First `GET /.env` returning 200 in the surviving logs
+- `2026-12-20 17:55` — Security review spots `root ${REPO_DIR}` + repo-root mount; HEAD requests confirm `/.env` → 200 (6,383 bytes), `/.git/HEAD` → 200
+- `2026-12-20 17:59` — Containment: deny rules added directly to the prod and dev nginx templates on the server, nginx restarted; `/.env`, `/.git/*` → 404, site and API → 200
+- `2026-12-20 18:04` — Permanent fix (#561) merged to `main` and deployed to prod
+- `2026-12-20` — All prod secrets rotated (`JWT_SECRET`, `SERVICE_JWT_SECRET`, `SERVICE_KEY`, DB password, Outlook client secret + refresh token, Anthropic key, GitHub token, SMTP password, error webhook); old third-party credentials revoked at each provider
+
+**Root cause**  
+The compose file mounted `.` into the nginx web root so `index.html` and the page directories could be served, without considering that the same directory holds `.env`, `.git` and source. nginx serves any file under `root` unless a `location` denies it, and none did. Nothing tested that internal paths were unreachable, so the exposure was invisible until someone looked.
+
+**Fix**  
+
+- nginx mounts only `index.html` and the public page directories, never the repo root (#561)
+- Fail-closed deny rules in all three nginx templates as a backstop (dot-paths, `backend|scripts|docs|tests|node_modules`, internal file extensions); `/api/` is now a `^~` prefix so they never touch API paths
+- `test-regression.sh` checks (HEAD-only) that `/.env`, `/.git/*` and other internal paths return 404 on every deploy
+- Secrets rotated; old credentials revoked
+
+**Follow-ups**  
+
+- #560 — fix tracked; brought into `dev` by #562
+- `docs/SECURITY.md` §Static file serving documents the rule: nothing outside the public site is ever mounted into nginx
+- `docs/RUNBOOK.md` §8 documents secret rotation
+- The temporary containment was uncommitted on the server and any deploy's `git reset --hard` would have wiped it. Lesson: land the committed fix before the next deploy, and freeze deploys until then.
+
+---
+
 ### Incident 2026-08-05 — Prod TLS certificate expired, unrenewed for 4.5 months
 
 **Summary**  

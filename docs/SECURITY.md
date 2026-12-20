@@ -127,6 +127,18 @@ Other routes have no rate limiting. This is a known trade-off for a low-traffic 
 
 ---
 
+## Static file serving
+
+nginx serves the public site straight from disk, so **anything mounted into its web root is public**. Since #560 (2026-12-20 incident, see `docs/INCIDENTS.md`):
+
+- `docker-compose.yml` / `docker-compose.local.yml` mount only `index.html` and the public page directories (`admin`, `ai-blog`, `blog`, `github`, `login`, `resources`, `search`, `setup`, `travel`) plus the uploads volume. **Never mount the repo root (`.`) into nginx.** It holds `.env`, `.git` and backend source. A new top-level public page directory must be added to both compose files.
+- The nginx templates keep fail-closed deny rules as a backstop. Dot-paths (except `/.well-known/acme-challenge/`), `backend|scripts|docs|tests|node_modules`, and internal file types (`.md`, `.yml`, `.sh`, `.env`, `.sql`, `.template` …) return 404. They are regex locations, so they must stay above the caching regexes; `/api/` is `^~` so they never apply to API paths.
+- `scripts/tests/test-regression.sh` asserts on every deploy that internal paths return 404, using HEAD requests only so a failure can't copy file contents into the deploy log.
+
+If `.env` is ever exposed, treat every secret in it as stolen and rotate them all: `docs/RUNBOOK.md` §8.
+
+---
+
 ## Known Trade-offs / Out of Scope
 
 | Area | Trade-off |
