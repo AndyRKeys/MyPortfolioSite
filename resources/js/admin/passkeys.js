@@ -1,5 +1,5 @@
 // Version pin: keep in sync with login.js (#434).
-import { startRegistration } from 'https://esm.sh/@simplewebauthn/browser@7';
+import { startRegistration } from '/resources/vendor/simplewebauthn-browser@7.4.0/index.js';
 import { authFetch } from './auth.js';
 import { escapeHtml } from '../utils/html.js';
 import { createMessenger } from '../utils/messenger.js';

@@ -146,6 +146,8 @@ docker compose -f docker-compose.yml -p portfolio_dev exec -T backend \
 
 Loads every served page (`/`, `/blog/`, `/travel/`, `/login/`, `/admin/`, `/setup/`) in a real browser and listens for `securitypolicyviolation` events (#341). Reports any blocked resource with the directive, source, and remediation instruction. ISP-injected inline-script noise is expected; maintainers can record known-noise patterns in the `KNOWN_NOISE` array inside the script to suppress specific entries.
 
+> **Note (#564):** until #564 nginx never actually sent the CSP header (location-level `add_header` dropped it), so this scan had nothing to report. Its earlier "0 violations" results didn't test the policy. The regression run now also checks the CSP header itself, and `vendor-sync.yml` runs `scripts/vendor/sync-vendor.mjs --check` on PRs touching `resources/vendor/`.
+
 Machine-parseable summary:
 
 ```text

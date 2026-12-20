@@ -2,7 +2,7 @@
 // Handles: passkey registration, email magic links, auto-verification from URL token.
 
 // Version pin: keep in sync with admin/passkeys.js (#434).
-import { startAuthentication } from 'https://esm.sh/@simplewebauthn/browser@7';
+import { startAuthentication } from '/resources/vendor/simplewebauthn-browser@7.4.0/index.js';
 import { API_BASE } from './config.js';
 import { isAdminSession } from './auth-utils.js';
 

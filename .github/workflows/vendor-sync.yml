@@ -1,0 +1,101 @@
+# Keep self-hosted frontend libraries in step with their manifest (#564).
+#
+#   Dependabot (weekly, .github/dependabot.yml) bumps scripts/vendor/package.json
+#   → `sync` copies the new files into resources/vendor/, rewrites references,
+#     removes the old version folder and pushes that commit to the same PR.
+#   → Any other PR touching vendor files gets `check` (fails on drift).
+#   → `scheduled-check` re-verifies the default branch weekly.
+#
+# Review the resulting PR like any other: load the affected pages on dev with
+# DevTools open (docs/DEPENDENCIES.md → Frontend vendored libraries).
+name: Vendor sync
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/vendor/**'
+      - 'resources/vendor/**'
+      - '.github/workflows/vendor-sync.yml'
+  schedule:
+    - cron: '0 7 * * 1'   # Mondays 07:00 UTC, after Dependabot's 06:00 run
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Dependabot PRs only. Dependabot's GITHUB_TOKEN is read-only unless the
+  # job asks for more; contents:write lets it push the synced files. Package
+  # install scripts are disabled (--ignore-scripts), so the bumped package's
+  # code is only copied, never run.
+  sync:
+    if: github.event_name == 'pull_request' && github.actor == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install manifest packages
+        working-directory: scripts/vendor
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Sync resources/vendor/
+        working-directory: scripts/vendor
+        run: node sync-vendor.mjs
+
+      - name: Verify
+        working-directory: scripts/vendor
+        run: node sync-vendor.mjs --check
+
+      - name: Commit synced files to the PR
+        run: |
+          if git diff --quiet && [ -z "$(git ls-files --others --exclude-standard)" ]; then
+            echo "[vendor] nothing to commit — files already match the manifest"
+            exit 0
+          fi
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A   # only sync-vendor.mjs output can have changed
+          git status --short
+          git commit -m "chore(vendor): sync resources/vendor/ to manifest" \
+                     -m "Automated by .github/workflows/vendor-sync.yml (#564)."
+          git push
+
+  # Every non-Dependabot PR that touches vendor files: fail on any drift
+  # (hand-edited copy, stale folder, reference to the wrong version).
+  check:
+    if: github.event_name == 'pull_request' && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install manifest packages
+        working-directory: scripts/vendor
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check resources/vendor/ matches the manifest
+        working-directory: scripts/vendor
+        run: node sync-vendor.mjs --check
+
+  scheduled-check:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install manifest packages
+        working-directory: scripts/vendor
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check resources/vendor/ matches the manifest
+        working-directory: scripts/vendor
+        run: node sync-vendor.mjs --check

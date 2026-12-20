@@ -1,4 +1,4 @@
-import exifr from 'https://esm.sh/exifr@7.1.3';
+import exifr from '/resources/vendor/exifr@7.1.3/full.esm.js';
 import { authFetch, authFetchMultipart, todayIso } from './auth.js';
 import { escapeHtml } from '../utils/html.js';
 import { createMessenger } from '../utils/messenger.js';
