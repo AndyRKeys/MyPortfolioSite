@@ -2,6 +2,12 @@
 # Plain HTTP — no SSL. SSL lives in nginx-portfolio.conf.template (Pi/prod only).
 # Rendered by envsubst with: DOMAIN, REPO_DIR, APP_PORT, BACKEND_HOST, DEPLOY_VERSION
 
+# ── HSTS for the shared security-headers snippet (#565): OFF here.
+# Local Docker is plain HTTP; browsers ignore HSTS over HTTP anyway.
+map $scheme $hsts_header {
+    default "";
+}
+
 server {
     listen 80;
     server_name ${DOMAIN} localhost;

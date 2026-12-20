@@ -16,9 +16,11 @@ if (isAdminSession()) {
     location.replace('/admin/');
 }
 
-// Auto-verify email magic link token from URL
-const params = new URLSearchParams(location.search);
-const emailToken = params.get('token');
+// Auto-verify email magic link token from URL. New links carry it in the
+// fragment (#566: never sent to the server, so never in access logs); links
+// emailed before that change use ?token= and stay valid for their 15-min TTL.
+const emailToken = new URLSearchParams(location.hash.slice(1)).get('token')
+    || new URLSearchParams(location.search).get('token');
 if (emailToken) {
     // Remove the token from the address bar and history before anything else
     // runs, so it can't leak via error reports, CSP reports or bookmarks (#567).
@@ -27,7 +29,12 @@ if (emailToken) {
     statusEl.style.display = '';
     statusEl.textContent = 'Verifying your login link…';
 
-    fetch(`${API_BASE}/auth/email/verify?token=${encodeURIComponent(emailToken)}`)
+    // POST with the token in the body (#566) — keeps it out of URLs and logs.
+    fetch(`${API_BASE}/auth/email/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: emailToken }),
+    })
         .then(r => r.json().then(data => ({ ok: r.ok, data })))
         .then(({ ok, data }) => {
             if (!ok) throw new Error(data.error || 'Verification failed');
