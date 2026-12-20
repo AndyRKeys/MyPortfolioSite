@@ -28,13 +28,14 @@ _restore_last_good_state() {
     return 1  # No saved state
   fi
 
-  # Source the state file to get BRANCH and SHA variables
-  set +u
-  source "$state_file" 2>/dev/null || return 1
-  set -u
+  # Parse (never source) the state file: sourcing would overwrite the
+  # caller's global BRANCH, and executes whatever the file contains.
+  local lg_branch lg_sha
+  lg_branch=$(sed -n 's/^BRANCH=//p' "$state_file" | head -n1)
+  lg_sha=$(sed -n 's/^SHA=//p' "$state_file" | head -n1)
 
-  if [ -n "${BRANCH:-}" ] && [ -n "${SHA:-}" ]; then
-    echo "$BRANCH" "$SHA"
+  if [ -n "$lg_branch" ] && [ -n "$lg_sha" ]; then
+    echo "$lg_branch" "$lg_sha"
     return 0
   fi
 
@@ -102,6 +103,27 @@ _check_rollback_health() {
   dfail "  docker compose -f $COMPOSE_FILE up -d --build"
 }
 
+# mark_deploy_good
+# Records the current HEAD as the last-good deployment — ONLY after the whole
+# deploy (tests, browser checks, regression) has passed (#579). Saving it any
+# earlier made a post-health failure "roll back" to the commit that failed.
+mark_deploy_good() {
+  cd "$REPO_DIR"
+  if [ "${DEPLOY_ROLLED_BACK:-0}" = "1" ]; then
+    dstatus last-good status=unchanged reason=rolled-back
+    return 0
+  fi
+  if [ "${REGRESSION_RC:-0}" -ne 0 ]; then
+    dstatus last-good status=unchanged reason=regression-failed
+    return 0
+  fi
+  local branch sha
+  branch=$(git rev-parse --abbrev-ref HEAD)
+  sha=$(git rev-parse HEAD)
+  _save_last_good_state "$branch" "$sha"
+  dstatus last-good status=saved branch="$branch" sha="${sha:0:7}"
+}
+
 # _perform_rollback_containers
 # Runs dc down + dc up + sets DEPLOY_ROLLED_BACK=1 + checks rollback health.
 # Assumes git has already been set to the target state.
@@ -122,39 +144,63 @@ _do_rollback() {
 
   cd "$REPO_DIR"
 
-  # Try to restore last-good state first
-  if _restore_last_good_state > /dev/null 2>&1; then
-    read -r rollback_branch rollback_sha < <(_restore_last_good_state)
-    dstatus rollback reason="$reason" target="${rollback_branch}@${rollback_sha:0:7}" method=last-good-state
-    dwarn "Rolling back to last-good state: $rollback_branch@${rollback_sha:0:7} after: $reason"
-    git checkout -B "$rollback_branch" "$rollback_sha" 2>&1 | tee -a "$LOG_FILE"; [ "${PIPESTATUS[0]}" -eq 0 ] \
-      || { dfail "[rollback] git checkout to ${rollback_sha:0:7} failed — manual recovery required"; return 1; }
-    _perform_rollback_containers
+  # The commit serving right now. A rollback target equal to this is a no-op
+  # and must never be reported as a successful rollback (#579).
+  local current_sha
+  current_sha=$(git rev-parse HEAD 2>/dev/null || echo "none")
+  ROLLBACK_FROM_SHA="$current_sha"
+  ROLLBACK_TO_SHA=""
 
-  elif [ -n "${ROLLBACK_BRANCH:-}" ] && [ "${ROLLBACK_BRANCH}" != "${BRANCH:-}" ]; then
-    # Roll back to a known-stable branch (e.g. dev or main) rather than a
-    # previous commit on the same potentially-broken feature branch.
-    dstatus rollback reason="$reason" target="$ROLLBACK_BRANCH" method=stable-branch
-    dwarn "Rolling back to stable branch '$ROLLBACK_BRANCH' after: $reason"
+  local lg_branch="" lg_sha=""
+  read -r lg_branch lg_sha < <(_restore_last_good_state 2>/dev/null) || true
+
+  # ── 1. Last fully successful deploy (saved by mark_deploy_good)
+  if [ -n "$lg_sha" ] && [ "$lg_sha" != "$current_sha" ]; then
+    dstatus rollback reason="$reason" from="${current_sha:0:7}" target="${lg_branch}@${lg_sha:0:7}" method=last-good-state
+    dwarn "Rolling back ${current_sha:0:7} → last-good ${lg_branch}@${lg_sha:0:7} after: $reason"
+    git checkout -B "$lg_branch" "$lg_sha" 2>&1 | tee -a "$LOG_FILE"; [ "${PIPESTATUS[0]}" -eq 0 ] \
+      || { dfail "[rollback] git checkout to ${lg_sha:0:7} failed — manual recovery required"; return 1; }
+    _perform_rollback_containers
+    ROLLBACK_TO_SHA=$(git rev-parse HEAD)
+    return
+  fi
+  [ -n "$lg_sha" ] && dwarn "[rollback] last-good state is the failing commit ${lg_sha:0:7} — skipping it"
+
+  # ── 2. Known-stable branch (e.g. dev for a feature-branch deploy)
+  if [ -n "${ROLLBACK_BRANCH:-}" ] && [ "${ROLLBACK_BRANCH}" != "${BRANCH:-}" ]; then
     git fetch origin "$ROLLBACK_BRANCH" 2>&1 | tee -a "$LOG_FILE"; [ "${PIPESTATUS[0]}" -eq 0 ] \
       || { dfail "[rollback] git fetch for '$ROLLBACK_BRANCH' failed — manual recovery required"; return 1; }
-    git checkout -B "$ROLLBACK_BRANCH" "origin/$ROLLBACK_BRANCH" 2>&1 | tee -a "$LOG_FILE"; [ "${PIPESTATUS[0]}" -eq 0 ] \
-      || { dfail "[rollback] git checkout to '$ROLLBACK_BRANCH' failed — manual recovery required"; return 1; }
-    _perform_rollback_containers
+    local stable_sha
+    stable_sha=$(git rev-parse "origin/$ROLLBACK_BRANCH" 2>/dev/null || echo "none")
+    if [ "$stable_sha" != "none" ] && [ "$stable_sha" != "$current_sha" ]; then
+      dstatus rollback reason="$reason" from="${current_sha:0:7}" target="${ROLLBACK_BRANCH}@${stable_sha:0:7}" method=stable-branch
+      dwarn "Rolling back ${current_sha:0:7} → stable branch '$ROLLBACK_BRANCH' (${stable_sha:0:7}) after: $reason"
+      git checkout -B "$ROLLBACK_BRANCH" "origin/$ROLLBACK_BRANCH" 2>&1 | tee -a "$LOG_FILE"; [ "${PIPESTATUS[0]}" -eq 0 ] \
+        || { dfail "[rollback] git checkout to '$ROLLBACK_BRANCH' failed — manual recovery required"; return 1; }
+      _perform_rollback_containers
+      ROLLBACK_TO_SHA=$(git rev-parse HEAD)
+      return
+    fi
+    dwarn "[rollback] stable branch '$ROLLBACK_BRANCH' is the failing commit — skipping it"
+  fi
 
-  elif [ "${PRE_SHA:-none}" != "none" ] && [ "${PRE_SHA:-none}" != "${NEW_SHA:-none}" ]; then
-    # Same branch deploy: revert to the previous commit.
-    dstatus rollback reason="$reason" target="${PRE_SHA:0:7}" method=previous-commit
-    dwarn "Rolling back to previous commit (${PRE_SHA:0:7}) after: $reason"
+  # ── 3. Commit deployed before this deploy (recorded by switch-branch.sh)
+  if [ "${PRE_SHA:-none}" != "none" ] && [ "${PRE_SHA}" != "$current_sha" ]; then
+    dstatus rollback reason="$reason" from="${current_sha:0:7}" target="${PRE_SHA:0:7}" method=previous-commit
+    dwarn "Rolling back ${current_sha:0:7} → previously deployed ${PRE_SHA:0:7} after: $reason"
     git reset --hard "$PRE_SHA" 2>&1 | tee -a "$LOG_FILE"; [ "${PIPESTATUS[0]}" -eq 0 ] \
       || { dfail "[rollback] git reset to ${PRE_SHA:0:7} failed — manual recovery required"; return 1; }
     _perform_rollback_containers
-
-  else
-    dstatus rollback reason="$reason" method=none status=no-rollback-available
-    dwarn "No automatic rollback available (already on '$ROLLBACK_BRANCH' or no prior commit)."
-    dwarn "Manual intervention required — check container logs above."
+    ROLLBACK_TO_SHA=$(git rev-parse HEAD)
+    return
   fi
+
+  # ── Nothing different to roll back to: say so loudly. The failing commit is
+  # still serving; DEPLOY_ROLLED_BACK stays 0 so the report says FAILED.
+  dstatus rollback reason="$reason" from="${current_sha:0:7}" method=none status=no-rollback-available
+  dfail "[rollback] NO ROLLBACK PERFORMED — no earlier commit available (last-good, stable branch and pre-deploy commit all equal ${current_sha:0:7})."
+  dfail "[rollback] The failing commit ${current_sha:0:7} is STILL SERVING. Roll back manually:"
+  dfail "[rollback]   bash scripts/deploy/deploy.sh --env ${DEPLOY_ENV:-<env>} --rollback <good-sha>"
 }
 
 # Tear down any compose stacks that this codebase used to use under a
