@@ -4,7 +4,7 @@ import { rateLimit }     from 'express-rate-limit';
 import { rateLimiterOptions } from '../middleware/rateLimiter.js';
 import { authenticateDeploy } from '../middleware/authenticateDeploy.js';
 import { spawnStream, spawnPromise } from '../utils/shell.js';
-import { parseDeployRuns } from '../utils/deployLogParser.js';
+import { parseDeployRuns, readRecentDeployLog } from '../utils/deployLogParser.js';
 import { logger }        from '../utils/logger.js';
 import { logAudit }      from '../utils/audit.js';
 import { writeQueueTrigger, tailLogFile } from '../utils/deployQueue.js';
@@ -244,7 +244,8 @@ router.get('/history', deployReadLimit, authenticateDeploy, async (req, res) => 
 
     let deploy_runs = [];
     try {
-      const raw = await fs.readFile(DEPLOY_LOG, 'utf8');
+      // Bounded read: tail of the log, plus <log>.1 just after a rotation (#559)
+      const raw = await readRecentDeployLog(DEPLOY_LOG);
       deploy_runs = parseDeployRuns(raw);
     } catch { /* log file may not exist yet */ }
 

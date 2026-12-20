@@ -136,6 +136,8 @@ CRON_BACKUP="0 2 * * * $REPO_DIR/scripts/backup/db-backup.sh >> $HOME/backup.log
  echo "$CRON_BACKUP") | crontab -
 echo "  DB backup cron: daily at 02:00"
 echo "  Cert renewal: snap.certbot.renew.timer (twice daily; renews at 30 days left)"
+bash "$REPO_DIR/scripts/ops/rotate-ops-logs.sh" --install-cron >/dev/null
+echo "  Ops log rotation cron: daily at 03:17 (monitor/server-update/backup logs > 5 MB; #559)"
 
 # ── Wait for services to be healthy ──────────────────────────────────────────
 echo ""

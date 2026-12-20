@@ -201,6 +201,17 @@ extra_env_checks() {
 # shellcheck source=/dev/null
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/deploy-lib.sh"
 
+# ── Deploy log rotation (#559) ────────────────────────────────────────────────
+# Before this run writes anything: rotate the deploy log if it is over 5 MB
+# (keeps 5 old copies; .1 stays plain text for the admin history view). A
+# deploy started from the admin console is already being streamed, by path,
+# from the old file. tailLogFile notices the swap and follows the new file.
+
+# shellcheck source=/dev/null
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../ops" && pwd)/rotate-log.sh"
+_rotate_msg=$(rotate_log "$LOG_FILE")
+dstatus log-rotate "${_rotate_msg#\[log-rotate\] }"
+
 # ── Exit trap — always print deploy report ────────────────────────────────────
 # ddie() calls exit 1 directly, bypassing the report block at the bottom.
 # This trap ensures the boxed report is always printed, including on unexpected

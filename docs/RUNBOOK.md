@@ -125,6 +125,33 @@ docker compose logs --tail=100 backend
 
 If containers are not running, see **Restart services**.
 
+#### Host log files and rotation (#559)
+
+| Log | Written by | Rotated |
+|---|---|---|
+| `~/logs/dev-deploy.log`, `~/logs/prod-deploy.log` | `deploy.sh`, plus `switch-branch.sh` via the `.ps1` wrappers | At the **start of each deploy**, if over 5 MB |
+| `~/logs/monitor.log`, `~/logs/server-update.log`, `~/backup.log`, `~/offsite-sync.log` | cron / ops scripts | Daily at 03:17 by `scripts/ops/rotate-ops-logs.sh` (cron), if over 5 MB |
+| `~/logs/log-rotate.log` | the rotation cron itself | same as above |
+
+- **Kept:** 5 old copies. `<log>.1` is plain text (the admin deploy-history view reads it after a rotation); `<log>.2.gz` … `<log>.5.gz` are compressed. Nothing older is kept.
+- **Deploy logs are never rotated mid-deploy:** only `deploy.sh` and the wrappers rotate them, before the run writes anything. The admin console's live stream follows the rotated file (`[deploy-stream] Log rotated …` in the backend log).
+- Each rotation logs one line: `[deploy:log-rotate] step=… rotated file=… size=…` in the deploy log, or `[log-rotate] …` in `~/logs/log-rotate.log`.
+
+```bash
+# Read the previous deploy runs after a rotation
+less ~/logs/dev-deploy.log.1
+zless ~/logs/dev-deploy.log.2.gz
+zgrep -n "DEPLOY FAILED" ~/logs/prod-deploy.log.*.gz
+
+# One-time on an existing server, from the PROD checkout (the dev checkout switches branches).
+# New servers get it from server-setup.sh
+bash ~/MyPortfolioSite/scripts/ops/rotate-ops-logs.sh --install-cron
+crontab -l | grep rotate-ops-logs     # expect the 03:17 line
+
+# Rotate ops logs now (safe to repeat; under-threshold files are skipped)
+bash ~/MyPortfolioSite/scripts/ops/rotate-ops-logs.sh
+```
+
 ---
 
 ### 3. Restart services

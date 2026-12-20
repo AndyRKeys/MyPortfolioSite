@@ -266,9 +266,14 @@ scripts/
 │   ├── setup-nginx-ssl.ps1 Configure Nginx for HTTPS
 │   ├── nginx-local.conf.template
 │   └── nginx-portfolio.conf.template
+├── ops/
+│   ├── rotate-log.sh       Size-based log rotation helper (>5 MB, keep 5) — #559
+│   └── rotate-ops-logs.sh  Daily cron rotating monitor/update/backup logs (--install-cron)
 └── tests/
-    ├── Test-PR96.ps1       Smoke tests for PR #96
-    └── Test-PR104.ps1      Smoke tests for PR #104
+    ├── test-regression.sh  Post-deploy HTTP smoke suite
+    ├── test-deploy-rollback.sh  Deploy rollback unit tests (CI)
+    ├── test-log-rotate.sh  rotate-log.sh unit tests (CI)
+    └── Test-PR<N>.ps1      Per-PR smoke tests, run from Windows
 ```
 
 ---
