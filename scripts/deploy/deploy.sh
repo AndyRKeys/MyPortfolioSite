@@ -417,6 +417,13 @@ run_regression_tests
 
 [ "$RUN_BACKUP_CHECK" = "1" ] && check_backup_health
 
+# ── Post-deploy email (prod) ──────────────────────────────────────────────────
+# Real email to ADMIN_EMAIL proving mail delivery — only after a clean deploy.
+
+if [ "$DEPLOY_ENV" = "prod" ] && [ "$REGRESSION_RC" -eq 0 ] && [ "${DEPLOY_ROLLED_BACK:-0}" != "1" ]; then
+  send_deploy_test_email "$BACKEND_SERVICE"
+fi
+
 # ── Summary ───────────────────────────────────────────────────────────────────
 
 dinfo "Container status:"
