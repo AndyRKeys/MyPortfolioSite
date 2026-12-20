@@ -8,6 +8,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ## Unreleased (dev)
 
+### Security
+
+- **#564:** third-party frontend libraries are self-hosted under `resources/vendor/<lib>@<version>/`: Leaflet 1.9.4, marked 9.1.6 (was the floating `@9`), DOMPurify 3.4.7, @simplewebauthn/browser 7.4.0 and exifr 7.1.3. They were loaded from unpkg, jsDelivr and esm.sh. Each file was checked against the npm tarball and the published SRI hashes. CSP `script-src` is now `'self'` only, unpkg is gone from `style-src` and `img-src`, and `base-uri 'self'`, `form-action 'self'` and `object-src 'none'` were added. Upgrade procedure in `docs/DEPENDENCIES.md`.
+- **#564:** security headers (CSP, `X-Frame-Options`, `nosniff`, `Referrer-Policy`, `Permissions-Policy`) were **never actually sent** on pages, JS or assets. Each nginx location set its own `Cache-Control` `add_header`, and that silently drops inherited server-level headers. Every such location in the three templates now re-includes the security-headers snippet, and the regression run asserts the CSP on `/`.
+
 ### Added
 
 - `scripts/ops/server-update.ps1` — install Ubuntu package updates on `ak-home-server` from Windows over SSH: lists pending updates, confirms, upgrades (no package removals unless `-Autoremove`), warns before Docker engine upgrades, reports whether a reboot is needed (`-Reboot` to do it), and logs to `~/logs/server-update.log`. `-DryRun` lists only.

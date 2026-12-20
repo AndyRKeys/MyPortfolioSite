@@ -116,6 +116,30 @@ A few packages are load-bearing for cross-cutting concerns and worth knowing abo
 
 - **`pg-boss` (`^10.4.2`)** — PostgreSQL-backed job queue for background media processing (#174). Reuses the existing PostgreSQL DB with no new infrastructure; provides retries, concurrency control, and dead-letter queue out of the box. Singleton initialized in `backend/utils/boss.js`, worker registered in `backend/workers/mediaProcessor.js`, job enqueued from `backend/routes/upload.js`. Processing runs asynchronously so upload responses are immediate regardless of file size.
 
+## Frontend vendored libraries (#564)
+
+The frontend has no build step and **loads no third-party script from a CDN**. CSP `script-src` is `'self'` only. Libraries are committed under `resources/vendor/<lib>@<exact-version>/` together with their licence:
+
+| Library | Path | Used by |
+|---------|------|---------|
+| Leaflet 1.9.4 (JS, CSS, marker images) | `resources/vendor/leaflet@1.9.4/` | `travel/`, `travel/post/`, `admin/travel.html` |
+| marked 9.1.6 (UMD, global `marked`) | `resources/vendor/marked@9.1.6/marked.min.js` | `blog/post/`, `ai-blog/post/` |
+| DOMPurify 3.4.7 (ESM) | `resources/vendor/dompurify@3.4.7/purify.es.js` | `blog-post.js`, `ai-blog-post.js` |
+| @simplewebauthn/browser 7.4.0 (ESM) | `resources/vendor/simplewebauthn-browser@7.4.0/index.js` | `login.js`, `admin/passkeys.js` |
+| exifr 7.1.3 (full ESM build) | `resources/vendor/exifr@7.1.3/full.esm.js` | `admin/travel.js` |
+
+ESM files are saved with a `.js` extension (not `.mjs`), so nginx serves them with a JavaScript MIME type, which module scripts require.
+
+**Upgrading a vendored library:**
+
+1. Download the exact version from the npm registry into a scratch folder (not the repo): `npm pack <lib>@<version>` then `tar -xzf <lib>-<version>.tgz`.
+2. Copy the same dist file(s) into a **new** folder, `resources/vendor/<lib>@<new-version>/`, with the LICENSE. Delete the old folder.
+3. Update every reference: `grep -rn "vendor/<lib>@" --include=*.html --include=*.js .`.
+4. Check the file has no imports of its own: `grep -n "^import\|from '" <file>`. Self-hosting doesn't work for a file that pulls in other modules.
+5. Load every page that uses it with DevTools open: no 404s and no CSP violations.
+
+Don't re-add a CDN origin to `script-src` to get a library working. Vendor it instead.
+
 ## Security
 
 - Run `npm audit` regularly — treat vulnerabilities as blockers
