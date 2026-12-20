@@ -25,6 +25,7 @@ import {
 } from '../middleware/validate.js';
 import {
   EMAIL_RATE_WINDOW_MS,   EMAIL_RATE_LIMIT,
+  EMAIL_VERIFY_RATE_WINDOW_MS, EMAIL_VERIFY_RATE_LIMIT,
   PASSKEY_RATE_WINDOW_MS, PASSKEY_RATE_LIMIT,
   ACCOUNT_RATE_WINDOW_MS, ACCOUNT_RATE_LIMIT,
   WEBAUTHN_CHALLENGE_TTL, MAGIC_LINK_TTL,
@@ -40,10 +41,21 @@ const ORIGIN     = process.env.WEBAUTHN_ORIGIN;
 const JWT_EXPIRY = process.env.JWT_EXPIRY || '1h';
 
 // Rate limiters for sensitive auth endpoints (per IP)
+// Requesting a magic link (sends mail) — kept tight.
 const emailRateLimit = rateLimit(rateLimiterOptions({
   windowMs: EMAIL_RATE_WINDOW_MS,
   limit:    EMAIL_RATE_LIMIT,
   keyType:  'email',
+  skip:     exemptIfServiceAccount,
+  message:  'Too many login attempts. Please try again later.',
+}));
+
+// Using a magic link — its own budget, so clicks and deploy/regression probes
+// of /email/verify can't lock the admin out of requesting a link (#581).
+const emailVerifyRateLimit = rateLimit(rateLimiterOptions({
+  windowMs: EMAIL_VERIFY_RATE_WINDOW_MS,
+  limit:    EMAIL_VERIFY_RATE_LIMIT,
+  keyType:  'email-verify',
   skip:     exemptIfServiceAccount,
   message:  'Too many login attempts. Please try again later.',
 }));
@@ -390,12 +402,12 @@ router.post('/email/send', emailRateLimit, validate(EmailSendSchema), async (req
 
 // Retired (#566): GET put the bearer token in the URL, where nginx access
 // logs record it. Kept only to answer stale clients with a clear pointer.
-router.get('/email/verify', emailRateLimit, (req, res) => {
+router.get('/email/verify', emailVerifyRateLimit, (req, res) => {
   logger.info({ tokenPresent: Boolean(req.query.token) }, '[auth/email/verify] GET rejected — retired (#566)');
   res.status(410).json({ error: 'This login link format is retired. Request a new link.' });
 });
 
-router.post('/email/verify', emailRateLimit, validate(EmailVerifySchema), async (req, res, next) => {
+router.post('/email/verify', emailVerifyRateLimit, validate(EmailVerifySchema), async (req, res, next) => {
   try {
     const { token } = req.body;
     // Never log the raw token — it is a bearer credential.
