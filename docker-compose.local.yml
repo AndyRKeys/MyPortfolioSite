@@ -80,7 +80,22 @@ services:
       # Local dev template — plain HTTP only, no SSL (prod SSL lives in nginx-portfolio.conf.template)
       - ./scripts/config/nginx-local.conf.template:/etc/nginx/templates/default.conf.template
       - ./scripts/config/nginx-security-headers.conf:/etc/nginx/snippets/security-headers.conf:ro
-      - .:/usr/share/nginx/html:ro
+      # SECURITY: mount ONLY public site content into the web root. Never mount
+      # the repo root (.) here — it contains .env (secrets), .git and backend
+      # source, and nginx would serve them (2026-12-20 exposure). A new top-level
+      # public page directory must be added to this list.
+      # index.html is a single-file mount; nginx is recreated on every deploy
+      # (DEPLOY_VERSION changes), so it always picks up the current file.
+      - ./index.html:/usr/share/nginx/html/index.html:ro
+      - ./admin:/usr/share/nginx/html/admin:ro
+      - ./ai-blog:/usr/share/nginx/html/ai-blog:ro
+      - ./blog:/usr/share/nginx/html/blog:ro
+      - ./github:/usr/share/nginx/html/github:ro
+      - ./login:/usr/share/nginx/html/login:ro
+      - ./resources:/usr/share/nginx/html/resources:ro
+      - ./search:/usr/share/nginx/html/search:ro
+      - ./setup:/usr/share/nginx/html/setup:ro
+      - ./travel:/usr/share/nginx/html/travel:ro
       - ./uploads:/usr/share/nginx/html/uploads:ro
     environment:
       DOMAIN: localhost
