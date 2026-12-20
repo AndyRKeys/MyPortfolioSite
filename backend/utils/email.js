@@ -142,7 +142,9 @@ export async function sendMagicLink(to, token) {
   const from = isOAuth2Configured()
     ? process.env.OUTLOOK_EMAIL
     : (process.env.SMTP_FROM || process.env.SMTP_USER);
-  const url  = `${process.env.FRONTEND_URL}/login/?token=${token}`;
+  // Token goes in the fragment (#566): browsers never send `#…` to the server,
+  // so it can't land in nginx access logs, proxies or Referer headers.
+  const url  = `${process.env.FRONTEND_URL}/login/#token=${token}`;
   const html = `
     <p>Click the link below to log in to your admin dashboard:</p>
     <p>

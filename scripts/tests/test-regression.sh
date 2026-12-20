@@ -350,6 +350,11 @@ fi
 
 say "${C_CYAN}${C_BOLD}🔷 ── Auth gating ───────────────────────────────────────────${C_RESET}"
 
+# Magic-link verify is POST-only (#566): a GET would put the bearer token in
+# the URL and the access log. Dummy token — never a real one.
+check "GET /api/auth/email/verify is retired (410)" \
+  GET "$BASE_URL/api/auth/email/verify?token=regression-dummy" 410
+
 check "GET /api/deploy/status without auth returns 401" \
   GET "$BASE_URL/api/deploy/status" 401
 

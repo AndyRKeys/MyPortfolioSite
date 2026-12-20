@@ -41,13 +41,14 @@ Two independent methods are supported. Either can be used to obtain a JWT.
 ### 2. Email Magic Links (fallback)
 
 1. Admin requests a magic link at `/auth/email/send` with their registered email
-2. A secure random token (UUID) is generated, its bcrypt hash is stored in `email_tokens` via `crypt(token, gen_salt('bf'))`, and the raw token is emailed
-3. Admin clicks the link; `/auth/email/verify` validates the token by re-hashing (`crypt($1, et.token) = et.token`)
-4. Token is marked `used = TRUE` (single-use)
+2. A secure random token (UUID) is generated, its bcrypt hash is stored in `email_tokens` via `crypt(token, gen_salt('bf'))`, and the raw token is emailed as `/login/#token=…`. It goes **in the URL fragment**, which browsers never send to the server, so it never appears in nginx access logs, proxies or `Referer` headers (#566).
+3. Admin clicks the link. `login.js` reads the token, clears it from the address bar, and sends it to `POST /auth/email/verify` in the JSON body. `GET /auth/email/verify` is retired and returns 410.
+4. One `UPDATE … SET used = TRUE … WHERE used = FALSE … RETURNING` statement finds the token by re-hashing (`crypt($1, token) = token`) and consumes it **atomically**. Two concurrent requests with the same token can't both succeed: Postgres re-checks `used = FALSE` on the locked row after the first commits (#566).
 5. On success, a signed JWT is returned
 
 **Expiry:** Tokens expire based on `expires_at`. Expired tokens are rejected regardless of `used` status.
-**Single-use:** Once a token is used, `used = TRUE` and any subsequent attempt with the same token is rejected.
+**Single-use:** Once a token is used, `used = TRUE` and any later attempt with the same token is rejected, including a concurrent one (#566).
+**Legacy links:** links emailed before #566 used `/login/?token=…`. `login.js` still accepts that form, then POSTs it, so they keep working for their 15-minute lifetime.
 **At-rest protection:** Only the bcrypt hash of the token is persisted, so a stolen DB dump cannot be replayed to forge magic-link logins (#134).
 **Rate limit:** `/auth/email/send` is limited to 5 requests/hour/IP (DB-backed, survives restarts).
 
