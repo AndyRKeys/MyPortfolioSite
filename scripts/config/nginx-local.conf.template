@@ -14,6 +14,8 @@ server {
 
     # ── Security headers (consolidated in nginx-security-headers.conf)
     include /etc/nginx/snippets/security-headers.conf;
+    # Any location below that sets its own add_header must re-include this
+    # snippet: nginx inherits add_header only when a level defines none (#564).
 
     # Proxy all API traffic to Node backend.
     # The /api prefix is stripped before forwarding (trailing slash on proxy_pass).
@@ -51,11 +53,13 @@ server {
         alias ${REPO_DIR}/uploads/;
         expires 30d;
         add_header Cache-Control "public, immutable";
+        include /etc/nginx/snippets/security-headers.conf;  # see note above (#564)
     }
 
     # JS modules: revalidate on every request to prevent stale-module bugs after deploy
     location ~* \.js$ {
         add_header Cache-Control "no-cache";
+        include /etc/nginx/snippets/security-headers.conf;  # see note above (#564)
         try_files $uri =404;
     }
 
@@ -64,6 +68,7 @@ server {
     location ~* \.(css|woff2|woff|ttf|png|jpg|jpeg|webp|svg|ico)$ {
         expires 1y;
         add_header Cache-Control "public, immutable";
+        include /etc/nginx/snippets/security-headers.conf;  # see note above (#564)
         try_files $uri =404;
     }
 
@@ -72,6 +77,7 @@ server {
         sub_filter '.js"' '.js?v=${DEPLOY_VERSION}"';
         sub_filter_once off;
         add_header Cache-Control "no-store";
+        include /etc/nginx/snippets/security-headers.conf;  # see note above (#564)
         try_files $uri $uri/ $uri.html =404;
     }
 }
