@@ -1,10 +1,10 @@
 # Release Notes
 
-## 🔥 Hotfix 2026-12-20 (PR #PR565)
+## 🔥 Hotfix 2026-12-20 (PR #576)
 
 **Released:** 2026-12-20  
 **Branch:** hotfix/issue-565-hsts  
-**PR:** #PR565
+**PR:** #576
 
 ### Security
 
