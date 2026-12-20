@@ -53,7 +53,7 @@ Production DB name: `portfolio_prod`. Dev DB name: `portfolio_dev`.
 | **`scripts/deploy/server-setup.sh`** | Current one-shot Ubuntu Server provisioning (Docker). |
 | ~~`scripts/infra/pi-setup.sh`~~ | **Deprecated.** Original Raspberry Pi provisioning (PM2). Historical reference only. |
 | ~~`scripts/infra/setup-nginx-ssl.ps1`~~ | **Deprecated.** Pi-era host Nginx/SSL vhost (`raspberrypi3`, PM2). Nginx is containerised now. |
-| ~~`scripts/infra/setup-ssl.ps1`~~ | **Deprecated.** Pi-era host certbot bootstrap. Use `scripts/backup/certbot-renew.sh`. |
+| ~~`scripts/infra/setup-ssl.ps1`~~ | **Deprecated.** Pi-era host certbot bootstrap. Use `scripts/infra/install-certbot-hooks.sh`. |
 | ~~`scripts/infra/fix-apache.ps1`~~ | **Deprecated.** Pi-era host Apache→Nginx swap. No host web server now. |
 
 ## Access

@@ -126,6 +126,7 @@ case "$DEPLOY_ENV" in
     RUN_ADMIN_E2E=1      # smoke + interaction tests for admin panel — hard fail (admin is required for content management)
     RUN_DDNS_CHECK=0     # no public DNS in dev; site is LAN-only
     RUN_BACKUP_CHECK=1   # warn if local backups are absent or stale
+    RUN_SSL_CHECK=0      # dev uses a self-signed cert with a 10-year expiry; no certbot
     ;;
   prod)
     REPO_DIR="${HOME}/MyPortfolioSite"
@@ -146,6 +147,7 @@ case "$DEPLOY_ENV" in
     RUN_ADMIN_E2E=1      # smoke + interaction tests for admin panel — hard fail (admin is required for content management)
     RUN_DDNS_CHECK=1     # prod is public; verify DNS points to this server before deploying
     RUN_BACKUP_CHECK=1   # warn if local backups are absent or stale
+    RUN_SSL_CHECK=1      # warn loudly if the Let's Encrypt cert is near/past expiry or renewal isn't set up (#554)
     ;;
   *)
     echo "[ERROR] Unknown environment '${DEPLOY_ENV}' — must be 'dev' or 'prod'" >&2
@@ -416,6 +418,10 @@ run_regression_tests
 # ── Backup health check ───────────────────────────────────────────────────────
 
 [ "$RUN_BACKUP_CHECK" = "1" ] && check_backup_health
+
+# ── SSL certificate health ────────────────────────────────────────────────────
+
+[ "$RUN_SSL_CHECK" = "1" ] && check_ssl_cert_health
 
 # ── Summary ───────────────────────────────────────────────────────────────────
 

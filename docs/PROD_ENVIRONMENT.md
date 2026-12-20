@@ -142,16 +142,42 @@ SELECT COUNT(*) FROM posts;
 
 ### SSL renewal (prod nginx)
 
-Normally handled by cron via `scripts/backup/certbot-renew.sh`. To renew manually:
+Automatic. The certbot **snap** ships `snap.certbot.renew.timer` (runs twice daily); certbot renews once the cert has ≤30 days left. The renewal config uses the `standalone` authenticator, which needs port 80 — held by the prod nginx container — so two hooks wrap every renewal:
+
+| Hook | Command |
+|------|---------|
+| `/etc/letsencrypt/renewal-hooks/pre/stop-nginx.sh` | `docker stop portfolio_prod-nginx-1` |
+| `/etc/letsencrypt/renewal-hooks/post/start-nginx.sh` | `docker start portfolio_prod-nginx-1` (also loads the new cert) |
+
+Expect ~10–30 s of prod downtime per actual renewal (roughly every 60 days).
+
+**Install / repair** certbot and the hooks (idempotent — also run by `server-setup.sh` and `migration-restore.sh`):
 
 ```bash
-cd ~/MyPortfolioSite
-# Stop nginx to free port 80
-docker compose -f docker-compose.prod.yml stop nginx
-sudo certbot renew
-# Start nginx again
-docker compose -f docker-compose.prod.yml start nginx
+bash ~/MyPortfolioSite/scripts/infra/install-certbot-hooks.sh
 ```
+
+**Verify** — every prod deploy runs `check_ssl_cert_health` (days left on the served cert, timer present, hooks executable) and prints `[deploy:ssl-cert]` / `[deploy:ssl-renew-timer]` / `[deploy:ssl-renew-hook]` checkpoints. To check by hand:
+
+```bash
+# Served cert expiry
+echo | openssl s_client -connect localhost:443 -servername andykeys.me 2>/dev/null | openssl x509 -noout -enddate
+# Timer present
+systemctl list-timers | grep certbot
+# Full renewal cycle without touching the real cert (stops nginx briefly)
+sudo certbot renew --dry-run
+# Renewal logs
+sudo journalctl -u snap.certbot.renew.service --since "-7 days"
+sudo less /var/log/letsencrypt/letsencrypt.log
+```
+
+**Renew manually** (hooks stop/start nginx for you):
+
+```bash
+sudo certbot renew --cert-name andykeys.me
+```
+
+When pasting these over SSH, keep each command on one line — a terminal-wrapped `tee` into a hook file writes a broken hook (seen in #554).
 
 ---
 
