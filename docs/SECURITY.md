@@ -151,6 +151,9 @@ All response security headers come from one snippet, `scripts/config/nginx-secur
 - `base-uri 'self'`, `form-action 'self'`, `object-src 'none'` and `frame-ancestors 'none'` are set.
 - `img-src` allows `'self'`, `data:` and OpenStreetMap tiles only. A blog post that embeds an image from another host will not load it: upload the image instead.
 - Violations are reported to `/api/debug/csp-violations` (logged, query strings stripped).
+- **HSTS (#565):** `Strict-Transport-Security` is set in the shared snippet from `$hsts_header`, which each template defines with a `map`. Prod sends it **on HTTPS only**; dev and local leave it empty, so nginx doesn't send it. Dev must never get HSTS: it runs a self-signed certificate on `dev.andykeys.me:3001`, and HSTS turns certificate warnings into hard errors that can't be clicked through, for the whole hostname on every port. For the same reason there is **no `includeSubDomains`**. The regression run checks the header is present when the certificate is trusted and absent on dev.
+  - **Rollout:** it starts at `max-age=300` (5 minutes). After a week with no HTTPS or certificate problems, raise it in `nginx-portfolio.conf.template` (`map $scheme $hsts_header`) to `max-age=31536000`. Don't add `includeSubDomains` or `preload` while dev uses a self-signed certificate.
+  - **Why short first:** browsers keep the policy for `max-age`. If HTTPS broke during that time (the certificate expired once, in 2026-08, before #554), visitors couldn't load the site over HTTP, and couldn't click through the warning, until the policy expired.
 
 ---
 
