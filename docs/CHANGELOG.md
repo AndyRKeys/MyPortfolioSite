@@ -10,10 +10,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ### Added
 
+- `scripts/ops/server-update.ps1` — install Ubuntu package updates on `ak-home-server` from Windows over SSH: lists pending updates, confirms, upgrades (no package removals unless `-Autoremove`), warns before Docker engine upgrades, reports whether a reboot is needed (`-Reboot` to do it), and logs to `~/logs/server-update.log`. `-DryRun` lists only.
 - `scripts/ops/migration-restore.sh` — Phase 3/4 completion script for the 1 TB SSD migration (#529): extends the root LV to use the full disk, installs Docker CE/UFW/Dropbear/Glances/ddclient, restores crontabs, rsyncs SSL certs and Docker volumes from the old disk, and starts both Compose stacks. Idempotent — safe to re-run.
 - Lightweight SQL migration runner (`backend/db/migrate.js`) — tracks applied migrations in `schema_migrations` table, applies numbered files from `backend/db/migrations/` on startup; no new npm packages (#169)
 - CSV bulk import for travel memories — `POST /travel/import` (auth-gated, 1 MB cap, per-row error tracking) with admin UI in the Travel page (#245)
+- Travel CSV bulk-import now accepts photos alongside the CSV: `extract_geo_loc.py`'s export stage adds a `photos` column, and the admin panel's Bulk import UI gains a folder picker to attach them to each newly-created memory in one step (#511)
 - Image & video optimisation pipeline (#174): new uploaded images are automatically resized (≤2400px) and converted to WebP (quality 85) with a 400px square thumbnail generated alongside; video uploads (MP4, WebM, QuickTime) get a JPEG thumbnail extracted from the first frame via ffmpeg. Processing runs as a background pg-boss job — upload responses are immediate regardless of file size. File size limit raised from 20 MB to 1 GB to support DJI Osmo 4K footage. Three new DB columns (`full_url`, `thumb_url`, `media_status`) on `posts` and `post_media` tables; existing entries unaffected (columns nullable, frontend falls back to `media_url`). Admin travel section shows a processing queue panel with per-job status, age, and a Retry button for failed jobs. Public travel page uses `thumb_url` for cards/timeline and `full_url` for lightbox, falling back to `media_url`.
+- Bulk photo/video upload for travel memories — new `POST /api/travel/:id/photos/bulk` endpoint accepts up to 20 files per request, applies the same MIME and size validation as single-file upload, inserts rows into `post_media`, enqueues background processing jobs, and updates the primary `media_url` if not already set. Admin travel editor gains a **Bulk upload photos / videos** section (visible only when editing a saved memory) that refreshes the media list and job queue after each batch. No schema changes; no effect on single-file upload or CSV import flows (#511).
+
+### Changed
+
+- Dead-code cleanup from the #522 code review (part of #522): removed the unused `resources/js/admin/travel/` directory (superseded by `resources/js/admin/travel.js`), the retired `SetupSchema` validator and its tests, the unused `body-parser` and `nodemon` dependencies, and dead code in `resources/js/config.js` (`isDev`, commented-out block, deprecated `API` alias). Merged `backend/utils/auditLog.js` into `backend/utils/audit.js` (both `logAudit` and `pruneAuditLog` now live in one module). Renamed `healthRouter` → `healthHandler` and dropped its unused query result binding. Simplified `buildPostCard` to blog-only (travel cards use `buildPublicTravelCard`); `travel-post.js` now uses the shared `formatVisitDate`. `login.js` no longer reads a non-existent `message` field from the magic-link response. Fixed docs drift: CLAUDE.md no longer claims jQuery is in use (removed in #389) and seed blog content now correctly says the admin JWT lives in `localStorage`.
 
 ### Fixed
 
@@ -289,6 +296,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 ### Changed
 
 - Extracted hard-coded values into env vars/named constants: `GITHUB_REPO` (backend + scheduler), `ANTHROPIC_MODEL` and `AI_GENERATE_TIMEOUT_MS` for AI generation, `CV_PUBLIC_FILENAME`, and rate-limit windows/limits for deploy/debug/stats/search/audit routes. WebAuthn challenge and magic-link TTL SQL now bind the interval as a query parameter instead of string-interpolating it. Consolidated dev-environment detection (hostname + port) into a single `isDev` export in `config.js` (#522)
+- Deduplicated ~15 near-identical rate-limiter config blocks into a shared `rateLimiterOptions()` options builder in `backend/middleware/rateLimiter.js` (posts, travel, ai-blog, auth ×3, cv, upload, contact, stats, search, audit, debug, deploy ×2). Preserves the inline `rateLimit(rateLimiterOptions({...}))` call shape at every site so CodeQL's `js/missing-rate-limiting` detector still traces each route correctly (#522)
+- `TRAVEL_COLS`/`TRAVEL_COLS_PUBLIC` in `backend/routes/travel.js` are now generated from a single `travelCols({ publicCoords })` template function instead of two duplicated 20-line SQL fragments (#522)
 
 ### Fixed
 

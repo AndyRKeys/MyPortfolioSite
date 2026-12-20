@@ -5,26 +5,19 @@
  */
 import { Router }        from 'express';
 import { rateLimit }     from 'express-rate-limit';
+import { rateLimiterOptions } from '../middleware/rateLimiter.js';
 import { pool }          from '../db/pool.js';
 import { authenticate }  from '../middleware/authenticate.js';
-import { PostgresStore } from '../middleware/postgresStore.js';
-import { exemptIfTrusted } from '../utils/serviceKey.js';
 import { logger }        from '../utils/logger.js';
 import { AUDIT_RATE_WINDOW_MS, AUDIT_RATE_LIMIT } from '../utils/constants.js';
 
 const router = Router();
 
-const auditRateLimit = rateLimit({
-  windowMs:        AUDIT_RATE_WINDOW_MS,
-  limit:           AUDIT_RATE_LIMIT,
-  keyGenerator:    (req) => req.headers['x-forwarded-for']?.split(',')[0] || req.socket.remoteAddress,
-  skip:            exemptIfTrusted,
-  message:         { error: 'Too many requests. Please try again later.' },
-  standardHeaders: true,
-  legacyHeaders:   false,
-  validate:        { positiveHits: false },
-  store:           new PostgresStore({ windowMs: AUDIT_RATE_WINDOW_MS, keyType: 'audit' }),
-});
+const auditRateLimit = rateLimit(rateLimiterOptions({
+  windowMs: AUDIT_RATE_WINDOW_MS,
+  limit:    AUDIT_RATE_LIMIT,
+  keyType:  'audit',
+}));
 
 // Admin: list recent audit log entries
 // Supports ?limit=<n> (max 200, default 50) and ?type=<action-prefix|all>

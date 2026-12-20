@@ -260,6 +260,21 @@ docker compose logs -f backend | grep -i "auth/email"
 
 **Token lifetime:** Microsoft's refresh tokens for personal accounts last 90 days from last use. Using magic links regularly resets the clock. If the site goes unused for 90 days, a new token will be needed.
 
+### 7. Install OS updates on the server
+
+```powershell
+# From repo root on your Windows machine
+.\scripts\ops\server-update.ps1 -DryRun   # list pending updates, install nothing
+.\scripts\ops\server-update.ps1           # list, confirm, upgrade
+.\scripts\ops\server-update.ps1 -Reboot   # ...and reboot if an update requires it
+```
+
+Runs `apt-get update` then `apt-get upgrade --with-new-pkgs` over SSH (`sudo` may ask for your server password). It never removes packages unless you add `-Autoremove`, and it keeps existing config files. It lists anything held back so it isn't silently missed. `-Yes` skips the confirmation prompt.
+
+- **Docker engine updates** (`docker-ce`, `containerd.io`) restart the daemon, so prod and dev drop for a few seconds. The script warns first, and containers come back on their own (`restart: always`).
+- **Reboot required?** The script reports it but only reboots with `-Reboot`. Prod is down for a minute or two; check it is back with `ssh ak-home-server uptime`, then step 1 above.
+- **Log:** `~/logs/server-update.log` on the server.
+
 ---
 
 ## When Something Is Broken

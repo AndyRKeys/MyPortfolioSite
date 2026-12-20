@@ -5,11 +5,5 @@ export const isDev =
   window.location.hostname === '127.0.0.1' ||
   window.location.port === '3001';
 
-// Before:
-// export const API_BASE = isDev ? `http://${window.location.hostname}:8080` : '/api';
-
-// After: always go through /api (dev and prod)
+// All API calls go through /api (dev and prod) — nginx proxies to the backend.
 export const API_BASE = '/api';
-
-// Deprecated alias remains:
-export const API = API_BASE;
