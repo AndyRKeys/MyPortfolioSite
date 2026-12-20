@@ -21,7 +21,7 @@ server {
     # in a standalone container (no Docker network) during the deploy config check.
     # rewrite strips /api/ prefix explicitly — needed because proxy_pass with a
     # variable host does not apply automatic location-prefix replacement.
-    location /api/ {
+    location ^~ /api/ {
         resolver 127.0.0.11 valid=30s;
         set $backend ${BACKEND_HOST};
         rewrite ^/api/(.*)$ /$1 break;
@@ -34,6 +34,17 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_pass_header X-Request-Id;
     }
+
+    # ── Never serve non-public content (2026-12-20 exposure)
+    # Backstop only: docker-compose.yml mounts just the public directories into
+    # the web root. These rules make a future mis-mount fail closed. They are
+    # regex locations, so they must stay ABOVE the caching regexes below (nginx
+    # uses the first matching regex). /api/ is ^~ so they never touch API paths.
+    location ^~ /.well-known/acme-challenge/ { try_files $uri =404; }
+    location ~ /\. { return 404; }
+    location ~ ^/(backend|scripts|docs|tests|node_modules)(/|$) { return 404; }
+    location ~* \.(md|ya?ml|sh|ps1|py|sql|lock|example|bak|log|conf|template|env|toml)$ { return 404; }
+    location ~ ^/(package(-lock)?\.json|Dockerfile|LICENSE)$ { return 404; }
 
     # Uploaded media served directly by Nginx
     location /uploads/ {
