@@ -9,6 +9,15 @@
 # Re-rendering this template on deploy does NOT break HTTPS because the cert
 # paths are hardcoded here — certbot manages cert renewal, not nginx config.
 
+# ── HSTS value for the shared security-headers snippet (#565)
+# HTTPS responses only. Start short (5 min) so a mistake can't strand
+# visitors; raise to max-age=31536000 once verified — see docs/SECURITY.md.
+# No includeSubDomains: dev.${DOMAIN} uses a self-signed cert on :3001.
+map $scheme $hsts_header {
+    https   "max-age=300";
+    default "";
+}
+
 # HTTP → HTTPS redirect
 server {
     listen 80;

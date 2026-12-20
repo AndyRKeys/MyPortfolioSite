@@ -41,13 +41,14 @@ Two independent methods are supported. Either can be used to obtain a JWT.
 ### 2. Email Magic Links (fallback)
 
 1. Admin requests a magic link at `/auth/email/send` with their registered email
-2. A secure random token (UUID) is generated, its bcrypt hash is stored in `email_tokens` via `crypt(token, gen_salt('bf'))`, and the raw token is emailed
-3. Admin clicks the link; `/auth/email/verify` validates the token by re-hashing (`crypt($1, et.token) = et.token`)
-4. Token is marked `used = TRUE` (single-use)
+2. A secure random token (UUID) is generated, its bcrypt hash is stored in `email_tokens` via `crypt(token, gen_salt('bf'))`, and the raw token is emailed as `/login/#token=…`. It goes **in the URL fragment**, which browsers never send to the server, so it never appears in nginx access logs, proxies or `Referer` headers (#566).
+3. Admin clicks the link. `login.js` reads the token, clears it from the address bar, and sends it to `POST /auth/email/verify` in the JSON body. `GET /auth/email/verify` is retired and returns 410.
+4. One `UPDATE … SET used = TRUE … WHERE used = FALSE … RETURNING` statement finds the token by re-hashing (`crypt($1, token) = token`) and consumes it **atomically**. Two concurrent requests with the same token can't both succeed: Postgres re-checks `used = FALSE` on the locked row after the first commits (#566).
 5. On success, a signed JWT is returned
 
 **Expiry:** Tokens expire based on `expires_at`. Expired tokens are rejected regardless of `used` status.
-**Single-use:** Once a token is used, `used = TRUE` and any subsequent attempt with the same token is rejected.
+**Single-use:** Once a token is used, `used = TRUE` and any later attempt with the same token is rejected, including a concurrent one (#566).
+**Legacy links:** links emailed before #566 used `/login/?token=…`. `login.js` still accepts that form, then POSTs it, so they keep working for their 15-minute lifetime.
 **At-rest protection:** Only the bcrypt hash of the token is persisted, so a stolen DB dump cannot be replayed to forge magic-link logins (#134).
 **Rate limit:** `/auth/email/send` is limited to 5 requests/hour/IP (DB-backed, survives restarts).
 
@@ -150,6 +151,9 @@ All response security headers come from one snippet, `scripts/config/nginx-secur
 - `base-uri 'self'`, `form-action 'self'`, `object-src 'none'` and `frame-ancestors 'none'` are set.
 - `img-src` allows `'self'`, `data:` and OpenStreetMap tiles only. A blog post that embeds an image from another host will not load it: upload the image instead.
 - Violations are reported to `/api/debug/csp-violations` (logged, query strings stripped).
+- **HSTS (#565):** `Strict-Transport-Security` is set in the shared snippet from `$hsts_header`, which each template defines with a `map`. Prod sends it **on HTTPS only**; dev and local leave it empty, so nginx doesn't send it. Dev must never get HSTS: it runs a self-signed certificate on `dev.andykeys.me:3001`, and HSTS turns certificate warnings into hard errors that can't be clicked through, for the whole hostname on every port. For the same reason there is **no `includeSubDomains`**. The regression run checks the header is present when the certificate is trusted and absent on dev.
+  - **Rollout:** it starts at `max-age=300` (5 minutes). After a week with no HTTPS or certificate problems, raise it in `nginx-portfolio.conf.template` (`map $scheme $hsts_header`) to `max-age=31536000`. Don't add `includeSubDomains` or `preload` while dev uses a self-signed certificate.
+  - **Why short first:** browsers keep the policy for `max-age`. If HTTPS broke during that time (the certificate expired once, in 2026-08, before #554), visitors couldn't load the site over HTTP, and couldn't click through the warning, until the policy expired.
 
 ---
 

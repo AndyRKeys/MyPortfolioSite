@@ -1,5 +1,53 @@
 # Release Notes
 
+## 🔥 Hotfix 2026-12-20 (PR #577)
+
+**Released:** 2026-12-20  
+**Branch:** hotfix/issue-566-test-env-isolation  
+**PR:** #577
+
+### Bug Fixes
+
+- fix(#566): the prod deploy of #575/#576 failed and rolled back at step 19 (backend Vitest). The new magic-link email test ran inside the prod container with the real `OUTLOOK_*` settings, took the Microsoft Graph path, sent a real email to `admin@example.com` from the prod mailbox, and never reached the mocked SMTP transport. A Vitest setup file now removes outbound-messaging credentials and blocks real `fetch` in all tests.
+- feat: every successful prod deploy sends a real test email to `ADMIN_EMAIL` (subject `✅ prod deploy OK — <branch>@<commit>`), proving mail delivery end to end. Warn-only; runs after the regression suite.
+
+### Breaking Changes / Deployment Notes
+
+- Redeploy prod to complete the #575 and #576 deploy. **Expect a `✅ prod deploy OK` email** at `ADMIN_EMAIL` at the end. No email means mail delivery is broken; the deploy log's `deploy-email` line says why.
+
+---
+
+## 🔥 Hotfix 2026-12-20 (PR #576)
+
+**Released:** 2026-12-20  
+**Branch:** hotfix/issue-565-hsts  
+**PR:** #576
+
+### Security
+
+- fix(#565): HSTS on prod (`max-age=300` to start, HTTPS only, no `includeSubDomains`). Browsers now remember to use HTTPS for andykeys.me. Dev and local never send it.
+
+### Breaking Changes / Deployment Notes
+
+- nginx templates only. The deploy runs `nginx -t` before reloading.
+- **Follow-up:** after a week with no certificate or HTTPS problems, raise to `max-age=31536000` (see `docs/SECURITY.md`).
+## 🔥 Hotfix 2026-12-20 (PR #575)
+
+**Released:** 2026-12-20  
+**Branch:** hotfix/issue-566-atomic-magic-link  
+**PR:** #575
+
+### Security
+
+- fix(#566): magic-link tokens are consumed atomically, so two concurrent requests with one token can no longer both get a JWT. Verify is POST-only, with the token in the body. Links put the token in the URL fragment, so it never reaches nginx access logs.
+
+### Breaking Changes / Deployment Notes
+
+- `GET /api/auth/email/verify` returns 410. The login page already uses POST, and links emailed before the deploy (`?token=`) still work for their 15-minute lifetime.
+- No DB migration. Backend restart only (handled by the deploy).
+
+---
+
 ## 🔥 Hotfix 2026-12-20 (PR #573)
 
 **Released:** 2026-12-20  
