@@ -175,8 +175,10 @@ git commit -m "Description of change"
 git push -u origin feature/issue-N-short-description
 gh pr create --base dev --title "..." --body "Closes #N"
 
-# After testing on dev — cut a release branch and PR it to main to deploy
+# After testing on dev — cut a release branch and PR it to main to deploy.
+# release/* takes one push, so commit the release notes and changelog first.
 git checkout -b release/YYYY-MM-DD origin/dev
+git commit -am "docs: release notes for YYYY-MM-DD"
 git push -u origin release/YYYY-MM-DD
 gh pr create --base main --head release/YYYY-MM-DD --title "Release: ..."
 ```
