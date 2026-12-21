@@ -186,7 +186,7 @@ Short imperative summary (50 chars max)
 
 Optional explanation if the why isn't obvious.
 
-Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
+Co-Authored-By: <actual model name> <noreply@anthropic.com>
 ```
 
 ---
