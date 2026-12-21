@@ -1,0 +1,124 @@
+/**
+ * Workspace tasks (#548). Admin only.
+ */
+import { Router } from 'express';
+import { rateLimit } from 'express-rate-limit';
+import { pool } from '../../db/pool.js';
+import { withTransaction } from '../../db/transaction.js';
+import { rateLimiterOptions } from '../../middleware/rateLimiter.js';
+import { resolveUser } from '../../middleware/resolveUser.js';
+import { authenticate } from '../../middleware/authenticate.js';
+import { noStore } from '../../middleware/cacheHeaders.js';
+import { validate, validateQuery, CreateTaskSchema, ListTasksSchema } from '../../middleware/validate.js';
+import { logAudit } from '../../utils/audit.js';
+import { logger } from '../../utils/logger.js';
+import { ukDate } from '../../utils/ukDate.js';
+import { requireUuid } from '../../utils/uuid.js';
+import { setItemTags } from '../../utils/workspaceTags.js';
+import { WORKSPACE_RATE_WINDOW_MS, WORKSPACE_RATE_LIMIT, DONE_TASKS_LIMIT } from '../../utils/constants.js';
+
+const router = Router();
+
+const tasksRateLimit = rateLimit(rateLimiterOptions({
+  windowMs: WORKSPACE_RATE_WINDOW_MS,
+  limit:    WORKSPACE_RATE_LIMIT,
+  keyType:  'workspace-tasks',
+}));
+
+// ── Queries
+
+// $1 is today's date in the UK. due_date is returned as text: pg would turn a
+// DATE into a JavaScript date, which can shift it by a day.
+const SELECT_TASK = `
+  SELECT t.id, t.title, t.details, t.priority, to_char(t.due_date, 'YYYY-MM-DD') AS due_date,
+         t.done, t.completed_at, t.created_at, t.updated_at,
+         CASE WHEN t.done OR t.due_date IS NULL THEN 'none'
+              WHEN t.due_date < $1::date THEN 'overdue'
+              WHEN t.due_date = $1::date THEN 'today'
+              ELSE 'later' END AS due_state,
+         CASE WHEN NOT t.done AND t.due_date < $1::date THEN $1::date - t.due_date ELSE 0 END AS days_overdue,
+         COALESCE((SELECT json_agg(json_build_object('id', g.id, 'name', g.name) ORDER BY lower(g.name))
+                   FROM workspace_item_tags l JOIN workspace_tags g ON g.id = l.tag_id
+                   WHERE l.item_type = 'task' AND l.item_id = t.id), '[]') AS tags
+  FROM workspace_tasks t`;
+
+const HAS_TAG = `($2::uuid IS NULL OR EXISTS (
+  SELECT 1 FROM workspace_item_tags l WHERE l.item_type = 'task' AND l.item_id = t.id AND l.tag_id = $2))`;
+
+async function getTask(id, db = pool) {
+  const { rows } = await db.query(`${SELECT_TASK} WHERE t.id = $2`, [ukDate(), id]);
+  return rows[0];
+}
+
+async function listOpen({ today = ukDate(), tag = null, dueBy = null } = {}) {
+  const { rows } = await pool.query(
+    `${SELECT_TASK}
+     WHERE NOT t.done AND ${HAS_TAG} AND ($3::date IS NULL OR t.due_date <= $3)
+     ORDER BY t.due_date ASC NULLS LAST, array_position(ARRAY['high', 'normal', 'low'], t.priority), t.created_at, t.id`,
+    [today, tag, dueBy],
+  );
+  return rows;
+}
+
+async function listDone({ tag = null } = {}) {
+  const { rows } = await pool.query(
+    `${SELECT_TASK} WHERE t.done AND ${HAS_TAG} ORDER BY t.completed_at DESC, t.id LIMIT $3`,
+    [ukDate(), tag, DONE_TASKS_LIMIT],
+  );
+  return rows;
+}
+
+// Open tasks due on or before `date` (YYYY-MM-DD). Reminders (#549) use this too,
+// so they always agree with the dashboard.
+export function findDueTasks(date) {
+  return listOpen({ today: date, dueBy: date });
+}
+
+function fail(next, err, operation, id) {
+  logger.error({ err, operation, id }, '[workspace/tasks] Request failed');
+  next(err);
+}
+
+// ── Routes
+
+router.get('/', tasksRateLimit, resolveUser, authenticate, noStore, validateQuery(ListTasksSchema), async (req, res, next) => {
+  try {
+    const { status, tag, due } = res.locals.query;
+    if (due) return res.json(await listOpen({ tag, dueBy: ukDate() }));
+    const open = status === 'done' ? [] : await listOpen({ tag });
+    const done = status === 'open' ? [] : await listDone({ tag });
+    res.json([...open, ...done]);
+  } catch (err) {
+    fail(next, err, 'list');
+  }
+});
+
+router.get('/:id', tasksRateLimit, resolveUser, authenticate, noStore, requireUuid(), async (req, res, next) => {
+  try {
+    const task = await getTask(req.params.id);
+    if (!task) return res.status(404).json({ error: 'Task not found' });
+    res.json(task);
+  } catch (err) {
+    fail(next, err, 'get', req.params.id);
+  }
+});
+
+router.post('/', tasksRateLimit, resolveUser, authenticate, validate(CreateTaskSchema), async (req, res, next) => {
+  try {
+    const { title, details, priority = 'normal', due_date, tags = [] } = req.body;
+    const task = await withTransaction(async (client) => {
+      const { rows } = await client.query(
+        `INSERT INTO workspace_tasks (title, details, priority, due_date) VALUES ($1, $2, $3, $4) RETURNING id`,
+        [title, details ?? null, priority, due_date ?? null],
+      );
+      await setItemTags(client, 'task', rows[0].id, tags);
+      return getTask(rows[0].id, client);
+    });
+    await logAudit(req, 'workspace.task.create', 'task', task.id, { title: task.title });
+    res.status(201).json(task);
+  } catch (err) {
+    fail(next, err, 'create');
+  }
+});
+
+export default router;

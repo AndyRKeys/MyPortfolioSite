@@ -13,6 +13,7 @@ import { validate, CreateTravelSchema, UpdateTravelSchema } from '../middleware/
 import { logger } from '../utils/logger.js';
 import { TRAVEL_RATE_WINDOW_MS, TRAVEL_RATE_LIMIT, MEDIA_JOB_NAME, MEDIA_MAX_FILE_SIZE, MEDIA_ALLOWED_MIME, MEDIA_EXTENSION_BY_MIME } from '../utils/constants.js';
 import { publicCache, noStore } from '../middleware/cacheHeaders.js';
+import { UUID_RE } from '../utils/uuid.js';
 import { logAudit } from '../utils/audit.js';
 import { wrapMulter } from '../utils/wrapMulter.js';
 import { getBoss } from '../utils/boss.js';
@@ -398,8 +399,6 @@ const CSV_TEMPLATE_HEADERS = 'title,location,notes,post_date,lat,lng,publish,pho
 // ── Bulk photo upload ─────────────────────────────────────────────────────────
 
 const MAX_BULK_FILES = 20; // reasonable per-request cap
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Remove files multer already wrote to disk when the request is rejected
 // after upload (unknown memory, DB failure). Non-fatal: failures are logged.

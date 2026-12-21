@@ -14,20 +14,33 @@ export function validate(schema) {
   return (req, res, next) => {
     const result = schema.safeParse(req.body);
     if (!result.success) {
-      // Prefix each issue with its dot-joined field path so test regexes like
-      // /name/i and /title/i match even when Zod v4 emits a generic type message
-      // rather than the custom .min(1, '...') message for missing fields.
-      const message = result.error.issues
-        .map(e => {
-          const path = e.path.join('.');
-          return path ? `${path}: ${e.message}` : e.message;
-        })
-        .join('; ');
-      return res.status(400).json({ error: message });
+      return res.status(400).json({ error: issueMessage(result.error) });
     }
     req.body = result.data;
     next();
   };
+}
+
+// Same for the query string. The parsed values go in res.locals.query.
+export function validateQuery(schema) {
+  return (req, res, next) => {
+    const result = schema.safeParse(req.query);
+    if (!result.success) return res.status(400).json({ error: issueMessage(result.error) });
+    res.locals.query = result.data;
+    next();
+  };
+}
+
+// Prefix each issue with its dot-joined field path so test regexes like
+// /name/i and /title/i match even when Zod v4 emits a generic type message
+// rather than the custom .min(1, '...') message for missing fields.
+function issueMessage(error) {
+  return error.issues
+    .map(e => {
+      const path = e.path.join('.');
+      return path ? `${path}: ${e.message}` : e.message;
+    })
+    .join('; ');
 }
 
 // ── Shared field definitions ──────────────────────────────────────────────────
@@ -109,4 +122,38 @@ export const PasskeyRegisterFinishSchema = z.object({
 export const PasskeyLoginFinishSchema = z.object({
   response:    z.object({}).passthrough(),
   session_key: z.string().min(1, 'session_key is required'),
+});
+
+// ── Workspace schemas ─────────────────────────────────────────────────────────
+
+// PostgreSQL can't store a NUL character in text, so it would surface as a 500
+const text = z.string().refine(v => !v.includes('\0'), "Contains a character that can't be saved");
+
+const taskTitle = text.trim().min(1, 'Title is required').max(200, 'Must be 200 characters or fewer');
+const tagName = text.trim().min(1, 'Tag name is required').max(40, 'Must be 40 characters or fewer')
+  .refine(v => !v.includes(','), "Can't contain a comma");
+
+// Drops blanks and repeats ("Server, server ,") before the limits apply; the first spelling wins
+const tagNames = z.array(z.string())
+  .transform(names => [...new Map(
+    names.map(n => n.trim()).filter(Boolean).reverse().map(n => [n.toLowerCase(), n]),
+  ).values()])
+  .pipe(z.array(tagName).max(10, 'At most 10 tags'));
+
+const taskFields = z.object({
+  title:    taskTitle,
+  details:  text.max(10000, 'Must be 10,000 characters or fewer').nullable().optional(),
+  priority: z.enum(['low', 'normal', 'high']).optional(),
+  due_date: z.iso.date('Must be a real date, as YYYY-MM-DD')
+    .refine(v => v >= '2000-01-01' && v <= '2099-12-31', 'Must be between 2000 and 2099')
+    .nullable().optional(),
+  tags:     tagNames.optional(),
+});
+
+export const CreateTaskSchema = taskFields;
+
+export const ListTasksSchema = z.object({
+  status: z.enum(['open', 'done', 'all']).default('open'),
+  tag:    z.guid('Must be a tag id').optional(),
+  due:    z.literal('now').optional(),
 });
