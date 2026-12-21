@@ -103,6 +103,7 @@ services:
       REPO_DIR: /usr/share/nginx/html
       APP_PORT: ${PORT:-8080}
       BACKEND_HOST: backend
+      DEPLOY_VERSION: ${DEPLOY_VERSION:-dev}  # nginx won't start without it (#612)
     depends_on:
       backend:
         condition: service_healthy

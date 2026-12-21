@@ -1,11 +1,12 @@
 # Tests for the deploy (#579), log rotation (#559), backup (#592), restore (#597)
-# and client error clean-up (#593) scripts.
+# and client error clean-up (#593) scripts, and for the nginx templates (#612).
 #
 # The backend suite runs inside the deployed container (see ci.yml), but the
 # deploy scripts' own logic — e.g. which commit a failed deploy rolls back to —
 # can't be tested by the deploy that depends on it. These tests need only bash
 # and git (Docker, rclone and HTTP are stubbed), so they run here on every PR
-# that touches these scripts. The restore, clean-up and messages tests also use a real, throwaway PostgreSQL.
+# that touches these scripts. The restore, clean-up and messages tests also use a real, throwaway PostgreSQL,
+# and the nginx test runs the runner's own nginx.
 name: Deploy scripts
 
 on:
@@ -21,6 +22,10 @@ on:
       - 'scripts/tests/test-prune-client-errors.sh'
       - 'scripts/tests/test-deploy-messages.sh'
       - 'scripts/tests/lib-postgres.sh'
+      - 'scripts/tests/test-nginx-versions.sh'
+      - 'scripts/config/nginx-*'
+      - 'docker-compose*.yml'
+      - '**.html'
       - '.github/workflows/deploy-scripts.yml'
   workflow_dispatch:
 
@@ -45,3 +50,6 @@ jobs:
         run: bash scripts/tests/test-prune-client-errors.sh
       - name: Deploy messages (#610)
         run: bash scripts/tests/test-deploy-messages.sh
+      # Uses the nginx that comes with the runner image, on local ports
+      - name: Versioned styles and scripts (#612)
+        run: bash scripts/tests/test-nginx-versions.sh

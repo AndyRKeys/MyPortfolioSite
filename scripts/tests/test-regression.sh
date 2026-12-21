@@ -313,6 +313,22 @@ done
 check "HEAD / still serves the homepage (200)" HEAD "$BASE_URL/" 200 "" -I
 check "HEAD /resources/js/config.js still served (200)" HEAD "$BASE_URL/resources/js/config.js" 200 "" -I
 
+# ── Versioned styles and scripts (#612) ───────────────────────────────────────────
+# Stylesheets are cached for a year, so a link without ?v=<commit> leaves
+# returning visitors on old styles. nginx adds the version to every page.
+
+for path in / /admin/; do
+  page=$(curl -s $INSECURE "${RESOLVE_ARGS[@]}" "$BASE_URL$path" 2>/dev/null || true)
+  unversioned=$(grep -oE '(href|src)="/[^"]*\.(css|js)"' <<< "$page" | tr '\n' ' ' || true)
+  if [ -z "$unversioned" ] && grep -qE '\.css\?v=[^"]+"' <<< "$page"; then
+    say "  ${C_GREEN}${C_BOLD}✅ [PASS]${C_RESET}  GET $path links to versioned styles and scripts"
+    PASS=$((PASS + 1))
+  else
+    echo -e "  ${C_RED}${C_BOLD}❌ [FAIL]${C_RESET}  GET $path links to versioned styles and scripts — ${C_DIM}unversioned: ${unversioned:-none; no versioned stylesheet found}${C_RESET}"
+    FAIL=$((FAIL + 1))
+  fi
+done
+
 # ── Vendored libraries + CSP (#564) ───────────────────────────────────────────────
 # Third-party JS is self-hosted; CSP script-src must stay 'self' only. With -I,
 # curl writes the response headers to the body file, so the CSP is matchable.

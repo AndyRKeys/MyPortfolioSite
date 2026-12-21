@@ -92,6 +92,12 @@ bash scripts/tests/test-prune-client-errors.sh   # expect: Passed: 8  Failed: 0
 bash scripts/tests/test-deploy-messages.sh   # expect: Passed: 8  Failed: 0
 ```
 
+`scripts/tests/test-nginx-versions.sh` (#612) runs nginx with each of the three templates and checks that every page links to styles and scripts with a `?v=<commit>` version, so browsers fetch new ones after a deploy. Same workflow; it needs `nginx`, `envsubst`, `openssl` and `curl`.
+
+```bash
+bash scripts/tests/test-nginx-versions.sh   # expect: Passed: 9  Failed: 0
+```
+
 ---
 
 ## Supplementary: Unit & Integration Tests
