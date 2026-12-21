@@ -1,16 +1,17 @@
 # Install OS package updates on the Ubuntu server from Windows via SSH.
-# Runs apt-get update, shows what will change, asks for confirmation, then
-# upgrades (installing new dependencies such as new kernels, never removing
-# packages unless -Autoremove is given). Reports whether a reboot is needed.
+# By default (e.g. F5 in VS Code) it does everything unattended: apt-get update,
+# list what will change, upgrade (including new dependencies such as kernels),
+# remove unused packages, then reboot if an update requires it.
+# Snap packages are not covered: snapd refreshes them automatically.
 #
 # A remote log is appended to ~/logs/server-update.log on the server.
 #
 # Usage:
-#   .\scripts\ops\server-update.ps1                 # list, confirm, upgrade
-#   .\scripts\ops\server-update.ps1 -DryRun         # list pending updates only
-#   .\scripts\ops\server-update.ps1 -Yes            # no confirmation prompt
-#   .\scripts\ops\server-update.ps1 -Autoremove     # also remove unused packages
-#   .\scripts\ops\server-update.ps1 -Reboot         # reboot afterwards if required
+#   .\scripts\ops\server-update.ps1                      # upgrade, clean up, reboot if required
+#   .\scripts\ops\server-update.ps1 -DryRun              # list pending updates only
+#   .\scripts\ops\server-update.ps1 -Yes:$false          # ask before installing
+#   .\scripts\ops\server-update.ps1 -Autoremove:$false   # keep unused packages
+#   .\scripts\ops\server-update.ps1 -Reboot:$false       # report a needed reboot, don't do it
 #
 # Notes:
 #   - sudo may prompt for your server password (ssh -t gives it a terminal).
@@ -20,10 +21,10 @@
 #   - Rebooting takes prod down for a minute or two.
 param(
     [string]$Hostname = 'ak-home-server',
-    [switch]$DryRun = 1,
-    [switch]$Yes = 1,
-    [switch]$Autoremove = 1,
-    [switch]$Reboot = 1
+    [switch]$DryRun = $false,
+    [switch]$Yes = $true,
+    [switch]$Autoremove = $true,
+    [switch]$Reboot = $true
 )
 
 $ErrorActionPreference = 'Stop'
