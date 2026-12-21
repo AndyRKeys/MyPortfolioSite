@@ -208,17 +208,22 @@ Create a release branch for today and raise a PR to main
 
 The AI will:
 
-1. Create a `release/YYYY-MM-DD` branch from `dev` (or `release/YYYY-MM-DD-2`, etc. if already released today)
-2. Fetch all commits since the last release
-3. Raise a PR from `release/YYYY-MM-DD` → `main` with a summary:
+> **Release branches take one push.** `release/*` is protected: the first push creates the branch, and after that every change must go through a pull request. So everything in steps 1–4 is committed locally before anything is pushed.
+
+1. Create a `release/YYYY-MM-DD` branch from `dev` locally (or `release/YYYY-MM-DD-2`, etc. if already released today). Don't push it yet
+2. List the PRs merged to `dev` since the last release, and the issues they close
+3. Work out the release PR's number: the newest issue or PR number plus one (`gh api "repos/AndyRKeys/MyPortfolioSite/issues?state=all&per_page=1" -q '.[0].number'`)
+4. Commit, all on the release branch:
+   - The entry in `docs/RELEASE_NOTES.md`, with that PR number (see [Doc Lifecycle](#doc-lifecycle) below)
+   - The `Unreleased` entries in `docs/CHANGELOG.md` moved under the new release heading
+   - Any planning docs whose work is now fully shipped, archived (see [Doc Lifecycle](#doc-lifecycle) below)
+5. Check it merges into `main` without conflicts (`git merge-tree --write-tree origin/main HEAD`), then push once and immediately raise the PR from `release/YYYY-MM-DD` → `main` with a summary:
    - All features added (with issue numbers)
    - All bugs fixed (with issue numbers)
    - Any breaking changes or deployment notes
    - Links to all related PRs merged since last release
-4. Append an entry to `docs/RELEASE_NOTES.md` (see [Doc Lifecycle](#doc-lifecycle) below)
-5. Archive or clean up any planning docs whose work is now fully shipped (see [Doc Lifecycle](#doc-lifecycle) below)
-6. Update all linked issues:
-   - Change state label from `awaiting release` to `released`.
+6. Check the PR got the predicted number. If it didn't, say so in the PR and fix the number in the post-release back-merge to `dev`; it can't be pushed to the release branch
+7. After the release is deployed to prod (not when the PR opens), move the linked issues from `awaiting release` to `released`, as `CLAUDE.md` says
 
 You will:
 
@@ -269,11 +274,12 @@ Planning documents in `docs/` have a lifecycle — they should be kept tidy as w
 The AI maintains `docs/RELEASE_NOTES.md` as a running log of all production releases. Each release entry is **prepended** (newest first) in this format:
 
 ```markdown
-## v YYYY-MM-DD[-N]
+## Release YYYY-MM-DD[-N]
 
 **Released:** YYYY-MM-DD  
-**Branch:** release/YYYY-MM-DD  
-**PR:** #N
+**Branch:** release/YYYY-MM-DD[-N]  
+**PR:** #N  
+**Closes:** #N, #N
 
 ### Features
 - feat(#N): short description
@@ -293,7 +299,7 @@ The AI maintains `docs/RELEASE_NOTES.md` as a running log of all production rele
 
 ### When to action doc lifecycle
 
-The AI performs doc lifecycle steps **as part of the release PR commit**, so the release branch contains both the code and the updated docs in one coherent snapshot.
+The AI performs doc lifecycle steps **as part of the release PR commit**, so the release branch contains both the code and the updated docs in one coherent snapshot. That commit has to exist before the branch is first pushed (see [section 5](#5-release-to-production) — release branches take one push).
 
 ---
 
