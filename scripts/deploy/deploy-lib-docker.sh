@@ -428,16 +428,25 @@ check_nginx_config() {
 # statements use IF NOT EXISTS / IF NOT. Called after compose up so the DB is
 # guaranteed to be healthy before we attempt the psql connection.
 
+# psql -f carries on after a failed statement and still exits 0, so look for errors
+# in its output (#610). Carrying on is deliberate: the other tables still get created.
 apply_schema() {
   dsection "Phase 5b: applying DB schema"
-  local postgres_service="${POSTGRES_SERVICE:-postgres}"
+  local postgres_service="${POSTGRES_SERVICE:-postgres}" db="${DB_NAME:-portfolio_prod}" out rc=0 errors
 
-  if ! dc exec -T "$postgres_service" \
-      psql -U "${DB_USER:-postgres}" -d "${DB_NAME:-portfolio_prod}" \
-      -f /docker-entrypoint-initdb.d/01-schema.sql \
-      >> "$LOG_FILE" 2>&1; then
-    dwarn "Schema apply failed — DB may be missing new tables. Check $LOG_FILE."
+  # Hide "already exists, skipping" notices; warnings and errors still show (#610)
+  out=$(dc exec -T -e PGOPTIONS="-c client_min_messages=warning" "$postgres_service" \
+      psql -U "${DB_USER:-postgres}" -d "$db" \
+      -f /docker-entrypoint-initdb.d/01-schema.sql 2>&1) || rc=$?
+  printf '%s\n' "$out" >> "$LOG_FILE"
+  errors=$(grep -E '(ERROR|FATAL|PANIC):' <<< "$out" || true)
+
+  if [ "$rc" -ne 0 ] || [ -n "$errors" ]; then
+    dstatus schema status=warn reason=apply-failed db="$db"
+    dwarn "Schema apply failed on ${db} — tables or columns may be missing: ${errors:-psql exited $rc}"
+    dwarn "Full output: $LOG_FILE"
   else
+    dstatus schema status=ok
     dok "Schema applied successfully"
   fi
 }

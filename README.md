@@ -286,7 +286,8 @@ scripts/
 │   ├── test-backup.sh          Backup and offsite sync unit tests (CI)
 │   ├── test-restore.sh         Database restore tests on real PostgreSQL (CI)
 │   ├── test-prune-client-errors.sh  Client error clean-up tests on real PostgreSQL (CI)
-│   ├── lib-postgres.sh         Throwaway PostgreSQL server shared by those two
+│   ├── test-deploy-messages.sh Deploy steps warn only when something is wrong (CI)
+│   ├── lib-postgres.sh         Throwaway PostgreSQL server shared by those three
 │   └── Test-PR<N>.ps1          Per-PR smoke tests, run from Windows
 └── archive/                    Retired scripts, kept for reference only
 ```

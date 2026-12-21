@@ -5,7 +5,7 @@
 # deploy scripts' own logic — e.g. which commit a failed deploy rolls back to —
 # can't be tested by the deploy that depends on it. These tests need only bash
 # and git (Docker, rclone and HTTP are stubbed), so they run here on every PR
-# that touches these scripts. The restore and clean-up tests also use a real, throwaway PostgreSQL.
+# that touches these scripts. The restore, clean-up and messages tests also use a real, throwaway PostgreSQL.
 name: Deploy scripts
 
 on:
@@ -19,6 +19,7 @@ on:
       - 'scripts/tests/test-backup.sh'
       - 'scripts/tests/test-restore.sh'
       - 'scripts/tests/test-prune-client-errors.sh'
+      - 'scripts/tests/test-deploy-messages.sh'
       - 'scripts/tests/lib-postgres.sh'
       - '.github/workflows/deploy-scripts.yml'
   workflow_dispatch:
@@ -42,3 +43,5 @@ jobs:
         run: bash scripts/tests/test-restore.sh
       - name: Client error clean-up (#593)
         run: bash scripts/tests/test-prune-client-errors.sh
+      - name: Deploy messages (#610)
+        run: bash scripts/tests/test-deploy-messages.sh

@@ -86,6 +86,12 @@ bash scripts/tests/test-restore.sh           # expect: Passed: 21  Failed: 0
 bash scripts/tests/test-prune-client-errors.sh   # expect: Passed: 8  Failed: 0
 ```
 
+`scripts/tests/test-deploy-messages.sh` (#610) checks that the health check and schema steps print warnings only when something is wrong. Same workflow and requirements.
+
+```bash
+bash scripts/tests/test-deploy-messages.sh   # expect: Passed: 8  Failed: 0
+```
+
 ---
 
 ## Supplementary: Unit & Integration Tests
@@ -95,6 +101,8 @@ The backend test suite uses [Vitest](https://vitest.dev/) as the test runner and
 These tests catch regressions quickly but **do not replace server-based testing**.
 
 > **Tests never touch real services (#566 follow-up).** Deploy-time Vitest runs inside the deployed container, whose environment is the real `.env`. `tests/setup/isolate-external-services.js` (Vitest `setupFiles`) removes `OUTLOOK_*`, `SMTP_*` and `ERROR_WEBHOOK_URL` before each test file, and replaces `fetch` with a guard that throws `[test] real network call blocked: <url>`. A test that needs a mail transport sets fake `SMTP_*` values itself. A test that needs HTTP stubs `fetch` (`vi.stubGlobal`). If you see that error, stub `fetch` in that test; don't remove the guard.
+
+> **Passing tests print no logs (#610).** Vitest runs with `silent: 'passed-only'`, so a test's log output appears only if it fails. To see it all, add `--silent=false`. In tests the logger writes through `console`, because Vitest can't capture `pino-pretty`'s worker thread.
 
 ### Quick start
 
