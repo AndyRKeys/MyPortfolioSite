@@ -175,7 +175,7 @@ Beyond the CI/CD pipeline (§4.4), several existing pain points and open issues 
 
 - **Uptime Kuma** (self-hosted, lightweight) — uptime/health dashboard for app, DB, SSL, disk; far less work than a full metrics stack.
 - **Grafana + Prometheus + node_exporter**, or the lighter **Grafana + Loki + Promtail** for logs — surface request/error rates and host metrics. Pair with structured logging (Pino) (#153, shipped).
-- **Postgres `pgBackRest`** or a documented `pg_dump` + **restic**/**rclone** routine — adds an offsite copy to the existing daily `pg_dump`, with a tested restore path. The daily backup also covers uploaded media (#592, on prod once released), so the offsite copy should too.
+- **Postgres `pgBackRest`** or a documented `pg_dump` + **restic**/**rclone** routine — adds an offsite copy to the existing daily `pg_dump`, with a tested restore path. The daily backup also covers uploaded media (#592), so the offsite copy should too.
 
 **Database lifecycle:**
 

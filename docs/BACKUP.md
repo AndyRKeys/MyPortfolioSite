@@ -2,7 +2,7 @@
 
 The database and uploaded media are backed up daily on `ak-home-server` via cron. Offsite cloud sync is scaffolded (rclone → Backblaze B2) but **not currently configured** — local-only retention is the deliberate choice for now (see [Offsite sync](#offsite-sync-deferred)).
 
-> ⚠️ **Uploads backup fixed in #592, takes effect on prod once released to `main`.** The cron job runs the prod checkout. Until the release, nightly `uploads-*.tar.gz` files hold only an empty `uploads/` folder, so take [manual uploads backups](#back-up-uploads-manually). Archives made before the release stay empty and cannot be used for a restore. On 2026-12-21 the prod volume held one file, a photo on an unpublished test post, so nothing important was missed.
+> ⚠️ **Nightly uploads archives made before release 2026-12-21 are empty** and cannot be used for a restore (#592). They hold only an empty `uploads/` folder. The prod volume then held one file, a photo on an unpublished test post, so nothing important was missed.
 
 This document describes the automated flow, how to verify it, how to take ad-hoc backups, and how to restore.
 
@@ -76,7 +76,7 @@ Useful before a risky deploy, schema change, or content migration:
 /home/modnar3/MyPortfolioSite/scripts/backup/db-backup.sh
 ```
 
-This covers the database and uploads. Once #592 is released, no separate uploads step is needed.
+This covers the database and uploads.
 
 ### Back up uploads manually
 
@@ -89,7 +89,7 @@ docker compose -f ~/MyPortfolioSite/docker-compose.yml exec -T backend \
 tar tzf "$(ls -t ~/backups/uploads-manual-*.tar.gz | head -1)"
 ```
 
-Use this until #592 is released, or to keep an archive for longer than 7 days. These files sit outside `~/backups/prod/`, so the 7-day rotation does not delete them. Remove old ones yourself.
+Use this to keep an archive for longer than 7 days. These files sit outside `~/backups/prod/`, so the 7-day rotation does not delete them. Remove old ones yourself.
 
 ---
 
@@ -98,7 +98,7 @@ Use this until #592 is released, or to keep an archive for longer than 7 days. T
 | Asset | How | Where | Retention |
 |---|---|---|---|
 | `portfolio_prod` DB | `pg_dump` + gzip (daily cron) | `~/backups/prod/portfolio-*.sql.gz` | 7 days local, always the latest 3 |
-| Uploaded media (CVs, photos, videos) | `tar` from the backend container (daily cron, once #592 is released) | `~/backups/prod/uploads-*.tar.gz` | 7 days local, always the latest 3 |
+| Uploaded media (CVs, photos, videos) | `tar` from the backend container (daily cron) | `~/backups/prod/uploads-*.tar.gz` | 7 days local, always the latest 3 |
 
 **Not backed up automatically:**
 
@@ -171,8 +171,6 @@ If anything fails before the swap, `portfolio_prod` is left as it was. The scrip
 
 The previous data is kept in `portfolio_prod_before_restore_<date>_<time>`. Once you have checked the site, delete it with the command the script prints. The nightly backup does not include it. Anything written to the site while the backup is loading ends up only in that copy.
 
-> **Until #597 is released to `main`,** the prod checkout has the old script. It drops the database first and can say "Restore complete" after a failed restore. Use `~/MyPortfolioSite-dev/scripts/backup/db-restore.sh` instead once #597 is on dev; it restores prod by default.
-
 To restore into dev, point it at the dev checkout, which uses that checkout's `.env`:
 
 ```bash
@@ -182,7 +180,7 @@ REPO_DIR=~/MyPortfolioSite-dev bash ~/MyPortfolioSite-dev/scripts/backup/db-rest
 
 ### 5. Restore uploads
 
-Use a nightly archive made after the #592 release, or a manual one; both have the same layout. With the stack running:
+Use a nightly archive made after release 2026-12-21, or a manual one; both have the same layout. With the stack running:
 
 ```bash
 # Check the archive has real files. Ones made before the #592 fix list only uploads/.gitkeep
