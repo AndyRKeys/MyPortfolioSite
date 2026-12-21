@@ -3488,3 +3488,24 @@ a.travel-card:visited {
 .task-dates { margin: 0.75rem 0 0; line-height: 1.4; color: var(--color-text-secondary); font-size: 0.85rem; }
 .task-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 1rem; }
 .task-actions .btn-delete { margin-left: auto; }
+
+/* Due now, on the dashboard */
+.due-now { margin: 1.5rem auto 0; padding: 0.75rem 1.25rem 0.5rem; }
+.due-now-head { display: flex; justify-content: space-between; align-items: center; }
+.due-now-head h2 { margin: 0; font-size: 1.1rem; }
+.due-now-head h2::after { display: none; }
+.due-now-head a { display: flex; align-items: center; min-height: 44px; font-size: 0.9rem; }
+.due-now .task:last-child { border-bottom: 0; }
+
+/* Tags, on the Workspace page */
+.workspace-tags { margin-top: 1.5rem; }
+.tag-row { padding: 0.5rem 0; border-bottom: 1px solid var(--color-border); }
+.tag-row:last-child { border-bottom: 0; }
+.tag-row, .tag-row form { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.tag-row form { flex: 1; }
+.tag-row-text { flex: 1 1 10rem; min-width: 0; }
+.tag-name { display: block; overflow-wrap: anywhere; }
+.tag-count { font-size: 0.83rem; color: var(--color-text-secondary); }
+.workspace .tag-row input { flex: 1 1 10rem; width: auto; min-width: 0; margin: 0; }
+.tag-row .form-error { flex-basis: 100%; }
+.tag-row .form-error:empty { display: none; }
