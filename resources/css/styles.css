@@ -33,6 +33,7 @@ html {
     --color-shadow-hover: rgba(0, 0, 0, 0.14);
     --color-accent: #0ea5e9;
     --color-accent-hover: #0284c7;
+    --color-link: #0369a1;
     --color-footer-bg: #1a1a1a;
     --color-footer-text: #ffffff;
     --color-footer-muted: #aaa;
@@ -73,6 +74,7 @@ html {
     --color-shadow-hover: rgba(0, 0, 0, 0.5);
     --color-accent: #38bdf8;
     --color-accent-hover: #7dd3fc;
+    --color-link: #38bdf8;
     --color-footer-bg: #0a0a0a;
     --color-footer-text: #e0e0e0;
     --color-footer-muted: #777;
@@ -104,6 +106,7 @@ html {
         --color-shadow-hover: rgba(0, 0, 0, 0.5);
         --color-accent: #38bdf8;
         --color-accent-hover: #7dd3fc;
+        --color-link: #38bdf8;
         --color-footer-bg: #0a0a0a;
         --color-footer-text: #e0e0e0;
         --color-footer-muted: #777;
@@ -113,6 +116,11 @@ html {
         --color-timeline-marker: #666;
         --color-timeline-marker-current: #38bdf8;
     }
+}
+
+/* Default for links with no colour of their own */
+a {
+    color: var(--color-link);
 }
 
 body {
@@ -830,7 +838,7 @@ footer a:hover {
     justify-content: center;
     gap: 1.5rem;
     width: 100%;
-    max-width: 1100px;
+    max-width: 900px; /* two cards per row, so four make a 2x2 */
     margin: 0 auto;
     padding: 0 1rem;
 }
@@ -1710,6 +1718,7 @@ details.deploy-run + details.deploy-run {
 }
 
 .github-repo-card {
+    color: var(--color-text);
     flex: 1 1 260px;
     max-width: 380px;
     display: block;
@@ -1767,7 +1776,7 @@ details.deploy-run + details.deploy-run {
 }
 
 .github-fallback a {
-    color: var(--color-accent);
+    color: var(--color-link);
 }
 
 .github-profile-link {
@@ -1776,7 +1785,7 @@ details.deploy-run + details.deploy-run {
 }
 
 .github-profile-link a {
-    color: var(--color-accent);
+    color: var(--color-link);
     text-decoration: none;
     font-size: 0.95rem;
     font-weight: 500;
@@ -1784,7 +1793,6 @@ details.deploy-run + details.deploy-run {
 }
 
 .github-profile-link a:hover {
-    color: var(--color-accent-hover);
     text-decoration: underline;
 }
 
@@ -1985,7 +1993,7 @@ details.deploy-run + details.deploy-run {
 }
 
 .post-back-link {
-    color: var(--color-accent);
+    color: var(--color-link);
     text-decoration: none;
     font-weight: 500;
     font-size: 0.9rem;
