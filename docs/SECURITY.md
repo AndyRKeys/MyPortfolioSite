@@ -179,6 +179,18 @@ All response security headers come from one snippet, `scripts/config/nginx-secur
 
 ---
 
+## Claude Code GitHub Action
+
+`.github/workflows/claude.yml` runs Claude when a comment, review or new issue contains `@claude`. Claude then works with a token that can push branches, open PRs and comment.
+
+**Only use `@claude` on content written by trusted authors.** Claude reads the whole thread (issue or PR text, comments, diff), and any of it can contain instructions aimed at Claude. Don't invoke it on an outsider's issue or PR, or on a thread an outsider has commented on. Copy what matters into a new issue in your own words and use `@claude` there.
+
+- **Author guard (#586):** the job starts only if the author of the triggering comment, review or issue is `OWNER`, `MEMBER` or `COLLABORATOR`. Anyone else's shows as a skipped run. For issues, the author is whoever opened it, so assigning an outsider's issue starts nothing.
+- **What the guard doesn't cover:** it checks who wrote the trigger, not the rest of the thread. It can't protect against a trusted user invoking Claude on untrusted content.
+- **Tokens:** the workflow's `GITHUB_TOKEN` is read-only. Writes use a short-lived token from the Claude GitHub App, which the action gets through OIDC (`id-token: write`). The App's permissions, not the workflow's `permissions:` block, set what Claude can change, so review Claude's PRs like anyone else's.
+
+---
+
 ## Known Trade-offs / Out of Scope
 
 | Area | Trade-off |
