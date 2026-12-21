@@ -1,5 +1,59 @@
 # Release Notes
 
+## Release 2026-12-21
+
+**Released:** 2026-12-21  
+**Branch:** release/2026-12-21  
+**PR:** #602  
+**Closes:** #500, #511, #522, #527, #529, #542, #554, #556, #557, #559, #579, #581, #584, #586, #590, #592, #597
+
+### Summary
+
+First full release since 2026-07-06. It upgrades the passkey library, moves the backend image to Debian, and makes deploys, backups and restores fail loudly instead of reporting success. The December hotfixes (#560, #564 to #567) were already on prod.
+
+### Features
+
+- feat(#511): bulk photo and video upload for travel memories, plus photos alongside the CSV import (#523)
+- feat(#500): nightly AI dev blog drafts, never published automatically (#524)
+
+### Security and auth
+
+- fix(#556): passkey routes moved to `@simplewebauthn/server` v13. Existing passkeys keep working (#569)
+- fix(#581): magic-link send and verify have separate rate limits, so test traffic can't lock the admin out (#582)
+- fix(#586): the `@claude` GitHub Action starts only for trusted authors, with a read-only workflow token. All actions are pinned to commit SHAs (#595)
+
+### Bug Fixes
+
+- fix(#592): the nightly backup includes uploaded media. Failed backups are reported, and the latest three are always kept (#596)
+- fix(#597): `db-restore.sh` checks the backup and swaps it in only if everything loaded (#601)
+- fix(#522): correctness and security fixes across posts, travel, CV, auth, stats, deploy and upload (#538, #539)
+
+### Ops / Infra
+
+- fix(#579, #584): a failed deploy rolls back to the previous good commit, and is reported as rolled back (#580, #585)
+- fix(#542): deploys stop if switching branch fails, instead of deploying the wrong code (#543)
+- fix(#554): prod TLS renewal is automated, and each prod deploy checks the expiry date (#555)
+- ops(#559): deploy and ops logs are rotated (#583)
+- ops(#557): `server-update.ps1` installs OS updates from Windows (#558, #594)
+- ops(#529): scripts for the 1 TB SSD migration (#531, #533)
+- test(#527): browser tests partly moved to Playwright, on Chromium and Firefox (#528)
+- refactor(#522): dead code removed, shared rate-limiter builder, settings moved to env vars (#537, #540, #541)
+
+### Deps / Docs
+
+- chore(deps): backend, frontend and GitHub Actions updates, including nodemailer 10 (#526, #544, #546, #547, #571, #598, #599)
+- docs(#590): all docs checked against the code and the live server (#591)
+
+### Breaking Changes / Deployment Notes
+
+- **Nightly AI blog drafts start on prod.** The deploy adds `AI_BLOG_SCHEDULE=59 23 * * *` to the prod `.env` from the template. To turn it off, set `AI_BLOG_SCHEDULE=off` and run `docker compose up -d backend` in `~/MyPortfolioSite`. Don't leave it empty: the next deploy fills an empty value back in. `off` logs one "Invalid cron expression" error at each start, which is expected.
+- **Other new `.env` keys**, added automatically with working defaults: `GITHUB_REPO`, `ANTHROPIC_MODEL`, `AI_GENERATE_TIMEOUT_MS`.
+- **The backend image changes** from Alpine to Debian and now includes Playwright's browsers, so it is larger and takes longer to build.
+- **Test passkey login after the deploy.** Email magic links are the way in if it fails.
+- **No database migrations.**
+
+---
+
 ## 🔥 Hotfix 2026-12-20 (PR #577)
 
 **Released:** 2026-12-20  

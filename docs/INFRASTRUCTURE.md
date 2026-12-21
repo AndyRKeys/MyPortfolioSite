@@ -21,7 +21,7 @@ A separate Raspberry Pi running Home Assistant OS (HAOS) provides host-level **h
 - **OS:** Ubuntu 26.04.1 LTS
 - **Hostname:** `<server-hostname>`
 - **User:** `<username>` (non-root user with sudo access)
-- **Storage:** 1 TB internal SSD (migrated from a 37.3 GB SSD in 2026-07; see `docs/superpowers/specs/2026-07-12-ssd-migration-design.md`)
+- **Storage:** 1 TB internal SSD (migrated from a 37.3 GB SSD in 2026-07; see `docs/archive/2026-07-12-ssd-migration-design.md`)
 - **Network:** Dynamic IP with DDNS (ddclient updates DNS every 5 minutes)
 - **GPU:** NVIDIA GeForce GTX 970, 4 GB VRAM, driver 580.196.07 (`nvidia-driver-580-server`), CUDA 13.0 (driver-reported; Ollama's bundled `cuda_v13` libs don't include this card's compute capability 5.2, so it auto-selects its `cuda_v12`-compatible libraries instead — this is expected, not an error, see `docker logs ollama`)
 
@@ -204,7 +204,7 @@ Backups are managed via scripts under `scripts/backup/` and cron.
 Each run:
 
 1. Dumps the production database via `docker compose exec postgres` and gzips it to `~/backups/prod/portfolio-YYYYMMDD-HHmmss.sql.gz`.
-2. Archives the uploads volume from inside the `backend` container to `~/backups/prod/uploads-YYYYMMDD-HHmmss.tar.gz`. Fixed in #592, takes effect on prod once released; until then see [BACKUP.md](./BACKUP.md) for the manual backup.
+2. Archives the uploads volume from inside the `backend` container to `~/backups/prod/uploads-YYYYMMDD-HHmmss.tar.gz`. Archives made before release 2026-12-21 are empty (#592).
 3. Prunes local backups older than 7 days, always keeping the latest three of each type, unless this run failed. Failures log `[db-backup] ERROR` and exit 1.
 4. Triggers offsite sync (if configured).
 
@@ -369,6 +369,6 @@ For more detailed, environment-specific troubleshooting, see:
 - `DEV_ENVIRONMENT.md` — dev environment setup and operations.
 - `PROD_ENVIRONMENT.md` — production environment setup and operations.
 - `DOCKER_MIGRATION.md` — migrating from snap-based Docker to Docker CE.
-- `docs/superpowers/specs/2026-07-12-ssd-migration-design.md` — 2026-07 OS migration to the 1 TB SSD; `scripts/ops/migration-capture.sh`, `migration-backup.sh`, and `migration-restore.sh` cover pre-migration snapshotting and post-install restore.
+- `docs/archive/2026-07-12-ssd-migration-design.md` — 2026-07 OS migration to the 1 TB SSD; `scripts/ops/migration-capture.sh`, `migration-backup.sh`, and `migration-restore.sh` cover pre-migration snapshotting and post-install restore.
 - `DEPLOYMENT_LESSONS_LEARNED.md` — lessons from the first production deployment (pre-flight checks, phase-based deploy, troubleshooting patterns).
 - `MONITORING.md` (future) — optional dedicated doc for monitoring and alerting patterns once more checks are added.
