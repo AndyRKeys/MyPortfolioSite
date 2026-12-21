@@ -288,7 +288,9 @@ scripts/
 │   ├── test-prune-client-errors.sh  Client error clean-up tests on real PostgreSQL (CI)
 │   ├── test-deploy-messages.sh Deploy steps warn only when something is wrong (CI)
 │   ├── test-nginx-versions.sh  Pages link to versioned styles and scripts (CI)
-│   ├── lib-postgres.sh         Throwaway PostgreSQL server shared by those three
+│   ├── test-workspace-db.sh    Workspace tables and API on real PostgreSQL (CI)
+│   ├── test-workspace-format.mjs  Workspace page text and grouping (CI)
+│   ├── lib-postgres.sh         Throwaway PostgreSQL server shared by the tests that need one
 │   └── Test-PR<N>.ps1          Per-PR smoke tests, run from Windows
 └── archive/                    Retired scripts, kept for reference only
 ```

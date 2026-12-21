@@ -98,6 +98,21 @@ bash scripts/tests/test-deploy-messages.sh   # expect: Passed: 8  Failed: 0
 bash scripts/tests/test-nginx-versions.sh   # expect: Passed: 9  Failed: 0
 ```
 
+### Workspace tests (#548)
+
+The main backend tests fake the database, so they can't check ordering, dates or transactions. Two extra suites run on GitHub for every PR that touches the backend or the Workspace pages (`.github/workflows/workspace.yml`):
+
+```bash
+# Tables and API on a throwaway PostgreSQL. Needs its server programs, and `npm ci` in backend/.
+# Never uses a real site database.
+bash scripts/tests/test-workspace-db.sh            # expect: 3 test files passed, 0 failed
+
+# Text and grouping used by the Workspace pages. Needs Node 22 or later.
+node --test scripts/tests/test-workspace-format.mjs   # expect: pass 6, fail 0
+```
+
+Put new database tests in `backend/tests/db/*.db.test.js`. The admin browser tests also take one task from adding to deleting on every deploy.
+
 ---
 
 ## Supplementary: Unit & Integration Tests

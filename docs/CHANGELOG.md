@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ## Unreleased (dev)
 
+### Added
+
+- **#548:** Workspace area in the admin console, starting with **Tasks**. Add tasks with a due date, priority, tags and details, tick them off, edit them in place, and filter by status or tag. The dashboard lists overdue and due-today tasks under "Due now" and shows the counts on a new Workspace card. Tags are shared by later Workspace apps and are managed on the Workspace page. New tables `workspace_tasks`, `workspace_tags` and `workspace_item_tags` (migration `004`), and new `/api/workspace` routes, all behind the admin login. Changes appear in the activity log under a Workspace filter. "Today" follows the UK date, not the server's UTC one.
+
 ### Changed
 
 - **#521:** homepage Featured Projects shows TidyAI and Home Assistant Setup Toolkit in place of the VS Code SAS Extension, and the Personal Portfolio Site card links to its GitHub repo. The grid is now at most two cards wide, so the four cards sit 2×2 on desktop.
