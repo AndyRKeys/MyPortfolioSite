@@ -12,6 +12,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 - **#548:** Workspace area in the admin console, starting with **Tasks**. Add tasks with a due date, priority, tags and details, tick them off, edit them in place, and filter by status or tag. The dashboard lists overdue and due-today tasks under "Due now" and shows the counts on a new Workspace card. Tags are shared by later Workspace apps and are managed on the Workspace page. New tables `workspace_tasks`, `workspace_tags` and `workspace_item_tags` (migration `004`), and new `/api/workspace` routes, all behind the admin login. Changes appear in the activity log under a Workspace filter. "Today" follows the UK date, not the server's UTC one.
 - **#548:** The dev seed script (`scripts/dev/seed-dev-data.sh`) also adds 14 sample Workspace tasks dated from today, then checks each is where it should be.
+- **#548:** `dev-deploy.ps1 -Seed $true` (`deploy.sh --seed`) seeds dev once every deploy check has passed; a seeding failure is reported but never rolls back, and prod refuses the option. The seed script now skips posts and travel memories that are already there, instead of adding copies with new slugs. `deploy.sh` now refuses unknown options instead of ignoring them.
 
 ### Changed
 

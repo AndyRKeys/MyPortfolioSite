@@ -92,6 +92,12 @@ bash scripts/tests/test-prune-client-errors.sh   # expect: Passed: 8  Failed: 0
 bash scripts/tests/test-deploy-messages.sh   # expect: Passed: 8  Failed: 0
 ```
 
+`scripts/tests/test-deploy-seed.sh` (#548) checks that `deploy.sh --seed` is refused on prod, that seeding runs only after a clean deploy and never rolls one back, and that the seed script adds nothing twice. Same workflow; it needs only bash.
+
+```bash
+bash scripts/tests/test-deploy-seed.sh   # expect: Passed: 11  Failed: 0
+```
+
 `scripts/tests/test-nginx-versions.sh` (#612) runs nginx with each of the three templates and checks that every page links to styles and scripts with a `?v=<commit>` version, so browsers fetch new ones after a deploy. Same workflow; it needs `nginx`, `envsubst`, `openssl` and `curl`.
 
 ```bash
@@ -113,7 +119,7 @@ node --test scripts/tests/test-workspace-format.mjs   # expect: pass 6, fail 0
 
 Put new database tests in `backend/tests/db/*.db.test.js`. The admin browser tests also take one task from adding to deleting on every deploy.
 
-To try the pages with realistic data, seed the dev server. It adds 14 tasks dated from today, so every group on the Tasks page has something and the dashboard shows six under "Due now". Then it reads them back and fails if any is missing, doubled or in the wrong group. Running it again skips tasks that are already there; delete them on the Tasks page to get fresh dates.
+To try the pages with realistic data, seed the dev server, or deploy with `-Seed $true` to seed once the deploy's checks pass. It adds 14 tasks dated from today, so every group on the Tasks page has something and the dashboard shows six under "Due now". Then it reads them back and fails if any is missing, doubled or in the wrong group. Running it again skips anything already there, posts and travel memories included; delete the tasks on the Tasks page to get fresh dates.
 
 ```powershell
 # From Windows. Also seeds sample posts and travel memories.
