@@ -16,7 +16,7 @@ Revisit this decision if: (a) module-level unit tests of complex frontend logic 
 
 - ~50 JS files, ~4,700 lines, all vanilla ES modules served directly by Nginx
 - Nginx roots the repo (`${REPO_DIR}`) and serves `resources/js/` as-is
-- Cache-busting: Nginx `sub_filter` appends `?v=${DEPLOY_VERSION}` to `.js` references in HTML at deploy time
+- Cache-busting: Nginx `sub_filter` appends `?v=${DEPLOY_VERSION}` to `.js` and (since #612) `.css` references in HTML
 - **Update (#564):** all CDN libraries are now self-hosted under `resources/vendor/` and CSP `script-src` is `'self'` only. The CDN list below is historical. See docs/DEPENDENCIES.md → Frontend vendored libraries.
 - **4 CDN imports** loaded at runtime:
   - `DOMPurify` from `cdn.jsdelivr.net` (blog-post.js, ai-blog-post.js)

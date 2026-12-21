@@ -78,9 +78,11 @@ server {
         try_files $uri =404;
     }
 
-    # Static files — rewrite .js src attrs with version hash to bust ES module cache after deploy
+    # Static files — add ?v=<commit> to script and stylesheet links, so browsers
+    # fetch new copies after a deploy. Stylesheets are cached for a year (#612).
     location / {
         sub_filter '.js"' '.js?v=${DEPLOY_VERSION}"';
+        sub_filter '.css"' '.css?v=${DEPLOY_VERSION}"';
         sub_filter_once off;
         add_header Cache-Control "no-store";
         include /etc/nginx/snippets/security-headers.conf;  # see note above (#564)
