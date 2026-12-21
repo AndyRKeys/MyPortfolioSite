@@ -1,5 +1,7 @@
 # Backend Troubleshooting for PR #118 Testing
 
+> 📌 **Archived 2026-12-21.** Written for PR #118; its test script no longer exists. Use `docs/RUNBOOK.md` for troubleshooting.
+
 If you're seeing database errors, 502 errors, or "Status unavailable: NetworkError" in the deployment screen, follow these steps.
 
 ## Quick diagnosis

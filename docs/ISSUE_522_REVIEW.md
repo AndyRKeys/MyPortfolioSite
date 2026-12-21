@@ -1,5 +1,7 @@
 # Issue #522 — Full Project Code Review
 
+> 📌 **Point-in-time review, not a current list.** Check the code and linked issues before acting on a finding.
+
 Reviewed on branch `dev` (up to date with origin). Scope: all HTML pages, `resources/js/**`, `backend/**` (routes, middleware, utils, workers, db, scripts), `scripts/**`, and config files (`docker-compose.yml`, `package.json`, `.env.example`, nginx templates). Criteria: DRY, YAGNI, hard-coding, general quality, over-engineering.
 
 ---

@@ -1,5 +1,7 @@
 # Tech Debt Audit — Issue #379
 
+> 📌 **Snapshot from 2026-05-31, not a current list.** Many findings have since been fixed, including `JWT_EXPIRY`, DOMPurify, CV filename, shared lightbox, `deploy-lib.sh` split and self-hosted libraries. Line numbers no longer match. Check the code before acting on anything here.
+
 **Audited:** 2026-05-31  
 **Scope:** Backend routes, backend utils/middleware, frontend JS modules, shell deploy scripts, Docker/Compose  
 **Methodology:** Static analysis across all layers; findings flagged by file + line with category and one-line explanation  

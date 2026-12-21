@@ -1,6 +1,6 @@
 # Production Environment
 
-_Last updated: 2026-05-10 — verified against live server post-migration_
+_Last updated: 2026-12-21 — checked against the live server_
 
 Production-specific configuration for MyPortfolioSite on Ubuntu Server. This document focuses on the **production Docker stack**, env vars, deploy entry points, and prod-only troubleshooting.
 
@@ -17,12 +17,12 @@ cd ~/MyPortfolioSite
 docker compose -f docker-compose.yml <command>
 ```
 
-**Docker:** 29.4.3 | **Docker Compose:** v5.1.3
+**Docker:** 29.10.2 | **Docker Compose:** v5.8.1 (2026-12-21)
 
 | Service | Image | Port (host) | Purpose |
 |---------|-------|-------------|---------|
 | **nginx** | nginx:alpine | 80, 443 → host | Reverse proxy + static file serving; terminates SSL |
-| **backend** | myportfoliosite-backend (node:20-alpine, prod stage) | 8080 (internal only) | Express API; handles `/api/*` routes |
+| **backend** | portfolio_prod-backend (built from `node:20-bookworm-slim`) | 8080 (internal only) | Express API; handles `/api/*` routes |
 | **postgres** | postgres:16-alpine | 5432 (internal only) | PostgreSQL database; data in named volume |
 
 **SSL:** Let's Encrypt certs managed by certbot on the host; `/etc/letsencrypt` is bind-mounted into the nginx container read-only.
@@ -53,6 +53,7 @@ already serve the dev hostname on `3001`) would create a redirect loop.
 
 See `.env.example` for the full reference. Important values to set correctly:
 
+- `SITE_HOST` — hostname the site is served from; must match `DOMAIN`.
 - `DOMAIN` — public domain name for the site.
 - `DB_PASSWORD` — strong password for postgres.
 - `JWT_SECRET` — long random value (32+ chars) for signing JWTs.
@@ -115,7 +116,7 @@ docker compose -f ~/MyPortfolioSite/docker-compose.yml ps
 # Start all services (with rebuild)
 docker compose -f ~/MyPortfolioSite/docker-compose.yml up -d --build
 
-# Stop all services
+# Stop all services (keeps data; never add -v, which deletes the database and uploads)
 docker compose -f ~/MyPortfolioSite/docker-compose.yml down
 
 # Restart backend only
@@ -248,10 +249,7 @@ Symptoms: `ECONNREFUSED` or `ETIMEDOUT` to postgres in prod backend logs.
    ls /etc/letsencrypt/live/<domain>/
    ```
 
-3. If missing or invalid:
-   - Stop nginx.
-   - Obtain/renew cert with certbot.
-   - Start nginx again.
+3. If missing or invalid, run `sudo certbot renew --cert-name andykeys.me`. The hooks stop and start nginx for you (see SSL renewal above).
 
 ### When to look at INFRASTRUCTURE instead
 

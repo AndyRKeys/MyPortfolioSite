@@ -1,6 +1,6 @@
 # Architecture
 
-_Last updated: 2026-05-07_
+_Last updated: 2026-12-21_
 
 This document describes the system architecture at a high level — how the pieces fit together, the request flow, and the overall design. Read this to understand the "big picture" before diving into code.
 
@@ -28,23 +28,23 @@ This document describes the system architecture at a high level — how the piec
          │                      ▼
          │         ┌──────────────────────┐
          │         │   Static HTML/CSS/JS │
-         │         │  (Nginx serves from  │
-         │         │    repo root)        │
+         │         │ (public folders only)│
+         │         │                      │
          │         └──────────────────────┘
          │
          ▼
     ┌────────────────────────┐
     │  Node.js/Express       │
     │   Backend API          │
-    │  (Listens on :8080)    │
+    │  (Internal port)       │
     └────────────┬───────────┘
                  │
          ┌───────┴────────┐
          │                │
          ▼                ▼
     ┌─────────────┐  ┌──────────────┐
-    │ PostgreSQL  │  │ /uploads     │
-    │ Database    │  │ (filesystem) │
+    │ PostgreSQL  │  │ /app/uploads │
+    │ Database    │  │ (volume)     │
     │             │  │              │
     │ Posts,      │  │ CVs,         │
     │ users,      │  │ photos,      │
@@ -61,7 +61,7 @@ This document describes the system architecture at a high level — how the piec
 1. Browser requests `https://andykeys.me/blog/index.html`
 2. Nginx receives request on :443 (HTTPS)
 3. Nginx returns static file `blog/index.html` (+ CSS, JS)
-4. Browser parses HTML, finds `<script type="module" src="resources/js/blog.js">`
+4. Browser parses HTML, finds `<script type="module">` for `resources/js/blog.js`
 5. Browser loads and executes `blog.js` (ES module)
 6. `blog.js` calls `fetch('/api/posts')` to load blog posts
 7. Request goes back to Nginx → proxy to Node backend
@@ -91,44 +91,51 @@ This document describes the system architecture at a high level — how the piec
 
 ```text
 MyPortfolioSite/
-├── backend/                ← Node.js/Express application
-├── resources/              ← Frontend (HTML, CSS, JS)
-├── docs/                   ← Documentation (you are here)
-├── scripts/                ← Deployment, dev utilities, tests
-├── uploads/                ← User-uploaded files (CVs, images)
-├── docker-compose.yml      ← Local dev environment (Docker)
-├── README.md               ← Project overview, setup, branching
-├── ROADMAP.md              ← Future direction and planned work
-├── CLAUDE.md               ← AI pair programmer instructions
-└── PROJECT_ASSESSMENT.md   ← Honest assessment of current state
+├── index.html                ← Homepage
+├── admin/, blog/, travel/, ai-blog/, github/, search/, login/, setup/  ← Page folders
+├── resources/                ← Shared CSS, JS, images, vendored libraries
+├── backend/                  ← Node.js/Express application
+├── docs/                     ← Documentation (you are here)
+├── scripts/                  ← Deployment, dev utilities, tests
+├── uploads/                  ← Local Docker dev only; servers use a Docker volume
+├── docker-compose.yml        ← Server stack (dev and prod)
+├── docker-compose.local.yml  ← Local dev stack
+├── README.md                 ← Project overview, setup, branching
+└── CLAUDE.md                 ← AI pair programmer instructions
 ```
 
 ### Backend structure
 
 ```text
 backend/
-├── server.js               ← Express app setup, middleware, route registration
+├── server.js               ← Startup: env validation, migrations, listen, shutdown
+├── app.js                  ← Express app: middleware and route registration
+├── scheduler.js            ← Scheduled AI blog drafts
 ├── routes/
-│   ├── auth.js             ← WebAuthn, JWT, magic links (12KB, complex)
-│   ├── posts.js            ← Blog/travel CRUD
-│   ├── travel.js           ← Travel listing and detail
+│   ├── auth.js             ← WebAuthn, JWT, magic links (complex)
+│   ├── posts.js            ← Blog CRUD
+│   ├── travel.js           ← Travel CRUD, bulk photos, import
+│   ├── ai-blog.js          ← AI dev blog CRUD and generation
 │   ├── contact.js          ← Contact form with email
-│   ├── deploy.js           ← Deployment triggers, rollback, status
-│   ├── upload.js           ← CV and photo upload
-│   ├── cv.js               ← CV file handling
-│   ├── stats.js            ← Visit counters and analytics
-│   └── health.js           ← (coming) health check endpoint
-├── middleware/
-│   ├── errorHandler.js     ← Catches and formats errors
-│   ├── validate.js         ← Schema validation for request bodies
-│   └── rateLimit.js        ← Request rate limiting
+│   ├── deploy.js           ← Queue deploys and rollbacks, status, log stream
+│   ├── upload.js           ← Photo and video upload, processing status
+│   ├── cv.js               ← CV upload, versions, download
+│   ├── stats.js            ← Visit counters and metrics
+│   ├── search.js           ← Full-text search
+│   ├── github.js           ← GitHub activity proxy
+│   ├── audit.js            ← Admin activity log
+│   ├── debug.js            ← Client error and CSP reports
+│   └── health.js           ← Health check
+├── middleware/             ← Auth, validation, rate limiting, caching, metrics, errors
+├── workers/
+│   └── mediaProcessor.js   ← Background image/video processing (pg-boss)
 ├── db/
-│   └── schema.sql          ← PostgreSQL schema (idempotent)
-├── utils/
-│   ├── shell.js            ← Child process spawning for git/shell commands
-│   └── logger.js           ← (coming) structured logging
+│   ├── schema.sql          ← Canonical schema (idempotent)
+│   ├── migrate.js          ← Migration runner, runs on boot
+│   └── migrations/         ← Numbered SQL migrations
+├── utils/                  ← Logger, email, audit, deploy queue, constants, etc.
+├── tests/                  ← Vitest suite and Playwright specs (tests/e2e/)
 ├── package.json            ← Dependencies and scripts
-├── .env.example            ← Example environment variables
 └── Dockerfile              ← Docker image definition
 ```
 
@@ -136,48 +143,51 @@ backend/
 
 ```text
 resources/
-├── java/                   ← JavaScript ES modules
-│   ├── config.js           ← API_BASE, environment detection
+├── js/                     ← JavaScript ES modules
+│   ├── config.js           ← API_BASE, dev-environment detection
 │   ├── script.js           ← Homepage only (GitHub widget, contact form, visit counter)
-│   ├── blog.js             ← Blog listing page
-│   ├── travel.js           ← Travel listing page (map, cards, timeline, lightbox)
-│   ├── admin.js            ← Admin panel entry point (thin orchestrator)
+│   ├── blog.js, blog-post.js        ← Blog listing and post pages
+│   ├── travel.js, travel-post.js    ← Travel listing and post pages
+│   ├── ai-blog.js, ai-blog-post.js  ← AI dev blog pages
+│   ├── github.js, search.js, login.js  ← One file per page
+│   ├── error-logger.js     ← Reports browser errors to the backend
+│   ├── auth-utils.js       ← isAdminSession(), shared auth logic
+│   ├── admin.js            ← Admin dashboard entry point
+│   ├── admin-*-page.js     ← Entry point for each other admin page
 │   ├── admin/
 │   │   ├── posts.js        ← Blog post CRUD
 │   │   ├── travel.js       ← Travel memory CRUD, geocoding, EXIF, map
+│   │   ├── ai-blog.js      ← AI dev blog CRUD and generation
 │   │   ├── deploy.js       ← Deployment console
-│   │   ├── cv.js           ← CV upload + file browser
+│   │   ├── cv.js           ← CV upload and versions
+│   │   ├── activity.js     ← Audit log view
 │   │   ├── auth.js         ← Auth session handling
 │   │   ├── passkeys.js     ← Passkey management
 │   │   ├── stats.js        ← Visit/error stats
 │   │   └── notes.js        ← Notes section
-│   ├── darkmode.js         ← Theme toggle
-│   ├── nav.js              ← Navigation menu toggle
-│   └── utils/
-│       ├── html.js         ← escapeHtml(), sanitisation
-│       ├── date.js         ← formatVisitDate(), date formatting
-│       ├── dom.js          ← buildTimelineItem(), buildPostCard(), etc.
-│       └── auth-utils.js   ← isAdminSession(), shared auth logic
+│   ├── darkmode.js, nav.js ← Theme and navigation toggles
+│   └── utils/              ← html.js, date.js, dom.js, lightbox.js, messenger.js, stats.js
 ├── css/
-│   ├── reset.css           ← CSS reset
+│   ├── normalize.css, reset.css
 │   └── styles.css          ← All styling (button variants, layout, theme)
-└── img/
-    └── AK.jpg              ← Favicon and logo
+├── vendor/                 ← Self-hosted third-party libraries (#564)
+└── img/                    ← Images
 ```
 
 ### HTML pages
 
 ```text
-Root level (served as static files by Nginx):
-├── index.html              ← Homepage (23KB, sections for projects, timeline, contact)
-├── blog/index.html               ← Blog listing page
-├── blog/post/index.html          ← Individual blog post detail
-├── travel/index.html             ← Travel listing page (map + cards + timeline)
-├── travel/post/index.html        ← Individual travel post detail
-├── admin/index.html              ← Admin console (18KB, handles blog/travel/CV/deploy/stats)
-├── login/index.html              ← Login page (passkey + magic link)
-├── setup/index.html              ← First-time account setup
-└── 404.html                ← 404 error page (served by Nginx)
+Served as static files by Nginx:
+├── index.html                  ← Homepage
+├── blog/, blog/post/           ← Blog listing and post
+├── travel/, travel/post/       ← Travel listing (map, cards, timeline) and post
+├── ai-blog/, ai-blog/post/     ← AI dev blog listing and post
+├── github/                     ← GitHub activity
+├── search/                     ← Site search
+├── login/                      ← Login page (passkey + magic link)
+├── setup/                      ← Retired setup page (#282)
+└── admin/                      ← index, posts, travel, ai-blog, media, deploy,
+                                  stats, activity, settings
 ```
 
 ---
@@ -186,8 +196,8 @@ Root level (served as static files by Nginx):
 
 As an example of how the system works end-to-end:
 
-1. **User (admin) visits `/admin/index.html`** in browser
-2. Browser loads `admin.js` (entry point), which imports feature modules from `admin/`
+1. **User (admin) visits `/admin/posts.html`** in browser
+2. Browser loads `admin-posts-page.js` (entry point), which imports feature modules from `admin/`
 3. User fills out blog post form, clicks "Publish"
 4. `admin/posts.js` calls `fetch('/api/posts', { method: 'POST', body: { title, date, content, ... } })`
 5. Request includes JWT in `Authorization` header
@@ -220,10 +230,10 @@ As an example of how the system works end-to-end:
 - All JS is now vanilla ES modules — no global `$` dependency
 - Consistent DOM APIs throughout the codebase
 
-### Why single `admin/index.html` instead of separate pages?
+### How is the admin panel organised?
 
-- All admin functions in one place: easier to access as a single-user dashboard
-- JS logic is split across per-feature modules in `resources/js/admin/` (#175 — shipped)
+- `admin/index.html` is the dashboard; each area (posts, travel, deploy, stats…) has its own page
+- Each page has a thin entry point, and the logic lives in per-feature modules in `resources/js/admin/` (#175)
 
 ### Why parameterised SQL everywhere?
 
@@ -243,11 +253,12 @@ As an example of how the system works end-to-end:
 
 | Component | Risk | Impact | Mitigation |
 |-----------|------|--------|-----------|
-| `resources/js/admin/travel.js` | Largest admin module (495 lines); geocoding, EXIF, map | All travel admin features break if incorrectly modified | Read full file before editing; test travel CRUD + map flows |
+| `resources/js/admin/travel.js` | Largest admin module (~950 lines); geocoding, EXIF, map | All travel admin features break if incorrectly modified | Read full file before editing; test travel CRUD + map flows |
 | `auth.js` | Complex WebAuthn + JWT state machine | Auth bugs have security implications | High test coverage, careful code review |
-| PostgreSQL (single instance) | No replication, no backup | Data loss if the server disk fails | Backup hardening outstanding — see ROADMAP §4.5 (#164) |
+| PostgreSQL (single instance) | No replication; daily backups stay on the same server | Data loss if the server disk fails | Offsite sync not configured — see `BACKUP.md` |
+| Uploaded media (Docker volume) | Not included in the nightly backup (#592) | Files lost if the volume or disk is lost | Manual backup — see `BACKUP.md` |
 | Nginx reverse proxy | Single point of failure | If Nginx breaks, entire site is down | Keep Nginx config simple and tested |
-| PM2 (process manager) | Limited visibility into errors | Crashes not always obvious | Health endpoint planned (#163) |
+| Docker Compose (process supervision) | Restarts crashed containers without alerting | Crashes not always obvious | Health checks; container logs |
 
 ---
 
@@ -256,25 +267,17 @@ As an example of how the system works end-to-end:
 ```text
 Feature branch
     ↓
-Create PR to `dev`
+Deploy the branch to the dev server (dev-deploy.ps1) and test
     ↓
-Test in Docker locally
+PR to `dev` → review → merge
     ↓
-Run smoke tests (Test-Regression.ps1)
+Release branch `release/YYYY-MM-DD` → PR to `main` → review → merge
     ↓
-Merge PR to `dev`
+prod-deploy.ps1 (or the admin deploy console, if the deploy daemon is running)
     ↓
-Create release PR: `dev` → `main`
+Pre-flight checks → rebuild containers → health check
     ↓
-Code review (on `main`)
-    ↓
-Merge to `main`
-    ↓
-prod-deploy.ps1 triggers deployment
-    ↓
-Backend restarts, Nginx reloads
-    ↓
-Check health endpoint & site
+Vitest, browser and regression tests (automatic rollback on failure)
     ↓
 LIVE
 ```

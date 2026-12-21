@@ -339,7 +339,7 @@ curl.exe -s -X POST http://localhost/api/contact `
 
 ## Code Style
 
-**See [docs/STYLE_GUIDE.md](docs/STYLE_GUIDE.md) for the full coding style guide** — naming conventions, alignment & whitespace rules, JavaScript, CSS, HTML, and Express patterns.
+**See [docs/STYLE_GUIDE.md](./STYLE_GUIDE.md) for the full coding style guide** — naming conventions, alignment & whitespace rules, JavaScript, CSS, HTML, and Express patterns.
 
 Key points summarised here:
 
@@ -434,7 +434,7 @@ Recent work has lost significant time to deployment bugs and blind debugging. Ob
 
 > ⚠️ **Dev runs in Docker — do not run `npm test` directly on your local machine.** The canonical test environment is the backend container.
 
-**See [docs/TESTING.md](docs/TESTING.md) for the full testing guide**, including test structure, what is/isn't tested, a template for new test files, and CI notes.
+**See [docs/TESTING.md](./TESTING.md) for the full testing guide**, including test structure, what is/isn't tested, a template for new test files, and CI notes.
 
 ### Running the test suite
 
@@ -454,8 +454,8 @@ Recent work has lost significant time to deployment bugs and blind debugging. Ob
 Every PR that touches backend code **must** include a `scripts/tests/Test-PRN.ps1` smoke test script (where N is the PR number). This script is the definitive checklist for verifying the PR.
 
 - The PR template's **Smoke Test** section must be ticked before requesting review
-- The script runs `docker compose exec` directly — it does not require bash or WSL
-- Run it after `. scripts\dev\dev-local.ps1 up` with: `.\scripts\tests\Test-PRN.ps1`
+- It needs only PowerShell, not bash or WSL
+- Run it from Windows against the dev server: `.\scripts\tests\Test-PRN.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure`
 
 ### What to verify
 
@@ -465,7 +465,7 @@ Every PR that touches backend code **must** include a `scripts/tests/Test-PRN.ps
 - Check for regressions in related features
 - Type checking and linting provide code correctness, **not feature correctness** — test the behaviour
 - When providing manual test commands, use `curl.exe` PowerShell syntax (see Developer Environment above)
-- **See [docs/TESTING.md](docs/TESTING.md)** for the full testing guide, including how to capture verbose test output to a file while keeping live terminal feedback
+- **See [docs/TESTING.md](./TESTING.md)** for the full testing guide, including how to capture verbose test output to a file while keeping live terminal feedback
 
 ## Database
 
@@ -511,12 +511,12 @@ See README.md for full details, scripts, and local dev setup.
 ## When in Doubt
 
 1. Check README.md for architecture and deployment info
-2. Check [docs/STYLE_GUIDE.md](docs/STYLE_GUIDE.md) for naming, formatting, and code organisation rules
-3. Check [docs/TESTING.md](docs/TESTING.md) before adding or modifying tests
-4. Check [docs/DATABASE.md](docs/DATABASE.md) before adding or changing any routes, migrations, or queries
-5. Check [docs/SECURITY.md](docs/SECURITY.md) before touching auth, sessions, or input handling
-6. Check [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) before adding, updating, or removing a dependency
-7. Check [docs/TERMINOLOGY.md](docs/TERMINOLOGY.md) for the canonical name of the host, environments, services, or branches — never invent or reuse old names (e.g. "the Pi", `portfolio-server`)
+2. Check [docs/STYLE_GUIDE.md](./STYLE_GUIDE.md) for naming, formatting, and code organisation rules
+3. Check [docs/TESTING.md](./TESTING.md) before adding or modifying tests
+4. Check [docs/DATABASE.md](./DATABASE.md) before adding or changing any routes, migrations, or queries
+5. Check [docs/SECURITY.md](./SECURITY.md) before touching auth, sessions, or input handling
+6. Check [docs/DEPENDENCIES.md](./DEPENDENCIES.md) before adding, updating, or removing a dependency
+7. Check [docs/TERMINOLOGY.md](./TERMINOLOGY.md) for the canonical name of the host, environments, services, or branches — never invent or reuse old names (e.g. "the Pi", `portfolio-server`)
 8. Check `.github/pull_request_template.md` when raising a PR — every section must be filled in
 9. Check `.github/ISSUE_TEMPLATE/` when creating an issue — use `bug_report.md` or `feature_request.md` as appropriate
 10. Review recent commits to match code style

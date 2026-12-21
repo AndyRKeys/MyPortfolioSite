@@ -1,6 +1,8 @@
 # Backup and Recovery
 
-Daily PostgreSQL + uploads backups run automatically on `ak-home-server` via cron. Offsite cloud sync is scaffolded (rclone → Backblaze B2) but **not currently configured** — local-only retention is the deliberate choice for now (see [Offsite sync](#offsite-sync-deferred)).
+Daily PostgreSQL backups run automatically on `ak-home-server` via cron. Offsite cloud sync is scaffolded (rclone → Backblaze B2) but **not currently configured** — local-only retention is the deliberate choice for now (see [Offsite sync](#offsite-sync-deferred)).
+
+> ⚠️ **Uploaded media is not backed up automatically (#592).** The nightly script archives the repo's empty `uploads/` folder, but CVs, photos and videos live in the Docker volume `portfolio_prod_uploads_data`. Until that is fixed, take [manual uploads backups](#back-up-uploads-manually).
 
 This document describes the automated flow, how to verify it, how to take ad-hoc backups, and how to restore.
 
@@ -17,7 +19,7 @@ This document describes the automated flow, how to verify it, how to take ad-hoc
 What it does:
 
 - Dumps `portfolio_prod` via `docker compose exec postgres pg_dump` (plain SQL, gzipped)
-- Archives `~/MyPortfolioSite/uploads/` (tar + gzip) if non-empty
+- Archives `~/MyPortfolioSite/uploads/`, which holds only `.gitkeep`, so the `uploads-*.tar.gz` files contain no media (#592)
 - Writes to `~/backups/prod/portfolio-YYYYMMDD-HHMMSS.sql.gz` and `uploads-YYYYMMDD-HHMMSS.tar.gz`
 - Rotates: deletes files older than 7 days
 - If rclone is configured, fires `offsite-sync.sh` in the background (currently a no-op — see [Offsite sync](#offsite-sync-deferred))
@@ -46,6 +48,21 @@ Useful before a risky deploy, schema change, or content migration:
 /home/modnar3/MyPortfolioSite/scripts/backup/db-backup.sh
 ```
 
+This covers the database only. Back up uploads separately:
+
+### Back up uploads manually
+
+```bash
+# Archive the uploads volume from the running prod backend (read-only)
+docker compose -f ~/MyPortfolioSite/docker-compose.yml exec -T backend \
+  tar czf - -C /app/uploads . > ~/backups/uploads-manual-$(date +%Y%m%d-%H%M%S).tar.gz
+
+# Check the newest archive lists real files, not just folders
+tar tzf "$(ls -t ~/backups/uploads-manual-*.tar.gz | head -1)"
+```
+
+These files sit outside `~/backups/prod/`, so the 7-day rotation does not delete them. Remove old ones yourself.
+
 ---
 
 ## What's backed up
@@ -53,11 +70,11 @@ Useful before a risky deploy, schema change, or content migration:
 | Asset | How | Where | Retention |
 |---|---|---|---|
 | `portfolio_prod` DB | `pg_dump` + gzip (daily cron) | `~/backups/prod/portfolio-*.sql.gz` | 7 days local |
-| `~/MyPortfolioSite/uploads/` (CVs, images) | tar + gzip (daily cron) | `~/backups/prod/uploads-*.tar.gz` | 7 days local |
+| Uploaded media (CVs, photos, videos) | ❌ Manual only (#592) | `~/backups/uploads-manual-*.tar.gz` | Until you delete them |
 
 **Not backed up automatically:**
 
-- `portfolio_dev` database — take ad-hoc snapshots if needed
+- `portfolio_dev` database and uploads — take ad-hoc snapshots if needed
 - `.env` files — see [docs/UNTRACKED_FILES.md](./UNTRACKED_FILES.md); take a manual copy when secrets change
 - Nginx config templates — checked into git (`scripts/config/`)
 - Application code — lives in GitHub
@@ -66,7 +83,7 @@ Useful before a risky deploy, schema change, or content migration:
 
 ## Offsite sync (deferred)
 
-`scripts/backup/offsite-sync.sh` is ready to sync to Backblaze B2 via rclone (DB dumps + uploads, 30-day retention offsite), but rclone is **not currently configured** on `ak-home-server`. Local backups are the current intended protection — they cover database corruption and accidental deletions, but not a host loss.
+`scripts/backup/offsite-sync.sh` can sync DB dumps to Backblaze B2 via rclone (30-day retention offsite). It copies the same empty `uploads/` folder, so it needs the #592 fix before it covers media, and rclone is **not currently configured** on `ak-home-server`. Local backups are the current intended protection — they cover database corruption and accidental database deletions, but not a host loss or lost uploads.
 
 If/when offsite is wanted later, the setup is:
 
@@ -116,10 +133,18 @@ This stops the backend, drops + recreates `portfolio_prod`, restores via `gunzip
 
 ### 5. Restore uploads
 
+Use a **manual** uploads archive; the nightly `uploads-*.tar.gz` files are empty (#592). With the stack running:
+
 ```bash
-cd ~/MyPortfolioSite
-tar xzf ~/backups/prod/uploads-YYYYMMDD-HHMMSS.tar.gz
+# Unpack into the uploads volume. Files with the same name are overwritten; others are kept
+docker compose -f ~/MyPortfolioSite/docker-compose.yml exec -T backend \
+  tar xzf - -C /app/uploads < ~/backups/uploads-manual-YYYYMMDD-HHMMSS.tar.gz
+
+# Check the files are there
+docker compose -f ~/MyPortfolioSite/docker-compose.yml exec -T backend find /app/uploads -type f
 ```
+
+This backup and restore method was tested on 2026-12-21 against a throwaway volume: every file matched.
 
 ### 6. Smoke test
 

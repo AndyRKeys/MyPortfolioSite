@@ -27,7 +27,9 @@ for trigger files written by the admin panel and calls `deploy.sh` natively.
 > **Note:** `jq` is required by the daemon to parse trigger files. Install it once with:
 > `sudo apt install jq`
 
-**Install (one-time, after first deploy of a branch containing the daemon):**
+**Status (2026-12-21): not installed on `ak-home-server`.** Deploys queued from the admin panel will wait and never run until you install it. Deploys from Windows (`*-deploy.ps1`) do not need it.
+
+**Install (one-time):**
 
 ```bash
 # Create the queue dir BEFORE the first `docker compose up` — if Docker
@@ -143,7 +145,7 @@ less ~/logs/dev-deploy.log.1
 zless ~/logs/dev-deploy.log.2.gz
 zgrep -n "DEPLOY FAILED" ~/logs/prod-deploy.log.*.gz
 
-# One-time on an existing server, from the PROD checkout (the dev checkout switches branches).
+# One-time on an existing server (not yet done on ak-home-server as of 2026-12-21), from the PROD checkout (the dev checkout switches branches).
 # New servers get it from server-setup.sh
 bash ~/MyPortfolioSite/scripts/ops/rotate-ops-logs.sh --install-cron
 crontab -l | grep rotate-ops-logs     # expect the 03:17 line
@@ -199,9 +201,8 @@ This will:
 
 - SSH into `ak-home-server`
 - Pull the latest `main`
-- Rebuild images
+- Rebuild images and restart the prod stack
 - Apply schema (idempotent)
-- Restart the prod stack
 - Run automated backend tests and regression checks as part of the deploy (see **docs/TESTING.md**)
 
 If the script reports a failure, it will roll back; check the backend logs on the server.
@@ -216,6 +217,7 @@ On the server (dev stack):
 cd ~/MyPortfolioSite-dev
 bash scripts/tests/test-regression.sh \
   --base-url https://dev.andykeys.me:3001 \
+  --resolve dev.andykeys.me:3001:127.0.0.1 \
   --compose-file docker-compose.yml \
   --service backend \
   --insecure
@@ -227,10 +229,12 @@ On the server (prod stack, only if needed and safe):
 cd ~/MyPortfolioSite
 bash scripts/tests/test-regression.sh \
   --base-url https://andykeys.me \
+  --resolve andykeys.me:443:127.0.0.1 \
   --compose-file docker-compose.yml \
-  --service backend \
-  --insecure
+  --service backend
 ```
+
+`--resolve` is needed because the server cannot reach its own public hostnames. Leave `--insecure` off for prod, so a bad certificate fails the run.
 
 For a specific PR, run its PowerShell smoke test from Windows against dev (see **docs/TESTING.md** and `scripts/tests/Test-PR<N>.ps1`).
 
@@ -432,11 +436,23 @@ cat ~/MyPortfolioSite/.git/pre-deploy-sha
 
 If a prod deploy introduces a serious regression and you need to roll back quickly:
 
-1. Identify the last known-good release in **docs/RELEASE_NOTES.md** and its commit/branch.
-2. On your local machine, create a hotfix branch from that known-good state if needed (see README and docs/AI.md for hotfix flow).
-3. On the server, you can temporarily roll back the running containers to the previous image tag if you have it, or redeploy `main` at the last good commit.
+1. Find the last good commit: the pre-deploy commit (commands above), or the previous release in **docs/RELEASE_NOTES.md**.
+2. Redeploy it from Windows:
 
-> This section intentionally stays high-level; when a more specific rollback recipe is in place, link or inline it here.
+   ```powershell
+   .\scripts\deploy\prod-deploy.ps1 -Rollback <sha>
+   ```
+
+   Or on the server:
+
+   ```bash
+   bash ~/MyPortfolioSite/scripts/deploy/deploy.sh --env prod --rollback <sha>
+   ```
+
+3. Check the banner reads `DEPLOY ROLLED BACK` and `/api/health` returns 200.
+4. Fix `main` with a hotfix (see docs/AI.md); otherwise the next deploy brings the problem back.
+
+A rollback restores code, not data. Database migrations are not reversed.
 
 ---
 
@@ -445,5 +461,6 @@ If a prod deploy introduces a serious regression and you need to roll back quick
 - **[docs/INFRASTRUCTURE.md](./INFRASTRUCTURE.md)** — host-level infrastructure, both environments, backups, Dropbear unlock
 - **[docs/DEV_ENVIRONMENT.md](./DEV_ENVIRONMENT.md)** — dev server Docker stack, dev `.env`, dev deploy scripts
 - **[docs/PROD_ENVIRONMENT.md](./PROD_ENVIRONMENT.md)** — prod Docker stack, prod `.env`, prod deploy scripts
+- **[docs/BACKUP.md](./BACKUP.md)** — backups, what they miss, and restore steps
 - **[docs/TESTING.md](./TESTING.md)** — automated deploy-time checks, regression tests, PR smoke tests
 - **[docs/DEPLOYMENT_LESSONS_LEARNED.md](./DEPLOYMENT_LESSONS_LEARNED.md)** — past incidents and what changed as a result
