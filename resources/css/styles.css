@@ -891,6 +891,17 @@ footer a:hover {
     font-style: italic;
 }
 
+.project-meta a {
+    color: var(--color-accent);
+    text-decoration: none;
+    font-weight: 500;
+}
+
+.project-meta a:hover {
+    color: var(--color-accent-hover);
+    text-decoration: underline;
+}
+
 /* Skills section */
 .skills-container {
     display: flex;
