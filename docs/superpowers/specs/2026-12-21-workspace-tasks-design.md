@@ -2,9 +2,9 @@
 
 **Date:** 2026-12-21
 **Issue:** #548, part of epic #553
-**Status:** Awaiting approval
+**Status:** Approved 2026-12-21
 
-Items marked **(my call)** were not discussed with the owner. They are proposals to check while reading.
+Items marked **(my call)** were proposed in this document and approved with it.
 
 ## Why
 
@@ -137,7 +137,7 @@ Tags are created by naming them in a task's `tags` list, so there is no separate
 
 Text from the database is written with `textContent` or `escapeHtml`. No inline scripts or handlers, because the CSP blocks them.
 
-## Stylesheet caching: fix first
+## Stylesheet caching: fix first (#612)
 
 nginx tells browsers to keep CSS for a year and never recheck it, and the pages link to `styles.css` with no version. Only `.js` links get one. Anyone who has visited before keeps the old styles, so the new pages would look broken until a hard refresh.
 
