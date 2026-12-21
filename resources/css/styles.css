@@ -1776,7 +1776,7 @@ details.deploy-run + details.deploy-run {
 }
 
 .github-fallback a {
-    color: var(--color-accent);
+    color: var(--color-link);
 }
 
 .github-profile-link {
@@ -1785,7 +1785,7 @@ details.deploy-run + details.deploy-run {
 }
 
 .github-profile-link a {
-    color: var(--color-accent);
+    color: var(--color-link);
     text-decoration: none;
     font-size: 0.95rem;
     font-weight: 500;
@@ -1793,7 +1793,6 @@ details.deploy-run + details.deploy-run {
 }
 
 .github-profile-link a:hover {
-    color: var(--color-accent-hover);
     text-decoration: underline;
 }
 
@@ -1994,7 +1993,7 @@ details.deploy-run + details.deploy-run {
 }
 
 .post-back-link {
-    color: var(--color-accent);
+    color: var(--color-link);
     text-decoration: none;
     font-weight: 500;
     font-size: 0.9rem;
