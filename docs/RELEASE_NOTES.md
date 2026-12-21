@@ -4,7 +4,7 @@
 
 **Released:** 2026-12-21  
 **Branch:** release/2026-12-21-2  
-**PR:** #PRNUM  
+**PR:** #617  
 **Closes:** #521, #548, #593, #610, #612
 
 ### Summary
