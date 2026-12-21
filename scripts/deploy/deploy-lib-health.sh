@@ -37,7 +37,7 @@ wait_for_health() {
     return
   fi
 
-  [ -n "$curl_opts" ] && dwarn "SSL verification disabled for health check (self-signed cert)"
+  [ "${HEALTH_INSECURE:-0}" = "1" ] && dinfo "SSL verification disabled for health check (self-signed cert)"
 
   local attempts=$(( timeout / interval ))
   dinfo "Polling $url (${timeout}s timeout)..."

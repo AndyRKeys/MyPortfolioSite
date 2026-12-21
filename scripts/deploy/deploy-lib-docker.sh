@@ -432,7 +432,8 @@ apply_schema() {
   dsection "Phase 5b: applying DB schema"
   local postgres_service="${POSTGRES_SERVICE:-postgres}"
 
-  if ! dc exec -T "$postgres_service" \
+  # Hide "already exists, skipping" notices; warnings and errors still show (#610)
+  if ! dc exec -T -e PGOPTIONS="-c client_min_messages=warning" "$postgres_service" \
       psql -U "${DB_USER:-postgres}" -d "${DB_NAME:-portfolio_prod}" \
       -f /docker-entrypoint-initdb.d/01-schema.sql \
       >> "$LOG_FILE" 2>&1; then

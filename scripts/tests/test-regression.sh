@@ -110,12 +110,11 @@ SKEY_HEADER=()
 # When curl connects to the host via loopback (e.g. 127.0.0.1:443 on prod),
 # Docker's NAT rewrites the source IP before the nginx container sees it, so
 # the backend stores the bridge gateway (e.g. 172.20.0.1) rather than loopback.
-# Detect it by reading the default route inside the container.
+# Ask Docker for it: the backend image has no `ip` command (#610).
 DOCKER_GW=""
 if [ -n "$COMPOSE_FILE" ]; then
-  DOCKER_GW=$(docker compose -f "$COMPOSE_FILE" exec -T "$SERVICE" \
-    sh -c "ip route show default 2>/dev/null | awk '/default/ {print \$3}' | head -1" \
-    2>/dev/null | tr -d '\r\n' || true)
+  DOCKER_GW=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{println .Gateway}}{{end}}' \
+    "$(docker compose -f "$COMPOSE_FILE" ps -q "$SERVICE" 2>/dev/null)" 2>/dev/null | head -1 | tr -d '\r\n' || true)
   if [ -n "$DOCKER_GW" ]; then
     say "  ${C_CYAN}${C_BOLD}ℹ  [INFO]${C_RESET}  Docker bridge gateway detected: $DOCKER_GW"
   else
