@@ -23,7 +23,7 @@ dc() {
   "$PG_BIN/psql" "${@//\/docker-entrypoint-initdb.d\/01-schema.sql/$SCHEMA}"
 }
 dinfo() { echo "INFO $*"; }; dok() { echo "OK $*"; }; dwarn() { echo "WARN $*"; }; dfail() { echo "FAIL $*"; }
-dstatus() { :; }; dsection() { :; }
+dstatus() { echo "STATUS $*"; }; dsection() { :; }
 export -f curl dc dinfo dok dwarn dfail dstatus dsection
 
 # OUT is used in the strings passed to assert, which shellcheck can't see
@@ -42,11 +42,15 @@ export DB_USER=postgres DB_NAME=portfolio_test
 sql postgres "CREATE DATABASE portfolio_test"
 run deploy-lib-docker.sh apply_schema
 : > "$LOG_FILE"; run deploy-lib-docker.sh apply_schema
-assert "second run succeeds without 'already exists' notices" '[[ "$OUT" == *"OK Schema applied"* ]] && ! grep -q NOTICE "$LOG_FILE"'
+assert "second run succeeds without 'already exists' notices" '[[ "$OUT" == *"STATUS schema status=ok"*"OK Schema applied"* ]] && [[ "$OUT" != *WARN* ]] && ! grep -q NOTICE "$LOG_FILE"'
 assert "the schema really was applied" '[ "$(sql portfolio_test "SELECT count(*) FROM posts")" = 0 ]'
-SCHEMA="$WORK/bad.sql"; echo "DO \$\$ BEGIN RAISE WARNING 'careful'; END \$\$; SELECT nope;" > "$SCHEMA"; : > "$LOG_FILE"
+SCHEMA="$WORK/bad.sql"; echo "DO \$\$ BEGIN RAISE WARNING 'careful'; END \$\$; SELECT nope; CREATE TABLE after_error (id int);" > "$SCHEMA"; : > "$LOG_FILE"
 run deploy-lib-docker.sh apply_schema
 assert "warnings and errors still reach the log" 'grep -q "WARNING:  careful" "$LOG_FILE" && grep -q "ERROR:  column \"nope\"" "$LOG_FILE"'
+assert "a failed statement warns with the error, and never says applied" '[[ "$OUT" == *"STATUS schema status=warn"*"WARN "*"column \"nope\" does not exist"* ]] && [[ "$OUT" != *"OK Schema"* ]]'
+assert "statements after the failed one still run" '[ "$(sql portfolio_test "SELECT count(*) FROM after_error")" = 0 ]'
+DB_NAME=missing run deploy-lib-docker.sh apply_schema
+assert "can't connect: warns with the reason" '[[ "$OUT" == *"WARN "*"database \"missing\" does not exist"* ]] && [[ "$OUT" != *"OK Schema"* ]]'
 
 echo
 echo "Passed: $PASS  Failed: $FAIL"

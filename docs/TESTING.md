@@ -89,7 +89,7 @@ bash scripts/tests/test-prune-client-errors.sh   # expect: Passed: 8  Failed: 0
 `scripts/tests/test-deploy-messages.sh` (#610) checks that the health check and schema steps print warnings only when something is wrong. Same workflow and requirements.
 
 ```bash
-bash scripts/tests/test-deploy-messages.sh   # expect: Passed: 5  Failed: 0
+bash scripts/tests/test-deploy-messages.sh   # expect: Passed: 8  Failed: 0
 ```
 
 ---
