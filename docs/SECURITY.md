@@ -22,16 +22,16 @@ Two independent methods are supported. Either can be used to obtain a JWT.
 
 ### 1. WebAuthn / FIDO2 Passkeys (primary)
 
-1. **Registration** (`/auth/webauthn/register/*`)
-   - Browser requests a challenge from the server (`/begin`)
+1. **Registration** (`/auth/passkey/register/*`, requires a JWT)
+   - Browser requests a challenge from the server (`/start`)
    - Challenge is stored in `webauthn_challenges` with an expiry (~5 min)
    - Browser creates a credential using the platform authenticator (Touch ID, Face ID, Windows Hello, etc.)
-   - Server verifies the response and stores the credential in `passkeys` (`/complete`)
+   - Server verifies the response and stores the credential in `passkeys` (`/finish`)
 
-2. **Authentication** (`/auth/webauthn/login/*`)
-   - Browser requests a challenge (`/begin`)
+2. **Authentication** (`/auth/passkey/login/*`)
+   - Browser requests a challenge (`/start`)
    - Browser signs the challenge with the stored private key
-   - Server verifies the signature against the stored `public_key` and checks the `counter` has incremented (`/complete`)
+   - Server verifies the signature against the stored `public_key` and checks the `counter` has incremented (`/finish`)
    - On success, a signed JWT is returned
 
 **Replay protection:** The `counter` field in `passkeys` increments on every use. The server rejects any response where the counter has not increased, preventing cloned-credential replay attacks.
@@ -63,9 +63,9 @@ Two independent methods are supported. Either can be used to obtain a JWT.
 ## JWT
 
 - Signed with `JWT_SECRET` (env var — must be set at startup or the server exits)
-- Expiry controlled by `JWT_EXPIRY` (e.g. `7d`)
-- Carried in an `Authorization: Bearer <token>` header or a `token` cookie
-- Validated by the `authenticate` middleware (`backend/middleware/authenticate.js`) on all protected routes
+- Expiry controlled by `JWT_EXPIRY` (default `1h`)
+- Carried only in an `Authorization: Bearer <token>` header; cookies are not accepted. The browser keeps it in `localStorage`
+- Validated by the `authenticate` middleware (`backend/middleware/authenticate.js`) on all protected routes. Deploy routes use `authenticateDeploy`, which also accepts a scoped service JWT signed with `SERVICE_JWT_SECRET` (#275)
 
 **No refresh tokens.** Expired JWTs require re-authentication.
 
@@ -76,33 +76,44 @@ Two independent methods are supported. Either can be used to obtain a JWT.
 | Route pattern | Auth required | Notes |
 |--------------|---------------|-------|
 | `GET /api/posts` | No | Published posts only (`published_at IS NOT NULL`) |
-| `GET /api/posts/:id` | No | Published only |
+| `GET /api/posts/:slug` | No | Published only |
 | `GET /api/travel` | No | Published travel memories only |
 | `GET /api/travel/:id` | No | Published only |
 | `GET /api/posts/all` | Yes | All posts including drafts |
 | `GET /api/travel/all` | Yes | All memories including drafts |
-| `GET /api/travel/admin/:id` | Yes | Includes drafts |
+| `GET /api/posts/admin/:id`, `GET /api/travel/admin/:id` | Yes | Includes drafts |
 | `POST /api/posts` | Yes | Create post |
 | `PUT /api/posts/:id` | Yes | Edit post |
 | `DELETE /api/posts/:id` | Yes | Delete post |
 | `POST /api/travel` | Yes | Create memory |
 | `PUT /api/travel/:id` | Yes | Edit memory |
 | `DELETE /api/travel/:id` | Yes | Delete memory |
-| `GET /api/stats` | Yes | Page visit counts |
+| `POST /api/travel/:id/photos/bulk`, `POST /api/travel/import`, `DELETE /api/travel/:id/media/:mediaId` | Yes | Bulk photos, import, media removal |
+| `GET /api/ai-blog`, `GET /api/ai-blog/:slug` | No | Published only |
+| Other `/api/ai-blog` routes | Yes | Drafts, CRUD, AI generation |
+| `/api/upload/*` | Yes | Media upload and processing status |
+| `GET /api/cv`, `GET /api/cv/exists` | No | Current CV download |
+| Other `/api/cv` routes | Yes | Upload, versions, delete |
+| `/api/deploy/*` | Yes | Admin JWT or scoped service JWT |
+| `GET /api/audit` | Yes | Admin activity log |
+| `GET /api/search`, `GET /api/github/activity` | No | Published content; public GitHub activity |
+| `POST /api/stats/visit` | No | Records a page visit |
+| `GET /api/stats/visits`, `GET /api/stats/metrics` | Yes | Visit counts and request metrics |
 | `POST /api/contact` | No | Rate-limited |
-| `POST /api/auth/*` | No | Auth endpoints |
+| `POST /api/auth/email/*`, `POST /api/auth/passkey/login/*` | No | Login. Rate-limited |
+| `POST /api/auth/passkey/register/*`, `GET /api/auth/me`, `/api/auth/passkeys` | Yes | Session and passkey management |
 | `POST /api/debug/errors` | No | Client error reports. Rate-limited; URL query strings and fragments are stripped before storing and logging (#567) |
 | `GET /api/debug/errors` | Yes | Stored client errors. Admin JWT in **every** environment; it never depends on `NODE_ENV` (#567) |
-| `GET /health` | No | **Internal only** — direct backend port; nginx does not proxy this path (#279) |
+| `GET /health` | No | **Internal only** — direct backend port; nginx does not proxy this path (#279). The public health check is `GET /api/health` |
 
 ---
 
 ## Input Validation & Sanitization
 
 - **SQL injection:** All database queries use parameterized queries (`$1, $2, …`). String concatenation into SQL is never used.
-- **XSS — frontend:** User-supplied strings are escaped with `escapeHtml()` (`resources/js/utils/html.js`) before being set as `innerHTML`. Markdown is parsed with `marked` then sanitized with a custom `sanitizeHtml()` function that strips `<script>`, `<iframe>`, `<object>`, `<embed>`, and `on*` event handler attributes.
+- **XSS — frontend:** User-supplied strings are escaped with `escapeHtml()` (`resources/js/utils/html.js`) before being set as `innerHTML`. Markdown is parsed with `marked`, then sanitized with DOMPurify.
 - **XSS — backend:** The API returns JSON; the frontend is responsible for safe rendering.
-- **Input validation middleware:** `backend/middleware/validate.js` provides reusable validators for common fields (title, notes, lat/lng, dates). Used on POST/PUT routes.
+- **Input validation middleware:** `backend/middleware/validate.js` provides Zod schemas for request bodies (posts, travel, contact, auth). Used on POST/PUT routes.
 
 ---
 
@@ -120,17 +131,24 @@ Two independent methods are supported. Either can be used to obtain a JWT.
 
 The following routes are rate-limited using the `rate_limits` table (DB-backed — survives container restarts):
 
-| Route | Limit | Middleware |
-|---|---|---|
-| `POST /api/contact` | Thresholds in code (not public) | `createRateLimiter` |
-| `POST /api/debug/errors` | 50 req/min/IP | `createRateLimiter` |
-| `POST /api/debug/csp-violations` | 50 req/min/IP | `createRateLimiter` |
-| `POST /api/auth/email/send` | 5 req/hr/IP | `createRateLimiter` |
-| Passkey register/login | 10 req/hr/IP | `createRateLimiter` |
+| Route | Limit per IP |
+|---|---|
+| `POST /api/contact` | Thresholds in code (not public) |
+| `POST /api/auth/email/send` | 5/hour |
+| `/api/auth/email/verify` | 20/hour |
+| Passkey register/login | 10/hour |
+| Other `/api/auth` account routes | 60/min |
+| `/api/posts`, `/api/ai-blog`, `/api/travel`, `/api/audit` | 120/min each |
+| `/api/upload`, `/api/cv` | 30/min each |
+| `/api/deploy` | 60/min reads, 10/min writes |
+| `/api/debug` reports and error list | 50/min |
+| `/api/stats`, `/api/search`, `/api/health` | 60/min each |
+
+Limits live in `backend/utils/constants.js`. Each limiter is built with `rateLimit(rateLimiterOptions({...}))` from `backend/middleware/rateLimiter.js` and must come before the auth middleware. A logged-in admin is exempt, except on the email, passkey and health routes. If the database is unavailable, requests are allowed and the error is logged.
 
 The debug endpoints were previously in-memory only (reset on container restart); migrated to DB-backed in #337.
 
-Other routes have no rate limiting. This is a known trade-off for a low-traffic personal site.
+Not limited: `GET /api/github/activity` and the `/api/debug` test-page routes.
 
 ---
 
@@ -165,11 +183,11 @@ All response security headers come from one snippet, `scripts/config/nginx-secur
 
 | Area | Trade-off |
 |------|-----------|
-| Rate limiting scope | Contact form and auth endpoints (`/auth/email/send`, `/auth/email/verify` (separate budgets, #581), passkey register/login) are rate-limited; other admin routes rely on JWT expiry |
-| CSRF | Not implemented — admin actions use JWT Bearer tokens (not cookies by default), so standard CSRF attacks are not applicable |
+| Rate limiting | Per IP, and fails open if the database is down, so an outage cannot lock the admin out |
+| CSRF | Not implemented — admin actions use JWT Bearer tokens, never cookies, so standard CSRF attacks are not applicable |
 | Email delivery | Outlook OAuth2 (Graph API) credentials in `.env`; if email is unavailable, magic links fail (fallback: use passkey) |
 | Refresh token | Outlook refresh token in `.env` is long-lived; if leaked it allows sending mail as the admin until revoked in Azure |
-| Passkey-only deployment | WebAuthn requires HTTPS in production and `localhost` in dev — other origins will fail |
+| Passkey-only deployment | WebAuthn requires HTTPS on a real hostname, or `localhost` — IP addresses and other origins will fail |
 | Single user | No multi-user, role-based access control, or public signup — intentional |
 
 ---
@@ -179,11 +197,13 @@ All response security headers come from one snippet, `scripts/config/nginx-secur
 | Variable | Purpose |
 |----------|---------|
 | `JWT_SECRET` | Signs all JWTs. Must be a long random string. Server exits on startup if missing. |
-| `JWT_EXPIRY` | Token lifetime, e.g. `7d` |
-| `WEBAUTHN_RP_ID` | Relying Party ID — must match the domain exactly (`andykeys.me` in prod, `localhost` in dev) |
-| `WEBAUTHN_ORIGIN` | Full origin — must match exactly (`https://andykeys.me` or `http://localhost`) |
+| `JWT_EXPIRY` | Token lifetime (default `1h`) |
+| `SERVICE_JWT_SECRET` | Signs scoped service JWTs for deploy routes. Must differ from `JWT_SECRET` |
+| `SERVICE_KEY` | Lets internal checks such as the regression run skip rate limits |
+| `WEBAUTHN_RP_ID` | Relying Party ID — must match the domain exactly (`andykeys.me` in prod, `dev.andykeys.me` on the dev server, `localhost` locally) |
+| `WEBAUTHN_ORIGIN` | Full origin — must match exactly (`https://andykeys.me`, `https://dev.andykeys.me:3001` or `http://localhost`) |
 | `OUTLOOK_CLIENT_ID/SECRET/REFRESH_TOKEN/EMAIL` | Outlook OAuth2 (Graph API) email sending — preferred method |
 | `SMTP_HOST/PORT/USER/PASS` | SMTP fallback for non-Outlook providers — used only if `OUTLOOK_*` absent |
 | `ADMIN_EMAIL` | The only address magic links are sent to |
 
-Never commit `.env`. See `backend/.env.example` for the full list.
+Never commit `.env`. See `.env.example` and `.env.dev-server.example` for the full list.

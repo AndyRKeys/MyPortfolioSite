@@ -6,35 +6,36 @@ This document lists files and directories that are **not tracked in git** but ar
 
 ### `.env` — Environment Configuration
 
-**Location:** `~/.env` (dev server) or `$(git rev-parse --show-toplevel)/.env` (local testing)
+**Location:** the repo root — `~/MyPortfolioSite/.env` (prod), `~/MyPortfolioSite-dev/.env` (dev server), or your local checkout
 
 **Purpose:** Secrets, credentials, and environment-specific settings that must never be committed.
 
 **How it's created:**
 
-- Deployment script copies from `.env.dev-server.example` template
-- Or manually: `cp .env.dev-server.example .env`
-- Then edit with real values (LAN_IP, passwords, API keys, etc.)
+- The deploy script copies the template if `.env` is missing, then stops so you can fill it in
+- Templates: `.env.dev-server.example` (dev server), `.env.example` (prod and local)
+- Then edit with real values (hostname, passwords, API keys, etc.)
 
-**What goes in it:**
+**What goes in it** (dev server example; the template lists every variable):
 
 ```bash
 # Network & WebAuthn
 LAN_IP=192.168.x.x
-WEBAUTHN_RP_ID=192.168.x.x
-WEBAUTHN_ORIGIN=https://192.168.x.x:3001
-FRONTEND_URL=https://192.168.x.x:3001
-DOMAIN=yourdomain.example.com
+SITE_HOST=dev.andykeys.me          # must be a hostname; WebAuthn rejects IPs
+WEBAUTHN_RP_ID=dev.andykeys.me     # same as SITE_HOST
+WEBAUTHN_ORIGIN=https://dev.andykeys.me:3001
+FRONTEND_URL=https://dev.andykeys.me:3001
 
 # Secrets (never commit these!)
 DB_PASSWORD=your_secure_password_here
 JWT_SECRET=long_random_string_min_32_chars
 
-# Email (optional)
-SMTP_HOST=smtp.gmail.com
-SMTP_USER=your@email.com
-SMTP_PASS=app_password_here
-ADMIN_EMAIL=you@example.com
+# Login and email
+ADMIN_EMAIL=you@example.com        # required; only address that can log in
+OUTLOOK_CLIENT_ID=...              # Outlook is the preferred transport
+OUTLOOK_CLIENT_SECRET=...
+OUTLOOK_REFRESH_TOKEN=...
+OUTLOOK_EMAIL=...
 ```
 
 **How Docker uses it:**
@@ -54,25 +55,26 @@ ADMIN_EMAIL=you@example.com
 
 **How they're created:**
 
-- Automatically by deployment: `bash scripts/setup/generate-dev-certs.sh $LAN_IP`
-- Or manually: `bash scripts/setup/generate-dev-certs.sh 192.168.68.81`
+- Automatically by deployment: `bash scripts/setup/generate-dev-certs.sh $LAN_IP $SITE_HOST`
+- Or manually: `bash scripts/setup/generate-dev-certs.sh 192.168.x.x dev.andykeys.me`
 
 **Why it's untracked:**
 
 - Private key should never be committed
 - Certificate is specific to server IP/hostname
-- Regenerated when LAN_IP changes
+- Regenerated when `LAN_IP` or `SITE_HOST` changes
 
-### `uploads/` — User-Uploaded Files
+### Uploaded files
 
-**Location:** `uploads/` (repository root)
+**Location:** on the server, the Docker volumes `portfolio_prod_uploads_data` and `portfolio_dev_uploads_data`, mounted at `/app/uploads` in the backend. The `uploads/` folder in the repo is used only by local Docker dev; on the server it stays empty.
 
-**Purpose:** Stores user uploads (PDFs, images) from the admin console.
+**Purpose:** Stores user uploads (PDFs, images, videos) from the admin console.
 
 **How it's managed:**
 
-- Created automatically by deployment: `mkdir -p uploads/`
-- Persisted in Docker volume: `uploads_dev_data:/app/uploads`
+- Docker creates the volume on first start, and it survives rebuilds and `docker compose down`
+- `docker compose down -v` **deletes** it
+- **Not covered by the nightly backup (#592)** — see [BACKUP.md](./BACKUP.md)
 - Never committed (`.gitignore`)
 
 **Why it's untracked:**
@@ -95,10 +97,10 @@ Stores:
 
 **Not directly in repo, but critical:**
 
-- `postgres_dev_data` — Database files
-- `uploads_dev_data` — Uploaded files
+- `portfolio_prod_postgres_data`, `portfolio_dev_postgres_data` — Database files
+- `portfolio_prod_uploads_data`, `portfolio_dev_uploads_data` — Uploaded files
+- Names come from `COMPOSE_PROJECT_NAME`, or `POSTGRES_VOLUME_NAME` / `UPLOADS_VOLUME_NAME` if set in `.env`
 - Database is initialized from `backend/db/schema.sql` (tracked in repo)
-- Uploads directory is created on first deploy
 
 ## Deployment Script Checklist
 
@@ -107,10 +109,9 @@ The deployment script (`scripts/deploy/deploy.sh --env dev`) automatically:
 1. ✅ Clones repo (if needed)
 2. ✅ Creates `.env` from template if missing
 3. ✅ Validates `.env` (required variables, no placeholders)
-4. ✅ Generates certificates if needed (skips if LAN_IP unchanged)
-5. ✅ Creates `uploads/` directory
-6. ✅ Initializes database from `backend/db/schema.sql`
-7. ✅ Starts containers with Docker Compose
+4. ✅ Generates certificates if needed (skips if `LAN_IP` and `SITE_HOST` are unchanged)
+5. ✅ Starts containers with Docker Compose
+6. ✅ Applies `backend/db/schema.sql`
 
 **What the script does NOT do** (requires manual setup):
 
@@ -123,36 +124,27 @@ The deployment script (`scripts/deploy/deploy.sh --env dev`) automatically:
 ### Rebuild everything from scratch
 
 ```bash
-# On dev server:
-rm -rf ~/MyPortfolioSite-dev
-.\scripts\deploy\dev-deploy.ps1  # from Windows
-# or from the server directly:
-bash ~/MyPortfolioSite-dev/scripts/deploy/switch-branch.sh dev ~/MyPortfolioSite-dev
+# On the server. Keep .env: it is not in git
+cp ~/MyPortfolioSite-dev/.env ~/dev.env.saved
+mv ~/MyPortfolioSite-dev ~/MyPortfolioSite-dev.old
+
+git clone -b dev https://github.com/AndyRKeys/MyPortfolioSite.git ~/MyPortfolioSite-dev
+cp ~/dev.env.saved ~/MyPortfolioSite-dev/.env
 bash ~/MyPortfolioSite-dev/scripts/deploy/deploy.sh --env dev dev
 ```
 
-This will:
+The deploy regenerates certificates and starts the containers. The database and uploads are in Docker volumes, so they are kept. Once the site works, delete `~/MyPortfolioSite-dev.old` and `~/dev.env.saved`. For a full rebuild after losing the host, see [BACKUP.md](./BACKUP.md).
 
-1. Clone the repo
-2. Create `.env` (you configure it)
-3. Generate certificates
-4. Initialize database
-5. Start containers
-
-### Recover database only (keep existing data)
+### Containers removed, data still there
 
 ```bash
-# Docker volumes persist, so data isn't lost
-docker compose -f ~/MyPortfolioSite-dev/docker-compose.dev-server.yml up -d
+# The database and uploads are in Docker volumes, so recreating containers keeps them
+docker compose -f ~/MyPortfolioSite-dev/docker-compose.yml up -d
 ```
 
 ### Recover uploads only
 
-```bash
-# If uploads/ was accidentally deleted:
-mkdir -p ~/MyPortfolioSite-dev/uploads
-docker compose -f ~/MyPortfolioSite-dev/docker-compose.dev-server.yml up -d
-```
+Lost files can only come from a manual uploads archive, because the nightly backup does not include them (#592). Follow **Restore uploads** in [BACKUP.md](./BACKUP.md). Recreating the `uploads/` folder in the repo restores nothing.
 
 ## Local Development Checklist
 
@@ -163,11 +155,11 @@ git clone https://github.com/AndyRKeys/MyPortfolioSite.git
 cd MyPortfolioSite
 
 # Create .env for local testing
-cp .env.dev-server.example .env
-# Edit .env with your LAN_IP and other values
+cp .env.example .env
+# Edit .env with local values
 
 # Start dev environment
-docker compose -f docker-compose.dev-server.yml up -d --build
+docker compose -f docker-compose.local.yml up -d --build
 
 # Or use PowerShell helper
 . scripts/dev/dev-local.ps1 up
@@ -179,7 +171,7 @@ docker compose -f docker-compose.dev-server.yml up -d --build
 
 - `.env` (secrets, passwords, API keys)
 - `scripts/config/certs/dev-server.key` (private key)
-- `uploads/` (user data)
+- Anything in `uploads/` (user data)
 
 **Always use .gitignore:**
 These are in `.gitignore`:
@@ -187,7 +179,8 @@ These are in `.gitignore`:
 ```text
 .env
 scripts/config/certs/
-uploads/
+uploads/*
+!uploads/.gitkeep
 node_modules/
 .DS_Store
 .env.bak-*          # deploy script .env backups
@@ -217,11 +210,11 @@ Backend app reads env vars directly (process.env.JWT_SECRET, etc.)
 Example: WEBAUTHN_ORIGIN flow:
 
 ```text
-.env: WEBAUTHN_ORIGIN=https://192.168.68.81:3001
+.env: WEBAUTHN_ORIGIN=https://dev.andykeys.me:3001
   ↓
 docker-compose.yml backend environment: WEBAUTHN_ORIGIN: ${WEBAUTHN_ORIGIN}
   ↓
-backend/app.js: const origin = process.env.WEBAUTHN_ORIGIN
+backend/routes/auth.js reads process.env.WEBAUTHN_ORIGIN
   ↓
 Used in WebAuthn validation
 ```

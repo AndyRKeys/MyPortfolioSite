@@ -76,9 +76,9 @@ Align colons and values in logically grouped CSS declarations:
 | CSS variables| kebab-case       | `--color-primary`, `--space-4` |
 | Files        | kebab-case       | `blog-post.js`, `travel.css`   |
 | DB columns   | snake_case       | `post_date`, `body_markdown`   |
-| DB tables    | snake_case       | `blog_posts`, `travel_posts`   |
+| DB tables    | snake_case       | `post_media`, `email_tokens`   |
 | Constants    | SCREAMING_SNAKE  | `MAX_RETRIES`, `API_BASE`      |
-| Env vars     | SCREAMING_SNAKE  | `JWT_SECRET`, `DATABASE_URL`   |
+| Env vars     | SCREAMING_SNAKE  | `JWT_SECRET`, `DB_PASSWORD`   |
 | Test files   | Mirror source path, `.test.js` suffix | `tests/routes/posts.test.js` |
 
 ---
@@ -88,12 +88,9 @@ Align colons and values in logically grouped CSS declarations:
 ### Variable Declarations
 
 ```javascript
-// ES modules (modern files) — use const/let
+// Always const/let, never var
 const slug = post.slug;
 let retries = 0;
-
-// Legacy jQuery files — use var
-var $modal = $('#modal');
 ```
 
 ### Functions
@@ -150,7 +147,7 @@ import { formatDate }   from './utils/date.js';
 
 ## CSS
 
-All CSS uses the project's design token system. See [docs/AI.md](docs/AI.md) → Architecture Notes for token structure.
+All CSS uses the project's design token system. Tokens are defined at the top of `resources/css/styles.css`.
 
 ### Tokens
 
@@ -287,10 +284,10 @@ Always use parameterised queries. Never concatenate user input into SQL:
 
 ```javascript
 // ✅ Parameterised
-const result = await pool.query('SELECT * FROM blog_posts WHERE id = $1', [id]);
+const result = await pool.query('SELECT * FROM posts WHERE id = $1', [id]);
 
 // ❌ Concatenated — SQL injection risk
-const result = await pool.query(`SELECT * FROM blog_posts WHERE id = '${id}'`);
+const result = await pool.query(`SELECT * FROM posts WHERE id = '${id}'`);
 ```
 
 ---
@@ -333,16 +330,16 @@ Add a short summary comment above each distinct logical block within a function 
 async function createPost(data) {
     // Validate slug uniqueness
     const existing = await pool.query(
-        'SELECT id FROM blog_posts WHERE slug = $1', [data.slug]
+        'SELECT id FROM posts WHERE slug = $1', [data.slug]
     );
     if (existing.rows.length) throw Object.assign(new Error('Slug already exists'), { status: 409 });
 
     // Build insert
-    const { title, body_markdown, post_date, excerpt, slug } = data;
+    const { title, body_markdown, post_date, slug } = data;
     const result = await pool.query(
-        `INSERT INTO blog_posts (title, body_markdown, post_date, excerpt, slug)
-         VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-        [title, body_markdown, post_date, excerpt, slug]
+        `INSERT INTO posts (title, body_markdown, post_date, slug)
+         VALUES ($1, $2, $3, $4) RETURNING *`,
+        [title, body_markdown, post_date, slug]
     );
 
     // Return created row
@@ -385,7 +382,7 @@ var name = user.name; // Get the user's name
 
 > ⚠️ **Dev runs in Docker — do not run `npm test` directly on your local machine.**
 
-See **[docs/TESTING.md](docs/TESTING.md)** for the full guide, including the smoke test script template. Key conventions:
+See **[docs/TESTING.md](./TESTING.md)** for the full guide, including the smoke test script template. Key conventions:
 
 ### File structure
 
@@ -423,17 +420,17 @@ File naming: `<source-filename>.test.js` in a mirrored path.
 
 ### PR smoke test scripts
 
-Every PR that touches backend code must include a `scripts/tests/Test-PRN.ps1` (where N is the PR number). The **Smoke Test** section of `.github/pull_request_template.md` must be ticked before requesting review — use the script template in [docs/TESTING.md](docs/TESTING.md) as your starting point.
+Every PR that touches backend code must include a `scripts/tests/Test-PRN.ps1` (where N is the PR number). The **Smoke Test** section of `.github/pull_request_template.md` must be ticked before requesting review — use the script template in [docs/TESTING.md](./TESTING.md) as your starting point.
 
-- Run after `dev-local.ps1 up`: `.\scripts\tests\Test-PRN.ps1`
-- Scripts use `docker compose exec` directly — no bash or WSL dependency
+- Run from Windows against the dev server: `.\scripts\tests\Test-PRN.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure`
+- PowerShell only — no bash or WSL dependency
 - Output is captured automatically via `Start-Transcript` — no extra flags needed
 
 ---
 
 ## Git & Commits
 
-Follow the imperative style documented in [docs/AI.md](docs/AI.md) → Commit Conventions:
+Follow the imperative style documented in [docs/AI.md](./AI.md) → Commit Conventions:
 
 ```text
 feat(#78): add travel post detail page

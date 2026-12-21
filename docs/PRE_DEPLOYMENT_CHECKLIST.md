@@ -147,7 +147,7 @@ timedatectl status
 
 - [ ] Can SSH into server: `ssh user@server-ip`
 - [ ] Can run sudo commands without password prompt (ideally)
-- [ ] SSH key-based auth working (if using keys)
+- [ ] **SSH key-based auth working.** The setup script turns off SSH password login, so without a working key you will be locked out
 
 ---
 
@@ -184,15 +184,13 @@ Generate these strong random strings before starting:
 
   Save as: `JWT_SECRET=`________________
 
-### Email Configuration (Optional)
+### Email Configuration
 
-Can be configured later if needed:
+The first login uses an emailed link, so you need this before you can log in:
 
-- [ ] SMTP Host: `smtp-mail.outlook.com` (or your provider)
-- [ ] SMTP Port: `587`
-- [ ] SMTP Username: <your-email@outlook.com>
-- [ ] SMTP App-Specific Password (not your regular password)
-- [ ] Admin Email Address
+- [ ] Admin email address (`ADMIN_EMAIL`, **required**: the only address that can log in)
+- [ ] Outlook (preferred): client ID, client secret and refresh token from `node scripts/generate-outlook-refresh-token.js` (see `RUNBOOK.md` §6)
+- [ ] Or another provider over SMTP: host, port `587`, username and app password. Outlook no longer accepts SMTP passwords
 
 ---
 
@@ -229,9 +227,10 @@ rm -rf /tmp/test
 
 ### Automated Server Readiness Check (Recommended)
 
-Run this script to automatically verify all prerequisites:
+Run this script to automatically verify all prerequisites. It changes nothing:
 
 ```bash
+git clone https://github.com/AndyRKeys/MyPortfolioSite.git ~/MyPortfolioSite   # skip if already cloned
 cd ~/MyPortfolioSite
 bash scripts/deploy/check-server-ready.sh yourdomain.com
 ```
@@ -251,13 +250,7 @@ Expected output: `✓ Server is ready for deployment`
 
 ### Alternative: Manual Verification
 
-If you prefer to check items manually or the script encounters issues:
-
-```bash
-cd ~/MyPortfolioSite
-bash scripts/deploy/server-setup.sh yourdomain.com --check-only
-# Should pass all checks
-```
+If the script has problems, work through sections 1–5 by hand. `server-setup.sh` has **no check-only mode**: running it with any arguments starts the real setup.
 
 ### Backup Current Server State (if migrating)
 
@@ -312,10 +305,7 @@ bash scripts/deploy/server-setup.sh yourdomain.com
 
   Don't manually create SSL files — certbot creates them automatically
 
-- [ ] **Certbot creates these automatically:**
-  - `/etc/letsencrypt/live/yourdomain.com/` (certificates)
-  - `/etc/letsencrypt/options-ssl-nginx.conf`
-  - `/etc/letsencrypt/ssl-dhparams.pem`
+- [ ] **Certbot creates the certificates** in `/etc/letsencrypt/live/yourdomain.com/`
 
 - [ ] Only if certbot repeatedly fails: check `/var/log/letsencrypt/letsencrypt.log` for details
 

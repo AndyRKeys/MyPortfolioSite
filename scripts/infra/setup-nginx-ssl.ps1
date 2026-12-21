@@ -6,7 +6,7 @@
 # restarts PM2 (`pm2 restart portfolio-backend`). None of that
 # reflects the current setup: production runs on Ubuntu Server
 # (ak-home-server) with Nginx + backend in Docker Compose
-# (docker-compose.prod.yml), and the repo lives at ~/MyPortfolioSite
+# (docker-compose.yml), and the repo lives at ~/MyPortfolioSite
 # (prod) / ~/MyPortfolioSite-dev (dev).
 #
 # Use scripts/deploy/server-setup.sh for provisioning and the

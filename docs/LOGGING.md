@@ -16,7 +16,7 @@ Deployment logs are shared with developers and stored in repositories. This docu
 | **Usernames** | `/home/modnar3`, `/home/andy` | Identifies individuals, may enable social engineering | `/home/[USER]` |
 | **Hostnames** | `modnar3-laptop`, `gaming-pc` | Personal device names, enables targeting | `[REDACTED_HOST]` |
 | **Full URLs with IPs** | `https://192.168.68.81:3001` | Combines IP + port info for targeting | `[REDACTED_URL]` |
-| **Container Names** | `myportfoliosite-dev-backend-1` | Reveals project structure, infrastructure details | `[REDACTED_CONTAINER]` |
+| **Container Names** | `portfolio_dev-backend-1` | Reveals project structure, infrastructure details | `[REDACTED_CONTAINER]` |
 | **Service Names (in docker compose)** | `backend-dev`, `nginx-prod` | Infrastructure topology | `[REDACTED_SERVICE]` |
 | **Project Paths** | `/home/user/MyPortfolioSite-dev` | Reveals deployment structure, directory layout | `/home/[USER]/[REDACTED_PROJECT]` |
 
@@ -52,8 +52,8 @@ dlog()       # Raw log lines — auto-redacted
 # Input
 dinfo "Backend running at https://192.168.68.81:3001 on host $(hostname)"
 
-# Output in log
-[INFO]  Backend running at [REDACTED_URL] on host [REDACTED_HOST]
+# Output in log (the hostname is not redacted; see Known gap below)
+[INFO]  Backend running at [REDACTED_URL] on host ak-home-server
 ```
 
 ---
@@ -65,9 +65,10 @@ dinfo "Backend running at https://192.168.68.81:3001 on host $(hostname)"
 ```bash
 # ✅ GOOD — automatic redaction applied
 dinfo "Deploying to https://192.168.68.81:3001"
-dlog "Container myportfoliosite-dev-backend-1 started"
-docker compose logs | dlog  # Will NOT work; pipe before dlog
+dlog "$(docker compose ps)"   # pass output as an argument; dlog does not read a pipe
 ```
+
+> **Known gap:** current container names (`portfolio_dev-*`, `portfolio_prod-*`) and bare hostnames are **not** redacted. The patterns cover only the older `myportfoliosite-*` names. Check for them by hand before sharing a log.
 
 ### ❌ Don't Use Plain `echo`
 
@@ -81,17 +82,17 @@ echo "Container $(docker ps)" | grep backend
 
 ## Handling Docker Compose Output
 
-`docker compose` output often contains sensitive info (container names, service names, IP ranges in PORTS column). **Always filter before logging:**
+`docker compose` output often contains sensitive info (container names, service names, IP ranges in PORTS column). **Always filter before logging.** `_redact_sensitive` takes text as an argument and does not read a pipe:
 
 ```bash
 # ❌ BAD — exposes container names and service details
 docker compose logs >> $LOG_FILE
 
-# ✅ GOOD — pipe through redaction
-docker compose ps | _redact_sensitive | tee -a $LOG_FILE
+# ✅ GOOD — redact, then write
+_redact_sensitive "$(docker compose ps)" | tee -a "$LOG_FILE"
 
-# ✅ GOOD — use deployment function
-dlog "$(docker compose ps | _redact_sensitive)"
+# ✅ GOOD — use a deployment function, which redacts for you
+dlog "$(docker compose ps)"
 ```
 
 ---
@@ -151,18 +152,20 @@ dlog "JWT_SECRET: ******* ($(echo -n "$JWT_SECRET" | wc -c) chars)"
 
 ## Log File Access
 
-The log file (`/home/[USER]/dev-deploy.log` or similar) is **local to the server**. Sensitive information is redacted before writing.
+The log file (`~/logs/dev-deploy.log` or `~/logs/prod-deploy.log`) is **local to the server**. Most sensitive information is redacted before writing; raw command output may not be.
 
 **Before sharing logs:**
 
-1. Run through `_redact_sensitive()` again to verify
+1. Run it through `_redact_sensitive` again, as below
 2. Check for missed IP addresses, usernames, paths
 3. Use `grep -v` to filter if needed
 
 ```bash
-# Verify redaction
-_redact_sensitive < /home/user/dev-deploy.log | grep -i "192\|/home/[^[]"
-# Should return nothing
+# Redact again, then look for anything missed
+source ~/MyPortfolioSite-dev/scripts/deploy/deploy-lib.sh
+_redact_sensitive "$(tail -n 500 ~/logs/dev-deploy.log)" > ~/share.log
+grep -nE "192\.168|/home/[^[]|portfolio_(dev|prod)-" ~/share.log
+# Should return nothing; edit out any lines it finds
 ```
 
 ---
@@ -175,8 +178,8 @@ _redact_sensitive < /home/user/dev-deploy.log | grep -i "192\|/home/[^[]"
 | Home paths | `/home/[user]` | `/home/modnar3/Project` → `/home/[USER]/Project` |
 | Root home | `/root` | `/root/scripts` → `/home/[USER]/scripts` |
 | Full URLs | `https?://\[REDACTED_IP\]:\d+` | `https://[REDACTED_IP]:3001` → `[REDACTED_URL]` |
-| Container names | `myportfoliosite-dev-*` | `myportfoliosite-dev-backend-1` → `[REDACTED_CONTAINER]` |
-| Service names | `(backend\|nginx\|postgres)-(dev\|prod\|local)` | `backend-dev` → `[REDACTED_SERVICE]` |
+| Old container names | `myportfoliosite(-dev)?-*` | `myportfoliosite-dev-backend-1` → `[REDACTED_CONTAINER]` |
+| Old service names | `(backend\|nginx\|postgres)-(dev\|prod\|local)` | `backend-dev` → `[REDACTED_SERVICE]` |
 | Project paths | `/home/.*/MyPortfolioSite(-dev)?` | `/home/user/MyPortfolioSite-dev` → `/home/[USER]/[REDACTED_PROJECT]` |
 
 ---
@@ -186,7 +189,7 @@ _redact_sensitive < /home/user/dev-deploy.log | grep -i "192\|/home/[^[]"
 - [ ] All IP addresses redacted (check for `[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}`)
 - [ ] All usernames redacted (no `/home/[a-z]` that isn't `[USER]`)
 - [ ] All hostnames redacted (no unredacted machine names)
-- [ ] All container names redacted (no `myportfoliosite-*`)
+- [ ] All container names redacted (no `portfolio_dev-*`, `portfolio_prod-*` or `myportfoliosite-*`)
 - [ ] All service names redacted (no bare `backend-dev`, `nginx-dev`)
 - [ ] No secrets in commit messages (API keys, tokens, passwords)
 - [ ] No `.env` contents or sensitive env var values
@@ -197,4 +200,4 @@ _redact_sensitive < /home/user/dev-deploy.log | grep -i "192\|/home/[^[]"
 ## Related Issues
 
 - #231 — Standardize docker-compose and nginx templates (to reduce manual redaction needs)
-- #152 — Structured logging (will improve redaction and audit trails in future)
+- #153 — Structured backend logging with Pino (shipped); see `SECURITY.md` for how it redacts secrets

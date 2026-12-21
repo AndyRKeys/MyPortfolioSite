@@ -42,10 +42,10 @@ Closes #<!-- issue number -->
 
 ## Smoke Test
 
-<!-- PRs that touch backend code must run both scripts before requesting review.
+<!-- PRs that touch backend code must pass both before requesting review.
      See docs/TESTING.md for full instructions. -->
 
-- [ ] `scripts/tests/Test-Regression.ps1` run and passing
+- [ ] Regression suite passing (`scripts/tests/test-regression.sh`; runs automatically on deploy — check the `[regression]` line)
 - [ ] `scripts/tests/Test-PR<!-- N -->.ps1` created and passing
 - [ ] N/A — no backend changes in this PR
 
@@ -76,7 +76,7 @@ Closes #<!-- issue number -->
 
 <body>
 
-Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
+Co-Authored-By: <actual model name> <noreply@anthropic.com>
 ```
 
 ## Notes for Reviewer

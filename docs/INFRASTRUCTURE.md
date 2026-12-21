@@ -1,15 +1,15 @@
 # Infrastructure Overview
 
-_Last updated: 2026-07-13 — GPU driver reinstalled post-SSD-migration, Ollama running with GPU passthrough_
+_Last updated: 2026-12-21 — checked against the live server_
 
 This document describes the host-level infrastructure for MyPortfolioSite on Ubuntu Server and points to environment-specific guides.
 
 The same physical server hosts both environments:
 
-- **Dev environment** — `dev` branch, LAN-only, HTTP on port 3001 (see `DEV_ENVIRONMENT.md`).
+- **Dev environment** — `dev` branch, LAN-only, HTTPS on port 3001 (self-signed certificate) (see `DEV_ENVIRONMENT.md`).
 - **Prod environment** — `main` branch, public site, HTTPS on the configured domain (see `PROD_ENVIRONMENT.md`).
 
-Docker is installed via the official Docker CE apt packages on the server. Docker via snap is **not** supported; see `DOCKER_MIGRATION.md` for the migration story and helper scripts.
+Docker is installed via the official Docker CE apt packages on the server. Docker via snap is **not** supported; see `DOCKER_MIGRATION.md` for the (historical) migration story.
 
 A separate Raspberry Pi running Home Assistant OS (HAOS) provides host-level **health monitoring** for the Ubuntu server via the Glances integration (see [Server health monitoring](#server-health-monitoring-with-home-assistant)).
 
@@ -18,18 +18,20 @@ A separate Raspberry Pi running Home Assistant OS (HAOS) provides host-level **h
 ## Hardware and host OS
 
 - **Device:** Old gaming PC running headless Ubuntu Server LTS
-- **OS:** Ubuntu 24.04.4 LTS (kernel 6.8.0-111-generic)
+- **OS:** Ubuntu 26.04.1 LTS
 - **Hostname:** `<server-hostname>`
 - **User:** `<username>` (non-root user with sudo access)
 - **Storage:** 1 TB internal SSD (migrated from a 37.3 GB SSD in 2026-07; see `docs/superpowers/specs/2026-07-12-ssd-migration-design.md`)
 - **Network:** Dynamic IP with DDNS (ddclient updates DNS every 5 minutes)
-- **GPU:** NVIDIA GeForce GTX 970, 4 GB VRAM, driver 580.159.03 (`nvidia-driver-580-server`), CUDA 13.0 (driver-reported; Ollama's bundled `cuda_v13` libs don't include this card's compute capability 5.2, so it auto-selects its `cuda_v12`-compatible libraries instead — this is expected, not an error, see `docker logs ollama`)
+- **GPU:** NVIDIA GeForce GTX 970, 4 GB VRAM, driver 580.196.07 (`nvidia-driver-580-server`), CUDA 13.0 (driver-reported; Ollama's bundled `cuda_v13` libs don't include this card's compute capability 5.2, so it auto-selects its `cuda_v12`-compatible libraries instead — this is expected, not an error, see `docker logs ollama`)
 
 ---
 
 ## Local LLM inference (Ollama)
 
-Ollama runs as a standalone Docker container (not part of the portfolio Compose stacks) and is accessible on the server at `http://localhost:11434`.
+> **Status (2026-12-21): not running.** No `ollama` container exists on the server, only its `ollama` model volume. AI blog generation therefore can't use the local model. To bring it back, run step 7 of the setup below; the models are kept in the volume.
+
+Ollama is designed to run as a standalone Docker container (not part of the portfolio Compose stacks), accessible on the server at `http://localhost:11434`.
 
 ### Container
 
@@ -38,7 +40,7 @@ docker ps --filter name=ollama
 # ollama   ollama/ollama:latest   Up X days   0.0.0.0:11434->11434/tcp
 ```
 
-GPU access is granted via Docker device requests (`--gpus all` or equivalent). Confirmed working: `ollama ps` reports `100% GPU` for a loaded model, and `nvidia-smi` shows utilization/VRAM rise during inference.
+GPU access is granted via Docker device requests (`--gpus all` or equivalent). Confirmed working in 2026-07: `ollama ps` reports `100% GPU` for a loaded model, and `nvidia-smi` shows utilization/VRAM rise during inference.
 
 ### GPU driver + Docker passthrough setup (from scratch)
 
@@ -84,7 +86,7 @@ docker run -d --name ollama --restart always --gpus all \
 docker exec ollama ollama ps   # PROCESSOR column should show "100% GPU" once a model is loaded
 ```
 
-### Installed models
+### Installed models (as of 2026-07)
 
 | Model | Size | Notes |
 |-------|------|-------|
@@ -138,14 +140,14 @@ On the server, both environments live under the same home directory:
 │   │   ├── deploy/           ← deploy scripts (dev/prod/server-setup)
 │   │   ├── ops/
 │   │   └── backup/
-│   ├── docker-compose.prod.yml
-│   ├── docker-compose.yml    ← local dev compose
+│   ├── docker-compose.yml          ← server compose (dev and prod)
+│   ├── docker-compose.local.yml    ← local dev compose
 │   └── .env                  ← production env vars (never committed)
 └── MyPortfolioSite-dev/      ← dev branch (LAN dev environment)
-    ├── docker-compose.dev-server.yml
+    ├── docker-compose.yml
     └── .env                  ← dev env vars (from .env.dev-server.example)
 
-~/backups/                    ← DB + uploads backups (local rotation)
+~/backups/                    ← DB backups (local rotation) and manual uploads archives
 /etc/letsencrypt/             ← SSL certs (managed by certbot on host)
 ```
 
@@ -201,12 +203,12 @@ Backups are managed via scripts under `scripts/backup/` and cron.
 
 Each run:
 
-1. Dumps the production database via `docker compose exec postgres` and gzips it to `~/backups/portfolio-YYYYMMDD-HHmmss.sql.gz`.
-2. Archives the uploads volume to `~/backups/uploads-YYYYMMDD-HHmmss.tar.gz`.
+1. Dumps the production database via `docker compose exec postgres` and gzips it to `~/backups/prod/portfolio-YYYYMMDD-HHmmss.sql.gz`.
+2. Archives the repo `uploads/` folder, which is empty on the server. **Uploaded media in the Docker volume is not backed up (#592)**; see [BACKUP.md](./BACKUP.md) for the manual backup.
 3. Prunes local backups older than 7 days.
 4. Triggers offsite sync (if configured).
 
-### Offsite backups (Backblaze B2 via rclone)
+### Offsite backups (Backblaze B2 via rclone) — not configured
 
 - **Script:** `scripts/backup/offsite-sync.sh`.
 - **Triggered by:** `db-backup.sh` (non-blocking).
@@ -221,15 +223,17 @@ rclone config  # add remote named 'b2', type: b2
 Then:
 
 - DB dumps → `b2:portfolio-backups/db/` (last 30 days).
-- Uploads → `b2:portfolio-backups/uploads/` (incremental).
+- Uploads → `b2:portfolio-backups/uploads/` (incremental), once #592 is fixed. Today it would copy an empty folder.
 
 ### Restore from backup
 
 ```bash
-ls -lht ~/backups/*.sql.gz
+ls -lht ~/backups/prod/*.sql.gz
 bash ~/MyPortfolioSite/scripts/backup/db-restore.sh \
-  ~/backups/portfolio-YYYYMMDD-HHmmss.sql.gz
+  ~/backups/prod/portfolio-YYYYMMDD-HHmmss.sql.gz
 ```
+
+Full steps, including uploads: [BACKUP.md](./BACKUP.md).
 
 ---
 

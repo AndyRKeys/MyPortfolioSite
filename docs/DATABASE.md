@@ -19,12 +19,15 @@ Schema changes are managed by a lightweight migration runner (`backend/db/migrat
 
 1. Create `backend/db/migrations/<NNN>_short_description.sql` (e.g. `002_add_notes_table.sql`).
 2. Write idempotent SQL (`IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`, etc.).
-3. Deploy — the runner picks it up automatically on the next boot.
+3. Make the same change in `backend/db/schema.sql`, so new databases match.
+4. Deploy — the runner picks it up automatically on the next boot.
 
 **Reference files:**
 
-- `backend/db/schema.sql` — canonical schema reference (full picture; not applied at runtime).
+- `backend/db/schema.sql` — canonical schema reference (full picture). Postgres runs it when creating a new database, and every deploy re-applies it (`apply_schema` in `deploy-lib-docker.sh`). The backend itself never runs it.
 - `backend/db/migrations/001_initial_schema.sql` — baseline migration (all tables as of #169).
+- `backend/db/migrations/002_media_processing_columns.sql` — media processing columns (#174).
+- `backend/db/migrations/003_strip_client_error_url_queries.sql` — strips query strings from stored error URLs (#567).
 - `backend/db/migrate.js` — migration runner; call `runMigrations(pool)` on startup.
 - `backend/tests/utils/migrate.test.js` — Vitest suite for the runner.
 
@@ -106,12 +109,12 @@ Ephemeral WebAuthn challenges. Created during registration/authentication, consu
 
 ### `posts`
 
-Unified table for both blog posts and travel memories. Discriminated by `post_type`.
+Unified table for blog posts, travel memories and AI blog posts. Discriminated by `post_type`.
 
 | Column | Type | Notes |
 |--------|------|-------|
 | `id` | `UUID PK` | |
-| `post_type` | `VARCHAR(20) NOT NULL DEFAULT 'blog'` | `'blog'` or `'travel'` |
+| `post_type` | `VARCHAR(20) NOT NULL DEFAULT 'blog'` | `'blog'`, `'travel'` or `'ai-blog'` |
 | `title` | `VARCHAR(255) NOT NULL` | |
 | `slug` | `VARCHAR(255) UNIQUE NOT NULL` | URL-safe, kebab-case, max 90 chars; generated from title |
 | `body_markdown` | `TEXT NOT NULL DEFAULT ''` | Blog content (markdown) or travel notes (plain text) |
@@ -125,6 +128,10 @@ Unified table for both blog posts and travel memories. Discriminated by `post_ty
 | `published_at` | `TIMESTAMPTZ` | `NULL` = draft. Set to `NOW()` to publish |
 | `created_at` | `TIMESTAMPTZ` | |
 | `updated_at` | `TIMESTAMPTZ` | Updated on every edit |
+| `search_vector` | `TSVECTOR` (generated) | Full-text search index source (#157) |
+| `full_url` | `TEXT` | Processed full-size version (#174) |
+| `thumb_url` | `TEXT` | Processed thumbnail (#174) |
+| `media_status` | `TEXT` | Background processing state (#174) |
 
 **Slug generation:** `slugify(title)` → lowercase, strip non-alphanumeric, collapse spaces to `-`, truncate at 90 chars. On UNIQUE conflict, retry with `-1`, `-2` … `-100`.
 
@@ -149,6 +156,9 @@ One-to-many media items for posts. Travel posts may have multiple photos/videos.
 | `media_type` | `VARCHAR(100)` | MIME type (e.g. `image/jpeg`, `video/mp4`) |
 | `order_index` | `INTEGER NOT NULL DEFAULT 0` | Display order; lower = first |
 | `created_at` | `TIMESTAMPTZ` | |
+| `full_url` | `TEXT` | Processed full-size version (#174) |
+| `thumb_url` | `TEXT` | Processed thumbnail (#174) |
+| `media_status` | `TEXT` | Background processing state (#174) |
 
 **Sync:** `posts.media_url` and `posts.media_type` are kept in sync with the first `post_media` row (ordered by `order_index`, then `created_at`). This denormalisation supports older API consumers.
 
@@ -168,15 +178,16 @@ Simple visit counter per page. One row per page slug; the row is upserted on eac
 
 ### `rate_limits`
 
-DB-backed rate limiting for the contact form. One row per IP address.
+DB-backed rate limiting for the API (`backend/middleware/postgresStore.js`). One row per IP address and limiter, so using up one limit does not affect another (#445).
 
 | Column | Type | Notes |
 |--------|------|-------|
-| `ip` | `VARCHAR(45) PK` | IPv4 or IPv6 address |
+| `ip` | `VARCHAR(45)` | IPv4 or IPv6 address. Primary key with `key_type` |
+| `key_type` | `VARCHAR(64) NOT NULL` | Which limiter, e.g. `contact`, `email`, `passkey` |
 | `count` | `INTEGER NOT NULL DEFAULT 1` | Requests in the current window |
 | `window_start` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | Start of the current rate-limit window |
 
-**Logic:** On each request, check if `window_start + window_duration > NOW()`. If yes and `count >= limit`, reject. If the window has expired, reset `count = 1` and `window_start = NOW()`. Otherwise increment `count`.
+**Logic:** Each request runs one upsert: it increments `count`, or resets it to 1 if the window has expired. The request is rejected once `count` passes the limit. If the database query fails, the request is allowed and the error is logged.
 
 ---
 
@@ -191,6 +202,7 @@ DB-backed rate limiting for the contact form. One row per IP address.
 | `idx_posts_created_at` | `posts` | `created_at DESC` | Sort by creation |
 | `idx_posts_type_published_date` | `posts` | `(post_type, published_at DESC, post_date DESC)` | Primary public list query |
 | `idx_post_media_post_id` | `post_media` | `post_id` | Media lookups by post |
+| `idx_client_errors_received_at` | `client_errors` | `received_at DESC` | Recent-first error queries |
 | `posts_search_vector_idx` | `posts` | `search_vector` (GIN) | Full-text search (#157) |
 | `audit_log_created_at` | `audit_log` | `created_at DESC` | Recent-first audit queries (#154) |
 | `audit_log_user_id` | `audit_log` | `user_id` | Audit queries by user (#154) |
@@ -202,7 +214,7 @@ DB-backed rate limiting for the contact form. One row per IP address.
 
 ### `audit_log`
 
-Records admin actions with user, timestamp, action type, and structured context. Powers the admin activity dashboard (#155). Sensitive fields (tokens, passwords, hashes) are never stored in `detail`.
+Records admin actions with user, timestamp, action type, and structured context. Powers the admin activity dashboard (#155). Rows older than 90 days are deleted. Sensitive fields (tokens, passwords, hashes) are never stored in `detail`.
 
 | Column | Type | Notes |
 |--------|------|-------|
@@ -234,8 +246,54 @@ Tracks every uploaded CV version with a timestamp. Only one row may have `is_cur
 - `GET /api/cv` — public download (serves current)
 - `GET /api/cv/exists` — public, returns `{ exists: bool }`
 - `GET /api/cv/history` — auth, lists all versions
+- `POST /api/cv` — auth, uploads a PDF (max 5 MB)
+- `POST /api/cv/:id/confirm` — auth, confirms an upload that needed review
 - `PUT /api/cv/:id/set-current` — auth, promotes a version
 - `DELETE /api/cv/:id` — auth, removes a non-current version
+
+---
+
+### `client_errors`
+
+Browser errors reported by `error-logger.js`. Query strings are stripped from URLs before storing (#567). Deploys are meant to delete rows older than 30 days, but the delete currently rolls back (#593).
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | `UUID PK` | |
+| `type` | `VARCHAR(50) NOT NULL` | Error category |
+| `message` | `TEXT NOT NULL` | |
+| `url` / `filename` | `TEXT` | Page and script, without query strings |
+| `lineno` / `colno` | `INTEGER` | |
+| `stack` | `TEXT` | |
+| `session_id` | `UUID` | Groups errors from one browser session |
+| `request_id` | `UUID` | Links to the backend log line (#336) |
+| `received_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+
+---
+
+### `app_settings`
+
+Key–value store for small pieces of application state.
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `key` | `TEXT PK` | |
+| `value` | `TEXT NOT NULL` | |
+| `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+
+---
+
+### `schema_migrations`
+
+Migrations already applied. Managed by `migrate.js`; do not edit by hand.
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | `SERIAL PK` | |
+| `filename` | `TEXT UNIQUE NOT NULL` | |
+| `applied_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+
+The `pg-boss` job queue keeps its own tables in a separate `pgboss` schema.
 
 ---
 

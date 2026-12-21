@@ -19,9 +19,9 @@ The Raspberry Pi is only mentioned to say it is no longer used, or in historical
 
 | Use this | Meaning |
 |----------|---------|
-| **production** (or **prod**) | `main` branch, public, HTTPS on 80/443. Compose file `docker-compose.prod.yml`. Repo dir `~/MyPortfolioSite/`. |
-| **dev environment** (or **LAN dev**) | `dev` branch, LAN-only, HTTP on port **3001**. Compose file `docker-compose.dev-server.yml`. Repo dir `~/MyPortfolioSite-dev/`. |
-| **local dev** | A developer's own machine via Docker Compose (`docker-compose.yml`). Distinct from the LAN "dev environment" above. |
+| **production** (or **prod**) | `main` branch, public, HTTPS on 80/443. Compose file `docker-compose.yml`. Repo dir `~/MyPortfolioSite/`. |
+| **dev environment** (or **LAN dev**) | `dev` branch, LAN-only, HTTPS on port **3001**. Compose file `docker-compose.yml`. Repo dir `~/MyPortfolioSite-dev/`. |
+| **local dev** | A developer's own machine via Docker Compose (`docker-compose.local.yml`). Distinct from the LAN "dev environment" above. |
 
 Do not call the LAN dev environment "staging" — there is no separate staging tier.
 
@@ -43,7 +43,7 @@ Production DB name: `portfolio_prod`. Dev DB name: `portfolio_dev`.
 | **`dev`** | Integration branch. Features/fixes PR here first. |
 | **`feature/issue-N-*`** | New feature, one per issue. |
 | **`fix/issue-N-*`** | Bug fix, one per issue. |
-| **`release/YYYY-MM-DD`** | Release staging, PR'd `dev` → `main`. |
+| **`release/YYYY-MM-DD`** | Release branch, cut from `dev` and PR'd to `main`. |
 | **`hotfix/issue-N-*`** | Emergency fix, branched from `main`. |
 
 ## Scripts
@@ -51,10 +51,10 @@ Production DB name: `portfolio_prod`. Dev DB name: `portfolio_dev`.
 | Use this | Notes |
 |----------|-------|
 | **`scripts/deploy/server-setup.sh`** | Current one-shot Ubuntu Server provisioning (Docker). |
-| ~~`scripts/infra/pi-setup.sh`~~ | **Deprecated.** Original Raspberry Pi provisioning (PM2). Historical reference only. |
+| ~~`scripts/archive/pi-setup.sh`~~ | **Deprecated.** Original Raspberry Pi provisioning (PM2). Historical reference only. |
 | ~~`scripts/infra/setup-nginx-ssl.ps1`~~ | **Deprecated.** Pi-era host Nginx/SSL vhost (`raspberrypi3`, PM2). Nginx is containerised now. |
 | ~~`scripts/infra/setup-ssl.ps1`~~ | **Deprecated.** Pi-era host certbot bootstrap. Use `scripts/infra/install-certbot-hooks.sh`. |
-| ~~`scripts/infra/fix-apache.ps1`~~ | **Deprecated.** Pi-era host Apache→Nginx swap. No host web server now. |
+| ~~`scripts/archive/fix-apache.ps1`~~ | **Deprecated.** Pi-era host Apache→Nginx swap. No host web server now. |
 
 ## Access
 
@@ -70,5 +70,6 @@ These files intentionally preserve old terms (Pi, `portfolio-server`, PM2) becau
 - `docs/CHANGELOG.md`
 - `docs/RELEASE_NOTES.md`
 - `docs/DEPLOYMENT_LESSONS_LEARNED.md`
-- Anything under `docs/archive/`
+- `docs/DOCKER_MIGRATION.md`, `docs/INCIDENTS.md`, `docs/TECH_DEBT.md`, `docs/ISSUE_522_REVIEW.md` and `docs/BUILD_STEP_DECISION.md` (dated records)
+- Anything under `docs/archive/` or `docs/superpowers/`
 - Seed-data devlog content (`scripts/dev/seed-dev-data.sh`) that narrates the migration as a story

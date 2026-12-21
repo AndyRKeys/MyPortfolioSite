@@ -6,7 +6,7 @@ Tests are performed in two stages: **server-based integration testing** (primary
 
 ## Primary: Server-Based Testing
 
-The dev server at `http://<LAN_IP>:3001` is the canonical test environment. Deploy your feature/fix branch and test in a real environment with database, authentication, and file uploads.
+The dev server at `https://<SITE_HOST>:3001` is the canonical test environment. Deploy your feature/fix branch and test in a real environment with database, authentication, and file uploads.
 
 ### Workflow
 
@@ -52,7 +52,7 @@ You can skip the regression smoke tests (for example, during quick iteration) by
 .\scripts\deploy\prod-deploy.ps1 -SkipRegression $true
 ```
 
-Vitest remains part of the normal `npm test` flow (locally and in CI), but it is now also executed automatically inside the dev/prod backend containers during every deploy.
+Vitest is available locally through `npm test`, and is executed automatically inside the dev/prod backend containers during every deploy.
 
 ### Deploy-script unit tests (`test-deploy-rollback.sh`, #579)
 
@@ -107,7 +107,7 @@ docker compose exec backend npm run test:watch
 docker compose exec backend npm run test:coverage
 ```
 
-> **Note:** The Vitest suite runs automatically inside the deployed container on every dev/prod deploy (see "Automatic tests during deploy" above) — that is the canonical path. The suite mocks `pg` and `nodemailer` so it needs no database, which is also what lets CI run it host-side (`cd backend && npm install && npm test`, see [CI](#ci)). Day-to-day verification is done by deploying to the dev server, not by running tests locally.
+> **Note:** The Vitest suite runs automatically inside the deployed container on every dev/prod deploy (see "Automatic tests during deploy" above) — that is the canonical path. The suite mocks `pg` and `nodemailer` so it needs no database, so it could also run outside Docker (see [CI](#ci)). Day-to-day verification is done by deploying to the dev server, not by running tests locally.
 
 ---
 
@@ -201,7 +201,7 @@ Loads `/admin/` as an authenticated session (JWT minted from `JWT_SECRET` and in
 
 | # | Interaction | External origin |
 |---|---|---|
-| 1 | Admin page load — all static resources | self + CDNs |
+| 1 | Admin page load — all static resources | self (+ Google Fonts) |
 | 2 | Nominatim forward geocode (location search button) | `nominatim.openstreetmap.org` |
 | 3 | Nominatim reverse geocode (lat/lng → location name) | `nominatim.openstreetmap.org` |
 
@@ -298,6 +298,7 @@ To run them manually on the server:
 ```bash
 bash ~/MyPortfolioSite-dev/scripts/tests/test-regression.sh \
   --base-url https://dev.andykeys.me:3001 \
+  --resolve dev.andykeys.me:3001:127.0.0.1 \
   --compose-file ~/MyPortfolioSite-dev/docker-compose.yml \
   --service backend \
   --insecure
@@ -478,13 +479,12 @@ All test files live under `backend/tests/`, mirroring the source structure.
 ```text
 backend/
 └── tests/
-    ├── middleware/
-    │   ├── validate.test.js      ← Zod schema unit tests (all schemas)
-    │   └── errorHandler.test.js  ← Error handler unit tests
-    └── routes/
-        ├── contact.test.js       ← Contact route integration tests
-        ├── posts.test.js         ← Posts route integration tests
-        └── travel.test.js        ← Travel route integration tests
+    ├── setup/       ← Blocks real email and network calls (runs before every file)
+    ├── middleware/  ← Validation, error handler, user resolution
+    ├── routes/      ← One or more files per route module
+    ├── utils/       ← Helpers: email, metrics, migrations, deploy logs, scheduler…
+    ├── workers/     ← Media processor
+    └── e2e/         ← Playwright specs (not part of `npm test`)
 ```
 
 New test files should follow the same path convention: `tests/<layer>/<source-file>.test.js`.
@@ -514,8 +514,8 @@ Mounts each router against the full Express app via Supertest with the `pg` pool
 - Returns `{ error }` JSON with the correct status code
 - Respects `err.status` and `err.statusCode`
 - Falls back to 500 when no status is set
-- Skips `console.error` when `NODE_ENV=test`
-- Does not respond if `res.headersSent` is true
+- Skips error logging when `NODE_ENV=test`
+- Passes the error on without responding if `res.headersSent` is true
 
 ---
 
@@ -524,10 +524,10 @@ Mounts each router against the full Express app via Supertest with the `pg` pool
 | Area | Reason |
 |---|---|
 | WebAuthn passkey registration/login | Requires a real browser authenticator; the `@simplewebauthn/server` library call is mocked at the boundary |
-| Email delivery (nodemailer) | Requires real SMTP credentials; nodemailer is mocked — the send path is covered by the contact route tests |
+| Email delivery | Tests never send real mail; transports are mocked. The post-deploy email on prod checks real delivery |
 | Contact form in local dev | When `SMTP_HOST`/`SMTP_USER`/`SMTP_PASS` are not set, the route logs the submission to the backend console and returns `{ success: true }` — no email is sent. This is the expected behaviour in the Docker dev environment; the form UI will appear to succeed. Check the backend container logs (`docker compose logs backend`) to see the submitted values. |
 | Database queries | Integration tests mock the pg pool; real DB behaviour is covered by manual smoke testing against the dev Docker DB |
-| Frontend JavaScript (unit/integration) | Out of scope for the backend suite; JS runtime errors on public pages are caught by `test-public-pages.js` (puppeteer, runs every deploy) |
+| Frontend JavaScript (unit/integration) | Out of scope for the backend suite; JS runtime errors on public pages are caught by `public-pages.spec.js` (Playwright, runs every deploy) |
 
 ---
 
@@ -573,14 +573,12 @@ describe('GET /your-route', () => {
 
 ## CI
 
-Once a CI pipeline is added (tracked in issue #98), the test command will be:
+GitHub Actions does not run the Vitest suite. `.github/workflows/ci.yml` is disabled (manual trigger only) because the suite runs inside the deployed container on every deploy (#270).
 
-```yaml
-- name: Run tests
-  run: |
-    cd backend
-    npm install
-    npm test
-```
+These checks do run on GitHub:
 
-In CI, Node runs directly (no Docker wrapper needed) so `npm install` and `npm test` are called directly in the workflow step.
+| Workflow | What it does |
+|---|---|
+| CodeQL | Security analysis on every PR |
+| `deploy-scripts.yml` | Deploy rollback and log rotation tests, on PRs touching deploy scripts |
+| `vendor-sync.yml` | Checks vendored frontend libraries match their npm packages |
