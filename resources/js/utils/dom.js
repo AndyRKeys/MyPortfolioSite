@@ -9,9 +9,9 @@
 import { escapeHtml } from './html.js';
 import { formatRelativeDate } from './date.js';
 
-// ── Internal helper ───────────────────────────────────────────────────────────
+// ── Element builder ───────────────────────────────────────────────────────────
 
-function el(tag, attrs) {
+export function el(tag, attrs) {
     var node = document.createElement(tag);
     if (attrs) {
         Object.keys(attrs).forEach(function (k) {

@@ -29,6 +29,7 @@ import auditRoutes   from './routes/audit.js';
 import searchRoutes  from './routes/search.js';
 import githubRoutes  from './routes/github.js';
 import aiBlogRoutes  from './routes/ai-blog.js';
+import workspaceRoutes from './routes/workspace/index.js';
 import { healthHandler } from './routes/health.js';
 import { errorHandler }     from './middleware/errorHandler.js';
 import { metricsCollector } from './middleware/metricsCollector.js';
@@ -78,7 +79,7 @@ export function createApp() {
         cb(new Error(`CORS: origin ${origin} not allowed`));
       }
     },
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
   }));
 
@@ -99,6 +100,7 @@ export function createApp() {
   app.use('/search',  searchRoutes);
   app.use('/github',  githubRoutes);
   app.use('/ai-blog', aiBlogRoutes);
+  app.use('/workspace', workspaceRoutes);
 
   // Health check — internal only (direct backend port); not proxied by nginx.
   // Still hits the DB, so still needs a rate limiter to satisfy CodeQL's

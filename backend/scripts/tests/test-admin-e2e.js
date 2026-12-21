@@ -6,7 +6,8 @@
  *   Smoke       — admin page loads authenticated; each section is present and
  *                 free of JS console errors on load.
  *   Interaction — create/delete a blog post; create/delete a travel memory;
- *                 trigger a git fetch and verify streaming output.
+ *                 trigger a git fetch and verify streaming output; add, tick,
+ *                 edit, filter and delete a Workspace task.
  *
  * Auth: mints a short-lived JWT from JWT_SECRET (same technique as the
  * regression suite) and injects it into localStorage.adminToken — no passkey
@@ -49,6 +50,8 @@ if (!JWT_SECRET) {
 const TEST_PREFIX  = '[E2E]';
 const TEST_TITLE   = `${TEST_PREFIX} Admin E2E test post`;
 const TEST_TRAVEL  = `${TEST_PREFIX} Admin E2E test memory`;
+const TEST_TASK    = `${TEST_PREFIX} Workspace task`;
+const TEST_TAG     = `${TEST_PREFIX} tag`;
 
 const testToken = jwt.sign({ userId: 'e2e-test' }, JWT_SECRET, { expiresIn: '5m' });
 
@@ -122,6 +125,43 @@ async function listContains(page, listSelector, titleText) {
   }, listSelector, titleText);
 }
 
+// Delete everything whose title or name starts with the [E2E] prefix.
+// Uses a browser page to make authenticated API calls so the browser's
+// --ignore-certificate-errors covers the self-signed dev cert — no
+// rejectUnauthorized bypass in Node code. Best-effort.
+async function deleteTestData(browser) {
+  const cleanupPage = await browser.newPage();
+  // Must be on the site: from a blank page these calls are cross-origin and refused
+  await cleanupPage.goto(`${baseUrl}/login/`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+  const authHeaders = { Authorization: `Bearer ${testToken}`, 'Content-Type': 'application/json' };
+
+  const checkAndDelete = async (listUrl, deleteBase) => {
+    try {
+      const items = await cleanupPage.evaluate(async (url, headers) => {
+        try {
+          const r = await fetch(url, { headers });
+          return r.ok ? r.json() : [];
+        } catch { return []; }
+      }, listUrl, authHeaders);
+      for (const item of (items || [])) {
+        const label = item.title ?? item.name;
+        if (label?.startsWith(TEST_PREFIX)) {
+          await cleanupPage.evaluate(async (url, headers) => {
+            try { await fetch(url, { method: 'DELETE', headers }); } catch {}
+          }, `${deleteBase}/${item.id}`, authHeaders);
+          console.log(`  cleaned up: ${label}`);
+        }
+      }
+    } catch { /* best effort */ }
+  };
+
+  await checkAndDelete(`${baseUrl}/api/posts/all`, `${baseUrl}/api/posts`);
+  await checkAndDelete(`${baseUrl}/api/travel/all`, `${baseUrl}/api/travel`);
+  await checkAndDelete(`${baseUrl}/api/workspace/tasks?status=all`, `${baseUrl}/api/workspace/tasks`);
+  await checkAndDelete(`${baseUrl}/api/workspace/tags`, `${baseUrl}/api/workspace/tags`);
+  await cleanupPage.close();
+}
+
 // ── Main ──────────────────────────────────────────────────────────────────────
 
 console.log('\n🧪 Admin E2E test suite');
@@ -139,6 +179,10 @@ try {
       '--ignore-certificate-errors',
     ],
   });
+
+  // A run that was killed never reached its clean-up, and what it left behind
+  // would fail this one
+  await deleteTestData(browser).catch(err => console.log(`  ⚠️  Could not clear old test data: ${err.message}`));
 
   const page = await browser.newPage();
 
@@ -193,21 +237,22 @@ try {
   smoke('No unhandled JS exceptions on page load', pageErrors.length === 0, pageErrors.join('; '));
   const pageErrorsAtLoad = pageErrors.length; // snapshot — S-final only reports new errors from interactions
 
-  // S3: admin sub-nav present, correct item count, and Dashboard is active (#378, +Activity #155)
+  // S3: admin sub-nav present, correct item count, and Dashboard is active (#378, +Activity #155, +AI Blog)
   const subnavExists = await page.$('.admin-subnav') !== null;
   smoke('Admin sub-nav present', subnavExists, '.admin-subnav not found');
   if (subnavExists) {
     const subnavCount = await page.$$eval('.admin-subnav-item', els => els.length);
-    smoke('Admin sub-nav has 8 items', subnavCount === 8, `found ${subnavCount}`);
+    smoke('Admin sub-nav has 10 items', subnavCount === 10, `found ${subnavCount}`);
     const subnavLabels = await page.$$eval('.admin-subnav-item .admin-subnav-label', els => els.map(e => e.textContent.trim()));
     smoke('Admin sub-nav includes Activity', subnavLabels.includes('Activity'), `labels: ${subnavLabels.join(', ')}`);
+    smoke('Admin sub-nav includes AI Blog', subnavLabels.includes('AI Blog'), `labels: ${subnavLabels.join(', ')}`);
     const activeLabel = await page.$eval('.admin-subnav-item.active', el => el.textContent.trim()).catch(() => '');
     smoke('Dashboard active in sub-nav', activeLabel.includes('Dashboard'), `active item: "${activeLabel}"`);
   }
 
-  // S4: all 8 dashboard navigation cards present (#378, +Activity card from #155, +AI Dev Blog from #106)
+  // S4: all 9 dashboard navigation cards present (#378, +Activity #155, +AI Dev Blog #106, +Workspace #548)
   const cardCount = await page.$$eval('.admin-dashboard-card', els => els.length).catch(() => 0);
-  smoke('Dashboard has 8 navigation cards', cardCount === 8, `found ${cardCount}`);
+  smoke('Dashboard has 9 navigation cards', cardCount === 9, `found ${cardCount}`);
 
   // S5: Search link present in rendered nav on blog and travel pages (#157)
   // Nav is JS-rendered so check DOM after navigation, not raw HTML
@@ -249,6 +294,17 @@ try {
   smoke('CV history — section present on media page', cvHistoryExists, '#cv-history not found');
   const mediaPageErrors = consoleErrors.filter(e => !e.includes('zlib'));
   smoke('CV history — no JS console errors on media page', mediaPageErrors.length === 0, mediaPageErrors.join('; '));
+
+  // S10: Workspace pages load without errors (#548)
+  for (const [name, path, selector] of [
+    ['Workspace page', '/admin/workspace/', '#tag-list'],
+    ['Tasks page', '/admin/workspace/tasks.html', '#new-task-title'],
+  ]) {
+    consoleErrors.length = 0;
+    await page.goto(`${baseUrl}${path}`, { waitUntil: 'networkidle0', timeout: 20000 });
+    smoke(`${name} — loads`, await page.$(selector) !== null, `${selector} not found`);
+    smoke(`${name} — no JS console errors`, consoleErrors.length === 0, consoleErrors.join('; '));
+  }
 
   // ── Interaction tests ────────────────────────────────────────────────────
 
@@ -412,6 +468,83 @@ try {
     interact('Activity log — shows audit entries from test interactions', false, e.message);
   }
 
+  // ── I8: a Workspace task from start to finish (#548) ─────────────────────
+  console.log('\n☑ I8 — Workspace task');
+  try {
+    const tasksUrl = `${baseUrl}/admin/workspace/tasks.html`;
+    const waitForTask = (title, present = true) => page.waitForFunction(
+      (t, want) => [...document.querySelectorAll('.task-title')].some(el => el.textContent === t) === want,
+      { timeout: 10000 }, title, present,
+    );
+    // Tick or untick the task and wait until the server has saved it
+    const setDone = async (done) => {
+      const box = await page.waitForSelector(`input[aria-label="Done: ${TEST_TASK}"]`, { timeout: 10000 });
+      const saved = page.waitForResponse(r => r.request().method() === 'PATCH' && r.url().includes('/api/workspace/tasks/'), { timeout: 10000 });
+      await box.click();
+      const res = await saved;
+      if (!res.ok() || (await res.json()).done !== done) throw new Error(`setting done=${done} failed: HTTP ${res.status()}`);
+    };
+
+    await page.goto(tasksUrl, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.type('#new-task-title', TEST_TASK);
+    await page.evaluate((tag) => {
+      const form = document.getElementById('new-task');
+      form.querySelector('details').open = true;
+      const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      form.querySelector('input[type=date]').value = today;
+      form.querySelector('.task-fields input[type=text]').value = tag;
+    }, TEST_TAG);
+    await page.click('#new-task button[type=submit]');
+    await waitForTask(TEST_TASK);
+    const group = await page.evaluate((t) => {
+      const title = [...document.querySelectorAll('.task-title')].find(el => el.textContent === t);
+      return title.closest('ul').previousElementSibling.textContent;
+    }, TEST_TASK);
+    interact('Workspace task — added under Today', group === 'Today', `found under "${group}"`);
+
+    // The dashboard shows five at most, so with more due the link gives the total instead
+    await page.goto(`${baseUrl}/admin/`, { waitUntil: 'networkidle0', timeout: 20000 });
+    const onDashboard = await page.evaluate((t) => {
+      const section = document.getElementById('due-now');
+      return !section.hidden && (section.textContent.includes(t) || /\(\d+ due\)/.test(section.textContent));
+    }, TEST_TASK);
+    interact('Workspace task — due on the dashboard', onDashboard, 'not in Due now');
+
+    await page.goto(tasksUrl, { waitUntil: 'networkidle0', timeout: 20000 });
+    await setDone(true);
+    await setDone(false);
+    interact('Workspace task — ticked and unticked', true);
+
+    await page.evaluate((t) => [...document.querySelectorAll('.task-title')].find(el => el.textContent === t).click(), TEST_TASK);
+    await page.waitForSelector('.task-editor input[type=text]', { timeout: 5000 });
+    await page.type('.task-editor input[type=text]', ' edited');
+    await page.click('.task-editor button[type=submit]');
+    await waitForTask(`${TEST_TASK} edited`);
+    interact('Workspace task — title edited', true);
+
+    // Wait for the filtered list itself: with only the test's task on the site the
+    // count is already 1, and clicking a row that's about to be redrawn fails
+    await page.evaluate((tag) => {
+      window.e2eOldRows = [...document.getElementById('task-list').children];
+      const select = document.getElementById('task-tag-filter');
+      select.value = [...select.options].find(o => o.textContent === tag).value;
+      select.dispatchEvent(new Event('change'));
+    }, TEST_TAG);
+    await page.waitForFunction(
+      () => window.e2eOldRows.every(row => !row.isConnected)
+        && document.querySelectorAll('.task-title').length === 1, { timeout: 10000 });
+    interact('Workspace task — filtered by tag', true);
+
+    await page.click('.task-title');
+    await page.waitForSelector('.task-editor .btn-delete', { timeout: 5000 });
+    await page.click('.task-editor .btn-delete');   // the confirm() is accepted above
+    await waitForTask(`${TEST_TASK} edited`, false);
+    await page.waitForFunction(() => !document.querySelector('.task-editor'), { timeout: 10000 });
+    interact('Workspace task — deleted', true);
+  } catch (e) {
+    interact('Workspace task', false, e.message);
+  }
+
   // S-final: no unhandled JS exceptions fired during interactions (#397)
   // Uses pageErrorsAtLoad snapshot so errors already reported in S2b aren't double-counted.
   const interactionPageErrors = pageErrors.slice(pageErrorsAtLoad);
@@ -426,36 +559,10 @@ try {
   failures.push('runner crash: ' + err.message);
 } finally {
   // ── Cleanup: delete any [E2E] test data the tests didn't clean up ─────────
-  // Uses the browser page (still open) to make authenticated API calls so the
-  // browser's --ignore-certificate-errors covers the self-signed dev cert —
-  // no rejectUnauthorized bypass in Node code. Best-effort: failures here
-  // don't affect the test result.
+  // Best-effort: failures here don't affect the test result.
   if (browser) {
     try {
-      const cleanupPage = await browser.newPage();
-      const authHeaders = { Authorization: `Bearer ${testToken}`, 'Content-Type': 'application/json' };
-
-      const checkAndDelete = async (listUrl, deleteBase) => {
-        try {
-          const items = await cleanupPage.evaluate(async (url, headers) => {
-            try {
-              const r = await fetch(url, { headers });
-              return r.ok ? r.json() : [];
-            } catch { return []; }
-          }, listUrl, authHeaders);
-          for (const item of (items || [])) {
-            if (item.title?.startsWith(TEST_PREFIX)) {
-              await cleanupPage.evaluate(async (url, headers) => {
-                try { await fetch(url, { method: 'DELETE', headers }); } catch {}
-              }, `${deleteBase}/${item.id}`, authHeaders);
-              console.log(`  cleaned up: ${item.title}`);
-            }
-          }
-        } catch { /* best effort */ }
-      };
-
-      await checkAndDelete(`${baseUrl}/api/posts/all`, `${baseUrl}/api/posts`);
-      await checkAndDelete(`${baseUrl}/api/travel/all`, `${baseUrl}/api/travel`);
+      await deleteTestData(browser);
 
       const pages = await browser.pages();
       for (const p of pages) {
@@ -463,7 +570,6 @@ try {
           try { localStorage.removeItem('adminToken'); } catch {}
         }).catch(() => {});
       }
-      await cleanupPage.close();
     } catch {}
     await browser.close();
   }

@@ -253,7 +253,7 @@ scripts/
 ├── dev/
 │   ├── dev-local.ps1           Windows wrapper for all local dev commands
 │   ├── dev-local.sh            Bash equivalent (Linux/Mac/WSL)
-│   └── seed-dev-data.sh        Seed sample content (Seed-DevData.ps1 on Windows)
+│   └── seed-dev-data.sh        Seed sample posts, travel and tasks (Seed-DevData.ps1 on Windows)
 ├── deploy/
 │   ├── deploy.sh               Unified deploy script — env-aware via --env dev|prod
 │   ├── deploy-lib.sh           Shared helpers; loads the deploy-lib-*.sh sub-libraries
@@ -288,7 +288,9 @@ scripts/
 │   ├── test-prune-client-errors.sh  Client error clean-up tests on real PostgreSQL (CI)
 │   ├── test-deploy-messages.sh Deploy steps warn only when something is wrong (CI)
 │   ├── test-nginx-versions.sh  Pages link to versioned styles and scripts (CI)
-│   ├── lib-postgres.sh         Throwaway PostgreSQL server shared by those three
+│   ├── test-workspace-db.sh    Workspace tables and API on real PostgreSQL (CI)
+│   ├── test-workspace-format.mjs  Workspace page text and grouping (CI)
+│   ├── lib-postgres.sh         Throwaway PostgreSQL server shared by the tests that need one
 │   └── Test-PR<N>.ps1          Per-PR smoke tests, run from Windows
 └── archive/                    Retired scripts, kept for reference only
 ```

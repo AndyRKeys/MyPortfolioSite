@@ -105,6 +105,14 @@ export const UPLOAD_RATE_LIMIT     = 30;
 export const CV_RATE_WINDOW_MS     = 60 * 1000; // 1 minute
 export const CV_RATE_LIMIT         = 30;
 
+// ── Workspace ─────────────────────────────────────────────────────────────────
+
+export const WORKSPACE_RATE_WINDOW_MS = 60 * 1000; // 1 minute
+export const WORKSPACE_RATE_LIMIT     = 120;
+
+// Most recently completed tasks shown in the Done list
+export const DONE_TASKS_LIMIT = 200;
+
 // ── Deploy / debug / stats / search / audit rate limits ───────────────────────
 
 export const DEPLOY_READ_RATE_WINDOW_MS  = 60 * 1000; // 1 minute

@@ -34,6 +34,10 @@ html {
     --color-accent: #0ea5e9;
     --color-accent-hover: #0284c7;
     --color-link: #0369a1;
+    --color-error-text: #c0392b;
+    /* Button colours that white text is readable on, in both themes */
+    --color-button: #0369a1;
+    --color-button-danger: #c0392b;
     --color-footer-bg: #1a1a1a;
     --color-footer-text: #ffffff;
     --color-footer-muted: #aaa;
@@ -75,6 +79,7 @@ html {
     --color-accent: #38bdf8;
     --color-accent-hover: #7dd3fc;
     --color-link: #38bdf8;
+    --color-error-text: #ff8a7a;
     --color-footer-bg: #0a0a0a;
     --color-footer-text: #e0e0e0;
     --color-footer-muted: #777;
@@ -107,6 +112,7 @@ html {
         --color-accent: #38bdf8;
         --color-accent-hover: #7dd3fc;
         --color-link: #38bdf8;
+        --color-error-text: #ff8a7a;
         --color-footer-bg: #0a0a0a;
         --color-footer-text: #e0e0e0;
         --color-footer-muted: #777;
@@ -315,7 +321,7 @@ ul.nav {
 .admin-subnav {
     display: flex;
     align-items: stretch;
-    justify-content: center;
+    justify-content: safe center;  /* never push Dashboard out of reach */
     gap: 0;
     padding: 0 1.25rem;
     background: var(--color-surface);
@@ -3353,3 +3359,158 @@ a.travel-card:visited {
 [data-theme="dark"] .gh-commit-sha {
     background: var(--color-code-bg, #1e293b);
 }
+
+/* ── Workspace (#548) ───────────────────────────────────────────────────── */
+
+.workspace [hidden] { display: none; }
+
+.workspace input[type="text"],
+.workspace input[type="date"],
+.workspace select,
+.workspace textarea {
+    height: auto;
+    min-height: 44px;
+    background-color: var(--color-surface);
+    border-color: var(--color-text-muted);
+}
+
+.workspace .btn-primary,
+.workspace .btn-secondary,
+.workspace .btn-danger {
+    width: auto;
+    height: auto;
+    min-height: 44px;
+    padding: 0.6rem 1.1rem;
+    border-radius: 8px;
+    font-size: 0.95rem;
+    cursor: pointer;
+}
+.workspace .btn-primary { background: var(--color-button); }
+.workspace .btn-danger { background: var(--color-button-danger); }
+
+.workspace :is(select, textarea, input[type="text"], input[type="date"]):focus { border-color: var(--color-link); }
+.workspace ::placeholder { color: var(--color-text-secondary); opacity: 1; }
+
+/* The type selectors outrank `.admin-card input:focus`, which removes the outline */
+.workspace :is(a, button, summary, select, textarea, input[type="text"], input[type="date"], input[type="checkbox"]):focus-visible,
+.workspace input[type="date"]:focus-within {  /* also covers its calendar button too */
+    outline: 2px solid var(--color-link);
+    outline-offset: 2px;
+}
+
+.form-error { margin: 0.75rem 0 0; color: var(--color-error-text); font-size: 0.9rem; }
+.form-status { margin: 0.75rem 0 0; color: var(--color-text-secondary); font-size: 0.9rem; }
+.form-error:empty, .form-status:empty { margin: 0; }
+.form-error .btn-secondary { margin-left: 0.5rem; }
+
+/* Rows: also used by Due now on the dashboard */
+.task-list { list-style: none; margin: 0; padding: 0; }
+.task-group { margin: 1.4rem 0 0.4rem; font-size: 0.95rem; font-weight: 600; color: var(--color-text-secondary); text-align: left; }
+.task-group.is-overdue { color: var(--color-error-text); }
+.task-empty { margin: 1.4rem 0 0.4rem; color: var(--color-text-secondary); }
+
+.task {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.25rem;
+    border-bottom: 1px solid var(--color-border);
+    border-left: 3px solid transparent;
+}
+.task.is-overdue { border-left-color: var(--color-error); }
+.task.is-today { border-left-color: var(--color-accent); }
+
+.workspace .task-check { flex: none; display: grid; place-items: center; width: 44px; height: 44px; cursor: pointer; }
+.workspace .task-check input { width: 20px; height: 20px; margin: 0; accent-color: var(--color-link); cursor: pointer; }
+[data-theme="dark"] .workspace .task-check input { color-scheme: dark; }
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) .workspace .task-check input { color-scheme: dark; }
+}
+
+.task-body { flex: 1; min-width: 0; padding-bottom: 0.65rem; }
+.workspace .task-title {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    height: auto;
+    min-height: 44px;
+    margin: 0;
+    padding: 0.35rem 0;
+    background: none;
+    border: 0;
+    color: var(--color-text);
+    font: inherit;
+    line-height: 1.4;
+    text-align: left;
+    text-decoration: none;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+.workspace .task-title:hover { color: var(--color-link); }
+.workspace .task.is-done .task-title { color: var(--color-text-secondary); text-decoration: line-through; }
+
+.task-meta { display: flex; flex-wrap: wrap; gap: 0.3rem 0.75rem; font-size: 0.83rem; color: var(--color-text-secondary); }
+.task-meta:empty { display: none; }
+.task.is-overdue .task-due { color: var(--color-error-text); font-weight: 600; }
+.task-high { font-weight: 600; color: var(--color-text); }
+.tag-chip { padding: 0 0.4rem; border-radius: var(--radius-sm); background: var(--color-tag-bg); color: var(--color-tag-text); overflow-wrap: anywhere; }
+
+/* Adding and editing */
+.task-quick { display: flex; gap: 0.5rem; }
+.workspace .task-quick input { flex: 1; min-width: 0; margin: 0; }
+.task-quick .btn-primary { flex: none; }
+.task-more summary { display: flex; align-items: center; min-height: 44px; color: var(--color-link); font-size: 0.9rem; cursor: pointer; }
+.task-more summary::before { content: '+'; width: 1rem; }
+.task-more[open] summary::before { content: '−'; }
+
+.task-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-top: 0.75rem; }
+.task-more .task-fields { margin-top: 0; }
+.task-fields .full { grid-column: 1 / -1; }
+.tag-suggestions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
+
+.tag-button,
+.task-filters button {
+    width: auto;
+    height: auto;
+    min-height: 44px;
+    padding: 0.35rem 0.85rem;
+    background: transparent;
+    color: var(--color-text);
+    border: 1px solid var(--color-text-muted);
+    border-radius: var(--radius-md);
+    font: inherit;
+    font-size: 0.85rem;
+    cursor: pointer;
+}
+.tag-button[aria-pressed="true"],
+.task-filters button[aria-pressed="true"] { background: var(--color-text); color: var(--color-bg); }
+
+.task-filters { display: flex; flex-wrap: wrap; gap: 0.5rem; justify-content: space-between; margin-top: 1rem; }
+.task-filters [role="group"] { display: flex; gap: 0.5rem; }
+.workspace .task-filters select { width: auto; max-width: 100%; margin: 0; padding-right: 2.2rem; }
+
+.task-editor { padding: 1rem; margin: 0.5rem 0; border: 1px solid var(--color-text-muted); border-radius: var(--radius-md); }
+.task-links { display: grid; gap: 0.25rem; margin-top: 0.75rem; font-size: 0.9rem; overflow-wrap: anywhere; }
+.task-dates { margin: 0.75rem 0 0; line-height: 1.4; color: var(--color-text-secondary); font-size: 0.85rem; }
+.task-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 1rem; }
+.task-actions .btn-delete { margin-left: auto; }
+
+/* Due now, on the dashboard */
+.due-now { margin: 1.5rem auto 0; padding: 0.75rem 1.25rem 0.5rem; }
+.due-now-head { display: flex; justify-content: space-between; align-items: center; }
+.due-now-head h2 { margin: 0; font-size: 1.1rem; }
+.due-now-head h2::after { display: none; }
+.due-now-head a { display: flex; align-items: center; min-height: 44px; font-size: 0.9rem; }
+.due-now .task:last-child { border-bottom: 0; }
+
+/* Tags, on the Workspace page */
+.workspace-tags { margin-top: 1.5rem; }
+.tag-row { padding: 0.5rem 0; border-bottom: 1px solid var(--color-border); }
+.tag-row:last-child { border-bottom: 0; }
+.tag-row, .tag-row form { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.tag-row form { flex: 1; }
+.tag-row-text { flex: 1 1 6rem; min-width: 0; }
+.tag-name { display: block; overflow-wrap: anywhere; }
+.tag-count { font-size: 0.83rem; color: var(--color-text-secondary); }
+.workspace .tag-row input { flex: 1 1 10rem; width: auto; min-width: 0; margin: 0; }
+.tag-row .form-error { flex-basis: 100%; }
+.tag-row .form-error:empty { display: none; }

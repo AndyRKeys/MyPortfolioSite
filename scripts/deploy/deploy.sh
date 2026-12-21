@@ -11,8 +11,12 @@
 # Prod: called by switch-branch.sh then prod-deploy.ps1
 #
 # Usage:
-#   deploy.sh --env dev  [branch] [--skip-regression] [--quiet] [--dry-run]
+#   deploy.sh --env dev  [branch] [--skip-regression] [--quiet] [--dry-run] [--seed]
 #   deploy.sh --env prod [--rollback <sha>] [--skip-regression] [--quiet] [--dry-run]
+#
+# --seed:    dev only. After a deploy that passed every check, adds sample
+#            posts, travel memories and Workspace tasks (scripts/dev/seed-dev-data.sh).
+#            Skips what's already there. A seeding failure doesn't roll back.
 #
 # --dry-run: runs all pre-flight checks (env validation, certs, nginx config,
 #            disk space) then prints what would be deployed and exits without
@@ -49,6 +53,12 @@ SKIP_REGRESSION=0
 DEPLOY_QUIET=0
 DRY_RUN=0
 AUTO_YES=0
+SEED=0
+
+usage() {
+  echo "Usage: deploy.sh --env dev  [branch] [--skip-regression] [--quiet] [--dry-run] [--seed]" >&2
+  echo "       deploy.sh --env prod [--rollback <sha>] [--skip-regression] [--quiet] [--dry-run]" >&2
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -58,7 +68,8 @@ while [[ $# -gt 0 ]]; do
     --quiet)           DEPLOY_QUIET=1; shift ;;
     --dry-run)         DRY_RUN=1; shift ;;
     --auto-yes|--yes)  AUTO_YES=1; shift ;;
-    --*)               shift ;;
+    --seed)            SEED=1; shift ;;
+    --*)               echo "[ERROR] Unknown option: $1" >&2; usage; exit 1 ;;
     *)
       # Positional arg: branch name (dev passes branch as first positional arg)
       [ -z "$BRANCH" ] && BRANCH="$1"
@@ -70,8 +81,12 @@ export DEPLOY_QUIET AUTO_YES
 
 if [ -z "$DEPLOY_ENV" ]; then
   echo "[ERROR] --env <dev|prod> is required" >&2
-  echo "Usage: deploy.sh --env dev  [branch] [--skip-regression] [--quiet] [--dry-run]" >&2
-  echo "       deploy.sh --env prod [--rollback <sha>] [--skip-regression] [--quiet] [--dry-run]" >&2
+  usage
+  exit 1
+fi
+
+if [ "$SEED" = "1" ] && [ "$DEPLOY_ENV" != "dev" ]; then
+  echo "[ERROR] --seed is for dev only: it adds sample posts and tasks" >&2
   exit 1
 fi
 
@@ -396,6 +411,7 @@ if [ "$DRY_RUN" = "1" ]; then
   [ "$RUN_PUBLIC_PAGES"  = "1" ] && dinfo "  public-pages:  would check all public pages for JS runtime errors"
   [ "$SKIP_REGRESSION"   = "0" ] && dinfo "  regression:    would run smoke tests"
   [ "$RUN_BACKUP_CHECK"  = "1" ] && dinfo "  backup check:  would warn if backups absent/stale"
+  [ "$SEED"              = "1" ] && dinfo "  seed:          would add sample data once every check has passed"
   dinfo ""
   dinfo "Re-run without --dry-run to perform the actual deploy."
   print_deploy_status "DRY RUN" "$DEPLOY_ENV"
@@ -450,6 +466,11 @@ run_regression_tests
 
 mark_deploy_good
 
+# ── Sample data (dev, --seed) ─────────────────────────────────────────────────
+# Only after a clean deploy. A failure is reported below but never rolls back.
+
+[ "$SEED" = "1" ] && run_dev_seed
+
 # ── Post-deploy email (prod) ──────────────────────────────────────────────────
 # Real email to ADMIN_EMAIL proving mail delivery — only after a clean deploy.
 
@@ -475,3 +496,4 @@ fi
 dlog ""
 
 [ "$REGRESSION_RC" -eq 0 ] || ddie "Regression smoke tests failed — rolled back; see report above"
+[ "${SEED_RC:-0}" -eq 0 ] || ddie "Deployed, but seeding failed (exit $SEED_RC). The deploy stands; see the seed lines above"

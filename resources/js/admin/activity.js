@@ -27,6 +27,13 @@ const ACTION_CLASS = {
   'deploy.start':        'activity-success',
   'deploy.rollback':     'activity-warn',
   'deploy.fetch':        'activity-info',
+  'workspace.task.create':   'activity-success',
+  'workspace.task.update':   'activity-info',
+  'workspace.task.complete': 'activity-success',
+  'workspace.task.reopen':   'activity-warn',
+  'workspace.task.delete':   'activity-danger',
+  'workspace.tag.rename':    'activity-info',
+  'workspace.tag.delete':    'activity-danger',
 };
 
 function actionClass(action) {
@@ -53,6 +60,13 @@ const ACTION_ICON = {
   'deploy.start':      '▶',
   'deploy.rollback':   '↩',
   'deploy.fetch':      '↓',
+  'workspace.task.create':   '+',
+  'workspace.task.update':   '✎',
+  'workspace.task.complete': '✓',
+  'workspace.task.reopen':   '↩',
+  'workspace.task.delete':   '✗',
+  'workspace.tag.rename':    '✎',
+  'workspace.tag.delete':    '✗',
 };
 
 function actionIcon(action) {
