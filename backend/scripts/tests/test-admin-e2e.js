@@ -521,13 +521,17 @@ try {
     await waitForTask(`${TEST_TASK} edited`);
     interact('Workspace task — title edited', true);
 
+    // Wait for the filtered list itself: with only the test's task on the site the
+    // count is already 1, and clicking a row that's about to be redrawn fails
     await page.evaluate((tag) => {
+      window.e2eOldRows = [...document.getElementById('task-list').children];
       const select = document.getElementById('task-tag-filter');
       select.value = [...select.options].find(o => o.textContent === tag).value;
       select.dispatchEvent(new Event('change'));
     }, TEST_TAG);
     await page.waitForFunction(
-      () => document.querySelectorAll('.task-title').length === 1, { timeout: 10000 });
+      () => window.e2eOldRows.every(row => !row.isConnected)
+        && document.querySelectorAll('.task-title').length === 1, { timeout: 10000 });
     interact('Workspace task — filtered by tag', true);
 
     await page.click('.task-title');
