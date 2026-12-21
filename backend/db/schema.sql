@@ -196,8 +196,8 @@ CREATE INDEX IF NOT EXISTS idx_post_media_post_id
 
 -- ── Client error persistence (#333) ──────────────────────────────────────────
 -- Stores frontend error reports forwarded by error-logger.js via /debug/errors.
--- Retention is bounded: a cron prune in deploy-lib.sh removes rows older than
--- 30 days; the table never grows without limit.
+-- Retention is bounded: every deploy removes rows older than 30 days
+-- (prune_client_errors in deploy-lib-checks.sh).
 CREATE TABLE IF NOT EXISTS client_errors (
   id          UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
   type        VARCHAR(50) NOT NULL,

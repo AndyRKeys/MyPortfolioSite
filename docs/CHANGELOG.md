@@ -15,6 +15,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 ### Fixed
 
 - **Links unreadable in dark mode:** `reset.css` made every link black unless another rule overrode it, so plain links nearly vanished in dark mode on the homepage, login, post and admin pages. Links now default to a new `--color-link` token, set for each theme. The post "back" links and GitHub links use it too, because the accent blue was faint in light mode.
+- **#593:** deploys now really delete `client_errors` rows older than 30 days. An invalid second statement (`SELECT ROW_COUNT()`) undid the delete every time while the log still said `DELETE 11`. A failed clean-up now logs a warning with the database error instead of hiding it, and every deploy shows a `[deploy:client-errors]` line, including quiet dev ones. New `scripts/tests/test-prune-client-errors.sh`.
 
 ---
 
