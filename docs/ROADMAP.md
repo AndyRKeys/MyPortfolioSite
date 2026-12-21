@@ -159,7 +159,7 @@ Beyond the CI/CD pipeline (§4.4), several existing pain points and open issues 
 
 **Dependency & security hygiene (low effort, high value):**
 
-- ✅ **Dependabot** — security updates for the backend and weekly updates for vendored frontend libraries (#556, #564).
+- ✅ **Dependabot** — security updates for the backend and weekly updates for vendored frontend libraries, and daily checks for GitHub Actions (#556, #564, #586).
 - **gitleaks** in CI — block commits/PRs that leak secrets (`.env`, tokens) — complements the existing "never commit secrets" rule.
 - **Trivy / Grype** — container image CVE scanning (also listed in §4.4 CI).
 - ✅ `GET /debug/errors` requires an admin JWT in every environment (#567). Rate limiting on all auth endpoints (#237, shipped). Scoped service-account JWTs (#275, shipped).

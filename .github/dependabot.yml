@@ -51,3 +51,27 @@ updates:
       # upgrade both by hand (backend/package.json + this manifest).
       - dependency-name: "@simplewebauthn/browser"
         update-types: [version-update:semver-major]
+
+  # GitHub Actions (#586). Workflows pin actions to full commit SHAs, so without
+  # these updates they would never move. Dependabot updates the SHA and the
+  # "# vX.Y.Z" comment together.
+  # Daily, unlike the entries above: GitHub raises no security alerts for
+  # SHA-pinned actions, so this check is the only way a security fix reaches us.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: daily # Monday to Friday
+      time: "06:00"
+      timezone: Etc/UTC
+    # Skip releases less than 3 days old, because a hijacked release is often
+    # caught within days. For an urgent fix, update the pin by hand.
+    cooldown:
+      default-days: 3
+    open-pull-requests-limit: 5
+    labels: [dependencies]
+    commit-message:
+      prefix: "chore(actions)"
+    groups:
+      # One PR for all routine bumps; majors stay separate.
+      github-actions-minor-patch:
+        update-types: [minor, patch]

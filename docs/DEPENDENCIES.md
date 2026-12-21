@@ -67,7 +67,13 @@ Dependabot automatically suggests dependency updates:
 2. **Run tests** — Ensure all tests pass: `. scripts\dev\dev-local.ps1 test`
 3. **Merge when ready** — Use auto-merge or manual merge
 
-**Grouping (`.github/dependabot.yml`, #556):** for `backend/`, only security updates are on (the frontend `scripts/vendor/` manifest also gets weekly version updates; see Frontend vendored libraries below). Minor and patch fixes arrive grouped in one PR, and **major bumps arrive as separate PRs**. A grouped PR once hid a breaking `@simplewebauthn/server` 7 → 13 bump, so before merging any grouped PR, check its description for a major version.
+**Grouping (`.github/dependabot.yml`, #556):** for `backend/`, only security updates are on (the frontend `scripts/vendor/` manifest also gets weekly version updates, and GitHub Actions daily ones; see GitHub Actions and Frontend vendored libraries below). Minor and patch fixes arrive grouped in one PR, and **major bumps arrive as separate PRs**. A grouped PR once hid a breaking `@simplewebauthn/server` 7 → 13 bump, so before merging any grouped PR, check its description for a major version.
+
+**GitHub Actions (#586):** every `uses:` in `.github/workflows/` is pinned to a full commit SHA with a `# vX.Y.Z` comment, because a tag can be moved to different code. Dependabot checks for new versions every weekday and updates the SHA and the comment together. The check is daily because GitHub raises no security alerts for SHA-pinned actions, so nothing else would bring in a security fix. It skips releases less than 3 days old, in case one turns out to be malicious; for an urgent fix, update the pin by hand. To add an action, pin it the same way. This prints the commit for a tag:
+
+```bash
+gh api repos/actions/checkout/commits/v6.1.0 --jq .sha
+```
 
 **Major version updates** require:
 
