@@ -76,7 +76,7 @@ Closes #<!-- issue number -->
 
 <body>
 
-Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
+Co-Authored-By: <actual model name> <noreply@anthropic.com>
 ```
 
 ## Notes for Reviewer

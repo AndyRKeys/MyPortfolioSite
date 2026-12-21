@@ -108,7 +108,7 @@ git commit -m "fix: correct nginx template path
 The volume mount in docker-compose.yml pointed to a non-existent path.
 Files moved to scripts/config/ in #130 but compose file wasn't updated.
 
-Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>"
+Co-Authored-By: <actual model name> <noreply@anthropic.com>"
 
 # One branch at a time for SECURITY work — do not run multiple
 # security (auth/tokens/secrets/rate-limit) branches in parallel;
@@ -377,7 +377,7 @@ bash -c 'source /home/modnar3/MyPortfolioSite-dev/scripts/deploy/deploy-lib.sh &
 
 - Imperative present tense: "fix", "add", "refactor", not "fixed", "added", "refactored"
 - Short summary (50 chars), blank line, optional explanation
-- Always include `Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>` footer
+- Always include a `Co-Authored-By: <actual model name> <noreply@anthropic.com>` footer, naming the model that did the work (e.g. `Claude Opus 5.5`)
 
 ---
 
