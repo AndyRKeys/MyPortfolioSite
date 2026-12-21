@@ -25,11 +25,23 @@ export function buildTaskFields(task = {}) {
 
     const root = el('div', { className: 'task-fields' });
     root.append(field('Due', due), field('Priority', priority), tags.root, field('Details', details, 'full'));
+    const read = () => ({ due_date: due.value || null, priority: priority.value, tags: tags.read(), details: details.value.trim() || null });
+    const before = JSON.stringify(read());
     return {
         root,
         details,
         setExistingTags: tags.setExisting,
-        read: () => ({ due_date: due.value || null, priority: priority.value, tags: tags.read(), details: details.value.trim() || null }),
+        read,
+        isDirty: () => due.validity.badInput || JSON.stringify(read()) !== before,
+        // A half-typed or impossible date reads as no date at all, so it must never be sent
+        rejectBadDate(message) {
+            if (!due.validity.badInput) return false;
+            message.textContent = "That date isn't complete or doesn't exist.";
+            const more = due.closest('details');
+            if (more) more.open = true;
+            due.focus();
+            return true;
+        },
     };
 }
 
@@ -70,13 +82,22 @@ export function buildTaskEditor(task, { existingTags, onSaved, onDeleted, onCanc
     const changes = () => Object.fromEntries(Object.entries(read())
         .filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(before[key])));
 
+    let sending = null;
+
+    // Nothing can be typed while sending: it would be neither saved nor kept
+    function setBusy(busy) {
+        form.inert = save.disabled = remove.disabled = cancel.disabled = busy;
+    }
+
     async function send(request, onDone) {
+        const focused = document.activeElement;
         message.textContent = '';
-        save.disabled = remove.disabled = cancel.disabled = true;
+        setBusy(true);
         try {
             await request();
         } catch (err) {
-            save.disabled = remove.disabled = cancel.disabled = false;
+            setBusy(false);
+            if (document.activeElement === document.body) focused.focus();
             showError(message, err);
             return;
         }
@@ -91,14 +112,21 @@ export function buildTaskEditor(task, { existingTags, onSaved, onDeleted, onCanc
             title.focus();
             return;
         }
+        if (fields.rejectBadDate(message)) return;
         const body = changes();
         if (!Object.keys(body).length) { onCancel(); return; }
-        send(() => api('PATCH', `/tasks/${task.id}`, body), onSaved);
+        sending = send(() => api('PATCH', `/tasks/${task.id}`, body), onSaved);
     });
     cancel.addEventListener('click', onCancel);
     remove.addEventListener('click', () => {
-        if (confirm(`Delete "${task.title}"? This can't be undone.`)) send(() => api('DELETE', `/tasks/${task.id}`), onDeleted);
+        if (confirm(`Delete "${task.title}"? This can't be undone.`)) sending = send(() => api('DELETE', `/tasks/${task.id}`), onDeleted);
     });
 
-    return { root, taskId: task.id, isDirty: () => Object.keys(changes()).length > 0, focus: () => title.focus() };
+    return {
+        root,
+        taskId: task.id,
+        isDirty: () => fields.isDirty() || Object.keys(changes()).length > 0,
+        settled: () => sending,   // resolves once a save or delete has finished, or failed
+        focus: () => title.focus(),
+    };
 }

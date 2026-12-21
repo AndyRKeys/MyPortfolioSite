@@ -7,6 +7,16 @@ import { formatDay, groupKey, groupTasks } from './task-format.js';
 
 const byId = id => document.getElementById(id);
 
+// Replaces the children of parent. If keep is already one of them it isn't
+// moved, because moving it would take the focus from whoever is typing in it.
+function fill(parent, nodes, keep) {
+    if (keep?.parentElement !== parent) { parent.replaceChildren(...nodes); return; }
+    const at = nodes.indexOf(keep);
+    [...parent.children].forEach(child => { if (child !== keep) child.remove(); });
+    keep.before(...nodes.slice(0, at));
+    keep.after(...nodes.slice(at + 1));
+}
+
 export function initTasks() {
     const list = byId('task-list');
     const status = byId('task-status');
@@ -24,6 +34,8 @@ export function initTasks() {
     let loadedOn = '';
     let latestLoad = 0;
     let newFields = null;
+    let renders = 0;
+    const ticks = new Map();   // task id -> { done, saving, lastLoad }
 
     function clearMessages() {
         status.textContent = '';
@@ -32,19 +44,30 @@ export function initTasks() {
 
     // ── Showing the list
 
+    // The <ul> holding the open form: the one it's already in, if any
+    function editorList(rows) {
+        const items = editor.root.parentElement || el('ul', { className: 'task-list' });
+        fill(items, rows, editor.root);
+        return items;
+    }
+
     function render() {
+        renders += 1;
         const nodes = [];
+        let kept = null;
         // An open form stays open even if its task is no longer in the list
-        if (editor && !tasks.some(t => t.id === editor.taskId)) {
-            const alone = el('ul', { className: 'task-list' });
-            alone.append(editor.root);
-            nodes.push(alone);
-        }
+        if (editor && !tasks.some(t => t.id === editor.taskId)) nodes.push(kept = editorList([editor.root]));
         groupTasks(tasks).forEach(group => {
-            const items = el('ul', { className: 'task-list' });
-            items.append(...group.tasks.map(task => (
+            const rows = group.tasks.map(task => (
                 editor?.taskId === task.id ? editor.root : buildTaskRow(task, { onToggle: toggle, onOpen: open })
-            )));
+            ));
+            let items;
+            if (editor && rows.includes(editor.root)) {
+                items = kept = editorList(rows);
+            } else {
+                items = el('ul', { className: 'task-list' });
+                items.append(...rows);
+            }
             nodes.push(el('h3', { className: `task-group is-${group.key}`, textContent: group.heading }), items);
         });
         if (!nodes.length) {
@@ -54,7 +77,7 @@ export function initTasks() {
                 textContent: filtered ? 'No tasks match these filters.' : 'Nothing to do. Add your first task above.',
             }));
         }
-        list.replaceChildren(...nodes);
+        fill(list, nodes, kept);
     }
 
     function showLoadError(err) {
@@ -64,7 +87,8 @@ export function initTasks() {
         again.addEventListener('click', load);
         box.append("Couldn't load your tasks. ", reason, again);
         tasks = [];
-        list.replaceChildren(...(editor ? [editor.root] : []), box);
+        const kept = editor && editorList([editor.root]);
+        fill(list, kept ? [kept, box] : [box], kept);
         showError(reason, err);
     }
 
@@ -89,6 +113,7 @@ export function initTasks() {
             existingTags = tags;
             filter.tag = tag;
             tasks = loaded;
+            applyTicks(thisLoad);
             loadedOn = formatDay(new Date());
             newFields.setExistingTags(existingTags);
             showFilters();
@@ -102,13 +127,40 @@ export function initTasks() {
 
     // ── Ticking off
 
+    // The row stays in its group until the list reloads
+    function showTick(task, done) {
+        task.group = groupKey(task);
+        task.done = done;
+    }
+
+    // A list requested before a tick was saved may not include it
+    function applyTicks(thisLoad) {
+        tasks.forEach(task => {
+            const tick = ticks.get(task.id);
+            if (tick && (tick.saving || thisLoad <= tick.lastLoad)) showTick(task, tick.done);
+        });
+    }
+
+    // The list can be redrawn or reloaded while a tick is being saved
     async function toggle(task, done) {
+        if (ticks.get(task.id)?.saving) return false;
         clearMessages();
+        const tick = { done, saving: true, lastLoad: 0 };
+        ticks.set(task.id, tick);
+        showTick(task, done);
+        const drawn = renders;
+        const current = () => tasks.find(t => t.id === task.id);
         try {
-            const group = groupKey(task);   // the row stays put until the list reloads
-            Object.assign(task, await api('PATCH', `/tasks/${task.id}`, { done }), { group });
+            const saved = await api('PATCH', `/tasks/${task.id}`, { done });
+            Object.assign(tick, { saving: false, lastLoad: latestLoad });
+            const shown = current();
+            if (shown) Object.assign(shown, saved, { group: shown.group });
             return true;
         } catch (err) {
+            ticks.delete(task.id);
+            const shown = current();
+            if (shown) shown.done = !done;
+            if (renders !== drawn) render();
             showError(alertBox, err);
             return false;
         }
@@ -137,12 +189,13 @@ export function initTasks() {
 
     async function finish(text, id) {
         close();
-        if (!await load()) return;
+        if (!await load() || editor) return;   // another task may be open by now
         status.textContent = text;
         focusTask(id);
     }
 
-    function open(task) {
+    async function open(task) {
+        await editor?.settled();   // a save that fails must stay on screen
         if (!mayClose()) return;
         clearMessages();
         editor = buildTaskEditor(task, {
@@ -178,12 +231,44 @@ export function initTasks() {
 
     // ── Adding
 
-    function resetAddForm() {
-        const fields = buildTaskFields();
+    function setAddForm(fields, title = '') {
+        const old = newFields ? newFields.root : byId('new-task-fields');
+        const hadFocus = old.contains(document.activeElement);
         fields.setExistingTags(existingTags);
-        (newFields ? newFields.root : byId('new-task-fields')).replaceWith(fields.root);
+        old.replaceWith(fields.root);
         newFields = fields;
-        addTitle.value = '';
+        addTitle.value = title;
+        if (hadFocus) addTitle.focus();
+    }
+
+    const isAddFormBlank = () => !addTitle.value.trim() && !newFields.isDirty();
+
+    function added(title) {
+        status.textContent = `Added "${title}".`;
+        load();
+    }
+
+    // For a failed add when the form already holds the next task
+    function showUnsent(task, err) {
+        const box = el('p', { className: 'form-error task-unsent', role: 'alert' });
+        const reason = el('span');
+        const again = el('button', { type: 'button', className: 'btn-secondary', textContent: 'Try again' });
+        again.addEventListener('click', async () => {
+            again.disabled = true;
+            addTitle.focus();
+            try {
+                await api('POST', '/tasks', task);
+            } catch (e) {
+                again.disabled = false;
+                showError(reason, e);
+                return;
+            }
+            box.remove();
+            added(task.title);
+        });
+        box.append(`"${task.title}" wasn't added. `, reason, again);
+        showError(reason, err);
+        addForm.after(box);
     }
 
     async function add(event) {
@@ -196,21 +281,31 @@ export function initTasks() {
             addTitle.focus();
             return;
         }
+        if (newFields.rejectBadDate(alertBox)) return;
+        const fields = newFields;
+        const task = { title, ...fields.read() };
         addButton.disabled = true;
+        setAddForm(buildTaskFields());   // ready for the next task straight away
         try {
-            await api('POST', '/tasks', { title, ...newFields.read() });
-            resetAddForm();
-            if (await load()) status.textContent = `Added "${title}".`;
+            await api('POST', '/tasks', task);
         } catch (err) {
-            showError(alertBox, err);
+            if (isAddFormBlank()) {
+                setAddForm(fields, title);
+                showError(alertBox, err);
+            } else {
+                showUnsent(task, err);
+            }
+            return;
         } finally {
             addButton.disabled = false;
         }
+        added(title);
     }
 
     // ── Events
 
-    function changeFilter(change) {
+    async function changeFilter(change) {
+        await editor?.settled();
         if (!mayClose()) { showFilters(); return; }
         if (editor) close();
         clearMessages();
@@ -229,9 +324,10 @@ export function initTasks() {
     });
 
     window.addEventListener('beforeunload', event => {
-        if (editor?.isDirty() || addTitle.value.trim()) event.preventDefault();
+        const unsent = addButton.disabled || document.querySelector('.task-unsent');
+        if (editor?.isDirty() || unsent || !isAddFormBlank()) event.preventDefault();
     });
 
-    resetAddForm();
+    setAddForm(buildTaskFields());
     openLinked();
 }

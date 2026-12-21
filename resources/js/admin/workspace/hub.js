@@ -31,7 +31,7 @@ export function initHub() {
             row.replaceWith(form);
             form.querySelector('input').select();
         });
-        remove.addEventListener('click', () => deleteTag(tag));
+        remove.addEventListener('click', () => deleteTag(tag, row));
         row.append(text, rename, remove);
         return row;
     }
@@ -67,7 +67,7 @@ export function initHub() {
         return row;
     }
 
-    async function deleteTag(tag) {
+    async function deleteTag(tag, row) {
         const effect = tag.item_count ? ` It will be removed from ${items(tag.item_count)}. The items stay.` : '';
         if (!confirm(`Delete "${tag.name}"?${effect}`)) return;
         alertBox.textContent = '';
@@ -77,14 +77,20 @@ export function initHub() {
             showError(alertBox, err, 'tag');
             if (err.status !== 404) return;
         }
-        load();
+        // Only this row: reloading would discard a new name being typed in another
+        row.remove();
+        showEmpty();
+    }
+
+    function showEmpty() {
+        document.getElementById('tag-empty').hidden = list.children.length > 0;
     }
 
     async function load() {
         try {
             const tags = await api('GET', '/tags');
             list.replaceChildren(...tags.map(buildRow));
-            document.getElementById('tag-empty').hidden = tags.length > 0;
+            showEmpty();
         } catch (err) {
             const reason = el('span');
             showError(reason, err, 'tag');

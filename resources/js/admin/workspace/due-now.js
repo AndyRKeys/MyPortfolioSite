@@ -1,4 +1,5 @@
 // "Due now" on the admin dashboard: overdue tasks, then today's (#548)
+import { el } from '../../utils/dom.js';
 import { api, showError } from './api.js';
 import { showTaskCounts } from './counts.js';
 import { buildTaskRow } from './task-row.js';
@@ -27,7 +28,8 @@ export function initDueNow() {
     }
 
     async function load() {
-        loadedOn = formatDay(new Date());
+        const today = formatDay(new Date());
+        loadedOn = '';
         showTaskCounts(counts);
         alertBox.textContent = '';
         try {
@@ -35,16 +37,20 @@ export function initDueNow() {
             list.replaceChildren(...due.slice(0, MAX_SHOWN).map(task => buildTaskRow(task, { onToggle: toggle })));
             link.textContent = due.length > MAX_SHOWN ? `All tasks (${due.length} due)` : 'All tasks';
             section.hidden = !due.length;
+            loadedOn = today;
         } catch (err) {
             // Show the section, so a failure never looks like nothing being due
             section.hidden = false;
-            const reason = document.createElement('span');
+            list.replaceChildren();   // the old rows may say "Due today" about yesterday
+            const reason = el('span');
+            const again = el('button', { type: 'button', className: 'btn-secondary', textContent: 'Try again' });
+            again.addEventListener('click', load);
             showError(reason, err);
-            alertBox.replaceChildren("Couldn't load your tasks. ", reason);
+            alertBox.replaceChildren("Couldn't load your tasks. ", reason, again);
         }
     }
 
-    // Tomorrow's tasks are due once it's tomorrow
+    // Tomorrow's tasks are due once it's tomorrow. After a failed load, try again.
     document.addEventListener('visibilitychange', () => {
         if (!document.hidden && loadedOn !== formatDay(new Date())) load();
     });

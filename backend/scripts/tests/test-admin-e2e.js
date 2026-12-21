@@ -125,6 +125,43 @@ async function listContains(page, listSelector, titleText) {
   }, listSelector, titleText);
 }
 
+// Delete everything whose title or name starts with the [E2E] prefix.
+// Uses a browser page to make authenticated API calls so the browser's
+// --ignore-certificate-errors covers the self-signed dev cert — no
+// rejectUnauthorized bypass in Node code. Best-effort.
+async function deleteTestData(browser) {
+  const cleanupPage = await browser.newPage();
+  // Must be on the site: from a blank page these calls are cross-origin and refused
+  await cleanupPage.goto(`${baseUrl}/login/`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+  const authHeaders = { Authorization: `Bearer ${testToken}`, 'Content-Type': 'application/json' };
+
+  const checkAndDelete = async (listUrl, deleteBase) => {
+    try {
+      const items = await cleanupPage.evaluate(async (url, headers) => {
+        try {
+          const r = await fetch(url, { headers });
+          return r.ok ? r.json() : [];
+        } catch { return []; }
+      }, listUrl, authHeaders);
+      for (const item of (items || [])) {
+        const label = item.title ?? item.name;
+        if (label?.startsWith(TEST_PREFIX)) {
+          await cleanupPage.evaluate(async (url, headers) => {
+            try { await fetch(url, { method: 'DELETE', headers }); } catch {}
+          }, `${deleteBase}/${item.id}`, authHeaders);
+          console.log(`  cleaned up: ${label}`);
+        }
+      }
+    } catch { /* best effort */ }
+  };
+
+  await checkAndDelete(`${baseUrl}/api/posts/all`, `${baseUrl}/api/posts`);
+  await checkAndDelete(`${baseUrl}/api/travel/all`, `${baseUrl}/api/travel`);
+  await checkAndDelete(`${baseUrl}/api/workspace/tasks?status=all`, `${baseUrl}/api/workspace/tasks`);
+  await checkAndDelete(`${baseUrl}/api/workspace/tags`, `${baseUrl}/api/workspace/tags`);
+  await cleanupPage.close();
+}
+
 // ── Main ──────────────────────────────────────────────────────────────────────
 
 console.log('\n🧪 Admin E2E test suite');
@@ -142,6 +179,10 @@ try {
       '--ignore-certificate-errors',
     ],
   });
+
+  // A run that was killed never reached its clean-up, and what it left behind
+  // would fail this one
+  await deleteTestData(browser).catch(err => console.log(`  ⚠️  Could not clear old test data: ${err.message}`));
 
   const page = await browser.newPage();
 
@@ -513,41 +554,10 @@ try {
   failures.push('runner crash: ' + err.message);
 } finally {
   // ── Cleanup: delete any [E2E] test data the tests didn't clean up ─────────
-  // Uses the browser page (still open) to make authenticated API calls so the
-  // browser's --ignore-certificate-errors covers the self-signed dev cert —
-  // no rejectUnauthorized bypass in Node code. Best-effort: failures here
-  // don't affect the test result.
+  // Best-effort: failures here don't affect the test result.
   if (browser) {
     try {
-      const cleanupPage = await browser.newPage();
-      // Must be on the site: from a blank page these calls are cross-origin and refused
-      await cleanupPage.goto(`${baseUrl}/login/`, { waitUntil: 'domcontentloaded', timeout: 20000 });
-      const authHeaders = { Authorization: `Bearer ${testToken}`, 'Content-Type': 'application/json' };
-
-      const checkAndDelete = async (listUrl, deleteBase) => {
-        try {
-          const items = await cleanupPage.evaluate(async (url, headers) => {
-            try {
-              const r = await fetch(url, { headers });
-              return r.ok ? r.json() : [];
-            } catch { return []; }
-          }, listUrl, authHeaders);
-          for (const item of (items || [])) {
-            const label = item.title ?? item.name;
-            if (label?.startsWith(TEST_PREFIX)) {
-              await cleanupPage.evaluate(async (url, headers) => {
-                try { await fetch(url, { method: 'DELETE', headers }); } catch {}
-              }, `${deleteBase}/${item.id}`, authHeaders);
-              console.log(`  cleaned up: ${label}`);
-            }
-          }
-        } catch { /* best effort */ }
-      };
-
-      await checkAndDelete(`${baseUrl}/api/posts/all`, `${baseUrl}/api/posts`);
-      await checkAndDelete(`${baseUrl}/api/travel/all`, `${baseUrl}/api/travel`);
-      await checkAndDelete(`${baseUrl}/api/workspace/tasks?status=all`, `${baseUrl}/api/workspace/tasks`);
-      await checkAndDelete(`${baseUrl}/api/workspace/tags`, `${baseUrl}/api/workspace/tags`);
+      await deleteTestData(browser);
 
       const pages = await browser.pages();
       for (const p of pages) {
@@ -555,7 +565,6 @@ try {
           try { localStorage.removeItem('adminToken'); } catch {}
         }).catch(() => {});
       }
-      await cleanupPage.close();
     } catch {}
     await browser.close();
   }
