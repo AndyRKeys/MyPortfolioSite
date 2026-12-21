@@ -19,9 +19,9 @@ The Raspberry Pi is only mentioned to say it is no longer used, or in historical
 
 | Use this | Meaning |
 |----------|---------|
-| **production** (or **prod**) | `main` branch, public, HTTPS on 80/443. Compose file `docker-compose.prod.yml`. Repo dir `~/MyPortfolioSite/`. |
-| **dev environment** (or **LAN dev**) | `dev` branch, LAN-only, HTTP on port **3001**. Compose file `docker-compose.dev-server.yml`. Repo dir `~/MyPortfolioSite-dev/`. |
-| **local dev** | A developer's own machine via Docker Compose (`docker-compose.yml`). Distinct from the LAN "dev environment" above. |
+| **production** (or **prod**) | `main` branch, public, HTTPS on 80/443. Compose file `docker-compose.yml`. Repo dir `~/MyPortfolioSite/`. |
+| **dev environment** (or **LAN dev**) | `dev` branch, LAN-only, HTTPS on port **3001**. Compose file `docker-compose.yml`. Repo dir `~/MyPortfolioSite-dev/`. |
+| **local dev** | A developer's own machine via Docker Compose (`docker-compose.local.yml`). Distinct from the LAN "dev environment" above. |
 
 Do not call the LAN dev environment "staging" — there is no separate staging tier.
 

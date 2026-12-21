@@ -143,7 +143,7 @@ This will:
 
 ```bash
 # Docker volumes persist, so data isn't lost
-docker compose -f ~/MyPortfolioSite-dev/docker-compose.dev-server.yml up -d
+docker compose -f ~/MyPortfolioSite-dev/docker-compose.yml up -d
 ```
 
 ### Recover uploads only
@@ -151,7 +151,7 @@ docker compose -f ~/MyPortfolioSite-dev/docker-compose.dev-server.yml up -d
 ```bash
 # If uploads/ was accidentally deleted:
 mkdir -p ~/MyPortfolioSite-dev/uploads
-docker compose -f ~/MyPortfolioSite-dev/docker-compose.dev-server.yml up -d
+docker compose -f ~/MyPortfolioSite-dev/docker-compose.yml up -d
 ```
 
 ## Local Development Checklist
@@ -167,7 +167,7 @@ cp .env.dev-server.example .env
 # Edit .env with your LAN_IP and other values
 
 # Start dev environment
-docker compose -f docker-compose.dev-server.yml up -d --build
+docker compose -f docker-compose.local.yml up -d --build
 
 # Or use PowerShell helper
 . scripts/dev/dev-local.ps1 up

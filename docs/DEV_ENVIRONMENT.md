@@ -100,7 +100,7 @@ bash ~/MyPortfolioSite-dev/scripts/deploy/switch-branch.sh dev ~/MyPortfolioSite
 bash ~/MyPortfolioSite-dev/scripts/deploy/deploy.sh --env dev
 ```
 
-Logs are written to `~/dev-deploy.log` on the server.
+Logs are written to `~/logs/dev-deploy.log` on the server.
 
 ---
 

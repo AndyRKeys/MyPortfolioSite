@@ -138,11 +138,11 @@ On the server, both environments live under the same home directory:
 │   │   ├── deploy/           ← deploy scripts (dev/prod/server-setup)
 │   │   ├── ops/
 │   │   └── backup/
-│   ├── docker-compose.prod.yml
-│   ├── docker-compose.yml    ← local dev compose
+│   ├── docker-compose.yml          ← server compose (dev and prod)
+│   ├── docker-compose.local.yml    ← local dev compose
 │   └── .env                  ← production env vars (never committed)
 └── MyPortfolioSite-dev/      ← dev branch (LAN dev environment)
-    ├── docker-compose.dev-server.yml
+    ├── docker-compose.yml
     └── .env                  ← dev env vars (from .env.dev-server.example)
 
 ~/backups/                    ← DB + uploads backups (local rotation)
