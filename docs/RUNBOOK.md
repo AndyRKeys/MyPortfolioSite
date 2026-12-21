@@ -462,6 +462,6 @@ A rollback restores code, not data. Database migrations are not reversed.
 - **[docs/INFRASTRUCTURE.md](./INFRASTRUCTURE.md)** — host-level infrastructure, both environments, backups, Dropbear unlock
 - **[docs/DEV_ENVIRONMENT.md](./DEV_ENVIRONMENT.md)** — dev server Docker stack, dev `.env`, dev deploy scripts
 - **[docs/PROD_ENVIRONMENT.md](./PROD_ENVIRONMENT.md)** — prod Docker stack, prod `.env`, prod deploy scripts
-- **[docs/BACKUP.md](./BACKUP.md)** — backups, what they miss, and restore steps
+- **[docs/BACKUP.md](./BACKUP.md)** — backups, checking for failures, and restore steps
 - **[docs/TESTING.md](./TESTING.md)** — automated deploy-time checks, regression tests, PR smoke tests
 - **[docs/DEPLOYMENT_LESSONS_LEARNED.md](./DEPLOYMENT_LESSONS_LEARNED.md)** — past incidents and what changed as a result

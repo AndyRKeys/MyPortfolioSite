@@ -1,8 +1,30 @@
 #!/bin/bash
-# PostgreSQL backup with rotation — database and uploads.
+# Nightly backup with rotation — PostgreSQL dump and uploaded media.
 # Cron: 0 2 * * * ~/MyPortfolioSite/scripts/backup/db-backup.sh >> ~/backup.log 2>&1
-# Keeps 7 daily backups locally; triggers offsite sync if rclone is configured.
-set -e
+# Keeps 7 days of backups locally, and always the latest three; triggers offsite sync if rclone is configured.
+#
+# Uploads live in a Docker volume, not in the repo's uploads/ folder, so they are
+# archived from inside the backend container (#592).
+#
+# Each backup is written to a hidden .partial-* file, verified, then renamed, so
+# a file under its final name is always a complete one. The two parts are
+# independent: if one fails the other is still kept, nothing is pruned, and the
+# script exits 1. Find failures with: grep '\[db-backup\] ERROR' ~/backup.log
+set -eo pipefail
+
+FAILED_PARTS=""
+DB_TMP=""
+UPLOADS_TMP=""
+
+now()  { date -u +'%Y-%m-%dT%H:%M:%SZ'; }
+fail() { echo "[db-backup] ERROR $*" >&2; }
+
+on_exit() {
+    local rc=$?
+    rm -f "$DB_TMP" "$UPLOADS_TMP"
+    [ "$rc" -eq 0 ] || echo "[$(now)] [db-backup] ERROR Backup FAILED (parts:${FAILED_PARTS:- setup}, exit $rc)." >&2
+}
+trap on_exit EXIT
 
 REPO_DIR="$HOME/MyPortfolioSite"
 cd "$REPO_DIR"
@@ -14,31 +36,100 @@ BACKUP_DIR="${BACKUP_DIR:-$HOME/backups/prod}"
 TIMESTAMP=$(date +%Y%m%d-%H%M%S)
 mkdir -p "$BACKUP_DIR"
 
-echo "[$(date -u +'%Y-%m-%dT%H:%M:%SZ')] Starting backup..."
+echo "[$(now)] Starting backup..."
+
+# stdin is closed off because `exec -T` would otherwise read the caller's
+in_container() { docker compose -f docker-compose.yml exec -T "$@" < /dev/null; }
 
 # ── DB dump ───────────────────────────────────────────────────────────────────
-DB_BACKUP="$BACKUP_DIR/portfolio-$TIMESTAMP.sql.gz"
-docker compose -f docker-compose.yml exec -T postgres \
-    pg_dump -U "${DB_USER:-postgres}" "${DB_NAME:-portfolio_prod}" \
-    | gzip > "$DB_BACKUP"
-echo "  DB:      $DB_BACKUP ($(du -sh "$DB_BACKUP" | cut -f1))"
+# Functions called from an `if` run without `set -e`, so every step is checked.
+backup_db() {
+    local final="$BACKUP_DIR/portfolio-$TIMESTAMP.sql.gz" ending
+    DB_TMP="$BACKUP_DIR/.partial-db-$TIMESTAMP"
+
+    in_container postgres \
+        pg_dump -U "${DB_USER:-postgres}" "${DB_NAME:-portfolio_prod}" \
+        | gzip > "$DB_TMP" \
+        || { fail "db: pg_dump or gzip failed (see the error above) — no dump saved"; return 1; }
+
+    # pg_dump writes this marker last, so it proves the dump was not cut short
+    ending=$(gunzip -c "$DB_TMP" | tail -n 20) \
+        || { fail "db: dump is not a readable gzip file — not saved"; return 1; }
+    [[ "$ending" == *"PostgreSQL database dump complete"* ]] \
+        || { fail "db: dump is incomplete (no 'dump complete' marker at the end) — not saved"; return 1; }
+
+    mv "$DB_TMP" "$final" || { fail "db: could not move the dump to $final"; return 1; }
+    echo "  DB:      $final ($(du -sh "$final" | cut -f1))"
+}
 
 # ── Uploads backup ────────────────────────────────────────────────────────────
-if [ -d "$REPO_DIR/uploads" ] && [ "$(ls -A "$REPO_DIR/uploads" 2>/dev/null)" ]; then
-    UPLOADS_BACKUP="$BACKUP_DIR/uploads-$TIMESTAMP.tar.gz"
-    tar -czf "$UPLOADS_BACKUP" -C "$REPO_DIR" uploads/
-    echo "  Uploads: $UPLOADS_BACKUP ($(du -sh "$UPLOADS_BACKUP" | cut -f1))"
-fi
+UPLOADS_FILES=0
+backup_uploads() {
+    local final="$BACKUP_DIR/uploads-$TIMESTAMP.tar.gz" volume_files
+    UPLOADS_TMP="$BACKUP_DIR/.partial-uploads-$TIMESTAMP"
 
-# ── Rotation: prune backups older than 7 days ─────────────────────────────────
-find "$BACKUP_DIR" -name "portfolio-*.sql.gz" -mtime +7 -delete
-find "$BACKUP_DIR" -name "uploads-*.tar.gz"   -mtime +7 -delete
-echo "  Pruned backups older than 7 days."
+    volume_files=$(in_container backend find /app/uploads -type f | wc -l | tr -d ' ') \
+        || { fail "uploads: could not list /app/uploads in the backend container — is it running?"; return 1; }
+
+    in_container backend tar czf - -C /app/uploads . > "$UPLOADS_TMP" \
+        || { fail "uploads: tar in the backend container failed (see the error above) — no archive saved"; return 1; }
+
+    UPLOADS_FILES=$(tar tvzf "$UPLOADS_TMP" | awk '/^-/ { n++ } END { print n + 0 }') \
+        || { fail "uploads: archive is unreadable or truncated — not saved"; return 1; }
+    if [ "$UPLOADS_FILES" -eq 0 ] && [ "$volume_files" -gt 0 ]; then
+        fail "uploads: archive has no files but the volume has $volume_files — not saved"
+        return 1
+    fi
+
+    mv "$UPLOADS_TMP" "$final" || { fail "uploads: could not move the archive to $final"; return 1; }
+    echo "  Uploads: $final ($(du -sh "$final" | cut -f1), $UPLOADS_FILES files; volume had $volume_files)"
+    if [ "$UPLOADS_FILES" -eq 0 ]; then
+        echo "  [db-backup] NOTE uploads: the volume is empty, so the archive is too. Older uploads archives are kept."
+    elif [ "$UPLOADS_FILES" -lt "$volume_files" ]; then
+        echo "  [db-backup] WARN uploads: archive has fewer files than the volume had (files deleted during the backup?)"
+    fi
+}
+
+if ! backup_db;      then FAILED_PARTS="$FAILED_PARTS db"; fi
+if ! backup_uploads; then FAILED_PARTS="$FAILED_PARTS uploads"; fi
+
+# ── Rotation: prune backups older than 7 days, but keep the latest three ──────
+# Age alone is not safe: the server was off from July to December 2026, and the
+# first run afterwards deleted every older backup, leaving a single copy.
+KEEP_DAYS=7
+KEEP_LATEST=3
+prune() {
+    local d='[0-9]' files i
+    # Timestamped names sort oldest first. Partial and hand-named files don't match.
+    # shellcheck disable=SC2206  # $d must stay unquoted to act as a pattern
+    files=("$BACKUP_DIR/$1-"$d$d$d$d$d$d$d$d-$d$d$d$d$d$d"$2")
+    for (( i = 0; i < ${#files[@]} - KEEP_LATEST; i++ )); do
+        find "${files[i]}" -mtime +"$KEEP_DAYS" -print -delete | sed 's/^/  Pruned:  /'
+    done
+}
+
+# Only after a fully good run: with backups failing night after night, pruning
+# would delete the last good copies. An emptied volume is the same risk for
+# uploads, so an empty archive never pushes out older ones.
+if [ -z "$FAILED_PARTS" ]; then
+    prune portfolio .sql.gz
+    if [ "$UPLOADS_FILES" -gt 0 ]; then
+        prune uploads .tar.gz
+    fi
+    # Left behind only if an earlier run was killed outright
+    find "$BACKUP_DIR" -name ".partial-*" -mtime +1 -delete
+    echo "  Rotation done: removed backups older than $KEEP_DAYS days, always keeping the latest $KEEP_LATEST of each type."
+else
+    echo "  [db-backup] WARN Pruning skipped because this run failed; older backups kept."
+fi
+echo "  Backup folder: $(du -sh "$BACKUP_DIR" | cut -f1) used, $(df -Ph "$BACKUP_DIR" | awk 'NR == 2 { print $4 }') free on disk."
 
 # ── Offsite sync (non-blocking, if rclone is configured) ─────────────────────
-if command -v rclone &>/dev/null && rclone listremotes 2>/dev/null | grep -q .; then
+# Runs even after a partial failure, so the part that worked still goes offsite.
+if command -v rclone &>/dev/null && [ -n "$(rclone listremotes 2>/dev/null)" ]; then
     "$REPO_DIR/scripts/backup/offsite-sync.sh" >> "$HOME/offsite-sync.log" 2>&1 &
     echo "  Offsite sync started in background."
 fi
 
-echo "[$(date -u +'%Y-%m-%dT%H:%M:%SZ')] Backup complete."
+[ -z "$FAILED_PARTS" ] || exit 1
+echo "[$(now)] Backup complete."

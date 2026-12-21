@@ -68,6 +68,12 @@ bash scripts/tests/test-deploy-rollback.sh   # expect: Passed: 23  Failed: 0
 bash scripts/tests/test-log-rotate.sh        # expect: Passed: 12  Failed: 0
 ```
 
+`scripts/tests/test-backup.sh` (#592) runs the real `db-backup.sh` and `offsite-sync.sh` in a throwaway home folder, with `docker` and `rclone` stubbed. It covers a good run with a checksum-verified restore, an empty volume, stopped containers, truncated or incomplete backups, rotation (including the latest-three rule), and what gets copied offsite. It runs in the same workflow, on PRs touching `scripts/backup/`.
+
+```bash
+bash scripts/tests/test-backup.sh            # expect: Passed: 35  Failed: 0
+```
+
 ---
 
 ## Supplementary: Unit & Integration Tests

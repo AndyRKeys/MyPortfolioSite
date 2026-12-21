@@ -147,7 +147,7 @@ On the server, both environments live under the same home directory:
     ├── docker-compose.yml
     └── .env                  ← dev env vars (from .env.dev-server.example)
 
-~/backups/                    ← DB backups (local rotation) and manual uploads archives
+~/backups/                    ← DB and uploads backups (local rotation), plus any manual archives
 /etc/letsencrypt/             ← SSL certs (managed by certbot on host)
 ```
 
@@ -204,8 +204,8 @@ Backups are managed via scripts under `scripts/backup/` and cron.
 Each run:
 
 1. Dumps the production database via `docker compose exec postgres` and gzips it to `~/backups/prod/portfolio-YYYYMMDD-HHmmss.sql.gz`.
-2. Archives the repo `uploads/` folder, which is empty on the server. **Uploaded media in the Docker volume is not backed up (#592)**; see [BACKUP.md](./BACKUP.md) for the manual backup.
-3. Prunes local backups older than 7 days.
+2. Archives the uploads volume from inside the `backend` container to `~/backups/prod/uploads-YYYYMMDD-HHmmss.tar.gz`. Fixed in #592, takes effect on prod once released; until then see [BACKUP.md](./BACKUP.md) for the manual backup.
+3. Prunes local backups older than 7 days, always keeping the latest three of each type, unless this run failed. Failures log `[db-backup] ERROR` and exit 1.
 4. Triggers offsite sync (if configured).
 
 ### Offsite backups (Backblaze B2 via rclone) — not configured
@@ -223,7 +223,7 @@ rclone config  # add remote named 'b2', type: b2
 Then:
 
 - DB dumps → `b2:portfolio-backups/db/` (last 30 days).
-- Uploads → `b2:portfolio-backups/uploads/` (incremental), once #592 is fixed. Today it would copy an empty folder.
+- Uploads archives → `b2:portfolio-backups/uploads/` (last 30 days, each a full copy).
 
 ### Restore from backup
 

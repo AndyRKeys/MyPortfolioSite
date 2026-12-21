@@ -26,7 +26,7 @@ This document is a frank self-assessment of the current state of MyPortfolioSite
 - **Single-node, single-point-of-failure production.** Everything runs on one Ubuntu Server (`ak-home-server`). There is no redundancy and no failover. A deploy that fails its checks rolls back automatically (#579), but a host failure takes the site down.
 - **Production is containerised (migration complete).** Both dev and prod now run on Docker Compose, closing the structural dev/prod gap that previously caused "works locally, breaks in prod" risk. The original Raspberry Pi + PM2 setup has been retired (#165/#171/#179); residual risk is now operational (script-driven deploys — see ROADMAP §3.5) rather than architectural.
 - **Database backups are local-only with no offsite redundancy.** `scripts/backup/db-backup.sh` runs via cron at 02:00 daily, creating a gzip'd `pg_dump` with 7-day rotation. But all backups live on the same disk as the database — a disk failure or host loss still means permanent data loss. Offsite sync via rclone is supported but not configured.
-- **Uploads have no backup.** Uploaded media lives in a Docker volume on the server that the nightly backup misses (#592), with no CDN. Uploads are limited by MIME type and size.
+- **Uploads are backed up locally only.** Uploaded media lives in a Docker volume on the server, with no CDN. The nightly backup used to miss it; fixed in #592, takes effect on prod once released. The copies share a disk with the originals. Uploads are limited by MIME type and size.
 - ✅ **Staging environment now live.** A dev stack runs permanently on `ak-home-server` at `dev.andykeys.me:3001` (LAN-only, self-signed TLS). The `dev` branch is deployed there after every merge, giving real-hardware, real-auth testing before anything reaches `main`. (Dual-env implementation #151/#159 shipped ~Release 2026-05-18.)
 - ✅ **Schema migrations are versioned (#169).** `backend/db/migrate.js` applies numbered files on boot and records them in `schema_migrations`. `schema.sql` must still be kept in step by hand.
 
@@ -96,7 +96,7 @@ This document is a frank self-assessment of the current state of MyPortfolioSite
 - ✅ **Images are optimised (#174).** Uploads are converted to full-size and thumbnail WebP in the background.
 - ✅ **Static assets have cache headers.** Nginx sets long-lived caching for images and vendored files, and `no-cache` where freshness matters.
 
-**Overall reliability/observability rating: Amber.** Structured logging, internal health checks, local daily backups, and a basic host monitor script are available. What remains: backups that include uploads (#592) and an offsite copy (most critical gaps), the monitor not being installed, no external alerting, no log aggregation/viewer. For a personal site this is acceptable; for anything more important it would not be.
+**Overall reliability/observability rating: Amber.** Structured logging, internal health checks, local daily backups, and a basic host monitor script are available. What remains: an offsite backup copy (most critical gap), the monitor not being installed, no external alerting, no log aggregation/viewer. For a personal site this is acceptable; for anything more important it would not be.
 
 ---
 
@@ -162,7 +162,7 @@ These are ordered by impact-to-effort ratio, considering both operational risk a
 
 **Still outstanding (in priority order):**
 
-1. **Complete, offsite backups** — The nightly backup misses uploaded media (#592). Local daily `pg_dump` cron exists, but all backups live on the same disk as the data. A disk failure or host loss loses everything. Configure rclone offsite sync and add restore verification. This is the single most important remaining operational risk. Tracked in ROADMAP §4.5.
+1. **Offsite backups** — The local daily cron backs up the database and, once #592 is released, uploaded media. But all backups live on the same disk as the data. A disk failure or host loss loses everything. Configure rclone offsite sync and add restore verification. This is the single most important remaining operational risk. Tracked in ROADMAP §4.5.
 
 2. **Uploaded files served from same origin** — Low risk now that SVG is rejected. A `Content-Security-Policy` sandbox on the uploads path would be extra protection.
 
