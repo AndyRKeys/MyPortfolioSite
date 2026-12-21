@@ -113,6 +113,14 @@ node --test scripts/tests/test-workspace-format.mjs   # expect: pass 6, fail 0
 
 Put new database tests in `backend/tests/db/*.db.test.js`. The admin browser tests also take one task from adding to deleting on every deploy.
 
+To try the pages with realistic data, seed the dev server. It adds 14 tasks dated from today, so every group on the Tasks page has something and the dashboard shows six under "Due now". Then it reads them back and fails if any is missing, doubled or in the wrong group. Running it again skips tasks that are already there; delete them on the Tasks page to get fresh dates.
+
+```powershell
+# From Windows. Also seeds sample posts and travel memories.
+.\scripts\dev\Seed-DevData.ps1 -Branch <branch deployed to dev>
+# expect: [seed:workspace] check=ok wrong=0 due_now=6 (more if you have tasks of your own)
+```
+
 ---
 
 ## Supplementary: Unit & Integration Tests

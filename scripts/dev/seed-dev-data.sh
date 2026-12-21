@@ -8,8 +8,10 @@
 # Inserts:
 #   - 15 published blog posts, 3 drafts
 #   - 6 published travel memories (with coordinates), 2 drafts
+#   - 14 Workspace tasks with tags, dated from today (backend/scripts/seed-workspace.js)
 #
-# Safe to run multiple times. To wipe and re-seed cleanly:
+# Safe to run multiple times. Workspace tasks that are already there are skipped,
+# and their placement is checked: the script exits 1 if that check fails. To wipe and re-seed cleanly:
 #   docker compose -f docker-compose.yml down -v
 #   bash scripts/deploy/dev-deploy.sh <branch>
 # then re-run this script.
@@ -434,9 +436,22 @@ seed_item "Travel: Rome, Italy (draft)" "/api/travel" <<'JSON'
 }
 JSON
 
+# ── Workspace tasks ───────────────────────────────────────────────────────────────────────────────
+# Runs inside the backend container and calls the backend directly, so no
+# certificate or JSON tools are needed here. It prints its own [OK]/[FAIL] lines.
+
+echo ""
+echo "Seeding Workspace tasks..."
+ws_status=0
+docker compose -f "$COMPOSE_FILE" exec -T "$BACKEND_SVC" \
+  node scripts/seed-workspace.js || ws_status=$?
+
 echo ""
 printf '%0.s=' {1..52}; echo ""
 echo "  Seeded : $pass items"
+if [ "$ws_status" -ne 0 ]; then
+  echo "  Workspace: FAILED (exit $ws_status), see the lines above"
+fi
 if [ "$fail" -gt 0 ]; then
   echo "  Failed : $fail items"
   echo ""
@@ -445,3 +460,4 @@ if [ "$fail" -gt 0 ]; then
 fi
 printf '%0.s=' {1..52}; echo ""
 echo ""
+[ "$ws_status" -eq 0 ] || exit 1

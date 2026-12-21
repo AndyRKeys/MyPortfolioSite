@@ -6,6 +6,7 @@
         { href: '/admin/workspace/',    label: 'Workspace', icon: '🗂' },
         { href: '/admin/posts.html',    label: 'Posts',     icon: '✏' },
         { href: '/admin/travel.html',   label: 'Travel',    icon: '✈' },
+        { href: '/admin/ai-blog.html',  label: 'AI Blog',   icon: '🤖' },
         { href: '/admin/deploy.html',   label: 'Deploy',    icon: '⚡' },
         { href: '/admin/media.html',    label: 'Media',     icon: '📁' },
         { href: '/admin/activity.html', label: 'Activity',  icon: '📋' },
