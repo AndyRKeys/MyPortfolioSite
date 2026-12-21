@@ -295,15 +295,16 @@ docker compose logs -f backend | grep -i "auth/email"
 
 ```powershell
 # From repo root on your Windows machine
-.\scripts\ops\server-update.ps1 -DryRun   # list pending updates, install nothing
-.\scripts\ops\server-update.ps1           # list, confirm, upgrade
-.\scripts\ops\server-update.ps1 -Reboot   # ...and reboot if an update requires it
+.\scripts\ops\server-update.ps1 -DryRun          # list pending updates, install nothing
+.\scripts\ops\server-update.ps1                  # upgrade, clean up, reboot if required (no prompt)
+.\scripts\ops\server-update.ps1 -Yes:$false      # ...but ask before installing
+.\scripts\ops\server-update.ps1 -Reboot:$false   # ...but only report a needed reboot
 ```
 
-Runs `apt-get update` then `apt-get upgrade --with-new-pkgs` over SSH (`sudo` may ask for your server password). It never removes packages unless you add `-Autoremove`, and it keeps existing config files. It lists anything held back so it isn't silently missed. `-Yes` skips the confirmation prompt.
+Runs `apt-get update` then `apt-get upgrade --with-new-pkgs` over SSH (`sudo` may ask for your server password). By default it installs without asking and removes unused packages (`-Autoremove:$false` keeps them). It keeps existing config files and lists anything held back so it isn't silently missed. Snap packages (including certbot) aren't covered, because `snapd` refreshes them automatically.
 
 - **Docker engine updates** (`docker-ce`, `containerd.io`) restart the daemon, so prod and dev drop for a few seconds. The script warns first, and containers come back on their own (`restart: always`).
-- **Reboot required?** The script reports it but only reboots with `-Reboot`. Prod is down for a minute or two; check it is back with `ssh ak-home-server uptime`, then step 1 above.
+- **Reboot required?** The script reboots the server straight away unless you pass `-Reboot:$false`. This includes a reboot still pending from an earlier update, even if nothing new was installed. Prod is down for a minute or two; check it is back with `ssh ak-home-server uptime`, then step 1 above.
 - **Log:** `~/logs/server-update.log` on the server.
 
 ### 8. Rotate secrets

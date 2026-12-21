@@ -20,7 +20,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ### Added
 
-- `scripts/ops/server-update.ps1` — install Ubuntu package updates on `ak-home-server` from Windows over SSH: lists pending updates, confirms, upgrades (no package removals unless `-Autoremove`), warns before Docker engine upgrades, reports whether a reboot is needed (`-Reboot` to do it), and logs to `~/logs/server-update.log`. `-DryRun` lists only.
+- `scripts/ops/server-update.ps1` — install Ubuntu package updates on `ak-home-server` from Windows over SSH: lists pending updates, upgrades, removes unused packages, warns before Docker engine upgrades, reboots if required, and logs to `~/logs/server-update.log`. Runs unattended by default; opt out with `-Yes:$false`, `-Autoremove:$false` or `-Reboot:$false`. `-DryRun` lists only.
 - `scripts/ops/migration-restore.sh` — Phase 3/4 completion script for the 1 TB SSD migration (#529): extends the root LV to use the full disk, installs Docker CE/UFW/Dropbear/Glances/ddclient, restores crontabs, rsyncs SSL certs and Docker volumes from the old disk, and starts both Compose stacks. Idempotent — safe to re-run.
 - Lightweight SQL migration runner (`backend/db/migrate.js`) — tracks applied migrations in `schema_migrations` table, applies numbered files from `backend/db/migrations/` on startup; no new npm packages (#169)
 - CSV bulk import for travel memories — `POST /travel/import` (auth-gated, 1 MB cap, per-row error tracking) with admin UI in the Travel page (#245)
