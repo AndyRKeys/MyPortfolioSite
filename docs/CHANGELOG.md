@@ -28,6 +28,34 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ---
 
+## Release 2026-12-21-2
+
+Second release on 2026-12-21, after release 2026-12-21 (#602).
+
+### Added
+
+- **#548:** Workspace area in the admin console, starting with **Tasks**. Add tasks with a due date, priority, tags and details, tick them off, edit them in place, and filter by status or tag. The dashboard lists overdue and due-today tasks under "Due now" and shows the counts on a new Workspace card. Tags are shared by later Workspace apps and are managed on the Workspace page. New tables `workspace_tasks`, `workspace_tags` and `workspace_item_tags` (migration `004`), and new `/api/workspace` routes, all behind the admin login. Changes appear in the activity log under a Workspace filter. "Today" follows the UK date, not the server's UTC one.
+- **#548:** The dev seed script (`scripts/dev/seed-dev-data.sh`) also adds 14 sample Workspace tasks dated from today, then checks each is where it should be.
+- **#548:** `dev-deploy.ps1 -Seed $true` (`deploy.sh --seed`) seeds dev once every deploy check has passed; a seeding failure is reported but never rolls back, and prod refuses the option. The seed script now skips posts and travel memories that are already there, instead of adding copies with new slugs. `deploy.sh` now refuses unknown options instead of ignoring them.
+
+### Security
+
+- **Dev seed script printed `JWT_SECRET`:** when `seed-dev-data.sh` couldn't create its login token, its troubleshooting step printed the backend's `JWT_SECRET` to the terminal. It now says only whether it is set.
+
+### Changed
+
+- **#521:** homepage Featured Projects shows TidyAI and Home Assistant Setup Toolkit in place of the VS Code SAS Extension, and the Personal Portfolio Site card links to its GitHub repo. The grid is now at most two cards wide, so the four cards sit 2×2 on desktop.
+
+### Fixed
+
+- **AI Blog missing from the admin menu:** the AI Dev Blog page could only be reached from its dashboard card. It's now in the menu after Travel, and the deploy browser test expects 10 menu items.
+- **#612:** styles update after a deploy without a hard refresh. Browsers keep stylesheets for a year, and only script links carried the deploy version, so returning visitors kept the old styles. nginx now adds `?v=<commit>` to stylesheet links too, and the regression run checks it. Also fixes local Docker, where nginx could not start because `docker-compose.local.yml` never set `DEPLOY_VERSION`. New `scripts/tests/test-nginx-versions.sh`.
+- **Links unreadable in dark mode:** `reset.css` made every link black unless another rule overrode it, so plain links nearly vanished in dark mode on the homepage, login, post and admin pages. Links now default to a new `--color-link` token, set for each theme. The post "back" links and GitHub links use it too, because the accent blue was faint in light mode.
+- **#593:** deploys now really delete `client_errors` rows older than 30 days. An invalid second statement (`SELECT ROW_COUNT()`) undid the delete every time while the log still said `DELETE 11`. A failed clean-up now logs a warning with the database error instead of hiding it, and every deploy shows a `[deploy:client-errors]` line, including quiet dev ones. New `scripts/tests/test-prune-client-errors.sh`.
+- **#610:** successful deploys no longer print misleading warnings and errors. Backend tests show their log output only when they fail, the "SSL verification disabled" message appears only when that is true (it was wrong on prod) and is no longer a warning, and "already exists" database notices are hidden. The regression run finds the Docker gateway again, so its rate-limit reset clears every counter it creates; that lookup had failed since the backend image moved to Debian. The schema step now warns, with the database error, when a statement in `schema.sql` fails; it used to report success. `backend/package-lock.json` includes Playwright again, so `npm ci` works.
+
+---
+
 ## Release 2026-12-21
 
 Some entries were already on prod before this release: #560, #564, #565, #566 and #567 as hotfixes, and #169, #174 and #245 in release 2026-07-06.
