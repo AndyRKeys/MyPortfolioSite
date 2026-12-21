@@ -1,19 +1,21 @@
-# Unit tests for the deploy shell libraries (#579).
+# Unit tests for the deploy (#579), log rotation (#559) and backup (#592) scripts.
 #
 # The backend suite runs inside the deployed container (see ci.yml), but the
 # deploy scripts' own logic — e.g. which commit a failed deploy rolls back to —
 # can't be tested by the deploy that depends on it. These tests need only bash
-# and git (Docker and HTTP are stubbed), so they run here on every PR that
-# touches the deploy scripts.
+# and git (Docker, rclone and HTTP are stubbed), so they run here on every PR
+# that touches these scripts.
 name: Deploy scripts
 
 on:
   pull_request:
     paths:
       - 'scripts/deploy/**'
+      - 'scripts/backup/**'
       - 'scripts/ops/rotate-log.sh'
       - 'scripts/tests/test-deploy-rollback.sh'
       - 'scripts/tests/test-log-rotate.sh'
+      - 'scripts/tests/test-backup.sh'
       - '.github/workflows/deploy-scripts.yml'
   workflow_dispatch:
 
@@ -29,3 +31,5 @@ jobs:
         run: bash scripts/tests/test-deploy-rollback.sh
       - name: Log rotation (#559)
         run: bash scripts/tests/test-log-rotate.sh
+      - name: Backup and offsite sync (#592)
+        run: bash scripts/tests/test-backup.sh

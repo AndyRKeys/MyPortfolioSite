@@ -265,7 +265,7 @@ scripts/
 │   └── server-setup.sh         First-time Ubuntu Server provisioning
 ├── config/                     Nginx templates, security headers, systemd unit
 ├── backup/
-│   ├── db-backup.sh            Daily backup (cron)
+│   ├── db-backup.sh            Daily database and uploads backup (cron)
 │   ├── db-restore.sh           Restore a database dump
 │   └── offsite-sync.sh         Offsite copy via rclone (not configured)
 ├── infra/                      Certbot hooks, DDNS setup, network diagnostics
@@ -283,6 +283,7 @@ scripts/
 │   ├── test-regression.sh      Post-deploy HTTP smoke suite
 │   ├── test-deploy-rollback.sh Deploy rollback unit tests (CI)
 │   ├── test-log-rotate.sh      rotate-log.sh unit tests (CI)
+│   ├── test-backup.sh          Backup and offsite sync unit tests (CI)
 │   └── Test-PR<N>.ps1          Per-PR smoke tests, run from Windows
 └── archive/                    Retired scripts, kept for reference only
 ```

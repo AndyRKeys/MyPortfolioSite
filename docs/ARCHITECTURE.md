@@ -256,7 +256,7 @@ As an example of how the system works end-to-end:
 | `resources/js/admin/travel.js` | Largest admin module (~950 lines); geocoding, EXIF, map | All travel admin features break if incorrectly modified | Read full file before editing; test travel CRUD + map flows |
 | `auth.js` | Complex WebAuthn + JWT state machine | Auth bugs have security implications | High test coverage, careful code review |
 | PostgreSQL (single instance) | No replication; daily backups stay on the same server | Data loss if the server disk fails | Offsite sync not configured — see `BACKUP.md` |
-| Uploaded media (Docker volume) | Not included in the nightly backup (#592) | Files lost if the volume or disk is lost | Manual backup — see `BACKUP.md` |
+| Uploaded media (Docker volume) | Daily backups stay on the same server | Files lost if the server disk fails | Nightly archive (#592, on prod once released); offsite sync not configured — see `BACKUP.md` |
 | Nginx reverse proxy | Single point of failure | If Nginx breaks, entire site is down | Keep Nginx config simple and tested |
 | Docker Compose (process supervision) | Restarts crashed containers without alerting | Crashes not always obvious | Health checks; container logs |
 

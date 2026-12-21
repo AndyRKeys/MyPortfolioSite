@@ -34,7 +34,7 @@ The goals for the project are:
 
 - ✅ Unified deploy script shipped (#300, Release 2026-05-25): `deploy.sh --env dev|prod` replaces separate dev/prod scripts. Dev and prod also share one `docker-compose.yml` (#301).
 - Single-server resource ceiling limits what can run concurrently (especially with future AI experiments).
-- Backups stay on the server and miss uploaded media (#592), and there is no external alerting — the biggest remaining operational risk.
+- Backups stay on the server, and there is no external alerting — the biggest remaining operational risk.
 - Log aggregation requires SSH; no admin-surfaced view yet.
 
 ## 3. Near-term priorities
@@ -175,7 +175,7 @@ Beyond the CI/CD pipeline (§4.4), several existing pain points and open issues 
 
 - **Uptime Kuma** (self-hosted, lightweight) — uptime/health dashboard for app, DB, SSL, disk; far less work than a full metrics stack.
 - **Grafana + Prometheus + node_exporter**, or the lighter **Grafana + Loki + Promtail** for logs — surface request/error rates and host metrics. Pair with structured logging (Pino) (#153, shipped).
-- **Postgres `pgBackRest`** or a documented `pg_dump` + **restic**/**rclone** routine — adds an offsite copy to the existing daily `pg_dump`, with a tested restore path. Uploaded media needs including too (#592).
+- **Postgres `pgBackRest`** or a documented `pg_dump` + **restic**/**rclone** routine — adds an offsite copy to the existing daily `pg_dump`, with a tested restore path. The daily backup also covers uploaded media (#592, on prod once released), so the offsite copy should too.
 
 **Database lifecycle:**
 

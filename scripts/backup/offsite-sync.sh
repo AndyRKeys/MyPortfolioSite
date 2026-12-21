@@ -8,10 +8,14 @@
 #   2. Create a bucket and application key
 #   3. Run: rclone config  — add a remote named 'b2' (type: b2)
 #   4. Optionally set RCLONE_REMOTE / RCLONE_BUCKET in .env
-set -e
+#
+# Ships the files db-backup.sh writes: DB dumps and uploads archives (#592).
+# Uses `rclone copy`, not `rclone sync`: sync deletes anything offsite that is
+# missing locally, so local 7-day rotation (or a lost backup folder) would
+# delete the offsite copies too.
+set -eo pipefail
 
-BACKUP_DIR="$HOME/backups"
-UPLOADS_DIR="$HOME/MyPortfolioSite/uploads"
+trap 'rc=$?; [ "$rc" -eq 0 ] || echo "[offsite-sync] ERROR Offsite sync FAILED (exit $rc)." >&2' EXIT
 
 # Load .env for optional overrides
 REPO_DIR="$HOME/MyPortfolioSite"
@@ -19,33 +23,41 @@ set -a; source "$REPO_DIR/.env" 2>/dev/null || true; set +a
 
 RCLONE_REMOTE="${RCLONE_REMOTE:-b2}"
 RCLONE_BUCKET="${RCLONE_BUCKET:-portfolio-backups}"
+BACKUP_DIR="${BACKUP_DIR:-$HOME/backups/prod}"   # same default as db-backup.sh
 
 if ! command -v rclone &>/dev/null; then
     echo "rclone not installed. Install: sudo apt install rclone"
     exit 1
 fi
 
-if ! rclone listremotes 2>/dev/null | grep -q "^${RCLONE_REMOTE}:"; then
+if [[ $'\n'"$(rclone listremotes 2>/dev/null)" != *$'\n'"${RCLONE_REMOTE}:"* ]]; then
     echo "rclone remote '${RCLONE_REMOTE}' not configured. Run: rclone config"
     exit 1
 fi
 
 echo "[$(date -u +'%Y-%m-%dT%H:%M:%SZ')] Offsite sync → ${RCLONE_REMOTE}:${RCLONE_BUCKET}"
 
-# Sync DB dumps (keep last 30 days offsite)
-rclone sync "$BACKUP_DIR" "${RCLONE_REMOTE}:${RCLONE_BUCKET}/db/" \
-    --include "portfolio-*.sql.gz" \
-    --max-age 30d \
-    --transfers 2 \
-    --quiet
-echo "  DB dumps synced."
+# Copy one kind of backup, then prune offsite copies older than 30 days.
+# Pruning needs a local backup from the last 2 days: if backups have stopped,
+# the old offsite copies are the only ones left and must stay.
+ship() {
+    local label="$1" pattern="$2" dest="${RCLONE_REMOTE}:${RCLONE_BUCKET}/$3/"
 
-# Sync uploads (incremental — only new/changed files)
-if [ -d "$UPLOADS_DIR" ]; then
-    rclone sync "$UPLOADS_DIR" "${RCLONE_REMOTE}:${RCLONE_BUCKET}/uploads/" \
-        --transfers 4 \
+    rclone copy "$BACKUP_DIR" "$dest" \
+        --include "$pattern" \
+        --max-age 30d \
+        --transfers 2 \
         --quiet
-    echo "  Uploads synced."
-fi
+
+    if [ -n "$(find "$BACKUP_DIR" -maxdepth 1 -name "$pattern" -mtime -2)" ]; then
+        rclone delete "$dest" --include "$pattern" --min-age 30d --quiet
+        echo "  $label copied; offsite copies older than 30 days pruned."
+    else
+        echo "  [offsite-sync] WARN $label: no local backup from the last 2 days in $BACKUP_DIR — offsite copies not pruned."
+    fi
+}
+
+ship "DB dumps"         "portfolio-*.sql.gz" db
+ship "Uploads archives" "uploads-*.tar.gz"   uploads
 
 echo "[$(date -u +'%Y-%m-%dT%H:%M:%SZ')] Offsite sync complete."
