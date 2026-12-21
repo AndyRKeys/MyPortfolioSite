@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ## Unreleased (dev)
 
+### Changed
+
+- **#521:** homepage Featured Projects shows TidyAI and Home Assistant Setup Toolkit in place of the VS Code SAS Extension. The grid is now at most two cards wide, so the four cards sit 2×2 on desktop.
+
 ---
 
 ## Release 2026-12-21
