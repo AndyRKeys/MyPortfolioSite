@@ -3,7 +3,7 @@
 #
 # Run this ON THE NEW SYSTEM (booted from sdb) as your normal user (modnar3),
 # with sda3 already decrypted, VG-renamed, and mounted read-only at /mnt/old
-# (per docs/superpowers/specs/2026-07-12-ssd-migration-design.md Phase 4 step 1).
+# (per docs/archive/2026-07-12-ssd-migration-design.md Phase 4 step 1).
 #
 # Safe to re-run: each section checks current state and skips if already done.
 # Requires interactive sudo (will prompt for your password as needed).

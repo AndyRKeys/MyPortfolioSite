@@ -74,7 +74,7 @@ OUTLOOK_EMAIL=...
 
 - Docker creates the volume on first start, and it survives rebuilds and `docker compose down`
 - `docker compose down -v` **deletes** it
-- Covered by the nightly backup (fixed in #592, takes effect on prod once released) — see [BACKUP.md](./BACKUP.md). Dev uploads are not backed up
+- Covered by the nightly backup (since release 2026-12-21, #592) — see [BACKUP.md](./BACKUP.md). Dev uploads are not backed up
 - Never committed (`.gitignore`)
 
 **Why it's untracked:**
@@ -144,7 +144,7 @@ docker compose -f ~/MyPortfolioSite-dev/docker-compose.yml up -d
 
 ### Recover uploads only
 
-Restore from a nightly `~/backups/prod/uploads-*.tar.gz` made after the #592 release, or from a manual archive. Earlier nightly archives are empty. Follow **Restore uploads** in [BACKUP.md](./BACKUP.md). Recreating the `uploads/` folder in the repo restores nothing.
+Restore from a nightly `~/backups/prod/uploads-*.tar.gz` made after release 2026-12-21, or from a manual archive. Earlier nightly archives are empty. Follow **Restore uploads** in [BACKUP.md](./BACKUP.md). Recreating the `uploads/` folder in the repo restores nothing.
 
 ## Local Development Checklist
 
