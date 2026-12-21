@@ -8,11 +8,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ## Unreleased (dev)
 
+---
+
+## Release 2026-12-21-2
+
+Second release on 2026-12-21, after release 2026-12-21 (#602).
+
 ### Added
 
 - **#548:** Workspace area in the admin console, starting with **Tasks**. Add tasks with a due date, priority, tags and details, tick them off, edit them in place, and filter by status or tag. The dashboard lists overdue and due-today tasks under "Due now" and shows the counts on a new Workspace card. Tags are shared by later Workspace apps and are managed on the Workspace page. New tables `workspace_tasks`, `workspace_tags` and `workspace_item_tags` (migration `004`), and new `/api/workspace` routes, all behind the admin login. Changes appear in the activity log under a Workspace filter. "Today" follows the UK date, not the server's UTC one.
 - **#548:** The dev seed script (`scripts/dev/seed-dev-data.sh`) also adds 14 sample Workspace tasks dated from today, then checks each is where it should be.
 - **#548:** `dev-deploy.ps1 -Seed $true` (`deploy.sh --seed`) seeds dev once every deploy check has passed; a seeding failure is reported but never rolls back, and prod refuses the option. The seed script now skips posts and travel memories that are already there, instead of adding copies with new slugs. `deploy.sh` now refuses unknown options instead of ignoring them.
+
+### Security
+
+- **Dev seed script printed `JWT_SECRET`:** when `seed-dev-data.sh` couldn't create its login token, its troubleshooting step printed the backend's `JWT_SECRET` to the terminal. It now says only whether it is set.
 
 ### Changed
 
@@ -34,7 +44,6 @@ Some entries were already on prod before this release: #560, #564, #565, #566 an
 
 ### Security
 
-- **Dev seed script printed `JWT_SECRET`:** when `seed-dev-data.sh` couldn't create its login token, its troubleshooting step printed the backend's `JWT_SECRET` to the terminal. It now says only whether it is set.
 - **#586:** hardened the Claude Code GitHub Action (`.github/workflows/claude.yml`). The job starts only when the author of the `@claude` comment, review or issue is the owner, a member or a collaborator; before, anyone could start it and the action rejected them only after fetching a write token. The workflow's `GITHUB_TOKEN` is now read-only, because Claude writes with its GitHub App token, and checkout no longer leaves behind a credential that git would use instead of that token. All workflows pin actions to commit SHAs, and Dependabot checks for updates every weekday, skipping releases less than 3 days old. See `docs/SECURITY.md` for when to use `@claude`.
 - **#581:** magic-link **send** and **verify** now have separate rate limits: send stays at 5/hour/IP, verify gets 20/hour/IP (`keyType` `email-verify`). They shared one 5/hour budget, so post-deploy regression probes of `/email/verify` (which on prod come from the home connection's IP) plus a few link clicks locked the admin out of requesting a link for up to an hour. Every rate-limit block now logs which limiter fired (`[rateLimit] Blocked — <keyType> …`) without the IP. New `tests/routes/auth-email-rate-limits.test.js`.
 - **#566 follow-up:** backend tests no longer reach real external services. Deploy-time Vitest runs inside the deployed container with the real `.env`, so the magic-link email test took the Outlook/Graph path with prod credentials, sent a real email, and failed the prod deploy (which rolled back). A Vitest setup file now removes `OUTLOOK_*`, `SMTP_*` and `ERROR_WEBHOOK_URL` and blocks real `fetch` in tests. Instead, **every successful prod deploy now sends a real test email to `ADMIN_EMAIL`** (`backend/scripts/send-deploy-email.js`, deploy step `send_deploy_test_email`). It is warn-only and runs after regression passes.
