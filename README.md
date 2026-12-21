@@ -285,6 +285,8 @@ scripts/
 │   ├── test-log-rotate.sh      rotate-log.sh unit tests (CI)
 │   ├── test-backup.sh          Backup and offsite sync unit tests (CI)
 │   ├── test-restore.sh         Database restore tests on real PostgreSQL (CI)
+│   ├── test-prune-client-errors.sh  Client error clean-up tests on real PostgreSQL (CI)
+│   ├── lib-postgres.sh         Throwaway PostgreSQL server shared by those two
 │   └── Test-PR<N>.ps1          Per-PR smoke tests, run from Windows
 └── archive/                    Retired scripts, kept for reference only
 ```

@@ -255,7 +255,7 @@ Tracks every uploaded CV version with a timestamp. Only one row may have `is_cur
 
 ### `client_errors`
 
-Browser errors reported by `error-logger.js`. Query strings are stripped from URLs before storing (#567). Deploys are meant to delete rows older than 30 days, but the delete currently rolls back (#593).
+Browser errors reported by `error-logger.js`. Query strings are stripped from URLs before storing (#567). Every deploy deletes rows older than 30 days (`prune_client_errors`) and logs how many, or warns with the database error if it fails.
 
 | Column | Type | Notes |
 |--------|------|-------|

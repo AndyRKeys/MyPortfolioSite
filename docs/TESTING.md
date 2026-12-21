@@ -80,6 +80,12 @@ bash scripts/tests/test-backup.sh            # expect: Passed: 35  Failed: 0
 bash scripts/tests/test-restore.sh           # expect: Passed: 21  Failed: 0
 ```
 
+`scripts/tests/test-prune-client-errors.sh` (#593) runs the deploy's real `prune_client_errors` against the same kind of throwaway PostgreSQL server, on a table created from `schema.sql`. It checks that old rows are really gone, recent ones stay, and a failure is reported without stopping the deploy. Same workflow and requirements as the restore test; both use `scripts/tests/lib-postgres.sh`.
+
+```bash
+bash scripts/tests/test-prune-client-errors.sh   # expect: Passed: 8  Failed: 0
+```
+
 ---
 
 ## Supplementary: Unit & Integration Tests
