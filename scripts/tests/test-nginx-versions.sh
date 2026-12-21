@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# test-nginx-versions.sh — every page must link to versioned styles and scripts (#612)
+#
+# nginx tells browsers to keep stylesheets for a year, so a link without
+# ?v=<commit> leaves returning visitors on old styles after a deploy.
+# Renders each real template with only the settings its compose file supplies,
+# runs nginx with it on local ports, and requests every page in the repo.
+#
+# Usage:  bash scripts/tests/test-nginx-versions.sh
+# Needs:  nginx, envsubst, openssl and curl (GitHub's Ubuntu runners have them).
+
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+for tool in nginx envsubst openssl curl; do
+  command -v "$tool" >/dev/null || { echo "$tool not found" >&2; exit 2; }
+done
+
+WORK=$(mktemp -d)
+stop_nginx() { [ -f "$WORK/nginx.pid" ] && kill "$(cat "$WORK/nginx.pid")" 2>/dev/null; rm -f "$WORK/nginx.pid"; }
+trap 'stop_nginx; rm -rf "$WORK"' EXIT
+PASS=0; FAIL=0
+pass() { PASS=$((PASS+1)); echo "  ✅ $1"; }
+fail() { FAIL=$((FAIL+1)); echo "  ❌ $1"; }
+
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+  -keyout "$WORK/key.pem" -out "$WORK/cert.pem" 2>/dev/null
+mapfile -t PAGES < <(cd "$ROOT" && git ls-files '*.html' ':!docs' ':!backend')
+
+# Names set in the nginx service's `environment:` block. The nginx image leaves
+# any other ${NAME} in the template as it is, so this must do the same.
+compose_env_names() {
+  awk '/^  [a-z]/ {svc=$1} svc=="nginx:" && /^    [a-z]/ {block=$1}
+       svc=="nginx:" && block=="environment:" && /^      [A-Z_]+:/ {sub(":","",$1); print "${" $1 "}"}' "$1"
+}
+
+# test_template <template> <compose file> <version>
+test_template() {
+  local template="$1" compose="$2" version="$3" page html links bad="" css=0 js=0 css_url port=18443 scheme=https
+  echo "── $template with $compose"
+  [ "$template" = nginx-local.conf.template ] && { port=18080; scheme=http; }
+
+  # Only ports, certificates and include paths differ from the deployed config
+  DOMAIN=localhost REPO_DIR="$ROOT" APP_PORT=8080 BACKEND_HOST=backend DEPLOY_VERSION="$version" \
+    envsubst "$(compose_env_names "$ROOT/$compose" | tr '\n' ' ')" < "$ROOT/scripts/config/$template" |
+    sed -E "s#listen (443|3001) ssl;#listen 127.0.0.1:18443 ssl;#; s#listen 80;#listen 127.0.0.1:18080;#
+            s#(ssl_certificate_key +).*#\1$WORK/key.pem;#; s#(ssl_certificate +).*#\1$WORK/cert.pem;#
+            /options-ssl-nginx|ssl_dhparam/d
+            s#/etc/nginx/snippets/security-headers.conf#$ROOT/scripts/config/nginx-security-headers.conf#" > "$WORK/site.conf"
+  {
+    echo "pid $WORK/nginx.pid; error_log $WORK/error.log; events {}"
+    echo "http { include /etc/nginx/mime.types; access_log off;"
+    for t in client_body proxy fastcgi uwsgi scgi; do echo "${t}_temp_path $WORK/$t;"; done
+    echo "include $WORK/site.conf; }"
+  } > "$WORK/nginx.conf"
+
+  if ! nginx -p "$WORK" -c "$WORK/nginx.conf" 2> "$WORK/start.log"; then
+    fail "nginx starts: $(grep emerg "$WORK/start.log" | head -n 1)"; return
+  fi
+  pass "nginx starts"
+
+  for page in "${PAGES[@]}"; do
+    html=$(curl -skf --retry 3 --retry-connrefused "$scheme://localhost:$port/$page") || { bad+=" $page(not served)"; continue; }
+    links=$(grep -oE '(href|src)="/[^"]*\.(css|js)(\?[^"]*)?"' <<< "$html")
+    css=$((css + $(grep -cF ".css?v=$version\"" <<< "$links"))); js=$((js + $(grep -cF ".js?v=$version\"" <<< "$links")))
+    grep -qvF "?v=$version\"" <<< "$links" && bad+=" $page"
+  done
+  if [ -z "$bad" ] && [ "$css" -gt 0 ] && [ "$js" -gt 0 ]; then
+    pass "all ${#PAGES[@]} pages link only to versioned files ($css styles, $js scripts)"
+  else
+    fail "pages with unversioned links:${bad:- none} (versioned: $css styles, $js scripts)"
+  fi
+
+  css_url="$scheme://localhost:$port/resources/css/styles.css?v=$version"
+  if curl -skf "$css_url" | cmp -s - "$ROOT/resources/css/styles.css"; then
+    pass "the versioned stylesheet address serves the stylesheet"
+  else
+    fail "the versioned stylesheet address does not serve the stylesheet"
+  fi
+  stop_nginx; sleep 1
+}
+
+test_template nginx-portfolio.conf.template  docker-compose.yml       abc1234
+test_template nginx-dev-server.conf.template docker-compose.yml       def5678
+test_template nginx-local.conf.template      docker-compose.local.yml dev
+
+echo; echo "Passed: $PASS  Failed: $FAIL"
+[ "$FAIL" -eq 0 ]

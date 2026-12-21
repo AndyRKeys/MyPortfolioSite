@@ -80,6 +80,53 @@ bash scripts/tests/test-backup.sh            # expect: Passed: 35  Failed: 0
 bash scripts/tests/test-restore.sh           # expect: Passed: 21  Failed: 0
 ```
 
+`scripts/tests/test-prune-client-errors.sh` (#593) runs the deploy's real `prune_client_errors` against the same kind of throwaway PostgreSQL server, on a table created from `schema.sql`. It checks that old rows are really gone, recent ones stay, and a failure is reported without stopping the deploy. Same workflow and requirements as the restore test; both use `scripts/tests/lib-postgres.sh`.
+
+```bash
+bash scripts/tests/test-prune-client-errors.sh   # expect: Passed: 8  Failed: 0
+```
+
+`scripts/tests/test-deploy-messages.sh` (#610) checks that the health check and schema steps print warnings only when something is wrong. Same workflow and requirements.
+
+```bash
+bash scripts/tests/test-deploy-messages.sh   # expect: Passed: 8  Failed: 0
+```
+
+`scripts/tests/test-deploy-seed.sh` (#548) checks that `deploy.sh --seed` is refused on prod, that seeding runs only after a clean deploy and never rolls one back, and that the seed script adds nothing twice. Same workflow; it needs only bash.
+
+```bash
+bash scripts/tests/test-deploy-seed.sh   # expect: Passed: 11  Failed: 0
+```
+
+`scripts/tests/test-nginx-versions.sh` (#612) runs nginx with each of the three templates and checks that every page links to styles and scripts with a `?v=<commit>` version, so browsers fetch new ones after a deploy. Same workflow; it needs `nginx`, `envsubst`, `openssl` and `curl`.
+
+```bash
+bash scripts/tests/test-nginx-versions.sh   # expect: Passed: 9  Failed: 0
+```
+
+### Workspace tests (#548)
+
+The main backend tests fake the database, so they can't check ordering, dates or transactions. Two extra suites run on GitHub for every PR that touches the backend or the Workspace pages (`.github/workflows/workspace.yml`):
+
+```bash
+# Tables and API on a throwaway PostgreSQL. Needs its server programs, and `npm ci` in backend/.
+# Never uses a real site database.
+bash scripts/tests/test-workspace-db.sh            # expect: 3 test files passed, 0 failed
+
+# Text and grouping used by the Workspace pages. Needs Node 22 or later.
+node --test scripts/tests/test-workspace-format.mjs   # expect: pass 6, fail 0
+```
+
+Put new database tests in `backend/tests/db/*.db.test.js`. The admin browser tests also take one task from adding to deleting on every deploy.
+
+To try the pages with realistic data, seed the dev server, or deploy with `-Seed $true` to seed once the deploy's checks pass. It adds 14 tasks dated from today, so every group on the Tasks page has something and the dashboard shows six under "Due now". Then it reads them back and fails if any is missing, doubled or in the wrong group. Running it again skips anything already there, posts and travel memories included; delete the tasks on the Tasks page to get fresh dates.
+
+```powershell
+# From Windows. Also seeds sample posts and travel memories.
+.\scripts\dev\Seed-DevData.ps1 -Branch <branch deployed to dev>
+# expect: [seed:workspace] check=ok wrong=0 due_now=6 (more if you have tasks of your own)
+```
+
 ---
 
 ## Supplementary: Unit & Integration Tests
@@ -89,6 +136,8 @@ The backend test suite uses [Vitest](https://vitest.dev/) as the test runner and
 These tests catch regressions quickly but **do not replace server-based testing**.
 
 > **Tests never touch real services (#566 follow-up).** Deploy-time Vitest runs inside the deployed container, whose environment is the real `.env`. `tests/setup/isolate-external-services.js` (Vitest `setupFiles`) removes `OUTLOOK_*`, `SMTP_*` and `ERROR_WEBHOOK_URL` before each test file, and replaces `fetch` with a guard that throws `[test] real network call blocked: <url>`. A test that needs a mail transport sets fake `SMTP_*` values itself. A test that needs HTTP stubs `fetch` (`vi.stubGlobal`). If you see that error, stub `fetch` in that test; don't remove the guard.
+
+> **Passing tests print no logs (#610).** Vitest runs with `silent: 'passed-only'`, so a test's log output appears only if it fails. To see it all, add `--silent=false`. In tests the logger writes through `console`, because Vitest can't capture `pino-pretty`'s worker thread.
 
 ### Quick start
 

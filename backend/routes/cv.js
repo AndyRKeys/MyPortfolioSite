@@ -20,6 +20,7 @@ import { rateLimit }     from 'express-rate-limit';
 import { rateLimiterOptions } from '../middleware/rateLimiter.js';
 import { authenticate }  from '../middleware/authenticate.js';
 import { logger }        from '../utils/logger.js';
+import { UUID_RE } from '../utils/uuid.js';
 import { logAudit }      from '../utils/audit.js';
 import { UPLOADS_DIR }   from '../utils/paths.js';
 import { wrapMulter }    from '../utils/wrapMulter.js';
@@ -27,8 +28,6 @@ import { CV_RATE_WINDOW_MS, CV_RATE_LIMIT, CV_MAX_FILE_SIZE, CV_PUBLIC_FILENAME 
 import { pool }          from '../db/pool.js';
 
 const router = Router();
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Per-IP backstop on CV write operations.
 const cvRateLimit = rateLimit(rateLimiterOptions({

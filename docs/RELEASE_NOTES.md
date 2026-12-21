@@ -1,5 +1,40 @@
 # Release Notes
 
+## Release 2026-12-21-2
+
+**Released:** 2026-12-21  
+**Branch:** release/2026-12-21-2  
+**PR:** #PRNUM  
+**Closes:** #521, #548, #593, #610, #612
+
+### Summary
+
+Adds Workspace to the admin console, starting with Tasks, and fixes three deploy problems: old styles after a deploy, a clean-up that never deleted, and misleading warnings on good deploys.
+
+### Features
+
+- feat(#548): Workspace and Tasks in the admin console. Tasks have due dates, priorities, tags and details, and the dashboard lists what's due now. New tables via migration `004` (#614)
+- feat(#521): the homepage's featured projects show TidyAI and Home Assistant Setup Toolkit (#607)
+
+### Security
+
+- fix: the dev seed script no longer prints `JWT_SECRET` when it can't create a token (#614)
+
+### Bug Fixes
+
+- fix(#612): stylesheets carry the deploy version, so returning visitors get new styles without a hard refresh (#613)
+- fix(#593): deploys really delete `client_errors` rows older than 30 days (#609)
+- fix: links are readable in dark mode (#607)
+- fix: AI Blog is in the admin menu (#614)
+
+### Ops / Infra
+
+- fix(#610): good deploys no longer print misleading warnings and errors (#611)
+- test(#548): the deploy browser test takes a Workspace task from adding to deleting, and its clean-up of `[E2E]` test data now works, before and after the tests (#614)
+- ops(#548): `dev-deploy.ps1 -Seed $true` seeds dev after a clean deploy, without duplicates; `deploy.sh` refuses unknown options (#614)
+
+---
+
 ## Release 2026-12-21
 
 **Released:** 2026-12-21  

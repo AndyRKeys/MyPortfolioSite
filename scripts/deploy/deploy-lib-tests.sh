@@ -345,3 +345,38 @@ run_regression_tests() {
     _do_rollback "regression smoke tests failed"
   fi
 }
+
+# run_dev_seed
+# Adds sample data on dev after a clean deploy (deploy.sh --seed). Skips if the
+# deploy rolled back or regression failed. Never rolls back: a seeding failure
+# leaves the deploy in place. Sets SEED_RC (0 when skipped). Always returns 0.
+run_dev_seed() {
+  SEED_RC=0
+  if [ "${DEPLOY_ROLLED_BACK:-0}" = "1" ]; then
+    dstatus seed status=skipped reason=rolled-back
+    dwarn "Seeding skipped: the deploy rolled back"
+    return 0
+  fi
+  if [ "${REGRESSION_RC:-0}" -ne 0 ]; then
+    dstatus seed status=skipped reason=regression-failed
+    dwarn "Seeding skipped: the regression tests failed"
+    return 0
+  fi
+  dsection "Sample data"
+  local out added skipped workspace problem
+  out=$(cd "$REPO_DIR" && bash scripts/dev/seed-dev-data.sh 2>&1) || SEED_RC=$?
+  printf '%s\n' "$out" >> "$LOG_FILE"
+  added=$(printf '%s\n' "$out" | sed -n 's/^ *Seeded : \([0-9]*\).*/\1/p' | tail -1)
+  skipped=$(printf '%s\n' "$out" | sed -n 's/^ *Skipped: \([0-9]*\).*/\1/p' | tail -1)
+  workspace=$(printf '%s\n' "$out" | sed -n 's/^\[seed:workspace\] check=\([a-z]*\).*/\1/p' | tail -1)
+  if [ "$SEED_RC" -eq 0 ]; then
+    dstatus seed status=ok added="${added:-0}" skipped="${skipped:-0}" workspace="${workspace:-unknown}"
+    dok "Sample data: ${added:-0} added, ${skipped:-0} already there"
+    return 0
+  fi
+  dstatus seed status=failed exit="$SEED_RC" added="${added:-0}" workspace="${workspace:-unknown}"
+  dwarn "Seeding failed (exit $SEED_RC). The deploy itself passed and stays. Problems:"
+  printf '%s\n' "$out" | grep -E '\[FAIL\]|FAILED|ERROR|check=failed' | head -20 \
+    | while IFS= read -r problem; do dwarn "  $problem"; done
+  return 0
+}

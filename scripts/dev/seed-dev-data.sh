@@ -8,8 +8,11 @@
 # Inserts:
 #   - 15 published blog posts, 3 drafts
 #   - 6 published travel memories (with coordinates), 2 drafts
+#   - 14 Workspace tasks with tags, dated from today (backend/scripts/seed-workspace.js)
 #
-# Safe to run multiple times. To wipe and re-seed cleanly:
+# Safe to run multiple times: anything whose title is already there is skipped,
+# so nothing is added twice. Workspace tasks are also checked for placement.
+# Exits 1 if anything couldn't be added or checked. deploy.sh --seed runs this. To wipe and re-seed cleanly:
 #   docker compose -f docker-compose.yml down -v
 #   bash scripts/deploy/dev-deploy.sh <branch>
 # then re-run this script.
@@ -45,6 +48,8 @@ TOKEN="${TOKEN:-}"
 
 pass=0
 fail=0
+skipped=0
+declare -A EXISTING   # endpoint -> JSON list of what's already there
 
 # ── Auto-generate a JWT from the running backend container ─────────────────────
 # The backend is an ESM package ("type": "module"), so require() is not
@@ -93,7 +98,9 @@ if [ -z "$TOKEN" ]; then
   docker compose -f "$COMPOSE_FILE" ps "$BACKEND_SVC" 2>/dev/null | tail -1 >&2
   echo "" >&2
   echo "  2. JWT_SECRET set?" >&2
-  docker compose -f "$COMPOSE_FILE" exec -T "$BACKEND_SVC" env 2>/dev/null | grep JWT_SECRET || echo "    [NOT SET]" >&2
+  # Says whether it's set, never its value
+  docker compose -f "$COMPOSE_FILE" exec -T "$BACKEND_SVC" sh -c '[ -n "$JWT_SECRET" ] && echo "    [SET]" || echo "    [NOT SET]"' >&2 2>/dev/null \
+    || echo "    [UNKNOWN] could not check the container" >&2
   echo "" >&2
   echo "  3. Deploy first:" >&2
   echo "    .\\scripts\\deploy\\dev-deploy.ps1 -Branch <branch>" >&2
@@ -105,8 +112,29 @@ fi
 
 # seed_item LABEL ENDPOINT  (JSON body read from stdin)
 seed_item() {
-  local label="$1" endpoint="$2" body code _resp
+  local label="$1" endpoint="$2" body code _resp title
   body=$(cat)
+  # The backend gives a repeated title a new slug rather than refusing it, so check first
+  if [ -z "${EXISTING[$endpoint]+set}" ]; then
+    _resp=$(mktemp)
+    code=$(curl -sk -o "$_resp" -w '%{http_code}' -H "Authorization: Bearer ${TOKEN}" "${BASE_URL}${endpoint}/all")
+    if [ "$code" = "200" ]; then
+      EXISTING[$endpoint]=$(cat "$_resp")
+    else
+      EXISTING[$endpoint]=FAILED
+      echo "  [FAIL] Couldn't list existing ${endpoint} (HTTP ${code}), so adding none, to avoid duplicates"
+    fi
+    rm -f "$_resp"
+  fi
+  if [ "${EXISTING[$endpoint]}" = FAILED ]; then
+    fail=$((fail + 1))
+    return 0
+  fi
+  title=$(printf '%s\n' "$body" | sed -n 's/^ *"title": *"\(.*\)",$/\1/p' | head -1)
+  if [ -n "$title" ] && grep -qF "\"title\":\"${title}\"" <<< "${EXISTING[$endpoint]}"; then
+    skipped=$((skipped + 1))
+    return 0
+  fi
   _resp=$(mktemp)
   code=$(curl -sk -o "$_resp" -w '%{http_code}' \
     -X POST \
@@ -434,14 +462,28 @@ seed_item "Travel: Rome, Italy (draft)" "/api/travel" <<'JSON'
 }
 JSON
 
+# ── Workspace tasks ───────────────────────────────────────────────────────────────────────────────
+# Runs inside the backend container and calls the backend directly, so no
+# certificate or JSON tools are needed here. It prints its own [OK]/[FAIL] lines.
+
+echo ""
+echo "Seeding Workspace tasks..."
+ws_status=0
+docker compose -f "$COMPOSE_FILE" exec -T "$BACKEND_SVC" \
+  node scripts/seed-workspace.js || ws_status=$?
+
 echo ""
 printf '%0.s=' {1..52}; echo ""
 echo "  Seeded : $pass items"
+echo "  Skipped: $skipped items (already there)"
+if [ "$ws_status" -ne 0 ]; then
+  echo "  Workspace: FAILED (exit $ws_status), see the lines above"
+fi
 if [ "$fail" -gt 0 ]; then
   echo "  Failed : $fail items"
   echo ""
-  echo "  If you see slug conflicts, the data already exists."
   echo "  To start fresh: docker compose -f ${COMPOSE_FILE} down -v, redeploy, re-run."
 fi
 printf '%0.s=' {1..52}; echo ""
 echo ""
+[ "$ws_status" -eq 0 ] && [ "$fail" -eq 0 ] || exit 1

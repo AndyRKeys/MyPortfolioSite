@@ -206,6 +206,8 @@ DB-backed rate limiting for the API (`backend/middleware/postgresStore.js`). One
 | `posts_search_vector_idx` | `posts` | `search_vector` (GIN) | Full-text search (#157) |
 | `audit_log_created_at` | `audit_log` | `created_at DESC` | Recent-first audit queries (#154) |
 | `audit_log_user_id` | `audit_log` | `user_id` | Audit queries by user (#154) |
+| `workspace_tags_name_lower` | `workspace_tags` | `lower(name)` UNIQUE | One tag per name, whatever the case (#548) |
+| `workspace_item_tags_item` | `workspace_item_tags` | `item_type, item_id` | Find an item's tags (#548) |
 | `cvs_one_current` | `cvs` | `is_current` WHERE true (partial unique) | Enforce one current CV (#109) |
 
 ---
@@ -255,7 +257,7 @@ Tracks every uploaded CV version with a timestamp. Only one row may have `is_cur
 
 ### `client_errors`
 
-Browser errors reported by `error-logger.js`. Query strings are stripped from URLs before storing (#567). Deploys are meant to delete rows older than 30 days, but the delete currently rolls back (#593).
+Browser errors reported by `error-logger.js`. Query strings are stripped from URLs before storing (#567). Every deploy deletes rows older than 30 days (`prune_client_errors`) and logs how many, or warns with the database error if it fails.
 
 | Column | Type | Notes |
 |--------|------|-------|
@@ -280,6 +282,49 @@ Key–value store for small pieces of application state.
 | `key` | `TEXT PK` | |
 | `value` | `TEXT NOT NULL` | |
 | `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+
+---
+
+### `workspace_tasks`
+
+Tasks in the admin Workspace (#548).
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | `UUID PK` | |
+| `title` | `TEXT NOT NULL` | Up to 200 characters, checked by the API |
+| `details` | `TEXT` | Up to 10,000 characters, checked by the API |
+| `priority` | `TEXT NOT NULL DEFAULT 'normal'` | `low`, `normal` or `high` |
+| `due_date` | `DATE` | The API returns it as `YYYY-MM-DD` text |
+| `done` | `BOOLEAN NOT NULL DEFAULT false` | |
+| `completed_at` | `TIMESTAMPTZ` | Set when done, cleared when reopened |
+| `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+
+---
+
+### `workspace_tags`
+
+Tags shared by every Workspace app. A unique index on `lower(name)` makes "Server" and "server" one tag.
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | `UUID PK` | |
+| `name` | `TEXT NOT NULL` | Up to 40 characters, no commas, checked by the API |
+| `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+
+---
+
+### `workspace_item_tags`
+
+Which items have which tags. `item_id` points at a different table for each `item_type`, so the database can't check it: routes delete an item and its rows here in one transaction.
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `tag_id` | `UUID FK → workspace_tags(id)` | `ON DELETE CASCADE` |
+| `item_type` | `TEXT NOT NULL` | `task`, `note`, `snippet`, `bookmark` or `routine`. Only `task` is used so far |
+| `item_id` | `UUID NOT NULL` | |
+
+Primary key on all three columns.
 
 ---
 

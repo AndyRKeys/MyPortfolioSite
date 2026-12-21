@@ -13,6 +13,7 @@
 import pino from 'pino';
 
 const isProd = process.env.NODE_ENV === 'production';
+const isTest = process.env.NODE_ENV === 'test';
 
 const redactPaths = [
   'req.headers.authorization',
@@ -29,10 +30,17 @@ const redactPaths = [
   'authorization',
 ];
 
+// Tests log through console so Vitest can tie each line to a test and print it
+// only if that test fails. pino-pretty writes from a worker thread, which Vitest
+// can't capture (#610). Stacks are unescaped to keep them readable.
+const testStream = {
+  write: (line) => console.log(line.trimEnd().replaceAll('\\n', '\n')),
+};
+
 export const logger = pino({
   level: process.env.LOG_LEVEL || 'info',
   redact: { paths: redactPaths, censor: '[redacted]' },
-  ...(isProd
+  ...(isProd || isTest
     ? {}
     : { transport: { target: 'pino-pretty', options: { colorize: true, translateTime: 'SYS:standard' } } }),
-});
+}, ...(isTest ? [testStream] : []));

@@ -15,20 +15,8 @@
 set -uo pipefail
 
 RESTORE_SCRIPT="${RESTORE_SCRIPT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../backup" && pwd)/db-restore.sh}"
-PG_BIN="${PG_BIN:-$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -n 1)}"
-[ -x "$PG_BIN/initdb" ] || { echo "PostgreSQL server programs not found; set PG_BIN" >&2; exit 2; }
-
-WORK=$(mktemp -d)
-trap '"$PG_BIN/pg_ctl" -D "$WORK/pg" -m immediate stop >/dev/null 2>&1; rm -rf "$WORK"' EXIT
-PASS=0; FAIL=0
-pass() { PASS=$((PASS+1)); echo "  ✅ $1"; }
-fail() { FAIL=$((FAIL+1)); echo "  ❌ $1"; }
-assert() { if eval "$2"; then pass "$1"; else fail "$1  [$2]"; fi; }
-
-export PG_BIN PGHOST="$WORK"
-{ "$PG_BIN/initdb" -D "$WORK/pg" -U postgres -A trust -E UTF8 --no-sync &&
-  "$PG_BIN/pg_ctl" -D "$WORK/pg" -w -l "$WORK/pg.log" -o "-c listen_addresses='' -k '$WORK' -c fsync=off" start
-} > "$WORK/setup.log" 2>&1 || { cat "$WORK/setup.log" "$WORK/pg.log"; exit 2; }
+# shellcheck source=scripts/tests/lib-postgres.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib-postgres.sh"
 
 # ── Stub
 mkdir -p "$WORK/bin"
@@ -50,7 +38,6 @@ chmod +x "$WORK/bin/docker"
 
 # These are called from the strings passed to assert, which shellcheck can't see
 # shellcheck disable=SC2120
-sql()       { "$PG_BIN/psql" -XAtq -U postgres -d "$1" -c "$2"; }
 databases() { sql postgres "SELECT datname FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres' ORDER BY 1" | xargs; }
 # shellcheck disable=SC2120
 rows()      { sql "${1:-portfolio_prod}" "SELECT string_agg(title, ',' ORDER BY id) FROM posts" 2>/dev/null; }

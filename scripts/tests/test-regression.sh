@@ -110,12 +110,11 @@ SKEY_HEADER=()
 # When curl connects to the host via loopback (e.g. 127.0.0.1:443 on prod),
 # Docker's NAT rewrites the source IP before the nginx container sees it, so
 # the backend stores the bridge gateway (e.g. 172.20.0.1) rather than loopback.
-# Detect it by reading the default route inside the container.
+# Ask Docker for it: the backend image has no `ip` command (#610).
 DOCKER_GW=""
 if [ -n "$COMPOSE_FILE" ]; then
-  DOCKER_GW=$(docker compose -f "$COMPOSE_FILE" exec -T "$SERVICE" \
-    sh -c "ip route show default 2>/dev/null | awk '/default/ {print \$3}' | head -1" \
-    2>/dev/null | tr -d '\r\n' || true)
+  DOCKER_GW=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{println .Gateway}}{{end}}' \
+    "$(docker compose -f "$COMPOSE_FILE" ps -q "$SERVICE" 2>/dev/null)" 2>/dev/null | head -1 | tr -d '\r\n' || true)
   if [ -n "$DOCKER_GW" ]; then
     say "  ${C_CYAN}${C_BOLD}ℹ  [INFO]${C_RESET}  Docker bridge gateway detected: $DOCKER_GW"
   else
@@ -313,6 +312,22 @@ for path in /.env /.env.example /.git/HEAD /.git/config /docker-compose.yml \
 done
 check "HEAD / still serves the homepage (200)" HEAD "$BASE_URL/" 200 "" -I
 check "HEAD /resources/js/config.js still served (200)" HEAD "$BASE_URL/resources/js/config.js" 200 "" -I
+
+# ── Versioned styles and scripts (#612) ───────────────────────────────────────────
+# Stylesheets are cached for a year, so a link without ?v=<commit> leaves
+# returning visitors on old styles. nginx adds the version to every page.
+
+for path in / /admin/; do
+  page=$(curl -s $INSECURE "${RESOLVE_ARGS[@]}" "$BASE_URL$path" 2>/dev/null || true)
+  unversioned=$(grep -oE '(href|src)="/[^"]*\.(css|js)"' <<< "$page" | tr '\n' ' ' || true)
+  if [ -z "$unversioned" ] && grep -qE '\.css\?v=[^"]+"' <<< "$page"; then
+    say "  ${C_GREEN}${C_BOLD}✅ [PASS]${C_RESET}  GET $path links to versioned styles and scripts"
+    PASS=$((PASS + 1))
+  else
+    echo -e "  ${C_RED}${C_BOLD}❌ [FAIL]${C_RESET}  GET $path links to versioned styles and scripts — ${C_DIM}unversioned: ${unversioned:-none; no versioned stylesheet found}${C_RESET}"
+    FAIL=$((FAIL + 1))
+  fi
+done
 
 # ── Vendored libraries + CSP (#564) ───────────────────────────────────────────────
 # Third-party JS is self-hosted; CSP script-src must stay 'self' only. With -I,

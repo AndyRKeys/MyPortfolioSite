@@ -1,0 +1,58 @@
+/**
+ * Workspace tables on real PostgreSQL (#548).
+ */
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { readFile } from 'fs/promises';
+import { pool } from '../../db/pool.js';
+import { runMigrations } from '../../db/migrate.js';
+
+const sqlFile = (path) => readFile(new URL(`../../db/${path}`, import.meta.url), 'utf8');
+
+afterAll(() => pool.end());
+
+describe('Workspace tables', () => {
+  beforeAll(async () => {
+    await pool.query('DROP TABLE IF EXISTS workspace_item_tags, workspace_tags, workspace_tasks CASCADE');
+  });
+
+  it('applies schema.sql and all migrations twice without error', async () => {
+    const schema = await sqlFile('schema.sql');
+    await pool.query(schema);
+    await runMigrations(pool);
+    await pool.query(schema);
+    await pool.query(await sqlFile('migrations/004_workspace_tasks.sql'));
+    const { rows } = await pool.query('SELECT count(*)::int AS n FROM workspace_tasks');
+    expect(rows[0].n).toBe(0);
+  });
+
+  it('creates the same tables from the migration alone as from schema.sql', async () => {
+    const columns = async () => (await pool.query(
+      `SELECT table_name, column_name, data_type, column_default, is_nullable
+       FROM information_schema.columns WHERE table_name LIKE 'workspace%' ORDER BY 1, 2`,
+    )).rows;
+    const fromSchema = await columns();
+    await pool.query('DROP TABLE workspace_item_tags, workspace_tags, workspace_tasks CASCADE');
+    await pool.query(await sqlFile('migrations/004_workspace_tasks.sql'));
+    expect(fromSchema.length).toBeGreaterThan(0);
+    expect(await columns()).toEqual(fromSchema);
+  });
+
+  it('rejects a priority outside low, normal, high', async () => {
+    await expect(pool.query(`INSERT INTO workspace_tasks (title, priority) VALUES ('x', 'urgent')`))
+      .rejects.toMatchObject({ code: '23514' });
+  });
+
+  it('treats Server and server as the same tag', async () => {
+    await pool.query(`INSERT INTO workspace_tags (name) VALUES ('Server')`);
+    await expect(pool.query(`INSERT INTO workspace_tags (name) VALUES ('server')`))
+      .rejects.toMatchObject({ code: '23505' });
+  });
+
+  it('deleting a tag deletes its links', async () => {
+    await pool.query(`INSERT INTO workspace_item_tags (tag_id, item_type, item_id)
+                      SELECT id, 'task', gen_random_uuid() FROM workspace_tags WHERE name = 'Server'`);
+    await pool.query(`DELETE FROM workspace_tags WHERE name = 'Server'`);
+    const { rows } = await pool.query('SELECT count(*)::int AS n FROM workspace_item_tags');
+    expect(rows[0].n).toBe(0);
+  });
+});

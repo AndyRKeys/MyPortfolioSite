@@ -61,14 +61,21 @@ check_disk_space() {
   fi
 }
 
+# Delete client_errors rows older than 30 days. A failure warns but never blocks
+# the deploy. Keep this to one statement: psql -c runs several as one transaction,
+# so an error in a later one silently undoes the delete (#593).
 prune_client_errors() {
-  local postgres_service="${POSTGRES_SERVICE:-postgres}"
-  local deleted
-  deleted=$(dc exec -T "$postgres_service" \
-    psql -U "${DB_USER:-postgres}" -d "${DB_NAME:-portfolio_prod}" -tAc \
-    "DELETE FROM client_errors WHERE received_at < NOW() - INTERVAL '30 days'; SELECT ROW_COUNT();" \
-    2>/dev/null | tail -1 || echo "?")
-  dinfo "client_errors pruned — ${deleted} rows older than 30 days removed"
+  local postgres_service="${POSTGRES_SERVICE:-postgres}" db="${DB_NAME:-portfolio_prod}" out
+  if out=$(dc exec -T "$postgres_service" \
+      psql -X -U "${DB_USER:-postgres}" -d "$db" -c \
+      "DELETE FROM client_errors WHERE received_at < NOW() - INTERVAL '30 days'" 2>&1) \
+    && [[ "$out" =~ DELETE\ ([0-9]+) ]]; then
+    dstatus client-errors status=ok deleted="${BASH_REMATCH[1]}"
+    dinfo "client_errors pruned — ${BASH_REMATCH[1]} rows older than 30 days removed"
+  else
+    dstatus client-errors status=warn reason=prune-failed db="$db"
+    dwarn "client_errors prune failed on ${db} — old rows were not removed: ${out//$'\n'/ }"
+  fi
 }
 
 # Warn if the public DNS A record for DOMAIN doesn't match the server's current

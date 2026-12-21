@@ -18,10 +18,12 @@ function makeFetch(status = 200) {
 
 describe('notifyError', () => {
   let originalEnv;
+  let originalNodeEnv;
   let originalFetch;
 
   beforeEach(() => {
     originalEnv   = process.env.ERROR_WEBHOOK_URL;
+    originalNodeEnv = process.env.NODE_ENV;
     originalFetch = global.fetch;
   });
 
@@ -31,6 +33,7 @@ describe('notifyError', () => {
     } else {
       process.env.ERROR_WEBHOOK_URL = originalEnv;
     }
+    process.env.NODE_ENV = originalNodeEnv;
     global.fetch = originalFetch;
     vi.resetModules();
   });
@@ -73,10 +76,11 @@ describe('notifyError', () => {
 
   it('includes env from NODE_ENV in the payload', async () => {
     process.env.ERROR_WEBHOOK_URL = 'https://example.com/hook';
-    process.env.NODE_ENV          = 'production';
     global.fetch = makeFetch(200);
 
     const { notifyError } = await import('../../utils/errorWebhook.js');
+    // After the import, so the logger still loads in test mode (#610)
+    process.env.NODE_ENV = 'production';
     await notifyError(new Error('oops'));
 
     const body = JSON.parse(global.fetch.mock.calls[0][1].body);

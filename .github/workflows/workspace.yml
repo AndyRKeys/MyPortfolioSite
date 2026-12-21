@@ -1,0 +1,37 @@
+# Workspace tests that can't run inside the deployed container (#548): the API
+# and tables on a real, throwaway PostgreSQL, and the browser code's text functions.
+name: Workspace
+
+on:
+  pull_request:
+    paths:
+      - 'backend/**'
+      - 'resources/js/admin/workspace/**'
+      - 'scripts/tests/**'
+      - '.github/workflows/workspace.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: '1'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci
+      # Uses the PostgreSQL that comes with the runner image, on a private socket
+      - name: Tables and API on real PostgreSQL
+        run: bash scripts/tests/test-workspace-db.sh
+      - name: Text and grouping in the browser code
+        run: node --test scripts/tests/test-workspace-format.mjs

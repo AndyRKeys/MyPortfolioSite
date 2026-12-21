@@ -2,14 +2,18 @@
 # Connects to the Ubuntu Server, switches to the requested branch via
 # switch-branch.sh, then runs deploy.sh --env dev.
 #
-# Usage: .\scripts\deploy\dev-deploy.ps1 [-Hostname <name>] [-Branch <branch>] [-SkipRegression $true] [-Quiet $true]
+# Usage: .\scripts\deploy\dev-deploy.ps1 [-Hostname <name>] [-Branch <branch>] [-SkipRegression $true] [-Quiet $true] [-Seed $true]
+#
+# -Seed $true: once every deploy check has passed, add sample posts, travel
+# memories and Workspace tasks. Skips what's already there; never rolls back.
 param(
     [string]$Hostname = 'ak-home-server',
     [string]$Branch = '',
     [bool]$SkipRegression = $false,
     [bool]$Quiet = $true,
     [bool]$DryRun = $false,
-    [bool]$AutoYes = $true
+    [bool]$AutoYes = $true,
+    [bool]$Seed = $false
 )
 
 # Detect current branch if not specified
@@ -29,6 +33,7 @@ if ($SkipRegression) { $flags += '--skip-regression' }
 if ($Quiet)          { $flags += '--quiet' }
 if ($DryRun)         { $flags += '--dry-run' }
 if ($AutoYes)        { $flags += '--auto-yes' }
+if ($Seed)           { $flags += '--seed' }
 $flagStr = $flags -join ' '
 
 # Resolve the remote home directory for the SSH user so paths in the
