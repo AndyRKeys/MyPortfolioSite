@@ -25,6 +25,8 @@ describe('login required', () => {
     ['get', '/workspace/tasks'],
     ['post', '/workspace/tasks'],
     ['get', `/workspace/tasks/${ID}`],
+    ['patch', `/workspace/tasks/${ID}`],
+    ['delete', `/workspace/tasks/${ID}`],
   ])('%s %s returns 401 without a token', async (method, path) => {
     const res = await request(app)[method](path).send(method === 'get' ? undefined : { title: 'x' });
     expect(res.status).toBe(401);
@@ -78,6 +80,31 @@ describe('reading tasks', () => {
     const res = await call('get', '/workspace/tasks');
     expect(res.status).toBe(200);
     expect(res.headers['cache-control']).toBe('no-store');
+  });
+});
+
+describe('changing and deleting', () => {
+  it.each(['patch', 'delete'])('%s returns 400 for a malformed id', async (method) => {
+    const res = await call(method, '/workspace/tasks/not-an-id').send({ title: 'x' });
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: 'Invalid id' });
+  });
+
+  it.each(['patch', 'delete'])('%s returns 404 for an unknown id', async (method) => {
+    const res = await call(method, `/workspace/tasks/${ID}`).send({ title: 'x' });
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: 'Task not found' });
+  });
+
+  it.each([[{}], [{ colour: 'red' }]])('PATCH %j returns 400: nothing to change', async (body) => {
+    const res = await call('patch', `/workspace/tasks/${ID}`).send(body);
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('Nothing to change');
+  });
+
+  it.each([[{ title: null }], [{ title: ' ' }], [{ done: 'yes' }], [{ priority: null }]])('PATCH %j returns 400', async (body) => {
+    expect((await call('patch', `/workspace/tasks/${ID}`).send(body)).status).toBe(400);
+    expect(mockConnect).not.toHaveBeenCalled();
   });
 });
 

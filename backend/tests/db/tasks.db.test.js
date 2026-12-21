@@ -112,3 +112,66 @@ describe('listing', () => {
     expect(res.body[0].tags.map((t) => t.name)).toEqual(['server', 'site']);
   });
 });
+
+describe('changing', () => {
+  const patch = async (id, body) => (await api('patch', `/workspace/tasks/${id}`).send(body).expect(200)).body;
+  const full = { title: 'a', details: 'secret words', priority: 'high', due_date: '2027-01-08', tags: ['server'] };
+
+  it('changes only the fields sent', async () => {
+    const task = await createTask(full);
+    const changed = await patch(task.id, { title: 'b' });
+    expect(changed).toEqual({ ...task, title: 'b', updated_at: changed.updated_at });
+    expect(Date.parse(changed.updated_at)).toBeGreaterThan(Date.parse(task.updated_at));
+  });
+
+  it('null clears the due date and details', async () => {
+    const task = await createTask(full);
+    expect(await patch(task.id, { due_date: null, details: null }))
+      .toMatchObject({ title: 'a', due_date: null, details: null, due_state: 'none' });
+  });
+
+  it('sets completed_at when done and clears it when reopened', async () => {
+    const task = await createTask(full);
+    const done = await patch(task.id, { done: true });
+    expect(done).toMatchObject({ done: true, due_state: 'none' });
+    expect(done.completed_at).toBeTruthy();
+    expect((await patch(task.id, { done: true })).completed_at).toBe(done.completed_at);
+    expect(await patch(task.id, { done: false })).toMatchObject({ done: false, completed_at: null });
+  });
+
+  it('replaces the tags, removes them all, or leaves them alone', async () => {
+    const task = await createTask(full);
+    expect((await patch(task.id, { tags: ['site', 'home'] })).tags.map((t) => t.name)).toEqual(['home', 'site']);
+    expect((await patch(task.id, { title: 'b' })).tags).toHaveLength(2);
+    expect((await patch(task.id, { tags: [] })).tags).toEqual([]);
+  });
+
+  it('records what happened in the audit log, without the details', async () => {
+    const task = await createTask(full);
+    const actionsFor = async (body) => {
+      await pool.query('TRUNCATE audit_log');
+      await patch(task.id, body);
+      const rows = await auditRows();
+      expect(JSON.stringify(rows)).not.toContain('secret words');
+      return rows.map((r) => r.action.replace('workspace.task.', '')).sort();
+    };
+    expect(await actionsFor({ title: 'b' })).toEqual(['update']);
+    expect(await actionsFor({ done: true })).toEqual(['complete']);
+    expect(await actionsFor({ done: true })).toEqual([]);
+    expect(await actionsFor({ done: false, title: 'c' })).toEqual(['reopen', 'update']);
+  });
+});
+
+describe('deleting', () => {
+  it('removes the task and its tag links, keeps the tags, and records the title', async () => {
+    const task = await createTask({ title: 'gone', tags: ['server'] });
+    const res = await api('delete', `/workspace/tasks/${task.id}`);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ deleted: true });
+    expect((await api('get', `/workspace/tasks/${task.id}`)).status).toBe(404);
+    const { rows } = await pool.query(`SELECT (SELECT count(*)::int FROM workspace_item_tags) AS links,
+                                              (SELECT count(*)::int FROM workspace_tags) AS tags`);
+    expect(rows[0]).toEqual({ links: 0, tags: 1 });
+    expect((await auditRows()).at(-1)).toMatchObject({ action: 'workspace.task.delete', entity_id: task.id, detail: { title: 'gone' } });
+  });
+});

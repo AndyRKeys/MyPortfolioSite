@@ -9,12 +9,12 @@ import { rateLimiterOptions } from '../../middleware/rateLimiter.js';
 import { resolveUser } from '../../middleware/resolveUser.js';
 import { authenticate } from '../../middleware/authenticate.js';
 import { noStore } from '../../middleware/cacheHeaders.js';
-import { validate, validateQuery, CreateTaskSchema, ListTasksSchema } from '../../middleware/validate.js';
+import { validate, validateQuery, CreateTaskSchema, UpdateTaskSchema, ListTasksSchema } from '../../middleware/validate.js';
 import { logAudit } from '../../utils/audit.js';
 import { logger } from '../../utils/logger.js';
 import { ukDate } from '../../utils/ukDate.js';
 import { requireUuid } from '../../utils/uuid.js';
-import { setItemTags } from '../../utils/workspaceTags.js';
+import { setItemTags, clearItemTags } from '../../utils/workspaceTags.js';
 import { WORKSPACE_RATE_WINDOW_MS, WORKSPACE_RATE_LIMIT, DONE_TASKS_LIMIT } from '../../utils/constants.js';
 
 const router = Router();
@@ -109,7 +109,7 @@ router.post('/', tasksRateLimit, resolveUser, authenticate, validate(CreateTaskS
     const task = await withTransaction(async (client) => {
       const { rows } = await client.query(
         `INSERT INTO workspace_tasks (title, details, priority, due_date) VALUES ($1, $2, $3, $4) RETURNING id`,
-        [title, details ?? null, priority, due_date ?? null],
+        [title, details || null, priority, due_date ?? null],
       );
       await setItemTags(client, 'task', rows[0].id, tags);
       return getTask(rows[0].id, client);
@@ -118,6 +118,59 @@ router.post('/', tasksRateLimit, resolveUser, authenticate, validate(CreateTaskS
     res.status(201).json(task);
   } catch (err) {
     fail(next, err, 'create');
+  }
+});
+
+router.patch('/:id', tasksRateLimit, resolveUser, authenticate, requireUuid(), validate(UpdateTaskSchema), async (req, res, next) => {
+  const { id } = req.params;
+  try {
+    const { tags, ...changes } = req.body;
+    const result = await withTransaction(async (client) => {
+      const { rows } = await client.query(
+        `SELECT title, details, priority, to_char(due_date, 'YYYY-MM-DD') AS due_date, done
+         FROM workspace_tasks WHERE id = $1 FOR UPDATE`,
+        [id],
+      );
+      if (!rows.length) return null;
+      const before = rows[0];
+      const after = { ...before, ...changes };
+      await client.query(
+        `UPDATE workspace_tasks
+         SET title = $2, details = $3, priority = $4, due_date = $5, done = $6, updated_at = now(),
+             completed_at = CASE WHEN NOT $6 THEN NULL WHEN done THEN completed_at ELSE now() END
+         WHERE id = $1`,
+        [id, after.title, after.details || null, after.priority, after.due_date, after.done],
+      );
+      if (tags) await setItemTags(client, 'task', id, tags);
+      return { task: await getTask(id, client), wasDone: before.done };
+    });
+    if (!result) return res.status(404).json({ error: 'Task not found' });
+
+    const { task, wasDone } = result;
+    const edited = tags || Object.keys(changes).some((field) => field !== 'done');
+    if (edited) await logAudit(req, 'workspace.task.update', 'task', id, { title: task.title });
+    if (task.done !== wasDone) {
+      await logAudit(req, task.done ? 'workspace.task.complete' : 'workspace.task.reopen', 'task', id, { title: task.title });
+    }
+    res.json(task);
+  } catch (err) {
+    fail(next, err, 'update', id);
+  }
+});
+
+router.delete('/:id', tasksRateLimit, resolveUser, authenticate, requireUuid(), async (req, res, next) => {
+  const { id } = req.params;
+  try {
+    const deleted = await withTransaction(async (client) => {
+      const { rows } = await client.query('DELETE FROM workspace_tasks WHERE id = $1 RETURNING title', [id]);
+      if (rows.length) await clearItemTags(client, 'task', id);
+      return rows[0];
+    });
+    if (!deleted) return res.status(404).json({ error: 'Task not found' });
+    await logAudit(req, 'workspace.task.delete', 'task', id, { title: deleted.title });
+    res.json({ deleted: true });
+  } catch (err) {
+    fail(next, err, 'delete', id);
   }
 });
 
