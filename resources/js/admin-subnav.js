@@ -3,6 +3,7 @@
 (function () {
     var NAV_ITEMS = [
         { href: '/admin/',              label: 'Dashboard', icon: '⊞' },
+        { href: '/admin/workspace/',    label: 'Workspace', icon: '🗂' },
         { href: '/admin/posts.html',    label: 'Posts',     icon: '✏' },
         { href: '/admin/travel.html',   label: 'Travel',    icon: '✈' },
         { href: '/admin/deploy.html',   label: 'Deploy',    icon: '⚡' },
@@ -23,10 +24,10 @@
         a.href = item.href;
         a.className = 'admin-subnav-item';
 
-        // Match dashboard only on exact path; other items on pathname match.
-        var isActive = item.href === '/admin/'
-            ? (pathname === '/admin/' || pathname === '/admin/index.html')
-            : pathname === item.href;
+        // Workspace covers every page below it; the others match one page.
+        var isActive = pathname === item.href;
+        if (item.href === '/admin/') isActive = isActive || pathname === '/admin/index.html';
+        if (item.href === '/admin/workspace/') isActive = pathname.indexOf(item.href) === 0;
 
         if (isActive) {
             a.classList.add('active');

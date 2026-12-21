@@ -1,5 +1,5 @@
 # Workspace tests that can't run inside the deployed container (#548): the API
-# and tables on a real, throwaway PostgreSQL.
+# and tables on a real, throwaway PostgreSQL, and the browser code's text functions.
 name: Workspace
 
 on:
@@ -33,3 +33,5 @@ jobs:
       # Uses the PostgreSQL that comes with the runner image, on a private socket
       - name: Tables and API on real PostgreSQL
         run: bash scripts/tests/test-workspace-db.sh
+      - name: Text and grouping in the browser code
+        run: node --test scripts/tests/test-workspace-format.mjs
