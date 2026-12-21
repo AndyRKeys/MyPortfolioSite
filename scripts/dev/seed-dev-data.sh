@@ -95,7 +95,9 @@ if [ -z "$TOKEN" ]; then
   docker compose -f "$COMPOSE_FILE" ps "$BACKEND_SVC" 2>/dev/null | tail -1 >&2
   echo "" >&2
   echo "  2. JWT_SECRET set?" >&2
-  docker compose -f "$COMPOSE_FILE" exec -T "$BACKEND_SVC" env 2>/dev/null | grep JWT_SECRET || echo "    [NOT SET]" >&2
+  # Says whether it's set, never its value
+  docker compose -f "$COMPOSE_FILE" exec -T "$BACKEND_SVC" sh -c '[ -n "$JWT_SECRET" ] && echo "    [SET]" || echo "    [NOT SET]"' >&2 2>/dev/null \
+    || echo "    [UNKNOWN] could not check the container" >&2
   echo "" >&2
   echo "  3. Deploy first:" >&2
   echo "    .\\scripts\\deploy\\dev-deploy.ps1 -Branch <branch>" >&2
