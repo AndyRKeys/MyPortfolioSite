@@ -155,6 +155,8 @@ export const CreateTaskSchema = taskFields;
 export const UpdateTaskSchema = taskFields.partial().extend({ done: z.boolean().optional() })
   .refine(changes => Object.keys(changes).length > 0, 'Nothing to change');
 
+export const TagNameSchema = z.object({ name: tagName });
+
 export const ListTasksSchema = z.object({
   status: z.enum(['open', 'done', 'all']).default('open'),
   tag:    z.guid('Must be a tag id').optional(),
