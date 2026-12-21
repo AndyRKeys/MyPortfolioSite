@@ -1,10 +1,10 @@
-# Unit tests for the deploy (#579), log rotation (#559) and backup (#592) scripts.
+# Tests for the deploy (#579), log rotation (#559), backup (#592) and restore (#597) scripts.
 #
 # The backend suite runs inside the deployed container (see ci.yml), but the
 # deploy scripts' own logic — e.g. which commit a failed deploy rolls back to —
 # can't be tested by the deploy that depends on it. These tests need only bash
 # and git (Docker, rclone and HTTP are stubbed), so they run here on every PR
-# that touches these scripts.
+# that touches these scripts. The restore test also uses a real, throwaway PostgreSQL.
 name: Deploy scripts
 
 on:
@@ -16,6 +16,7 @@ on:
       - 'scripts/tests/test-deploy-rollback.sh'
       - 'scripts/tests/test-log-rotate.sh'
       - 'scripts/tests/test-backup.sh'
+      - 'scripts/tests/test-restore.sh'
       - '.github/workflows/deploy-scripts.yml'
   workflow_dispatch:
 
@@ -33,3 +34,6 @@ jobs:
         run: bash scripts/tests/test-log-rotate.sh
       - name: Backup and offsite sync (#592)
         run: bash scripts/tests/test-backup.sh
+      # Uses the PostgreSQL that comes with the runner image, on a private socket
+      - name: Restore (#597)
+        run: bash scripts/tests/test-restore.sh

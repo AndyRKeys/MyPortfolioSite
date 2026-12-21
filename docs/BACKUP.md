@@ -161,7 +161,24 @@ Backups are plain-SQL dumps (`.sql.gz`). Use the helper:
 bash ~/MyPortfolioSite/scripts/backup/db-restore.sh ~/backups/prod/portfolio-YYYYMMDD-HHMMSS.sql.gz
 ```
 
-This stops the backend, drops + recreates `portfolio_prod`, restores via `gunzip | psql`, then restarts the backend. It prompts for confirmation before dropping.
+Run it without a filename to list the backups in `~/backups/prod/`. What it does (#597):
+
+1. Checks the file is complete, then asks for confirmation. A damaged or cut-off backup is refused.
+2. Loads it into a temporary database, `portfolio_prod_restoring`. The site stays up.
+3. Stops the backend, swaps the restored database in, and starts the backend again.
+
+If anything fails before the swap, `portfolio_prod` is left as it was. The script prints `[db-restore] ERROR` with the state of the data and exits non-zero. `=== Restore complete ===` appears only if every step worked.
+
+The previous data is kept in `portfolio_prod_before_restore_<date>_<time>`. Once you have checked the site, delete it with the command the script prints. The nightly backup does not include it. Anything written to the site while the backup is loading ends up only in that copy.
+
+> **Until #597 is released to `main`,** the prod checkout has the old script. It drops the database first and can say "Restore complete" after a failed restore. Use `~/MyPortfolioSite-dev/scripts/backup/db-restore.sh` instead once #597 is on dev; it restores prod by default.
+
+To restore into dev, point it at the dev checkout, which uses that checkout's `.env`:
+
+```bash
+# Check that "Target database" says portfolio_dev before answering y
+REPO_DIR=~/MyPortfolioSite-dev bash ~/MyPortfolioSite-dev/scripts/backup/db-restore.sh <backup-file.sql.gz>
+```
 
 ### 5. Restore uploads
 
