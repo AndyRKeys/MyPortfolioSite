@@ -74,6 +74,12 @@ bash scripts/tests/test-log-rotate.sh        # expect: Passed: 12  Failed: 0
 bash scripts/tests/test-backup.sh            # expect: Passed: 35  Failed: 0
 ```
 
+`scripts/tests/test-restore.sh` (#597) runs the real `db-restore.sh` against a throwaway PostgreSQL server in a temp folder; only `docker` is stubbed. It covers good restores, damaged or incomplete backups, failures part way (the live database must be untouched), and a backend that won't restart. It runs in the same workflow. It needs PostgreSQL's server programs (`apt install postgresql`, or set `PG_BIN`) and can't run as root.
+
+```bash
+bash scripts/tests/test-restore.sh           # expect: Passed: 21  Failed: 0
+```
+
 ---
 
 ## Supplementary: Unit & Integration Tests

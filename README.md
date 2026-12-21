@@ -284,6 +284,7 @@ scripts/
 │   ├── test-deploy-rollback.sh Deploy rollback unit tests (CI)
 │   ├── test-log-rotate.sh      rotate-log.sh unit tests (CI)
 │   ├── test-backup.sh          Backup and offsite sync unit tests (CI)
+│   ├── test-restore.sh         Database restore tests on real PostgreSQL (CI)
 │   └── Test-PR<N>.ps1          Per-PR smoke tests, run from Windows
 └── archive/                    Retired scripts, kept for reference only
 ```
