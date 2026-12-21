@@ -123,7 +123,7 @@ Tags are created by naming them in a task's `tags` list, so there is no separate
 - If two devices edit the same task, the last save wins.
 
 **Dates**
-- "Today" is the date in the UK (`Europe/London`), worked out in SQL. The server runs on UTC, so its own date is an hour behind during summer time.
+- "Today" is the date in the UK (`Europe/London`), worked out on the backend. The server runs on UTC, so its own date is an hour behind during summer time.
 - `due_date` is returned as `YYYY-MM-DD` text, never as a JavaScript date, which could shift it by a day.
 - Each task comes back with `due_state` (`overdue`, `today`, `later` or `none`) and `days_overdue`, so the browser never decides what counts as overdue.
 
