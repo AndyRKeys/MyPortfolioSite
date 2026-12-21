@@ -27,12 +27,12 @@ A full-stack personal portfolio site built with plain HTML/CSS/JS on the fronten
 ```text
 Browser → andykeys.me
        → Nginx :80/:443
-           ├── /auth/*  → proxy → Node.js backend (Docker)
+           ├── /api/*   → proxy → Node.js backend (Docker)
            │                        └── PostgreSQL
            └── /*       → static files
 ```
 
-In production `config.js` exports `API = ''` so `/auth/*` calls are same-origin and Nginx proxies them to the backend. In local dev `API` auto-detects `localhost` and points directly to the backend port.
+`resources/js/config.js` exports `API_BASE = '/api'` in every environment. API calls are always same-origin, and Nginx strips the `/api` prefix and proxies them to the backend.
 
 For a high-level view of where the project is heading and current priorities, see **[ROADMAP.md](./docs/ROADMAP.md)**.
 
@@ -77,7 +77,7 @@ cp .env.example .env
 
 Services start in ~30s. PostgreSQL schema auto-initializes on first run. Backend source is volume-mounted so file changes are reflected without rebuilding.
 
-Visit `http://localhost/setup/` to create the admin account and register your first passkey.
+To log in the first time, open `http://localhost/login/` and request a magic link for the `ADMIN_EMAIL` in `.env` (email must be configured). That creates the admin account; then add a passkey from the admin dashboard. The old `/setup/` page is retired (#282).
 
 ### dev-local.ps1 Reference (fall-back only)
 
@@ -93,9 +93,9 @@ Visit `http://localhost/setup/` to create the admin account and register your fi
 
 **Troubleshooting:**
 
-- **Port already in use**: Change `PORT`, `DB_PORT`, or Nginx port in `.env` or `docker-compose.yml`
-- **Backend can't connect to DB**: Wait for PostgreSQL to be healthy — `docker compose logs postgres`
-- **Schema not initialized**: `docker compose exec postgres psql -U postgres -d portfolio_dev -f /docker-entrypoint-initdb.d/01-schema.sql`
+- **Port already in use**: Change `PORT`, `DB_PORT`, in `.env`, or the Nginx port in `docker-compose.local.yml`
+- **Backend can't connect to DB**: Wait for PostgreSQL to be healthy — `docker compose -f docker-compose.local.yml logs postgres`
+- **Schema not initialized**: `docker compose -f docker-compose.local.yml exec postgres psql -U postgres -d portfolio_dev -f /docker-entrypoint-initdb.d/01-schema.sql`
 - **SMTP errors**: Leave `SMTP_*` vars blank if not testing email; the contact handler will return 500 in dev but validation tests will still pass
 
 ### Setup (Manual without Docker)
@@ -126,19 +126,19 @@ Serve the frontend with VS Code Live Server and open **<http://localhost:3000>**
 
 ## Testing
 
-The **source of truth for tests is the dev server and CI**, not your local machine.
+The **source of truth for tests is the dev server**, not your local machine.
 
-- For backend and integration tests, run the test suite on the dev server using the scripts documented in **[docs/TESTING.md](./docs/TESTING.md)**.
-- GitHub Actions CI (`CI` workflow in `.github/workflows/ci.yml`) runs the same vitest suite defined in `backend/package.json` (`npm test`).
+- Every deploy runs the Vitest suite, browser checks and regression tests inside the deployed stack, and rolls back on failure. See **[docs/TESTING.md](./docs/TESTING.md)**.
+- GitHub Actions does **not** run the Vitest suite: `.github/workflows/ci.yml` is disabled (manual trigger only). CodeQL, deploy-script tests and vendor checks do run there.
 - Local Docker test commands via `dev-local.ps1 test` are now considered fallback only and may not match the exact dev-server configuration.
 
-For per-PR smoke tests, run the relevant script from `scripts/tests/` on the dev server:
+For per-PR smoke tests, run the relevant script from Windows against the dev server:
 
 ```powershell
-.\scripts\tests\Test-PR104.ps1
+.\scripts\tests\Test-PR581.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure
 ```
 
-No `-Token` flag needed — the script auto-generates a JWT from the container. See **[docs/TESTING.md](./docs/TESTING.md)** for the full guide.
+See **[docs/TESTING.md](./docs/TESTING.md)** for the full guide.
 
 ---
 
@@ -175,8 +175,10 @@ git commit -m "Description of change"
 git push -u origin feature/issue-N-short-description
 gh pr create --base dev --title "..." --body "Closes #N"
 
-# After testing on dev — PR dev → main to deploy
-gh pr create --base main --head dev --title "Release: ..."
+# After testing on dev — cut a release branch and PR it to main to deploy
+git checkout -b release/YYYY-MM-DD origin/dev
+git push -u origin release/YYYY-MM-DD
+gh pr create --base main --head release/YYYY-MM-DD --title "Release: ..."
 ```
 
 ### Commit style
@@ -186,7 +188,7 @@ Short imperative summary (50 chars max)
 
 Optional explanation if the why isn't obvious.
 
-Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
+Co-Authored-By: <actual model name> <noreply@anthropic.com>
 ```
 
 ---
@@ -212,10 +214,11 @@ The whole stack is containerised, so a deploy rebuilds and recreates the affecte
 
 | Change type | Action needed |
 |-------------|--------------|
-| HTML / CSS / JS (frontend) | None — Nginx serves files directly |
+| HTML / CSS / JS (frontend) | None beyond the deploy — Nginx serves files directly |
 | Backend `.js` files | Auto: image rebuild + `docker compose up -d --build` recreates the backend container |
 | `package.json` / new deps | Auto: image rebuild reinstalls deps, container recreated |
-| `backend/db/schema.sql` | Auto: re-runs schema (uses `IF NOT EXISTS`) on boot |
+| `backend/db/schema.sql` | Auto: re-applied by each deploy (uses `IF NOT EXISTS`) |
+| `backend/db/migrations/*.sql` | Auto: new files are applied when the backend boots |
 | `scripts/config/nginx-*.conf.template` | Auto: rendered + validated with `nginx -t` before the Nginx container reloads |
 | `.env` | Edit on server manually, then re-run the deploy (Compose reloads env on recreate) |
 | `resources/vendor/` (self-hosted frontend libraries) | None at deploy. Dependabot proposes bumps weekly and `vendor-sync.yml` fills in the files; see `docs/DEPENDENCIES.md` → Frontend vendored libraries |
@@ -237,8 +240,8 @@ docker compose restart backend
 # Check Nginx (containerised — via Compose, not systemd)
 docker compose logs --tail=50 nginx
 
-# Renew SSL cert (also auto-renews via systemd timer)
-ssh <hostname> "sudo certbot renew"
+# Renew SSL cert (also auto-renews via systemd timer; briefly stops prod Nginx)
+sudo certbot renew
 ```
 
 ---
@@ -248,45 +251,62 @@ ssh <hostname> "sudo certbot renew"
 ```text
 scripts/
 ├── dev/
-│   ├── dev-local.ps1       Windows wrapper for all local dev commands
-│   ├── dev-local.sh        Bash equivalent (Linux/Mac/WSL)
-│   ├── debug-network.sh    Network diagnostics helper
-│   └── watch-logs.sh       Tail multiple log streams
+│   ├── dev-local.ps1           Windows wrapper for all local dev commands
+│   ├── dev-local.sh            Bash equivalent (Linux/Mac/WSL)
+│   └── seed-dev-data.sh        Seed sample content (Seed-DevData.ps1 on Windows)
 ├── deploy/
-│   ├── deploy.sh           Unified deploy script — env-aware via --env dev|prod
-│   ├── deploy-lib.sh       Shared helpers (logging, health checks, rollback, etc.)
-│   ├── switch-branch.sh    Updates repo to a branch before deploy runs
-│   ├── dev-deploy.ps1      Trigger dev deploy from Windows via SSH
-│   ├── prod-deploy.ps1     Trigger prod deploy from Windows via SSH
-│   ├── pi-setup.sh         Full server setup from scratch
-│   ├── install-monitor.sh  Install monitoring tooling
-│   ├── monitor.sh          Runtime monitoring script
-│   ├── fix-apache.ps1      Disable Apache, enable Nginx
-│   ├── setup-ssl.ps1       Install certbot and obtain SSL cert
-│   ├── setup-nginx-ssl.ps1 Configure Nginx for HTTPS
-│   ├── nginx-local.conf.template
-│   └── nginx-portfolio.conf.template
-└── tests/
-    ├── Test-PR96.ps1       Smoke tests for PR #96
-    └── Test-PR104.ps1      Smoke tests for PR #104
+│   ├── deploy.sh               Unified deploy script — env-aware via --env dev|prod
+│   ├── deploy-lib.sh           Shared helpers; loads the deploy-lib-*.sh sub-libraries
+│   ├── switch-branch.sh        Updates repo to a branch before deploy runs
+│   ├── dev-deploy.ps1          Trigger dev deploy from Windows via SSH
+│   ├── prod-deploy.ps1         Trigger prod deploy from Windows via SSH
+│   ├── deploy-daemon.sh        Host service that runs deploys queued by the admin panel
+│   ├── check-server-ready.sh   Read-only prerequisite check for a new server
+│   └── server-setup.sh         First-time Ubuntu Server provisioning
+├── config/                     Nginx templates, security headers, systemd unit
+├── backup/
+│   ├── db-backup.sh            Daily database and uploads backup (cron)
+│   ├── db-restore.sh           Restore a database dump
+│   └── offsite-sync.sh         Offsite copy via rclone (not configured)
+├── infra/                      Certbot hooks, DDNS setup, network diagnostics
+├── monitoring/                 monitor.sh, install-monitor.sh, watch-logs.sh
+├── setup/                      Dev certs, systemd autostart, nuclear-rebuild.sh
+├── ops/
+│   ├── server-update.ps1       Install OS updates over SSH
+│   ├── generate-service-token.js  Scoped JWTs for deploy automation
+│   ├── migration-*.sh          Capture, back up and restore for a host migration
+│   ├── rotate-log.sh           Size-based log rotation helper (>5 MB, keep 5) — #559
+│   └── rotate-ops-logs.sh      Daily cron rotating monitor/update/backup logs (--install-cron)
+├── tools/                      Photo geotag extraction (see its README)
+├── vendor/                     Syncs self-hosted frontend libraries
+├── tests/
+│   ├── test-regression.sh      Post-deploy HTTP smoke suite
+│   ├── test-deploy-rollback.sh Deploy rollback unit tests (CI)
+│   ├── test-log-rotate.sh      rotate-log.sh unit tests (CI)
+│   ├── test-backup.sh          Backup and offsite sync unit tests (CI)
+│   ├── test-restore.sh         Database restore tests on real PostgreSQL (CI)
+│   └── Test-PR<N>.ps1          Per-PR smoke tests, run from Windows
+└── archive/                    Retired scripts, kept for reference only
 ```
 
 ---
 
-## Environment Variables (`backend/.env`)
+## Environment Variables (`.env`)
 
-Copy `backend/.env.example` and fill in values. **Never commit `.env`.**
+With Docker, `.env` lives in the repo root: copy `.env.example` (local or prod) or `.env.dev-server.example` (dev server), which list every variable. `backend/.env.example` is only for running without Docker. **Never commit `.env`.** The main ones:
 
 | Variable | Description |
 |----------|-------------|
 | `PORT` | Backend port |
 | `DB_HOST` / `DB_PORT` / `DB_NAME` / `DB_USER` / `DB_PASSWORD` | PostgreSQL connection |
 | `JWT_SECRET` | Long random secret for signing tokens |
-| `JWT_EXPIRY` | Token lifetime (e.g. `7d`) |
+| `JWT_EXPIRY` | Token lifetime (default `1h`) |
 | `WEBAUTHN_RP_ID` | Domain for WebAuthn (e.g. `andykeys.me` or `localhost`) |
 | `WEBAUTHN_ORIGIN` | Full origin (e.g. `https://andykeys.me` or `http://localhost:3000`) |
 | `FRONTEND_URL` | CORS allowed origin |
-| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` | Email magic link sending |
+| `SITE_HOST` | Public hostname for this environment (e.g. `andykeys.me`) |
+| `OUTLOOK_CLIENT_ID` / `OUTLOOK_CLIENT_SECRET` / `OUTLOOK_REFRESH_TOKEN` / `OUTLOOK_EMAIL` | Email sending via Outlook (preferred) |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` | SMTP fallback, used only if `OUTLOOK_*` is unset |
 | `ADMIN_EMAIL` | Address magic links are sent to |
 
 ---
@@ -312,6 +332,8 @@ Feature backlog is tracked in [GitHub Issues](https://github.com/AndyRKeys/MyPor
 | **[docs/INFRASTRUCTURE.md](./docs/INFRASTRUCTURE.md)** | Host-level infra, both environments, backups, Dropbear unlock |
 | **[docs/DEV_ENVIRONMENT.md](./docs/DEV_ENVIRONMENT.md)** | Dev server Docker stack, dev `.env`, dev deploy scripts |
 | **[docs/PROD_ENVIRONMENT.md](./docs/PROD_ENVIRONMENT.md)** | Prod Docker stack, prod `.env`, prod deploy scripts |
+| **[docs/RUNBOOK.md](./docs/RUNBOOK.md)** | Copy-paste operations and troubleshooting |
+| **[docs/BACKUP.md](./docs/BACKUP.md)** | Backups, what they miss, and how to restore |
 | **[ROADMAP.md](./docs/ROADMAP.md)** | Current priorities, known issues, future work |
 
 ---
@@ -337,8 +359,9 @@ documents in order — do not skip any:
 6. docs/SECURITY.md            — auth model, JWT, protected routes, and threat model
 7. docs/UNTRACKED_FILES.md     — files not in git but critical (.env, certs, uploads,
                                  how they're created, how to restore)
-7. docs/DEPENDENCIES.md        — rules for adding, updating, and removing dependencies
-8. backend/db/schema.sql       — raw schema SQL
+8. docs/DEPENDENCIES.md        — rules for adding, updating, and removing dependencies
+9. docs/TERMINOLOGY.md         — canonical names (host, environments, services, branches)
+10. backend/db/schema.sql      — raw schema SQL
 
 Then do a quick orientation of the repo structure:
 - List the top-level folders and describe the purpose of each

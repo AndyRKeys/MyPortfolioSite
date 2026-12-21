@@ -1,14 +1,14 @@
 # Dev Environment
 
-Sets up and operates the `dev` branch as a second environment on the Ubuntu Server, accessible LAN-only at `http://<LAN_IP>:3001`.
+Sets up and operates the `dev` branch as a second environment on the Ubuntu Server, accessible LAN-only at `https://<SITE_HOST>:3001` (`https://dev.andykeys.me:3001`) with a self-signed certificate.
 
 The deploy script handles cloning, `.env` creation, building, and health-checking automatically. You only need to do three things manually before the first run.
 
-Docker on the dev server is expected to be installed via the official Docker CE apt packages (not via snap). See `DOCKER_MIGRATION.md` if you are migrating from snap-based Docker.
+Docker on the dev server is expected to be installed via the official Docker CE apt packages (not via snap).
 
 ---
 
-## Step 1 — Find your LAN IP
+## Step 1 — Find your LAN IP and choose a hostname
 
 SSH into the server and run:
 
@@ -17,6 +17,8 @@ ip -4 addr show | grep inet | grep -v 127.0.0.1
 ```
 
 Note the address — it will look like `192.168.x.x`. You need it in step 3.
+
+You also need a hostname (`SITE_HOST`, e.g. `dev.andykeys.me`) that resolves to that address on every device you test from, through DNS or a hosts file entry. An IP address alone will not work, because WebAuthn rejects it.
 
 ---
 
@@ -46,6 +48,8 @@ bash ~/MyPortfolioSite-dev/scripts/deploy/switch-branch.sh dev ~/MyPortfolioSite
 bash ~/MyPortfolioSite-dev/scripts/deploy/deploy.sh --env dev
 ```
 
+> **Fail-loud guarantee (#542):** `dev-deploy.ps1` now aborts before `deploy.sh` runs if `switch-branch.sh` fails (e.g. an unrecognised branch name) — it no longer silently deploys whatever was already checked out. `switch-branch.sh`'s own output is appended to `~/logs/dev-deploy.log` alongside the rest of the deploy report, so a failed branch switch is visible in the same log file. `deploy.sh` also independently verifies it's on the requested branch before doing any build/test work, as a second line of defense.
+
 > **Do not use `sudo`** with `deploy.sh`. Running as root sets `$HOME=/root`, causing the script to clone a fresh repo into `/root/` and read a template `.env` with placeholder values instead of your configured one. The script calls `try_root` internally for any commands that need elevation (UFW, certs). The script will exit immediately with a clear error if invoked as root.
 
 ### What happens on the first run
@@ -54,16 +58,23 @@ The script checks for a `.env` file. If one doesn't exist it copies `.env.dev-se
 
 ```text
 [WARN]  .env created but not yet configured.
-[WARN]  Edit ~/MyPortfolioSite-dev/.env and set these values:
-[WARN]    LAN_IP           — your server LAN IP (ip -4 addr show)
-[WARN]    DB_PASSWORD      — strong random password
-[WARN]    JWT_SECRET       — random string, min 32 chars (openssl rand -base64 32)
-[WARN]    WEBAUTHN_RP_ID   — same as LAN_IP (bare IP, no protocol/port)
-[WARN]    WEBAUTHN_ORIGIN  — http://<LAN_IP>:3001
-[WARN]    FRONTEND_URL     — http://<LAN_IP>:3001
+[WARN]  Edit <path to .env> and set all required values before re-running.
 ```
 
-Edit `~/MyPortfolioSite-dev/.env`, fill in the values above, then re-run the deploy script. Everything else in the file can stay as defaulted.
+Edit `~/MyPortfolioSite-dev/.env` and set:
+
+| Variable | Value |
+|----------|-------|
+| `LAN_IP` | Your server LAN IP |
+| `SITE_HOST` | Hostname from step 1, e.g. `dev.andykeys.me` |
+| `DB_PASSWORD` | Strong random password |
+| `JWT_SECRET` | Random string, min 32 chars |
+| `WEBAUTHN_RP_ID` | Same as `SITE_HOST` |
+| `WEBAUTHN_ORIGIN` | `https://<SITE_HOST>:3001` |
+| `FRONTEND_URL` | `https://<SITE_HOST>:3001` |
+| `ADMIN_EMAIL` | The only address that can log in |
+
+Then re-run the deploy script. Everything else in the file can stay as defaulted.
 
 Generate secrets with:
 
@@ -98,7 +109,7 @@ bash ~/MyPortfolioSite-dev/scripts/deploy/switch-branch.sh dev ~/MyPortfolioSite
 bash ~/MyPortfolioSite-dev/scripts/deploy/deploy.sh --env dev
 ```
 
-Logs are written to `~/dev-deploy.log` on the server.
+Logs are written to `~/logs/dev-deploy.log` on the server.
 
 ---
 
@@ -148,8 +159,9 @@ sudo lsof -i :3001     # confirm nginx is listening
 
 **WebAuthn / passkey errors on the dev site**
 
-- Confirm `WEBAUTHN_RP_ID` in `.env` is the bare IP (no `http://`, no port)
-- Confirm `WEBAUTHN_ORIGIN` is exactly `http://<LAN_IP>:3001`
+- Confirm `WEBAUTHN_RP_ID` in `.env` is the same hostname as `SITE_HOST` (not an IP, no `https://`, no port)
+- Confirm `WEBAUTHN_ORIGIN` is exactly `https://<SITE_HOST>:3001`
+- Open the site by hostname, not by IP
 - Passkeys registered on prod will not work on dev (different origin — expected)
 
 **`.env` validation errors on deploy**

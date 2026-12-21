@@ -1,6 +1,6 @@
 # Roadmap
 
-_Last updated: 2026-05-27_
+_Last updated: 2026-12-21 (shipped items and facts only; priorities last reviewed 2026-05-27)_
 
 ## 1. Vision and goals
 
@@ -27,13 +27,14 @@ The goals for the project are:
 - Blog and travel pages with admin UI for managing posts.
 - Deployment/admin console for triggering deploys and basic operations.
 - AI Lab design and implementation planning in progress (Issue #15).
-- Dual-environment hosting investigation completed (Issue #151) with implementation planned (Issue #159).
+- Dual-environment hosting live (#151, #159).
+- Full-text search (#157), media processing pipeline (#174) and an AI dev blog.
 
 **Pain points**
 
-- ✅ Unified deploy script shipped (#300, Release 2026-05-25): `deploy.sh --env dev|prod` replaces separate dev/prod scripts. Compose base unification (#301) still outstanding.
+- ✅ Unified deploy script shipped (#300, Release 2026-05-25): `deploy.sh --env dev|prod` replaces separate dev/prod scripts. Dev and prod also share one `docker-compose.yml` (#301).
 - Single-server resource ceiling limits what can run concurrently (especially with future AI experiments).
-- No database backups or external alerting — the biggest remaining operational risk.
+- Backups stay on the server, and there is no external alerting — the biggest remaining operational risk.
 - Log aggregation requires SSH; no admin-surfaced view yet.
 
 ## 3. Near-term priorities
@@ -90,10 +91,10 @@ The critical blockers from this section are resolved:
 **What remains (promoted to §4.2 / new issues):**
 
 - ✅ Unified dev/prod deploy script shipped (#300, Release 2026-05-25): `deploy.sh --env dev|prod`.
-- Unify docker-compose files with a shared base (#301).
-- Pre-flight port check and nginx config validation in the deploy pipeline (#302/#303).
-- Outlook OAuth2 token validity pre-flight at startup (#304).
-- Self-healing deploy with escalating recovery steps (#232).
+- ✅ Docker Compose files unified (#301).
+- ✅ Pre-flight port check and nginx config validation (#302/#303).
+- ✅ Outlook OAuth2 token pre-flight at startup (#304).
+- ✅ Self-healing deploy recovery steps (#232, closed).
 - Log aggregation/centralised viewer (#259 closed — Pino in place; aggregation is the outstanding piece).
 
 ## 4. Medium-term directions
@@ -158,10 +159,10 @@ Beyond the CI/CD pipeline (§4.4), several existing pain points and open issues 
 
 **Dependency & security hygiene (low effort, high value):**
 
-- **Dependabot** or **Renovate** (free) — automated dependency PRs; reduces manual `npm audit` toil.
+- ✅ **Dependabot** — security updates for the backend and weekly updates for vendored frontend libraries, and daily checks for GitHub Actions (#556, #564, #586).
 - **gitleaks** in CI — block commits/PRs that leak secrets (`.env`, tokens) — complements the existing "never commit secrets" rule.
 - **Trivy / Grype** — container image CVE scanning (also listed in §4.4 CI).
-- ✅ `/debug` routes are guarded by `IS_DEV` flag (#236, shipped). Rate limiting on all auth endpoints (#237, shipped). Remaining: scoped service-account JWTs (#275).
+- ✅ `GET /debug/errors` requires an admin JWT in every environment (#567). Rate limiting on all auth endpoints (#237, shipped). Scoped service-account JWTs (#275, shipped).
 
 **Code quality gates (supports untested-route risk in #238):**
 
@@ -173,12 +174,12 @@ Beyond the CI/CD pipeline (§4.4), several existing pain points and open issues 
 **Observability (addresses the "limited observability" pain point and §4.2):**
 
 - **Uptime Kuma** (self-hosted, lightweight) — uptime/health dashboard for app, DB, SSL, disk; far less work than a full metrics stack.
-- **Grafana + Prometheus + node_exporter**, or the lighter **Grafana + Loki + Promtail** for logs — surface request/error rates and host metrics. Pair with structured logging (Pino) to replace ad-hoc `console.log` (#152).
-- **Postgres `pgBackRest`** or a documented `pg_dump` + **restic**/**rclone** routine — closes the no-automated-backup gap (#185, #240) with a tested restore path.
+- **Grafana + Prometheus + node_exporter**, or the lighter **Grafana + Loki + Promtail** for logs — surface request/error rates and host metrics. Pair with structured logging (Pino) (#153, shipped).
+- **Postgres `pgBackRest`** or a documented `pg_dump` + **restic**/**rclone** routine — adds an offsite copy to the existing daily `pg_dump`, with a tested restore path. The daily backup also covers uploaded media (#592), so the offsite copy should too.
 
 **Database lifecycle:**
 
-- A lightweight open-source migration tool (**node-pg-migrate** or **dbmate**) — replaces the idempotent-`schema.sql`-only approach with versioned, reversible migrations (long-standing gap; see #169 context in CLAUDE.md).
+- ✅ Versioned migrations shipped as a small in-house runner, `backend/db/migrate.js` (#169). Migrations are not reversible.
 
 **Outcome:** Most of these are CI-only or single-container additions — incremental, reversible, and individually shippable as their own `feature/*` issues rather than one big bang.
 
@@ -227,16 +228,16 @@ Speculative, not committed — captured so good ideas are not lost. To be promot
 
 - **Server-side rendering for blog/travel** — current client-side Markdown rendering degrades SEO; a minimal SSR or build-time pre-render (still no heavy framework) would help discoverability.
 - ✅ **Done — `admin.js` modularised (#175)** — admin panel JS split into per-feature modules under `resources/js/admin/`. `admin.js` is now a thin entry point.
-- ✅ **Done — jQuery removed from admin (#176)** — all admin JS now uses vanilla DOM APIs and `fetch`. jQuery still present in `script.js`, `blog.js`, `travel-post.js` — full removal is a follow-on.
-- **Continue modularisation** — #178 (HTML feature folders) and jQuery removal from non-admin files are the natural next steps.
+- ✅ **Done — jQuery removed from admin (#176)** — all admin JS now uses vanilla DOM APIs and `fetch`. The public pages followed in #385, so no jQuery remains.
+- ✅ **Done — HTML feature folders (#178).**
 - **API versioning** (`/api/v1`) — cheap to add now, painful to retrofit later if the AI Lab API grows.
 - **Typed backend** — incremental TypeScript or JSDoc-typed modules on the highest-risk files (`auth.js`, `deploy.js`) for safety without a build step everywhere.
 
 **Content & UX:**
 
 - **RSS/Atom feed** for the blog — trivial, high value for a personal site, no infra.
-- **Full-text search** across blog/travel using Postgres `tsvector` (no external search service).
-- **Image optimisation pipeline** (#174) using **sharp** — responsive sizes + modern formats on upload.
+- ✅ **Done — full-text search** across blog/travel using Postgres `tsvector` (#157).
+- ✅ **Done — image optimisation pipeline** (#174) using **sharp** — full-size and thumbnail WebP on upload.
 - **Draft preview links** — share unpublished posts via a signed, expiring URL (reuses the magic-link token pattern).
 
 **AI Lab extensions (build on §3.2/§4.1):**
@@ -262,6 +263,7 @@ Speculative, not committed — captured so good ideas are not lost. To be promot
 
 ## 7. Change log
 
+- **2026-12-21** — Facts corrected as part of the docs audit (#590): marked #157, #169, #174, #178, #232, #275, #301–#304 and Dependabot as shipped; backup gap described accurately (#592). Priorities not reviewed.
 - **2026-05-27** — Post Release 2026-05-26 audit. §2 current state updated (dual-env live, #300 shipped). §3 sequencing note updated (3.1 and 3.5 both done). §3.1 marked ✅ shipped. §3.4 §3.5 remaining: #300 marked done. §5.5: jQuery removal (#176) marked ✅ done. §3.4 remaining note clarified.
 - **2026-05-25** — Release 2026-05-25: unified deploy script (#300) shipped; frontend error logger (#333/#334/#336), backend env validation (#357), CSP scanning (#341/#342), dev hostname redirect (#358), Vitest coverage (#335), project structure reorg (#307).
 - **2026-05-19** – Post Release 2026-05-18 update. §3.4 and §3.5 marked as shipped. §2 pain points revised. §4.5 cross-refs updated to reflect shipped items (#236/#237/#229). New outstanding items from deploy session added to §3.5 remainder (#300/#301/#302/#303/#304).

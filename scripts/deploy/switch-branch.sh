@@ -75,6 +75,16 @@ fi
 # ---------------------------------------------------------------------------
 CURRENT_BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || echo "DETACHED")
 
+# Record the commit we are switching AWAY from (#579). deploy.sh reads it as
+# PRE_SHA so a failed deploy can roll back to the previously deployed commit —
+# by the time deploy.sh starts, HEAD is already the new commit. Kept inside
+# .git/ so it is never tracked, served, or removed by reset/clean.
+PRE_SWITCH_SHA=$(git rev-parse --verify -q HEAD || true)
+if [ -n "$PRE_SWITCH_SHA" ]; then
+  printf '%s %s\n' "$PRE_SWITCH_SHA" "$CURRENT_BRANCH" > "$(git rev-parse --git-dir)/pre-deploy-sha"
+  echo "[INFO][switch-branch] Recorded pre-deploy commit ${PRE_SWITCH_SHA:0:7} ($CURRENT_BRANCH)."
+fi
+
 if [ "$CURRENT_BRANCH" != "$TARGET_BRANCH" ]; then
   echo "[INFO][switch-branch] Current branch is '$CURRENT_BRANCH' — switching to '$TARGET_BRANCH'..."
   # Discard local changes before checkout so a dirty working tree never blocks

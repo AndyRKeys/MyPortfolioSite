@@ -6,7 +6,7 @@ Tests are performed in two stages: **server-based integration testing** (primary
 
 ## Primary: Server-Based Testing
 
-The dev server at `http://<LAN_IP>:3001` is the canonical test environment. Deploy your feature/fix branch and test in a real environment with database, authentication, and file uploads.
+The dev server at `https://<SITE_HOST>:3001` is the canonical test environment. Deploy your feature/fix branch and test in a real environment with database, authentication, and file uploads.
 
 ### Workflow
 
@@ -38,6 +38,7 @@ Dev and prod deploy scripts now run automated checks as part of every deployment
 
 - **Backend startup env validation** (#357) — on boot the backend asserts every required env var (`PORT`, `DB_*`, `JWT_SECRET`, `WEBAUTHN_*`, `FRONTEND_URL`, `SITE_HOST`, `ADMIN_EMAIL`) is present and non-empty via `validateEnvOrExit()` in `backend/utils/validateEnv.js`. A var defined in `.env` but not bridged into the compose `environment:` block resolves to empty in the container; the backend then logs each missing var and exits 1, so the deploy fails fast (and rolls back) instead of serving traffic with broken config. This closes the gap that let `SITE_HOST` reach the container undefined.
 - **Backend Vitest suite** runs inside the already-deployed container (`backend` on both dev and prod). If `npm test` fails in the container, the deploy script rolls back to a known-good state and marks the deploy as failed.
+- **SSL certificate health** (prod only, warn-only, #554) — `check_ssl_cert_health` reads the cert nginx actually serves on `localhost:443` and logs days until expiry: `[WARN]` under 21 days (certbot should have renewed at 30), `[ERROR]` lines if already expired. It also warns if the certbot systemd timer or the nginx stop/start renewal hooks are missing. Never fails the deploy — a failed deploy can't renew a cert — but the lines appear in every deploy report. See `docs/PROD_ENVIRONMENT.md` §SSL renewal.
 - **HTTP regression smoke tests** run via `scripts/tests/test-regression.sh` against the live site (dev: `https://<SITE_HOST>:3001`, prod: `https://<SITE_HOST>`). These tests hit core public and auth-protected endpoints and will also fail the deploy if they do not pass. This includes a **CORS origin check** (#357): a `GET /api/health` with `Origin: https://<SITE_HOST>` (port omitted, as browsers send it) must not be CORS-rejected — catching the case where `SITE_HOST` is missing/wrong in the container and every site-host origin returns 500. The health endpoint is used (not `POST /api/debug/errors`) so the smoke test does not write to the `client_errors` table and trigger false alert emails.
 - **Post-deploy email (prod only)** runs after the regression suite passes and nothing rolled back. `backend/scripts/send-deploy-email.js` runs inside the backend container and sends a **real email to `ADMIN_EMAIL`** (subject `✅ prod deploy OK — <branch>@<commit>`) through the live transport, Outlook Graph or SMTP. That proves magic-link and alert mail actually deliver. The log line is `[deploy:deploy-email] status=ok|skipped|warn`. It is **warn-only**: a mail failure is reported loudly but doesn't roll back a healthy deploy. No email means mail is broken, so check the deploy log for the reason. Tests themselves never send mail (see the isolation note below).
 
@@ -51,7 +52,33 @@ You can skip the regression smoke tests (for example, during quick iteration) by
 .\scripts\deploy\prod-deploy.ps1 -SkipRegression $true
 ```
 
-Vitest remains part of the normal `npm test` flow (locally and in CI), but it is now also executed automatically inside the dev/prod backend containers during every deploy.
+Vitest is available locally through `npm test`, and is executed automatically inside the dev/prod backend containers during every deploy.
+
+### Deploy-script unit tests (`test-deploy-rollback.sh`, #579)
+
+`scripts/tests/test-deploy-rollback.sh` sources the real `deploy-lib.sh` in a throwaway git repo with Docker and HTTP stubbed out. It checks which commit `_do_rollback` picks, that it never "rolls back" to the failing commit, that `record_deploy_sha` loads the pre-deploy commit, and that `mark_deploy_good` saves last-good only after a fully passing deploy. It needs only bash and git, and runs on every PR touching `scripts/deploy/` (`.github/workflows/deploy-scripts.yml`). Run it locally (Git Bash or the server) after changing rollback logic:
+
+```bash
+bash scripts/tests/test-deploy-rollback.sh   # expect: Passed: 23  Failed: 0
+```
+
+`scripts/tests/test-log-rotate.sh` (#559) covers `scripts/ops/rotate-log.sh`: the threshold, the `.1` / `.N.gz` shifting, the keep limit, idempotency, and that an open writer finishes into `.1`. It runs in the same workflow. Backend side: `tests/utils/deployLogRotation.test.js` checks that the live deploy stream follows a rotated or truncated log and that deploy history reads only the log's tail, plus `.1`.
+
+```bash
+bash scripts/tests/test-log-rotate.sh        # expect: Passed: 12  Failed: 0
+```
+
+`scripts/tests/test-backup.sh` (#592) runs the real `db-backup.sh` and `offsite-sync.sh` in a throwaway home folder, with `docker` and `rclone` stubbed. It covers a good run with a checksum-verified restore, an empty volume, stopped containers, truncated or incomplete backups, rotation (including the latest-three rule), and what gets copied offsite. It runs in the same workflow, on PRs touching `scripts/backup/`.
+
+```bash
+bash scripts/tests/test-backup.sh            # expect: Passed: 35  Failed: 0
+```
+
+`scripts/tests/test-restore.sh` (#597) runs the real `db-restore.sh` against a throwaway PostgreSQL server in a temp folder; only `docker` is stubbed. It covers good restores, damaged or incomplete backups, failures part way (the live database must be untouched), and a backend that won't restart. It runs in the same workflow. It needs PostgreSQL's server programs (`apt install postgresql`, or set `PG_BIN`) and can't run as root.
+
+```bash
+bash scripts/tests/test-restore.sh           # expect: Passed: 21  Failed: 0
+```
 
 ---
 
@@ -92,25 +119,48 @@ docker compose exec backend npm run test:watch
 docker compose exec backend npm run test:coverage
 ```
 
-> **Note:** The Vitest suite runs automatically inside the deployed container on every dev/prod deploy (see "Automatic tests during deploy" above) — that is the canonical path. The suite mocks `pg` and `nodemailer` so it needs no database, which is also what lets CI run it host-side (`cd backend && npm install && npm test`, see [CI](#ci)). Day-to-day verification is done by deploying to the dev server, not by running tests locally.
+> **Note:** The Vitest suite runs automatically inside the deployed container on every dev/prod deploy (see "Automatic tests during deploy" above) — that is the canonical path. The suite mocks `pg` and `nodemailer` so it needs no database, so it could also run outside Docker (see [CI](#ci)). Day-to-day verification is done by deploying to the dev server, not by running tests locally.
 
 ---
 
 ## Browser-Level Tests
 
-Puppeteer scripts run automatically inside the backend container after every dev/prod deploy (gated by `RUN_ERROR_LOGGER=1`; the backend image ships Chromium). They reach nginx by its docker-internal service name (`NGINX_URL`).
+Browser tests run automatically inside the backend container after every dev/prod deploy (gated by `RUN_ERROR_LOGGER=1`; the backend image ships Chromium and Firefox ESR). They reach nginx by its docker-internal service name (`NGINX_URL`).
 
-| Script | npm script | What it verifies |
-|---|---|---|
-| `test-error-logger.js` | `test:error-logger` | Error logger initialises and reports on the `/api/debug/test-errors` page |
-| `test-error-logger-all-pages.js` | `test:error-logger:all-pages` | Logger initialises on every public page (`/`, `/blog/`, `/travel/`, `/login/`) |
-| `test-error-logger-browser.js` | `test:error-logger:browser` | Behavioural **contracts** (see below) via request interception |
-| `test-csp-violations.js` | `test:csp-violations` | No first-party CSP violations on any page — catches missing allowlist entries (#341) |
-| `test-admin-e2e-csp.js` | `test:admin-e2e-csp` | Authenticated admin interactions (Nominatim geocoding etc.) produce no CSP violations (#342) |
-| `test-admin-e2e.js` | `test:admin-e2e` | Full admin CRUD E2E — blog create/delete, travel create/delete, deploy panel smoke (#175); also checks for unhandled JS exceptions on load and during interactions (#397) |
-| `test-public-pages.js` | `test:public-pages` | All public pages load without unhandled JS exceptions (`/`, `/blog/`, `/travel/`, `/login/`, `/setup/`, plus dynamically discovered blog post and travel post pages) — catches null dereferences and import failures invisible to curl-based checks (#390, #397) |
+Two scripts have been migrated from Puppeteer to **Playwright** (#527 — proof-of-concept); five remain as Puppeteer scripts pending follow-up PRs.
 
-> **Important:** every script that loads live pages (`test-error-logger-all-pages.js`, `test-csp-violations.js`, `test-admin-e2e-csp.js`, `test-admin-e2e.js`, `test-public-pages.js`) intercepts and mocks `POST /api/debug/errors` responses. Headless Chromium generates internal noise errors (e.g. "Couldn't load fs/zlib") that `error-logger.js` would otherwise capture and POST as real entries, polluting the `client_errors` table and triggering false alert emails. Any new Puppeteer script that loads pages must do the same — add `page.setRequestInterception(true)` and mock the endpoint before calling `page.goto()`.
+### Migration status
+
+| npm script | Runner | Spec / Script | What it verifies |
+|---|---|---|---|
+| `test:public-pages` | **Playwright** | `tests/e2e/public-pages.spec.js` | All public pages load without unhandled JS exceptions (Chromium + Firefox) |
+| `test:error-logger:all-pages` | **Playwright** | `tests/e2e/error-logger-all-pages.spec.js` | Logger initialises on every public page (Chromium + Firefox) |
+| `test:error-logger` | Puppeteer | `scripts/tests/test-error-logger.js` | Error logger initialises and reports on the `/api/debug/test-errors` page |
+| `test:error-logger:browser` | Puppeteer | `scripts/tests/test-error-logger-browser.js` | Behavioural **contracts** (see below) via request interception |
+| `test:csp-violations` | Puppeteer | `scripts/tests/test-csp-violations.js` | No first-party CSP violations on any page — catches missing allowlist entries (#341) |
+| `test:admin-e2e-csp` | Puppeteer | `scripts/tests/test-admin-e2e-csp.js` | Authenticated admin interactions (Nominatim geocoding etc.) produce no CSP violations (#342) |
+| `test:admin-e2e` | Puppeteer | `scripts/tests/test-admin-e2e.js` | Full admin CRUD E2E — blog create/delete, travel create/delete, deploy panel smoke (#175); also checks for unhandled JS exceptions on load and during interactions (#397) |
+
+### Running Playwright specs
+
+```bash
+# Run all migrated Playwright specs (both browsers):
+docker compose exec backend npx playwright test
+
+# Run a single spec on Chromium only:
+docker compose exec backend npx playwright test tests/e2e/public-pages.spec.js --project=chromium
+
+# Run on Firefox only:
+docker compose exec backend npx playwright test tests/e2e/public-pages.spec.js --project=firefox
+
+# Run via npm scripts (matches deploy pipeline):
+docker compose -f docker-compose.yml exec -T backend npm run test:public-pages -- https://nginx:3001
+docker compose -f docker-compose.yml exec -T backend npm run test:error-logger:all-pages -- https://nginx:3001
+```
+
+The Playwright config lives in `backend/playwright.config.js`. It reads `NGINX_URL` or `BASE_URL` for the base URL, and uses the system-installed Chromium and Firefox ESR (no downloads at runtime — `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`).
+
+> **Important:** every script or spec that loads live pages intercepts and mocks `POST /api/debug/errors` responses. Headless browsers generate internal noise errors (e.g. "Couldn't load fs/zlib") that `error-logger.js` would otherwise capture and POST as real entries, polluting the `client_errors` table and triggering false alert emails. In Playwright specs use `page.route('**/api/debug/errors', ...)` to fulfill POST requests before navigation; in Puppeteer scripts use `page.setRequestInterception(true)` and mock the endpoint before calling `page.goto()`.
 
 ### Contract test (`test-error-logger-browser.js`)
 
@@ -163,7 +213,7 @@ Loads `/admin/` as an authenticated session (JWT minted from `JWT_SECRET` and in
 
 | # | Interaction | External origin |
 |---|---|---|
-| 1 | Admin page load — all static resources | self + CDNs |
+| 1 | Admin page load — all static resources | self (+ Google Fonts) |
 | 2 | Nominatim forward geocode (location search button) | `nominatim.openstreetmap.org` |
 | 3 | Nominatim reverse geocode (lat/lng → location name) | `nominatim.openstreetmap.org` |
 
@@ -260,6 +310,7 @@ To run them manually on the server:
 ```bash
 bash ~/MyPortfolioSite-dev/scripts/tests/test-regression.sh \
   --base-url https://dev.andykeys.me:3001 \
+  --resolve dev.andykeys.me:3001:127.0.0.1 \
   --compose-file ~/MyPortfolioSite-dev/docker-compose.yml \
   --service backend \
   --insecure
@@ -440,13 +491,12 @@ All test files live under `backend/tests/`, mirroring the source structure.
 ```text
 backend/
 └── tests/
-    ├── middleware/
-    │   ├── validate.test.js      ← Zod schema unit tests (all schemas)
-    │   └── errorHandler.test.js  ← Error handler unit tests
-    └── routes/
-        ├── contact.test.js       ← Contact route integration tests
-        ├── posts.test.js         ← Posts route integration tests
-        └── travel.test.js        ← Travel route integration tests
+    ├── setup/       ← Blocks real email and network calls (runs before every file)
+    ├── middleware/  ← Validation, error handler, user resolution
+    ├── routes/      ← One or more files per route module
+    ├── utils/       ← Helpers: email, metrics, migrations, deploy logs, scheduler…
+    ├── workers/     ← Media processor
+    └── e2e/         ← Playwright specs (not part of `npm test`)
 ```
 
 New test files should follow the same path convention: `tests/<layer>/<source-file>.test.js`.
@@ -476,8 +526,8 @@ Mounts each router against the full Express app via Supertest with the `pg` pool
 - Returns `{ error }` JSON with the correct status code
 - Respects `err.status` and `err.statusCode`
 - Falls back to 500 when no status is set
-- Skips `console.error` when `NODE_ENV=test`
-- Does not respond if `res.headersSent` is true
+- Skips error logging when `NODE_ENV=test`
+- Passes the error on without responding if `res.headersSent` is true
 
 ---
 
@@ -486,10 +536,10 @@ Mounts each router against the full Express app via Supertest with the `pg` pool
 | Area | Reason |
 |---|---|
 | WebAuthn passkey registration/login | Requires a real browser authenticator; the `@simplewebauthn/server` library call is mocked at the boundary |
-| Email delivery (nodemailer) | Requires real SMTP credentials; nodemailer is mocked — the send path is covered by the contact route tests |
+| Email delivery | Tests never send real mail; transports are mocked. The post-deploy email on prod checks real delivery |
 | Contact form in local dev | When `SMTP_HOST`/`SMTP_USER`/`SMTP_PASS` are not set, the route logs the submission to the backend console and returns `{ success: true }` — no email is sent. This is the expected behaviour in the Docker dev environment; the form UI will appear to succeed. Check the backend container logs (`docker compose logs backend`) to see the submitted values. |
 | Database queries | Integration tests mock the pg pool; real DB behaviour is covered by manual smoke testing against the dev Docker DB |
-| Frontend JavaScript (unit/integration) | Out of scope for the backend suite; JS runtime errors on public pages are caught by `test-public-pages.js` (puppeteer, runs every deploy) |
+| Frontend JavaScript (unit/integration) | Out of scope for the backend suite; JS runtime errors on public pages are caught by `public-pages.spec.js` (Playwright, runs every deploy) |
 
 ---
 
@@ -535,14 +585,12 @@ describe('GET /your-route', () => {
 
 ## CI
 
-Once a CI pipeline is added (tracked in issue #98), the test command will be:
+GitHub Actions does not run the Vitest suite. `.github/workflows/ci.yml` is disabled (manual trigger only) because the suite runs inside the deployed container on every deploy (#270).
 
-```yaml
-- name: Run tests
-  run: |
-    cd backend
-    npm install
-    npm test
-```
+These checks do run on GitHub:
 
-In CI, Node runs directly (no Docker wrapper needed) so `npm install` and `npm test` are called directly in the workflow step.
+| Workflow | What it does |
+|---|---|
+| CodeQL | Security analysis on every PR |
+| `deploy-scripts.yml` | Deploy rollback and log rotation tests, on PRs touching deploy scripts |
+| `vendor-sync.yml` | Checks vendored frontend libraries match their npm packages |

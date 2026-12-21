@@ -1,32 +1,28 @@
 import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
+import { rateLimiterOptions } from '../middleware/rateLimiter.js';
 import { pool } from '../db/pool.js';
 import { authenticate } from '../middleware/authenticate.js';
-import { PostgresStore } from '../middleware/postgresStore.js';
-import { exemptIfTrusted } from '../utils/serviceKey.js';
 import { getMetrics } from '../utils/metrics.js';
+import { STATS_RATE_WINDOW_MS, STATS_RATE_LIMIT } from '../utils/constants.js';
 
 const router = Router();
 
-const statsRateLimit = rateLimit({
-  windowMs:        60 * 1000,
-  limit:           60,
-  keyGenerator:    (req) => req.headers['x-forwarded-for']?.split(',')[0] || req.socket.remoteAddress,
-  skip:            exemptIfTrusted,
-  message:         { error: 'Too many requests. Please try again later.' },
-  standardHeaders: true,
-  legacyHeaders:   false,
-  validate:        { positiveHits: false },
-  store:           new PostgresStore({ windowMs: 60 * 1000, keyType: 'stats' }),
-});
+const statsRateLimit = rateLimit(rateLimiterOptions({
+  windowMs: STATS_RATE_WINDOW_MS,
+  limit:    STATS_RATE_LIMIT,
+  keyType:  'stats',
+}));
 
 // Page names are whitelisted to prevent arbitrary values being written to the DB
-const ALLOWED_PAGES = new Set(['home', 'blog', 'travel']);
+const ALLOWED_PAGES = new Set(['home', 'blog', 'travel', 'ai-blog']);
 
 // ── Routes
 
-// Public: increment visit count for a page and return the new total
-router.post('/visit', async (req, res, next) => {
+// Public: increment visit count for a page and return the new total.
+// Rate-limited per-IP — the only unauthenticated write endpoint, so it must be
+// throttled like the admin GETs (#522 M8).
+router.post('/visit', statsRateLimit, async (req, res, next) => {
   const page = req.query.page;
   if (!page || !ALLOWED_PAGES.has(page)) {
     return res.status(400).json({ error: 'Invalid page' });

@@ -95,7 +95,7 @@ feature/* or fix/* (per GitHub issue)
 
 **Critical guardrails:**
 
-- **One branch at a time for ops and security work.** Do not open or develop multiple branches simultaneously when the work touches deployment/infrastructure or security (auth, tokens, secrets, rate limiting). These changes are interdependent and easy to get subtly wrong in parallel — finish, PR, and get one merged before starting the next. Independent low-risk work (e.g. a docs tweak, an unrelated UI fix) may still proceed in parallel; this restriction is specific to ops/security.
+- **One branch at a time for security work.** Do not open or develop multiple branches simultaneously when the work touches security (auth, tokens, secrets, rate limiting). These changes are interdependent and easy to get subtly wrong in parallel — finish, PR, and get one merged before starting the next. Ops/infra and other work may proceed in parallel; this restriction is specific to security.
 - **Always develop on a feature or fix branch** (`feature/issue-N-*` or `fix/issue-N-*`). Never commit directly to `dev` or `main`.
 - **Pull requests** go `feature|fix/* → dev` for integration testing and review.
 - **Release branches** go `release/YYYY-MM-DD → main` when you instruct the AI to prepare a release.
@@ -177,7 +177,7 @@ Once implementation is complete:
 
 The AI does not merge PRs — you will review, test locally, and merge when ready.
 
-**Recommend a squash commit message with every PR.** After opening the PR, post (in the PR description or as a chat reply) a ready-to-copy squash commit message for the owner to paste when squash-merging on test completion. The repo merges via squash, so the PR's individual commits are discarded — this message becomes the permanent history entry. Format it the same as a normal commit: imperative summary ≤50 chars, blank line, a short body covering what changed and why, and the `Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>` footer. Present it in a fenced code block so it can be copied verbatim.
+**Recommend a squash commit message with every PR.** After opening the PR, post (in the PR description or as a chat reply) a ready-to-copy squash commit message for the owner to paste when squash-merging on test completion. The repo merges via squash, so the PR's individual commits are discarded — this message becomes the permanent history entry. Format it the same as a normal commit: imperative summary ≤50 chars, blank line, a short body covering what changed and why, and the `Co-Authored-By: <actual model name> <noreply@anthropic.com>` footer. Present it in a fenced code block so it can be copied verbatim.
 
 **PR test plans must include:**
 
@@ -339,7 +339,7 @@ curl.exe -s -X POST http://localhost/api/contact `
 
 ## Code Style
 
-**See [docs/STYLE_GUIDE.md](docs/STYLE_GUIDE.md) for the full coding style guide** — naming conventions, alignment & whitespace rules, JavaScript, CSS, HTML, and Express patterns.
+**See [docs/STYLE_GUIDE.md](./STYLE_GUIDE.md) for the full coding style guide** — naming conventions, alignment & whitespace rules, JavaScript, CSS, HTML, and Express patterns.
 
 Key points summarised here:
 
@@ -407,7 +407,7 @@ Recent work has lost significant time to deployment bugs and blind debugging. Ob
 **Logging is part of the implementation:**
 
 - When adding or modifying a backend route, deploy step, or any non-trivial flow, add **structured log lines at the meaningful decision points** (entry with relevant identifiers, external-call outcomes, the branch taken, failure reasons) — not just on the happy path.
-- Use the project's structured logger where it exists; until Pino lands (#152), use `console.log`/`console.error` with a consistent `[area] message — context` prefix (e.g. `[auth/email/send] token inserted — user=...`). A new log prefix should be unique enough to grep for and to distinguish new code from old.
+- Use the shared Pino logger (`backend/utils/logger.js`) in backend runtime code — no bare `console.log`/`console.error`. Give messages a consistent `[area] message — context` prefix (e.g. `[auth/email/send] token inserted — user=...`). A new log prefix should be unique enough to grep for and to distinguish new code from old.
 - Log the **why** of a failure, not just that it failed: include the error, the inputs that mattered (never secrets), and what was expected.
 - **Never log secrets** — `.env` values, JWTs, tokens, refresh tokens, password hashes. Redaction is a deliberate, reviewable choice.
 
@@ -434,7 +434,7 @@ Recent work has lost significant time to deployment bugs and blind debugging. Ob
 
 > ⚠️ **Dev runs in Docker — do not run `npm test` directly on your local machine.** The canonical test environment is the backend container.
 
-**See [docs/TESTING.md](docs/TESTING.md) for the full testing guide**, including test structure, what is/isn't tested, a template for new test files, and CI notes.
+**See [docs/TESTING.md](./TESTING.md) for the full testing guide**, including test structure, what is/isn't tested, a template for new test files, and CI notes.
 
 ### Running the test suite
 
@@ -454,8 +454,8 @@ Recent work has lost significant time to deployment bugs and blind debugging. Ob
 Every PR that touches backend code **must** include a `scripts/tests/Test-PRN.ps1` smoke test script (where N is the PR number). This script is the definitive checklist for verifying the PR.
 
 - The PR template's **Smoke Test** section must be ticked before requesting review
-- The script runs `docker compose exec` directly — it does not require bash or WSL
-- Run it after `. scripts\dev\dev-local.ps1 up` with: `.\scripts\tests\Test-PRN.ps1`
+- It needs only PowerShell, not bash or WSL
+- Run it from Windows against the dev server: `.\scripts\tests\Test-PRN.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure`
 
 ### What to verify
 
@@ -465,7 +465,7 @@ Every PR that touches backend code **must** include a `scripts/tests/Test-PRN.ps
 - Check for regressions in related features
 - Type checking and linting provide code correctness, **not feature correctness** — test the behaviour
 - When providing manual test commands, use `curl.exe` PowerShell syntax (see Developer Environment above)
-- **See [docs/TESTING.md](docs/TESTING.md)** for the full testing guide, including how to capture verbose test output to a file while keeping live terminal feedback
+- **See [docs/TESTING.md](./TESTING.md)** for the full testing guide, including how to capture verbose test output to a file while keeping live terminal feedback
 
 ## Database
 
@@ -502,7 +502,7 @@ When working with this project:
 - **Database:** PostgreSQL with UUID primary keys, idempotent schema migrations
 - **Frontend:** No build step — vanilla JS/HTML/CSS (jQuery fully removed, #385)
 - **Stack:** Node.js/Express backend, WebAuthn/JWT auth, fully containerised (Docker Compose — PM2 retired, #165/#179)
-- **Deployment:** Script-driven Docker Compose deploy (`switch-branch.sh` → `deploy.sh --env prod` → `docker compose -f docker-compose.prod.yml up -d --build`); rebuilds and recreates affected containers
+- **Deployment:** Script-driven Docker Compose deploy (`switch-branch.sh` → `deploy.sh --env prod` → `docker compose -f docker-compose.yml up -d --build`); rebuilds and recreates affected containers
 - **Terminal:** Developer uses PowerShell on Windows. Provide PowerShell-compatible commands for local machine operations. Bash is correct for server (`ak-home-server`) / container operations.
 - **Testing:** All tests run inside the Docker backend container via `docker compose exec`. Never instruct the developer to run `npm test` directly on their local machine.
 
@@ -511,12 +511,12 @@ See README.md for full details, scripts, and local dev setup.
 ## When in Doubt
 
 1. Check README.md for architecture and deployment info
-2. Check [docs/STYLE_GUIDE.md](docs/STYLE_GUIDE.md) for naming, formatting, and code organisation rules
-3. Check [docs/TESTING.md](docs/TESTING.md) before adding or modifying tests
-4. Check [docs/DATABASE.md](docs/DATABASE.md) before adding or changing any routes, migrations, or queries
-5. Check [docs/SECURITY.md](docs/SECURITY.md) before touching auth, sessions, or input handling
-6. Check [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) before adding, updating, or removing a dependency
-7. Check [docs/TERMINOLOGY.md](docs/TERMINOLOGY.md) for the canonical name of the host, environments, services, or branches — never invent or reuse old names (e.g. "the Pi", `portfolio-server`)
+2. Check [docs/STYLE_GUIDE.md](./STYLE_GUIDE.md) for naming, formatting, and code organisation rules
+3. Check [docs/TESTING.md](./TESTING.md) before adding or modifying tests
+4. Check [docs/DATABASE.md](./DATABASE.md) before adding or changing any routes, migrations, or queries
+5. Check [docs/SECURITY.md](./SECURITY.md) before touching auth, sessions, or input handling
+6. Check [docs/DEPENDENCIES.md](./DEPENDENCIES.md) before adding, updating, or removing a dependency
+7. Check [docs/TERMINOLOGY.md](./TERMINOLOGY.md) for the canonical name of the host, environments, services, or branches — never invent or reuse old names (e.g. "the Pi", `portfolio-server`)
 8. Check `.github/pull_request_template.md` when raising a PR — every section must be filled in
 9. Check `.github/ISSUE_TEMPLATE/` when creating an issue — use `bug_report.md` or `feature_request.md` as appropriate
 10. Review recent commits to match code style

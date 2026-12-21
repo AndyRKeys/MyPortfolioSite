@@ -1,6 +1,7 @@
 import fsPromises from 'fs/promises';
 import path from 'path';
 import { StringDecoder } from 'string_decoder';
+import { logger } from './logger.js';
 
 // Sentinel pattern that signals deploy completion in the log.
 // Anchored to the banner box character (║) printed by print_deploy_status
@@ -29,16 +30,30 @@ export async function writeQueueTrigger(env, rollbackSha = null) {
 //  - only complete lines are yielded (no half-written lines from the daemon)
 //  - the sentinel is matched per complete line, so it cannot be missed when a
 //    write lands across two polls, and ANSI codes cannot break the match
+//  - log rotation is followed (#559): deploy.sh renames the log to .1 at the
+//    start of a run, AFTER the admin console snapshotted fromByte from the old
+//    file. A new inode, or a file smaller than our offset, means "new file":
+//    read it from byte 0, which is exactly this run's output.
 export async function* tailLogFile(logPath, fromByte, signal) {
   let offset = fromByte;
   const deadline = Date.now() + MAX_WAIT_MS;
-  const decoder = new StringDecoder('utf8');
+  let decoder = new StringDecoder('utf8');
   let pending = '';
+  let ino = null;
 
   while (!signal?.aborted && Date.now() < deadline) {
     let size;
     try {
-      size = (await fsPromises.stat(logPath)).size;
+      const st = await fsPromises.stat(logPath);
+      size = st.size;
+      if ((ino !== null && st.ino !== ino) || size < offset) {
+        logger.info({ logPath, previousOffset: offset, size, inodeChanged: ino !== null && st.ino !== ino },
+          '[deploy-stream] Log rotated or truncated — following new file from byte 0');
+        offset  = 0;
+        pending = '';
+        decoder = new StringDecoder('utf8');
+      }
+      ino = st.ino;
     } catch {
       await sleep(POLL_MS);
       continue;

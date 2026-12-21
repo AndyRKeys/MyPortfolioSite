@@ -27,7 +27,9 @@ for trigger files written by the admin panel and calls `deploy.sh` natively.
 > **Note:** `jq` is required by the daemon to parse trigger files. Install it once with:
 > `sudo apt install jq`
 
-**Install (one-time, after first deploy of a branch containing the daemon):**
+**Status (2026-12-21): not installed on `ak-home-server`.** Deploys queued from the admin panel will wait and never run until you install it. Deploys from Windows (`*-deploy.ps1`) do not need it.
+
+**Install (one-time):**
 
 ```bash
 # Create the queue dir BEFORE the first `docker compose up` — if Docker
@@ -125,6 +127,33 @@ docker compose logs --tail=100 backend
 
 If containers are not running, see **Restart services**.
 
+#### Host log files and rotation (#559)
+
+| Log | Written by | Rotated |
+|---|---|---|
+| `~/logs/dev-deploy.log`, `~/logs/prod-deploy.log` | `deploy.sh`, plus `switch-branch.sh` via the `.ps1` wrappers | At the **start of each deploy**, if over 5 MB |
+| `~/logs/monitor.log`, `~/logs/server-update.log`, `~/backup.log`, `~/offsite-sync.log` | cron / ops scripts | Daily at 03:17 by `scripts/ops/rotate-ops-logs.sh` (cron), if over 5 MB |
+| `~/logs/log-rotate.log` | the rotation cron itself | same as above |
+
+- **Kept:** 5 old copies. `<log>.1` is plain text (the admin deploy-history view reads it after a rotation); `<log>.2.gz` … `<log>.5.gz` are compressed. Nothing older is kept.
+- **Deploy logs are never rotated mid-deploy:** only `deploy.sh` and the wrappers rotate them, before the run writes anything. The admin console's live stream follows the rotated file (`[deploy-stream] Log rotated …` in the backend log).
+- Each rotation logs one line: `[deploy:log-rotate] step=… rotated file=… size=…` in the deploy log, or `[log-rotate] …` in `~/logs/log-rotate.log`.
+
+```bash
+# Read the previous deploy runs after a rotation
+less ~/logs/dev-deploy.log.1
+zless ~/logs/dev-deploy.log.2.gz
+zgrep -n "DEPLOY FAILED" ~/logs/prod-deploy.log.*.gz
+
+# One-time on an existing server (not yet done on ak-home-server as of 2026-12-21), from the PROD checkout (the dev checkout switches branches).
+# New servers get it from server-setup.sh
+bash ~/MyPortfolioSite/scripts/ops/rotate-ops-logs.sh --install-cron
+crontab -l | grep rotate-ops-logs     # expect the 03:17 line
+
+# Rotate ops logs now (safe to repeat; under-threshold files are skipped)
+bash ~/MyPortfolioSite/scripts/ops/rotate-ops-logs.sh
+```
+
 ---
 
 ### 3. Restart services
@@ -172,9 +201,8 @@ This will:
 
 - SSH into `ak-home-server`
 - Pull the latest `main`
-- Rebuild images
+- Rebuild images and restart the prod stack
 - Apply schema (idempotent)
-- Restart the prod stack
 - Run automated backend tests and regression checks as part of the deploy (see **docs/TESTING.md**)
 
 If the script reports a failure, it will roll back; check the backend logs on the server.
@@ -189,6 +217,7 @@ On the server (dev stack):
 cd ~/MyPortfolioSite-dev
 bash scripts/tests/test-regression.sh \
   --base-url https://dev.andykeys.me:3001 \
+  --resolve dev.andykeys.me:3001:127.0.0.1 \
   --compose-file docker-compose.yml \
   --service backend \
   --insecure
@@ -200,10 +229,12 @@ On the server (prod stack, only if needed and safe):
 cd ~/MyPortfolioSite
 bash scripts/tests/test-regression.sh \
   --base-url https://andykeys.me \
+  --resolve andykeys.me:443:127.0.0.1 \
   --compose-file docker-compose.yml \
-  --service backend \
-  --insecure
+  --service backend
 ```
+
+`--resolve` is needed because the server cannot reach its own public hostnames. Leave `--insecure` off for prod, so a bad certificate fails the run.
 
 For a specific PR, run its PowerShell smoke test from Windows against dev (see **docs/TESTING.md** and `scripts/tests/Test-PR<N>.ps1`).
 
@@ -259,6 +290,73 @@ docker compose logs -f backend | grep -i "auth/email"
 **If the script fails with `invalid_client`:** You used the Client ID instead of the Client Secret Value. Go to Azure Portal → App registrations → your app → Certificates & secrets → copy the **Value** column (not the ID column). If the secret has expired, create a new one there first.
 
 **Token lifetime:** Microsoft's refresh tokens for personal accounts last 90 days from last use. Using magic links regularly resets the clock. If the site goes unused for 90 days, a new token will be needed.
+
+### 7. Install OS updates on the server
+
+```powershell
+# From repo root on your Windows machine
+.\scripts\ops\server-update.ps1 -DryRun          # list pending updates, install nothing
+.\scripts\ops\server-update.ps1                  # upgrade, clean up, reboot if required (no prompt)
+.\scripts\ops\server-update.ps1 -Yes:$false      # ...but ask before installing
+.\scripts\ops\server-update.ps1 -Reboot:$false   # ...but only report a needed reboot
+```
+
+Runs `apt-get update` then `apt-get upgrade --with-new-pkgs` over SSH (`sudo` may ask for your server password). By default it installs without asking and removes unused packages (`-Autoremove:$false` keeps them). It keeps existing config files and lists anything held back so it isn't silently missed. Snap packages (including certbot) aren't covered, because `snapd` refreshes them automatically.
+
+- **Docker engine updates** (`docker-ce`, `containerd.io`) restart the daemon, so prod and dev drop for a few seconds. The script warns first, and containers come back on their own (`restart: always`).
+- **Reboot required?** The script reboots the server straight away unless you pass `-Reboot:$false`. This includes a reboot still pending from an earlier update, even if nothing new was installed. Prod is down for a minute or two; check it is back with `ssh ak-home-server uptime`, then step 1 above.
+- **Log:** `~/logs/server-update.log` on the server.
+
+### 8. Rotate secrets
+
+**When:** a secret may have leaked (see the 2026-12-20 incident in `docs/INCIDENTS.md`), someone who had access should lose it, or as routine hygiene. If `.env` leaked, rotate **everything** in it. Rotate prod and dev separately, with different values; dev is LAN-only, so it only needs its shared third-party credentials updated.
+
+**1. Generate random values** (run once per environment):
+
+```bash
+# On the server (bash)
+for n in JWT_SECRET SERVICE_JWT_SECRET SERVICE_KEY DB_PASSWORD; do echo "$n=$(openssl rand -hex 32)"; done
+```
+
+```powershell
+# Or on Windows (PowerShell)
+foreach ($n in 'JWT_SECRET','SERVICE_JWT_SECRET','SERVICE_KEY','DB_PASSWORD') { $b = [byte[]]::new(32); [Security.Cryptography.RandomNumberGenerator]::Fill($b); "$n=" + [Convert]::ToHexString($b).ToLower() }
+```
+
+**2. Rotate third-party credentials.** Create the new one, then **delete the old one at the provider**. Replacing it in `.env` alone leaves a stolen copy working.
+
+| Variable | Where |
+|---|---|
+| `ANTHROPIC_API_KEY` | Claude Console → API keys (check Usage for unexpected spend) |
+| `GITHUB_TOKEN` | GitHub → Settings → Developer settings → Personal access tokens (fine-grained, public repos read-only); check Settings → Security log |
+| `OUTLOOK_CLIENT_SECRET` | Azure Portal → App registrations → _All applications_ → the app → Certificates & secrets. Copy the **Value** column; deleting the old secret also invalidates refresh tokens issued with it |
+| `OUTLOOK_REFRESH_TOKEN` | §6 above (`node scripts/generate-outlook-refresh-token.js` on Windows, with Docker Desktop stopped so port 3001 is free) |
+| `SMTP_PASS` | Mail provider → app passwords |
+| `ERROR_WEBHOOK_URL` | Delete and recreate the webhook (Discord/Slack) |
+
+`unauthorized_client … not enabled for consumers` from the Outlook script means the wrong ID was entered, or the app is in another directory or doesn't allow personal accounts. Use the **Application (client) ID** (it should match `grep ^OUTLOOK_CLIENT_ID= .env`), check _Switch directory_, and on the app's Overview check that _Supported account types_ includes personal Microsoft accounts.
+
+**3. Change the DB password first**, then `.env`:
+
+```bash
+cd ~/MyPortfolioSite
+docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+# at the =# prompt:
+#   ALTER ROLE CURRENT_USER WITH PASSWORD '<new DB_PASSWORD>';
+#   \q
+```
+
+**4. Update `.env`, remove stale backups, apply:**
+
+```bash
+micro ~/MyPortfolioSite/.env        # replace each value; no quotes or spaces around them
+rm ~/MyPortfolioSite/.env.bak*       # old backups still hold the old secrets
+cd ~/MyPortfolioSite && docker compose up -d   # `restart` does NOT reload .env
+docker compose ps                    # all Up/healthy
+docker compose logs backend --tail=40   # no "password authentication failed" / "invalid_grant"
+```
+
+**5. Verify:** `/api/health` returns 200 (it queries the DB); log in again (the new `JWT_SECRET` ends every session); request a magic link (Outlook); send a contact-form test. Any service tokens made with `scripts/ops/generate-service-token.js` must be regenerated after `SERVICE_JWT_SECRET` changes. The regression runner reads `SERVICE_KEY` from the container and needs nothing.
 
 ---
 
@@ -318,13 +416,44 @@ If it looks like a regression from a recent change, see **Rolling back a bad dep
 
 ## Rolling Back a Bad Deploy
 
+### Automatic rollback (what the deploy script does)
+
+When any deploy check fails (compose up, health, Vitest, browser/CSP checks, regression), `_do_rollback` in `scripts/deploy/deploy-lib-docker.sh` redeploys the first of these that is **a different commit from the one that just failed** (#579):
+
+1. **last-good state** — `~/.last-good-deploy-{dev,prod}`, written by `mark_deploy_good` at the very end of `deploy.sh`, only when every check passed. (Before #579 it was written as soon as health passed, so a later failure "rolled back" to the failing commit.)
+2. **stable branch** — `ROLLBACK_BRANCH` (e.g. `dev` when a feature branch was deployed to dev), if it differs from the deployed branch.
+3. **previous commit** — whatever was deployed before this run. `switch-branch.sh` records it in `.git/pre-deploy-sha` before resetting; `record_deploy_sha` loads it as `PRE_SHA`.
+
+If none of them differ, **nothing is rolled back**: the log shows `status=no-rollback-available` plus `NO ROLLBACK PERFORMED … STILL SERVING`, and the report says FAILED. Roll back by hand (below). A successful rollback logs `method=<which> from=<failed sha> target=<sha>`. The report title reads `ROLLED BACK <failed> → <target>`, and the final banner reads `↩️ DEPLOY ROLLED BACK — <env>` (#584). This holds whether the failure was regression, Vitest, browser checks or admin E2E, and for a manual `--rollback <sha>`. The deploy still exits non-zero for automatic rollbacks. The admin console's deploy history lists these runs as **↩️ rolled back**, and dry runs as **🧪 dry run**.
+
+```bash
+# Which commit is the last-good state? (server)
+cat ~/.last-good-deploy-prod        # BRANCH=… / SHA=…
+# Which commit was deployed before the latest deploy?
+cat ~/MyPortfolioSite/.git/pre-deploy-sha
+```
+
+### Manual rollback
+
 If a prod deploy introduces a serious regression and you need to roll back quickly:
 
-1. Identify the last known-good release in **docs/RELEASE_NOTES.md** and its commit/branch.
-2. On your local machine, create a hotfix branch from that known-good state if needed (see README and docs/AI.md for hotfix flow).
-3. On the server, you can temporarily roll back the running containers to the previous image tag if you have it, or redeploy `main` at the last good commit.
+1. Find the last good commit: the pre-deploy commit (commands above), or the previous release in **docs/RELEASE_NOTES.md**.
+2. Redeploy it from Windows:
 
-> This section intentionally stays high-level; when a more specific rollback recipe is in place, link or inline it here.
+   ```powershell
+   .\scripts\deploy\prod-deploy.ps1 -Rollback <sha>
+   ```
+
+   Or on the server:
+
+   ```bash
+   bash ~/MyPortfolioSite/scripts/deploy/deploy.sh --env prod --rollback <sha>
+   ```
+
+3. Check the banner reads `DEPLOY ROLLED BACK` and `/api/health` returns 200.
+4. Fix `main` with a hotfix (see docs/AI.md); otherwise the next deploy brings the problem back.
+
+A rollback restores code, not data. Database migrations are not reversed.
 
 ---
 
@@ -333,5 +462,6 @@ If a prod deploy introduces a serious regression and you need to roll back quick
 - **[docs/INFRASTRUCTURE.md](./INFRASTRUCTURE.md)** — host-level infrastructure, both environments, backups, Dropbear unlock
 - **[docs/DEV_ENVIRONMENT.md](./DEV_ENVIRONMENT.md)** — dev server Docker stack, dev `.env`, dev deploy scripts
 - **[docs/PROD_ENVIRONMENT.md](./PROD_ENVIRONMENT.md)** — prod Docker stack, prod `.env`, prod deploy scripts
+- **[docs/BACKUP.md](./BACKUP.md)** — backups, checking for failures, and restore steps
 - **[docs/TESTING.md](./TESTING.md)** — automated deploy-time checks, regression tests, PR smoke tests
 - **[docs/DEPLOYMENT_LESSONS_LEARNED.md](./DEPLOYMENT_LESSONS_LEARNED.md)** — past incidents and what changed as a result

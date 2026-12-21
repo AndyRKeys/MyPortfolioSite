@@ -37,7 +37,7 @@ Justification: [brief explanation of why this dependency is needed]"
 
 **Always use caret ranges** in package.json:
 
-- ✅ `^1.2.3` — Allows minor and patch updates (safe for breaking changes)
+- ✅ `^1.2.3` — Allows minor and patch updates, not breaking major versions
 - ❌ `1.2.3` — Pinned to exact version (prevents updates)
 - ❌ `*` — Any version (unpredictable)
 
@@ -67,7 +67,13 @@ Dependabot automatically suggests dependency updates:
 2. **Run tests** — Ensure all tests pass: `. scripts\dev\dev-local.ps1 test`
 3. **Merge when ready** — Use auto-merge or manual merge
 
-**Grouping (`.github/dependabot.yml`, #556):** for `backend/`, only security updates are on (the frontend `scripts/vendor/` manifest also gets weekly version updates; see Frontend vendored libraries below). Minor and patch fixes arrive grouped in one PR, and **major bumps arrive as separate PRs**. A grouped PR once hid a breaking `@simplewebauthn/server` 7 → 13 bump, so before merging any grouped PR, check its description for a major version.
+**Grouping (`.github/dependabot.yml`, #556):** for `backend/`, only security updates are on (the frontend `scripts/vendor/` manifest also gets weekly version updates, and GitHub Actions daily ones; see GitHub Actions and Frontend vendored libraries below). Minor and patch fixes arrive grouped in one PR, and **major bumps arrive as separate PRs**. A grouped PR once hid a breaking `@simplewebauthn/server` 7 → 13 bump, so before merging any grouped PR, check its description for a major version.
+
+**GitHub Actions (#586):** every `uses:` in `.github/workflows/` is pinned to a full commit SHA with a `# vX.Y.Z` comment, because a tag can be moved to different code. Dependabot checks for new versions every weekday and updates the SHA and the comment together. The check is daily because GitHub raises no security alerts for SHA-pinned actions, so nothing else would bring in a security fix. It skips releases less than 3 days old, in case one turns out to be malicious; for an urgent fix, update the pin by hand. To add an action, pin it the same way. This prints the commit for a tag:
+
+```bash
+gh api repos/actions/checkout/commits/v6.1.0 --jq .sha
+```
 
 **Major version updates** require:
 
@@ -114,9 +120,13 @@ A few packages are load-bearing for cross-cutting concerns and worth knowing abo
 
 - **`pino` + `pino-http`** — the backend's structured logging stack (#153). All backend code logs through `backend/utils/logger.js`; **no bare `console.log` in runtime code**. `pino-http` provides the per-request HTTP log line (method/path/status/latency) and a `req.log` child logger. Secret redaction (auth headers, tokens, passwords, refresh tokens) is configured centrally in `logger.js` — do not bypass it. `pino-pretty` (devDependency) pretty-prints in non-production; production emits JSON. Level is set by `LOG_LEVEL` (default `info`).
 
-- **`sharp` (`^0.35.3`)** — image resizing and WebP conversion in the media processing pipeline (#174). Standard Node.js image processing library; fast, well-maintained, ships pre-built Alpine binaries (no native build toolchain needed at runtime). Used in `backend/workers/mediaProcessor.js` to process image uploads into `full/` (≤2400px) and `thumb/` (400px square) variants at quality 85.
+- **`sharp` (`^0.35.5`)** — image resizing and WebP conversion in the media processing pipeline (#174). Standard Node.js image processing library; fast, well-maintained, ships pre-built binaries (no native build toolchain needed at runtime). Used in `backend/workers/mediaProcessor.js` to process image uploads into `full/` (≤2400px) and `thumb/` (400px square) variants at quality 85.
 
 - **`pg-boss` (`^10.4.2`)** — PostgreSQL-backed job queue for background media processing (#174). Reuses the existing PostgreSQL DB with no new infrastructure; provides retries, concurrency control, and dead-letter queue out of the box. Singleton initialized in `backend/utils/boss.js`, worker registered in `backend/workers/mediaProcessor.js`, job enqueued from `backend/routes/upload.js`. Processing runs asynchronously so upload responses are immediate regardless of file size.
+
+- **`@simplewebauthn/server` (`^13`)** — WebAuthn passkey ceremonies in `backend/routes/auth.js`. v13's API differs from v7: `registrationInfo.credential.{id,publicKey,counter,transports}` and `verifyAuthenticationResponse({ credential })`. Stored format: `credential_id` is the base64url credential ID and `public_key` is the base64url-encoded COSE key. Majors change these shapes, so test both register and login (`tests/routes/auth-passkey-v13.test.js` plus a real device) before merging.
+
+- **`nodemailer` (`^10`)** — SMTP fallback only; the primary transport is Outlook Graph. Reviewed for #556: the 8→10 breaking changes (`ENOAUTH` rename, strict TLS for remote fetches, Node ≥ 20) don't affect our plain SMTP use, and the image is `node:20`.
 
 ## Frontend vendored libraries (#564)
 
@@ -128,7 +138,7 @@ The frontend has no build step and **loads no third-party script from a CDN**. C
 |---------|------|---------|
 | Leaflet (JS, CSS, marker images) | `resources/vendor/leaflet@1.9.4/` | `travel/`, `travel/post/`, `admin/travel.html` |
 | marked (UMD, global `marked`), held on v9 | `resources/vendor/marked@9.1.6/marked.min.js` | `blog/post/`, `ai-blog/post/` |
-| DOMPurify (ESM) | `resources/vendor/dompurify@3.4.7/purify.es.js` | `blog-post.js`, `ai-blog-post.js` |
+| DOMPurify (ESM) | `resources/vendor/dompurify@3.5.1/purify.es.js` | `blog-post.js`, `ai-blog-post.js` |
 | @simplewebauthn/browser (ESM), held on v7 | `resources/vendor/simplewebauthn-browser@7.4.0/index.js` | `login.js`, `admin/passkeys.js` |
 | exifr (full ESM build) | `resources/vendor/exifr@7.1.3/full.esm.js` | `admin/travel.js` |
 

@@ -10,7 +10,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **Tech stack:**
 
-- Frontend: vanilla JS/HTML/CSS (no build step), jQuery for legacy compatibility
+- Frontend: vanilla JS/HTML/CSS (no build step); jQuery was fully removed in #389
 - Backend: Node.js/Express (ES modules), WebAuthn + JWT auth
 - Database: PostgreSQL
 - Web server: Nginx (reverse proxy + static files)
@@ -19,7 +19,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **Key files:**
 
-- `backend/server.js` — Express app entry point, middleware, route registration
+- `backend/server.js` — startup (env validation, migrations, listen); `backend/app.js` — Express app, middleware, route registration
 - `backend/routes/` — API endpoints (auth, posts, travel, deploy, etc.)
 - `backend/db/schema.sql` — PostgreSQL schema (idempotent, uses IF NOT EXISTS)
 - `resources/js/` — frontend ES modules (one per feature: script.js, blog.js, travel.js, admin.js, etc.)
@@ -89,7 +89,7 @@ npm test -- --reporter=verbose    # Verbose output
 . scripts\dev\dev-local.ps1 test
 
 # Smoke tests for a PR (regression runs automatically post-deploy; run PR-specific tests from Windows):
-.\scripts\tests\Test-PR148.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure
+.\scripts\tests\Test-PR581.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure
 # Note: dev.andykeys.me resolves from Windows/external only. On the server itself use https://localhost:3001 -k
 ```
 
@@ -108,7 +108,7 @@ git commit -m "fix: correct nginx template path
 The volume mount in docker-compose.yml pointed to a non-existent path.
 Files moved to scripts/config/ in #130 but compose file wasn't updated.
 
-Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>"
+Co-Authored-By: <actual model name> <noreply@anthropic.com>"
 
 # One branch at a time for SECURITY work — do not run multiple
 # security (auth/tokens/secrets/rate-limit) branches in parallel;
@@ -168,29 +168,30 @@ No build step. HTML pages load ES modules directly via `<script type="module">`.
 
 **Frontend JS structure:**
 
-- `resources/js/config.js` — exports `API_BASE` (empty string for same-origin, auto-detects localhost in dev)
+- `resources/js/config.js` — exports `API_BASE` (`'/api'` in all environments; nginx proxies to the backend)
 - `resources/js/script.js` — homepage only: GitHub widget, contact form, home visit counter
 - `resources/js/blog.js` — blog listing page
 - `resources/js/travel.js` — travel listing page (map, cards, timeline, lightbox)
-- `resources/js/admin.js` — admin panel entry point (thin orchestrator; imports modules from `admin/`)
-- `resources/js/admin/` — modular admin panel: `posts.js`, `travel.js`, `deploy.js`, `cv.js`, `auth.js`, `passkeys.js`, `stats.js`, `notes.js`
+- `resources/js/admin.js` — entry point for the admin dashboard (`admin/index.html`); each other admin page has its own `resources/js/admin-<page>-page.js`
+- `resources/js/admin/` — feature modules used by those entry points: `posts.js`, `travel.js`, `ai-blog.js`, `deploy.js`, `cv.js`, `activity.js`, `auth.js`, `passkeys.js`, `stats.js`, `notes.js`
 - `resources/js/utils/` — shared utilities (escapeHtml, formatVisitDate, buildTimelineItem, etc.)
 
-**Key pattern:** jQuery used only for legacy compatibility (DOM queries, $.ajax for API calls). New code uses vanilla DOM APIs and fetch.
+**Key pattern:** vanilla DOM APIs and fetch throughout — jQuery was fully removed in #389.
 
 **Shared utilities are intentional tech debt paydown** — they exist because earlier sessions paid down this debt. Reuse them.
 
 ### Backend Architecture
 
-Express app in `backend/server.js`. Routes are well-separated by concern.
+`backend/app.js` builds the Express app (middleware, route registration); `backend/server.js` validates env, runs migrations and starts it. Routes are well-separated by concern.
 
 **Key routes:**
 
-- `backend/routes/auth.js` (12KB) — WebAuthn registration/auth, JWT issuance, email magic links, passkey verification. Highest-risk route to modify.
-- `backend/routes/posts.js` — blog and travel CRUD
-- `backend/routes/travel.js` — travel listing + detail
+- `backend/routes/auth.js` (21KB) — WebAuthn registration/auth, JWT issuance, email magic links, passkey verification. Highest-risk route to modify.
+- `backend/routes/posts.js` — blog CRUD
+- `backend/routes/travel.js` — travel CRUD, bulk photo upload, import
 - `backend/routes/deploy.js` — deployment triggers (gated by auth), rollback, status
-- `backend/routes/upload.js` — CV + photo upload with validation
+- `backend/routes/upload.js` — photo/video upload; `backend/routes/cv.js` — CV upload and versions
+- `backend/routes/ai-blog.js`, `search.js`, `github.js`, `stats.js`, `audit.js`, `debug.js` — AI dev blog, search, GitHub activity, stats, audit log, client error reports
 - `backend/routes/contact.js` — contact form with nodemailer
 
 **Middleware:**
@@ -201,8 +202,8 @@ Express app in `backend/server.js`. Routes are well-separated by concern.
 
 **Database:**
 
-- `schema.sql` is the canonical schema reference (not applied at runtime; see `db/migrations/`)
-- Tables: users, passkeys, email_tokens, posts (blog and travel unified), uploads, audit_log, stats, schema_migrations
+- `schema.sql` is the canonical schema reference: it initialises a new DB and is re-applied by every deploy. The backend itself applies only `db/migrations/`, so put each change in **both**
+- Tables: users, passkeys, email_tokens, webauthn_challenges, posts (blog, travel and AI blog), post_media, cvs, page_visits, rate_limits, client_errors, app_settings, audit_log, schema_migrations
 - Migration runner: `db/migrate.js` applies numbered SQL files from `db/migrations/` on every boot; tracks applied files in `schema_migrations`; new DB changes go in a new numbered file
 
 ### Request Flow
@@ -213,37 +214,38 @@ Express app in `backend/server.js`. Routes are well-separated by concern.
 
 ### Auth Model
 
-- **Signup:** User visits `/setup/` → creates account → registers FIDO2 passkey via WebAuthn
+- **First login:** No signup page (`/setup/` is retired, #282). Request a magic link for `ADMIN_EMAIL`, which creates the account → log in → register a passkey from the admin dashboard
 - **Login:** User visits `/login/` → chooses passkey or email magic link → WebAuthn ceremony or email click → JWT issued
-- **Protected routes:** Check `Authorization: Bearer <JWT>` header; JWT contains user ID + issued-at timestamp
+- **Protected routes:** Check `Authorization: Bearer <JWT>` header; JWT identifies the admin user
 
 **JWT structure:**
 
 - Signed with `JWT_SECRET` (backend only)
-- 7-day expiry (configurable)
-- Contains userId
+- 1-hour expiry by default (`JWT_EXPIRY`)
+- Contains `id`, `email` and `username`
 - Verified on every protected route
 
 **Email magic links:**
 
 - User requests link at `/api/auth/email/send`
 - Backend generates random token, stores bcrypt hash in email_tokens table
-- Email contains `/login/?token=<raw-token>`
-- On click: verify via `crypt(raw, stored_hash) = stored_hash` (constant-time comparison)
-- Sets JWT, marks token as used
+- Email contains `/login/#token=<raw-token>` — in the URL fragment, so it never reaches server logs (#566)
+- On click: `login.js` POSTs the token to `/api/auth/email/verify`; one atomic `UPDATE` matches it via `crypt(raw, stored_hash) = stored_hash` and marks it used
+- Returns a JWT. Links last 15 minutes
 
 ### Admin Panel
 
-Single HTML file (`admin/index.html`) with JS split across modular ES modules. Handles:
+One page per area under `admin/` (`index`, `posts`, `travel`, `ai-blog`, `media`, `deploy`, `stats`, `activity`, `settings`), with JS split across ES modules. Handles:
 
 - Blog post CRUD (`admin/posts.js`)
 - Travel memory CRUD (`admin/travel.js`)
+- AI dev blog (`admin/ai-blog.js`)
 - CV upload + file browser (`admin/cv.js`)
 - Deployment console (`admin/deploy.js`)
-- Stats (`admin/stats.js`)
+- Stats and activity log (`admin/stats.js`, `admin/activity.js`)
 - Auth / passkey management (`admin/auth.js`, `admin/passkeys.js`)
 
-`admin.js` is a thin entry point that imports and initialises each module. **When modifying admin features, edit the relevant module file** — do not add logic back to `admin.js`. Test CRUD flows for blog + travel after any admin change.
+`admin.js` and the `admin-*-page.js` files are thin entry points. **When modifying admin features, edit the relevant module file** — do not add logic to the entry points. Test CRUD flows for blog + travel after any admin change.
 
 ---
 
@@ -377,7 +379,7 @@ bash -c 'source /home/modnar3/MyPortfolioSite-dev/scripts/deploy/deploy-lib.sh &
 
 - Imperative present tense: "fix", "add", "refactor", not "fixed", "added", "refactored"
 - Short summary (50 chars), blank line, optional explanation
-- Always include `Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>` footer
+- Always include a `Co-Authored-By: <actual model name> <noreply@anthropic.com>` footer, naming the model that did the work (e.g. `Claude Opus 5.5`)
 
 ---
 
@@ -385,8 +387,8 @@ bash -c 'source /home/modnar3/MyPortfolioSite-dev/scripts/deploy/deploy-lib.sh &
 
 | File | Why | Mitigation |
 |------|-----|----------|
-| `backend/routes/auth.js` (12KB) | WebAuthn state machine is complex; JWT + magic links state must be correct | High test coverage; read full file; don't eyeball auth logic |
-| `resources/js/admin/travel.js` | Largest admin module (495 lines); travel CRUD, geocoding, EXIF, map | Read the full module before editing; test travel CRUD + map flows |
+| `backend/routes/auth.js` (21KB) | WebAuthn state machine is complex; JWT + magic links state must be correct | High test coverage; read full file; don't eyeball auth logic |
+| `resources/js/admin/travel.js` | Largest admin module (~950 lines); travel CRUD, geocoding, EXIF, map | Read the full module before editing; test travel CRUD + map flows |
 | `resources/js/admin/posts.js` | Blog post CRUD with draft/publish state | Test create, edit, publish, delete flows after changes |
 | `docker-compose.yml` | Volume mounts, env vars, networking — errors break the entire dev environment | Test `docker compose up/down/reset` after changes |
 | `backend/db/migrate.js` + `backend/db/migrations/` | Migration runner runs at boot — a bad migration file kills startup | Write idempotent SQL (IF NOT EXISTS / ADD COLUMN IF NOT EXISTS); test on a clean DB; never edit applied migration files |
@@ -396,9 +398,9 @@ bash -c 'source /home/modnar3/MyPortfolioSite-dev/scripts/deploy/deploy-lib.sh &
 
 ## Fragile / Incomplete Areas (from docs/PROJECT_ASSESSMENT.md)
 
-- **Local backups, no offsite:** `scripts/backup/db-backup.sh` runs daily at 02:00 via cron — `pg_dump` of `portfolio_prod` + tar of `uploads/`, 7-day rotation, written to `~/backups/prod/`. Offsite sync to B2 is scaffolded (`offsite-sync.sh`) but not configured — local-only is the deliberate current state. See [docs/BACKUP.md](docs/BACKUP.md) and #185.
+- **Local backups, no offsite:** `scripts/backup/db-backup.sh` runs daily at 02:00 via cron — `pg_dump` of `portfolio_prod` plus an archive of the uploads Docker volume, 7-day rotation (always keeping the latest three of each), written to `~/backups/prod/`. Uploads archives made before release 2026-12-21 are empty (#592). Failures log `[db-backup] ERROR` and exit 1. Offsite sync to B2 is scaffolded (`offsite-sync.sh`) but not configured — local-only is the deliberate current state. See [docs/BACKUP.md](docs/BACKUP.md) and #185.
 - **Structured logging (resolved):** backend uses `pino` + `pino-http` via `backend/utils/logger.js` — severity levels, per-request context, `LOG_LEVEL`, secret redaction. No bare `console.log` in runtime code; use the shared logger. (#153)
-- **Admin.js modularised (#175):** admin panel JS split into per-feature modules under `resources/js/admin/`. `admin.js` is now a thin entry point.
+- **Admin JS modularised (#175):** admin panel JS is split into per-feature modules under `resources/js/admin/`, with a thin entry point per page.
 - **Schema migration runner (resolved #169):** `db/migrate.js` applies numbered SQL files from `db/migrations/` on every boot; tracks applied files in `schema_migrations`. Add new DB changes as a numbered file — never edit applied migrations.
 - **Manual, script-driven deploys:** prod and dev both run Docker Compose (PM2 retired, #165/#179), but deploys are still script-driven and have caused orphan-container/stale-code incidents. (#253; docs/ROADMAP.md §3.5)
 

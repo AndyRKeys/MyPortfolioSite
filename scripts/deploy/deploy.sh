@@ -126,6 +126,7 @@ case "$DEPLOY_ENV" in
     RUN_ADMIN_E2E=1      # smoke + interaction tests for admin panel — hard fail (admin is required for content management)
     RUN_DDNS_CHECK=0     # no public DNS in dev; site is LAN-only
     RUN_BACKUP_CHECK=1   # warn if local backups are absent or stale
+    RUN_SSL_CHECK=0      # dev uses a self-signed cert with a 10-year expiry; no certbot
     ;;
   prod)
     REPO_DIR="${HOME}/MyPortfolioSite"
@@ -146,6 +147,7 @@ case "$DEPLOY_ENV" in
     RUN_ADMIN_E2E=1      # smoke + interaction tests for admin panel — hard fail (admin is required for content management)
     RUN_DDNS_CHECK=1     # prod is public; verify DNS points to this server before deploying
     RUN_BACKUP_CHECK=1   # warn if local backups are absent or stale
+    RUN_SSL_CHECK=1      # warn loudly if the Let's Encrypt cert is near/past expiry or renewal isn't set up (#554)
     ;;
   *)
     echo "[ERROR] Unknown environment '${DEPLOY_ENV}' — must be 'dev' or 'prod'" >&2
@@ -199,6 +201,17 @@ extra_env_checks() {
 # shellcheck source=/dev/null
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/deploy-lib.sh"
 
+# ── Deploy log rotation (#559) ────────────────────────────────────────────────
+# Before this run writes anything: rotate the deploy log if it is over 5 MB
+# (keeps 5 old copies; .1 stays plain text for the admin history view). A
+# deploy started from the admin console is already being streamed, by path,
+# from the old file. tailLogFile notices the swap and follows the new file.
+
+# shellcheck source=/dev/null
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../ops" && pwd)/rotate-log.sh"
+_rotate_msg=$(rotate_log "$LOG_FILE")
+dstatus log-rotate "${_rotate_msg#\[log-rotate\] }"
+
 # ── Exit trap — always print deploy report ────────────────────────────────────
 # ddie() calls exit 1 directly, bypassing the report block at the bottom.
 # This trap ensures the boxed report is always printed, including on unexpected
@@ -206,8 +219,14 @@ extra_env_checks() {
 _DEPLOY_REPORT_PRINTED=0
 _deploy_exit_handler() {
   if [ "$_DEPLOY_REPORT_PRINTED" = "0" ]; then
-    print_deploy_report "${DEPLOY_ENV:-unknown} — FAILED"
-    print_deploy_status "FAILED" "${DEPLOY_ENV:-unknown}"
+    _DEPLOY_REPORT_PRINTED=1
+    if [ "${DEPLOY_ROLLED_BACK:-0}" = "1" ]; then
+      # A check failed, _do_rollback succeeded, then ddie exited (#584)
+      print_rolled_back_verdict "${DEPLOY_ENV:-unknown}"
+    else
+      print_deploy_report "${DEPLOY_ENV:-unknown} — FAILED"
+      print_deploy_status "FAILED" "${DEPLOY_ENV:-unknown}"
+    fi
   fi
 }
 trap '_deploy_exit_handler' EXIT
@@ -316,6 +335,10 @@ if [ -n "$ROLLBACK_SHA" ]; then
   dlog "$(date -u +'%Y-%m-%dT%H:%M:%SZ') rollback $PRE_SHA → $POST_SHA" >> "$LOG_FILE"
   dsection "Rollback complete"
   dok "Rollback to $POST_SHA complete."
+  # Report it as a rollback, not via the EXIT trap's FAILED default (#584)
+  ROLLBACK_FROM_SHA="$PRE_SHA"; ROLLBACK_TO_SHA="$POST_SHA"
+  _DEPLOY_REPORT_PRINTED=1
+  print_rolled_back_verdict "$DEPLOY_ENV"
   exit 0
 fi
 
@@ -417,6 +440,16 @@ run_regression_tests
 
 [ "$RUN_BACKUP_CHECK" = "1" ] && check_backup_health
 
+# ── SSL certificate health ────────────────────────────────────────────────────
+
+[ "$RUN_SSL_CHECK" = "1" ] && check_ssl_cert_health
+
+# ── Last-good state (#579) ────────────────────────────────────────────────────
+# Only now — after tests, browser checks and regression — is this commit a
+# safe rollback target. mark_deploy_good skips it if anything rolled back/failed.
+
+mark_deploy_good
+
 # ── Post-deploy email (prod) ──────────────────────────────────────────────────
 # Real email to ADMIN_EMAIL proving mail delivery — only after a clean deploy.
 
@@ -431,8 +464,7 @@ docker compose -f "$COMPOSE_FILE" ps 2>&1 | tee -a "$LOG_FILE"
 
 _DEPLOY_REPORT_PRINTED=1  # suppress exit trap — we're printing explicitly below
 if [ "$DEPLOY_ROLLED_BACK" = "1" ]; then
-  print_deploy_report "$DEPLOY_ENV — ROLLED BACK"
-  print_deploy_status "ROLLED BACK" "$DEPLOY_ENV"
+  print_rolled_back_verdict "$DEPLOY_ENV"
 elif [ "$REGRESSION_RC" -ne 0 ]; then
   print_deploy_report "$DEPLOY_ENV — REGRESSION FAILED"
   print_deploy_status "FAILED" "$DEPLOY_ENV"

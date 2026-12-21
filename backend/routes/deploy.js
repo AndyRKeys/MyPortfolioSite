@@ -1,14 +1,17 @@
 import { Router }        from 'express';
 import fs                from 'fs/promises';
 import { rateLimit }     from 'express-rate-limit';
+import { rateLimiterOptions } from '../middleware/rateLimiter.js';
 import { authenticateDeploy } from '../middleware/authenticateDeploy.js';
-import { PostgresStore } from '../middleware/postgresStore.js';
-import { exemptIfTrusted } from '../utils/serviceKey.js';
 import { spawnStream, spawnPromise } from '../utils/shell.js';
-import { parseDeployRuns } from '../utils/deployLogParser.js';
+import { parseDeployRuns, readRecentDeployLog } from '../utils/deployLogParser.js';
 import { logger }        from '../utils/logger.js';
 import { logAudit }      from '../utils/audit.js';
 import { writeQueueTrigger, tailLogFile } from '../utils/deployQueue.js';
+import {
+  DEPLOY_READ_RATE_WINDOW_MS,  DEPLOY_READ_RATE_LIMIT,
+  DEPLOY_WRITE_RATE_WINDOW_MS, DEPLOY_WRITE_RATE_LIMIT,
+} from '../utils/constants.js';
 
 const router   = Router();
 
@@ -18,29 +21,17 @@ let branchCache = null; // { data: { branches: string[] }, expiresAt: number }
 
 // Limiter precedes authenticateDeploy on every route so CodeQL's
 // js/missing-rate-limiting detector sees it before the authorization step.
-const deployReadLimit = rateLimit({
-  windowMs:        60 * 1000,
-  limit:           60,
-  keyGenerator:    (req) => req.headers['x-forwarded-for']?.split(',')[0] || req.socket.remoteAddress,
-  skip:            exemptIfTrusted,
-  message:         { error: 'Too many requests. Please try again later.' },
-  standardHeaders: true,
-  legacyHeaders:   false,
-  validate:        { positiveHits: false },
-  store:           new PostgresStore({ windowMs: 60 * 1000, keyType: 'deploy-read' }),
-});
+const deployReadLimit = rateLimit(rateLimiterOptions({
+  windowMs: DEPLOY_READ_RATE_WINDOW_MS,
+  limit:    DEPLOY_READ_RATE_LIMIT,
+  keyType:  'deploy-read',
+}));
 
-const deployWriteLimit = rateLimit({
-  windowMs:        60 * 1000,
-  limit:           10,
-  keyGenerator:    (req) => req.headers['x-forwarded-for']?.split(',')[0] || req.socket.remoteAddress,
-  skip:            exemptIfTrusted,
-  message:         { error: 'Too many requests. Please try again later.' },
-  standardHeaders: true,
-  legacyHeaders:   false,
-  validate:        { positiveHits: false },
-  store:           new PostgresStore({ windowMs: 60 * 1000, keyType: 'deploy-write' }),
-});
+const deployWriteLimit = rateLimit(rateLimiterOptions({
+  windowMs: DEPLOY_WRITE_RATE_WINDOW_MS,
+  limit:    DEPLOY_WRITE_RATE_LIMIT,
+  keyType:  'deploy-write',
+}));
 
 const REPO_DIR        = process.env.REPO_DIR || '/repo';
 const DEPLOY_ENV      = process.env.DEPLOY_ENV;
@@ -75,15 +66,18 @@ async function streamToSSE(res, iter) {
 
   const send = (data) => res.write(`data: ${JSON.stringify(data)}\n\n`);
 
+  let ok = true;
   try {
     for await (const line of iter) {
       send({ type: 'line', text: line });
     }
     send({ type: 'done' });
   } catch (err) {
+    ok = false;
     send({ type: 'error', text: err.message });
   }
   res.end();
+  return ok;
 }
 
 // Writes a queue trigger and streams the deploy log file as SSE.
@@ -250,7 +244,8 @@ router.get('/history', deployReadLimit, authenticateDeploy, async (req, res) => 
 
     let deploy_runs = [];
     try {
-      const raw = await fs.readFile(DEPLOY_LOG, 'utf8');
+      // Bounded read: tail of the log, plus <log>.1 just after a rotation (#559)
+      const raw = await readRecentDeployLog(DEPLOY_LOG);
       deploy_runs = parseDeployRuns(raw);
     } catch { /* log file may not exist yet */ }
 
@@ -264,7 +259,15 @@ router.get('/history', deployReadLimit, authenticateDeploy, async (req, res) => 
 
 router.post('/fetch', deployWriteLimit, authenticateDeploy, async (req, res) => {
   await logAudit(req, 'deploy.fetch', 'deploy', null, { env: DEPLOY_ENV });
-  await streamToSSE(res, spawnStream('git', ['fetch', 'origin'], { cwd: REPO_DIR }));
+  const ok = await streamToSSE(res, spawnStream('git', ['fetch', 'origin'], { cwd: REPO_DIR }));
+  if (ok) {
+    // Invalidate the branch list cache so a just-fetched branch shows up
+    // immediately in the admin branch selector (#522 M17).
+    branchCache = null;
+    logger.info('[deploy-fetch] fetch succeeded — branch cache cleared');
+  } else {
+    logger.warn('[deploy-fetch] fetch failed — branch cache left intact');
+  }
 });
 
 // ── POST /api/deploy ──────────────────────────────────────────────────────────

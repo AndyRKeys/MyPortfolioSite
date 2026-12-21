@@ -1,5 +1,7 @@
 # Docker Migration: Snap → Docker CE
 
+> 📌 **Historical record: migration completed 2026-05.** The scripts described here now live in `scripts/archive/`, not `scripts/setup/`, and use compose files that no longer exist (`docker-compose.prod.yml`, `docker-compose.dev-server.yml`). Do not run them as written. For current operations see `RUNBOOK.md`.
+
 This document describes how to migrate the MyPortfolioSite dev/prod servers from Docker installed via **snap** to Docker CE installed via **apt**, using the helper scripts under `scripts/setup/`.
 
 The goals are:

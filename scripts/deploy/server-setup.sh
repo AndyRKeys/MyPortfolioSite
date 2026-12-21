@@ -20,7 +20,7 @@ echo ""
 # ── System packages ───────────────────────────────────────────────────────────
 echo "--- Installing system packages ---"
 sudo apt-get update -qq
-sudo apt-get install -y -qq curl git gettext-base certbot rclone
+sudo apt-get install -y -qq curl git gettext-base rclone
 echo "  Packages installed."
 
 # ── Docker ────────────────────────────────────────────────────────────────────
@@ -87,6 +87,12 @@ echo "  uploads/ and ~/backups/ directories ready."
 
 # ── SSL certificate ───────────────────────────────────────────────────────────
 echo ""
+echo "--- Installing certbot + renewal hooks ---"
+# Snap certbot brings its own renewal timer; the hooks stop/start the nginx
+# container so the standalone authenticator can bind port 80 on renewal (#554).
+bash "$REPO_DIR/scripts/infra/install-certbot-hooks.sh"
+
+echo ""
 echo "--- Requesting SSL certificate ---"
 echo "  Ensure DNS A record for $DOMAIN points to this server's public IP."
 echo "  Ensure port 80 is open in firewall/router."
@@ -123,12 +129,15 @@ echo "  Containers started."
 echo ""
 echo "--- Installing cron jobs ---"
 CRON_BACKUP="0 2 * * * $REPO_DIR/scripts/backup/db-backup.sh >> $HOME/backup.log 2>&1"
-CRON_CERTBOT="0 3 1 */2 * $REPO_DIR/scripts/backup/certbot-renew.sh >> $HOME/certbot-renew.log 2>&1"
 
+# certbot-renew.sh is filtered out to clean up hosts provisioned before #554;
+# cert renewal is now driven by the certbot snap's systemd timer.
 (crontab -l 2>/dev/null | grep -v "db-backup.sh\|certbot-renew.sh"; \
- echo "$CRON_BACKUP"; echo "$CRON_CERTBOT") | crontab -
+ echo "$CRON_BACKUP") | crontab -
 echo "  DB backup cron: daily at 02:00"
-echo "  Cert renewal cron: 1st of every other month at 03:00"
+echo "  Cert renewal: snap.certbot.renew.timer (twice daily; renews at 30 days left)"
+bash "$REPO_DIR/scripts/ops/rotate-ops-logs.sh" --install-cron >/dev/null
+echo "  Ops log rotation cron: daily at 03:17 (monitor/server-update/backup logs > 5 MB; #559)"
 
 # ── Wait for services to be healthy ──────────────────────────────────────────
 echo ""

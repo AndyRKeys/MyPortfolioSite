@@ -1,6 +1,6 @@
 # Production Environment
 
-_Last updated: 2026-05-10 — verified against live server post-migration_
+_Last updated: 2026-12-21 — checked against the live server_
 
 Production-specific configuration for MyPortfolioSite on Ubuntu Server. This document focuses on the **production Docker stack**, env vars, deploy entry points, and prod-only troubleshooting.
 
@@ -10,19 +10,19 @@ Host-level details (hardware/OS, disk encryption, backups, generic troubleshooti
 
 ## Prod services and compose file
 
-All production services run as Docker containers managed by `docker-compose.prod.yml` in `~/MyPortfolioSite`:
+All production services run as Docker containers managed by `docker-compose.yml` in `~/MyPortfolioSite`:
 
 ```bash
 cd ~/MyPortfolioSite
-docker compose -f docker-compose.prod.yml <command>
+docker compose -f docker-compose.yml <command>
 ```
 
-**Docker:** 29.4.3 | **Docker Compose:** v5.1.3
+**Docker:** 29.10.2 | **Docker Compose:** v5.8.1 (2026-12-21)
 
 | Service | Image | Port (host) | Purpose |
 |---------|-------|-------------|---------|
 | **nginx** | nginx:alpine | 80, 443 → host | Reverse proxy + static file serving; terminates SSL |
-| **backend** | myportfoliosite-backend (node:20-alpine, prod stage) | 8080 (internal only) | Express API; handles `/api/*` routes |
+| **backend** | portfolio_prod-backend (built from `node:20-bookworm-slim`) | 8080 (internal only) | Express API; handles `/api/*` routes |
 | **postgres** | postgres:16-alpine | 5432 (internal only) | PostgreSQL database; data in named volume |
 
 **SSL:** Let's Encrypt certs managed by certbot on the host; `/etc/letsencrypt` is bind-mounted into the nginx container read-only.
@@ -45,7 +45,7 @@ already serve the dev hostname on `3001`) would create a redirect loop.
 |------|----------|-------|
 | Prod env vars | `~/MyPortfolioSite/.env` | All production configuration (DB creds, JWT secret, SMTP, domain, backups, etc.) |
 | Env template | `~/MyPortfolioSite/.env.example` | Template used by `server-setup.sh` and docs as a starting point |
-| Compose file | `~/MyPortfolioSite/docker-compose.prod.yml` | Orchestrates nginx, backend, postgres |
+| Compose file | `~/MyPortfolioSite/docker-compose.yml` | Orchestrates nginx, backend, postgres |
 | Nginx config template | `~/MyPortfolioSite/scripts/config/nginx-portfolio.conf.template` | Rendered inside nginx container at startup |
 | SSL certs | `/etc/letsencrypt/live/<domain>/` | Managed by certbot on host; mounted read-only into nginx |
 
@@ -53,6 +53,7 @@ already serve the dev hostname on `3001`) would create a redirect loop.
 
 See `.env.example` for the full reference. Important values to set correctly:
 
+- `SITE_HOST` — hostname the site is served from; must match `DOMAIN`.
 - `DOMAIN` — public domain name for the site.
 - `DB_PASSWORD` — strong password for postgres.
 - `JWT_SECRET` — long random value (32+ chars) for signing JWTs.
@@ -87,6 +88,8 @@ bash ~/MyPortfolioSite/scripts/deploy/deploy.sh --env prod
 bash ~/MyPortfolioSite/scripts/deploy/deploy.sh --env prod --rollback <sha>
 ```
 
+> **Fail-loud guarantee (#542):** `prod-deploy.ps1` now aborts before `deploy.sh` runs if `switch-branch.sh` fails, instead of silently deploying whatever was already checked out. `switch-branch.sh`'s own output is appended to `~/logs/prod-deploy.log`. `deploy.sh` also independently verifies it's on the requested branch (always `main` for prod) before doing any build/test work.
+
 > **Do not use `sudo`** with `deploy.sh`. Running as root sets `$HOME=/root`, causing the script to clone a fresh repo into `/root/` and read a template `.env` with placeholder values instead of your configured one. The script calls `try_root` internally for any commands that need elevation (UFW, certs). The script will exit immediately with a clear error if invoked as root.
 
 `deploy.sh --env prod` uses `deploy-lib.sh` to:
@@ -94,11 +97,11 @@ bash ~/MyPortfolioSite/scripts/deploy/deploy.sh --env prod --rollback <sha>
 - Check prerequisites (docker, docker compose plugin, git, curl).
 - Ensure the repo exists and is on `main`.
 - Load and validate `.env`.
-- Rebuild containers via `docker compose -f docker-compose.prod.yml up -d --build`.
+- Rebuild containers via `docker compose -f docker-compose.yml up -d --build`.
 - Run backend and HTTPS health checks.
 - Roll back to the previous commit if deploy or health fails.
 
-Deploy logs are written to `~/prod-deploy.log`.
+Deploy logs are written to `~/logs/prod-deploy.log`.
 
 ---
 
@@ -108,28 +111,28 @@ Deploy logs are written to `~/prod-deploy.log`.
 
 ```bash
 # Status of all prod containers
-docker compose -f ~/MyPortfolioSite/docker-compose.prod.yml ps
+docker compose -f ~/MyPortfolioSite/docker-compose.yml ps
 
 # Start all services (with rebuild)
-docker compose -f ~/MyPortfolioSite/docker-compose.prod.yml up -d --build
+docker compose -f ~/MyPortfolioSite/docker-compose.yml up -d --build
 
-# Stop all services
-docker compose -f ~/MyPortfolioSite/docker-compose.prod.yml down
+# Stop all services (keeps data; never add -v, which deletes the database and uploads)
+docker compose -f ~/MyPortfolioSite/docker-compose.yml down
 
 # Restart backend only
-docker compose -f ~/MyPortfolioSite/docker-compose.prod.yml restart backend
+docker compose -f ~/MyPortfolioSite/docker-compose.yml restart backend
 
 # View logs
-docker compose -f ~/MyPortfolioSite/docker-compose.prod.yml logs -f backend
-docker compose -f ~/MyPortfolioSite/docker-compose.prod.yml logs -f nginx
-docker compose -f ~/MyPortfolioSite/docker-compose.prod.yml logs --tail=50 postgres
+docker compose -f ~/MyPortfolioSite/docker-compose.yml logs -f backend
+docker compose -f ~/MyPortfolioSite/docker-compose.yml logs -f nginx
+docker compose -f ~/MyPortfolioSite/docker-compose.yml logs --tail=50 postgres
 ```
 
 ### Database access (prod)
 
 ```bash
 # Open psql shell for production DB
-docker compose -f ~/MyPortfolioSite/docker-compose.prod.yml exec postgres \
+docker compose -f ~/MyPortfolioSite/docker-compose.yml exec postgres \
   psql -U postgres portfolio_prod
 
 # Inside psql:
@@ -140,16 +143,42 @@ SELECT COUNT(*) FROM posts;
 
 ### SSL renewal (prod nginx)
 
-Normally handled by cron via `scripts/backup/certbot-renew.sh`. To renew manually:
+Automatic. The certbot **snap** ships `snap.certbot.renew.timer` (runs twice daily); certbot renews once the cert has ≤30 days left. The renewal config uses the `standalone` authenticator, which needs port 80 — held by the prod nginx container — so two hooks wrap every renewal:
+
+| Hook | Command |
+|------|---------|
+| `/etc/letsencrypt/renewal-hooks/pre/stop-nginx.sh` | `docker stop portfolio_prod-nginx-1` |
+| `/etc/letsencrypt/renewal-hooks/post/start-nginx.sh` | `docker start portfolio_prod-nginx-1` (also loads the new cert) |
+
+Expect ~10–30 s of prod downtime per actual renewal (roughly every 60 days).
+
+**Install / repair** certbot and the hooks (idempotent — also run by `server-setup.sh` and `migration-restore.sh`):
 
 ```bash
-cd ~/MyPortfolioSite
-# Stop nginx to free port 80
-docker compose -f docker-compose.prod.yml stop nginx
-sudo certbot renew
-# Start nginx again
-docker compose -f docker-compose.prod.yml start nginx
+bash ~/MyPortfolioSite/scripts/infra/install-certbot-hooks.sh
 ```
+
+**Verify** — every prod deploy runs `check_ssl_cert_health` (days left on the served cert, timer present, hooks executable) and prints `[deploy:ssl-cert]` / `[deploy:ssl-renew-timer]` / `[deploy:ssl-renew-hook]` checkpoints. To check by hand:
+
+```bash
+# Served cert expiry
+echo | openssl s_client -connect localhost:443 -servername andykeys.me 2>/dev/null | openssl x509 -noout -enddate
+# Timer present
+systemctl list-timers | grep certbot
+# Full renewal cycle without touching the real cert (stops nginx briefly)
+sudo certbot renew --dry-run
+# Renewal logs
+sudo journalctl -u snap.certbot.renew.service --since "-7 days"
+sudo less /var/log/letsencrypt/letsencrypt.log
+```
+
+**Renew manually** (hooks stop/start nginx for you):
+
+```bash
+sudo certbot renew --cert-name andykeys.me
+```
+
+When pasting these over SSH, keep each command on one line — a terminal-wrapped `tee` into a hook file writes a broken hook (seen in #554).
 
 ---
 
@@ -160,31 +189,31 @@ docker compose -f docker-compose.prod.yml start nginx
 1. Check container status:
 
    ```bash
-   docker compose -f ~/MyPortfolioSite/docker-compose.prod.yml ps
+   docker compose -f ~/MyPortfolioSite/docker-compose.yml ps
    ```
 
 2. Inspect backend logs:
 
    ```bash
-   docker compose -f ~/MyPortfolioSite/docker-compose.prod.yml logs --tail=50 backend
+   docker compose -f ~/MyPortfolioSite/docker-compose.yml logs --tail=50 backend
    ```
 
 3. If backend is down or crash-looping:
 
    ```bash
-   docker compose -f ~/MyPortfolioSite/docker-compose.prod.yml restart backend
+   docker compose -f ~/MyPortfolioSite/docker-compose.yml restart backend
    ```
 
 4. If postgres is down:
 
    ```bash
-   docker compose -f ~/MyPortfolioSite/docker-compose.prod.yml restart postgres
+   docker compose -f ~/MyPortfolioSite/docker-compose.yml restart postgres
    ```
 
 5. After both are healthy, restart nginx:
 
    ```bash
-   docker compose -f ~/MyPortfolioSite/docker-compose.prod.yml restart nginx
+   docker compose -f ~/MyPortfolioSite/docker-compose.yml restart nginx
    ```
 
 ### Database connection errors (prod)
@@ -194,13 +223,13 @@ Symptoms: `ECONNREFUSED` or `ETIMEDOUT` to postgres in prod backend logs.
 1. Verify postgres is running:
 
    ```bash
-   docker compose -f ~/MyPortfolioSite/docker-compose.prod.yml ps postgres
+   docker compose -f ~/MyPortfolioSite/docker-compose.yml ps postgres
    ```
 
 2. Restart if needed:
 
    ```bash
-   docker compose -f ~/MyPortfolioSite/docker-compose.prod.yml restart postgres
+   docker compose -f ~/MyPortfolioSite/docker-compose.yml restart postgres
    ```
 
 3. Check `.env` DB credentials against container settings.
@@ -211,7 +240,7 @@ Symptoms: `ECONNREFUSED` or `ETIMEDOUT` to postgres in prod backend logs.
 1. Check nginx logs:
 
    ```bash
-   docker compose -f ~/MyPortfolioSite/docker-compose.prod.yml logs nginx
+   docker compose -f ~/MyPortfolioSite/docker-compose.yml logs nginx
    ```
 
 2. Verify cert files exist:
@@ -220,10 +249,7 @@ Symptoms: `ECONNREFUSED` or `ETIMEDOUT` to postgres in prod backend logs.
    ls /etc/letsencrypt/live/<domain>/
    ```
 
-3. If missing or invalid:
-   - Stop nginx.
-   - Obtain/renew cert with certbot.
-   - Start nginx again.
+3. If missing or invalid, run `sudo certbot renew --cert-name andykeys.me`. The hooks stop and start nginx for you (see SSL renewal above).
 
 ### When to look at INFRASTRUCTURE instead
 

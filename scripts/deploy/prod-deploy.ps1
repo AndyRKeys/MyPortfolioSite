@@ -41,7 +41,19 @@ $remoteCommand = @"
 if [ ! -d "$ProdRepo/.git" ]; then
     git clone "$RepoUrl" "$ProdRepo"
 fi
-bash "$ProdRepo/scripts/deploy/switch-branch.sh" "main" "$ProdRepo"
+mkdir -p "$RemoteHome/logs"
+# Rotate before switch-branch writes this run's first lines (#559). Guarded:
+# a checkout from before #559 has no rotate-log.sh; deploy.sh rotates later.
+if [ -f "$ProdRepo/scripts/ops/rotate-log.sh" ]; then
+    bash "$ProdRepo/scripts/ops/rotate-log.sh" "$RemoteHome/logs/prod-deploy.log" >> "$RemoteHome/logs/prod-deploy.log" 2>&1
+fi
+bash "$ProdRepo/scripts/deploy/switch-branch.sh" "main" "$ProdRepo" >> "$RemoteHome/logs/prod-deploy.log" 2>&1
+SWITCH_RC=`$?
+tail -n 30 "$RemoteHome/logs/prod-deploy.log"
+if [ "`$SWITCH_RC" -ne 0 ]; then
+    echo "[ERROR] switch-branch.sh failed (exit `$SWITCH_RC) — aborting deploy without building. See $RemoteHome/logs/prod-deploy.log"
+    exit `$SWITCH_RC
+fi
 bash "$ProdRepo/scripts/deploy/deploy.sh" --env prod $flagStr
 "@
 

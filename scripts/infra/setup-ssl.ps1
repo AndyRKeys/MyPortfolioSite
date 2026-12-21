@@ -4,7 +4,7 @@
 # Pi-era SSL bootstrap: targets the old `raspberrypi3` SSH alias
 # and runs host-level certbot/Nginx. Production now runs on Ubuntu
 # Server (ak-home-server) with containerised Nginx; certs are
-# managed via scripts/backup/certbot-renew.sh and the Docker setup.
+# managed via scripts/infra/install-certbot-hooks.sh (#554) and the Docker setup.
 # Use scripts/deploy/server-setup.sh for provisioning.
 # Kept for historical reference only. See docs/TERMINOLOGY.md.
 # ============================================================

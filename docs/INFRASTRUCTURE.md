@@ -1,15 +1,15 @@
 # Infrastructure Overview
 
-_Last updated: 2026-07-03 — GPU confirmed, Ollama running_
+_Last updated: 2026-12-21 — checked against the live server_
 
 This document describes the host-level infrastructure for MyPortfolioSite on Ubuntu Server and points to environment-specific guides.
 
 The same physical server hosts both environments:
 
-- **Dev environment** — `dev` branch, LAN-only, HTTP on port 3001 (see `DEV_ENVIRONMENT.md`).
+- **Dev environment** — `dev` branch, LAN-only, HTTPS on port 3001 (self-signed certificate) (see `DEV_ENVIRONMENT.md`).
 - **Prod environment** — `main` branch, public site, HTTPS on the configured domain (see `PROD_ENVIRONMENT.md`).
 
-Docker is installed via the official Docker CE apt packages on the server. Docker via snap is **not** supported; see `DOCKER_MIGRATION.md` for the migration story and helper scripts.
+Docker is installed via the official Docker CE apt packages on the server. Docker via snap is **not** supported; see `DOCKER_MIGRATION.md` for the (historical) migration story.
 
 A separate Raspberry Pi running Home Assistant OS (HAOS) provides host-level **health monitoring** for the Ubuntu server via the Glances integration (see [Server health monitoring](#server-health-monitoring-with-home-assistant)).
 
@@ -18,18 +18,20 @@ A separate Raspberry Pi running Home Assistant OS (HAOS) provides host-level **h
 ## Hardware and host OS
 
 - **Device:** Old gaming PC running headless Ubuntu Server LTS
-- **OS:** Ubuntu 24.04.4 LTS (kernel 6.8.0-111-generic)
+- **OS:** Ubuntu 26.04.1 LTS
 - **Hostname:** `<server-hostname>`
 - **User:** `<username>` (non-root user with sudo access)
-- **Storage:** Internal SSD
+- **Storage:** 1 TB internal SSD (migrated from a 37.3 GB SSD in 2026-07; see `docs/archive/2026-07-12-ssd-migration-design.md`)
 - **Network:** Dynamic IP with DDNS (ddclient updates DNS every 5 minutes)
-- **GPU:** NVIDIA GeForce GTX 970, 4 GB VRAM, driver 535.309.01, CUDA 12.2
+- **GPU:** NVIDIA GeForce GTX 970, 4 GB VRAM, driver 580.196.07 (`nvidia-driver-580-server`), CUDA 13.0 (driver-reported; Ollama's bundled `cuda_v13` libs don't include this card's compute capability 5.2, so it auto-selects its `cuda_v12`-compatible libraries instead — this is expected, not an error, see `docker logs ollama`)
 
 ---
 
 ## Local LLM inference (Ollama)
 
-Ollama runs as a standalone Docker container (not part of the portfolio Compose stacks) and is accessible on the server at `http://localhost:11434`.
+> **Status (2026-12-21): not running.** No `ollama` container exists on the server, only its `ollama` model volume. AI blog generation therefore can't use the local model. To bring it back, run step 7 of the setup below; the models are kept in the volume.
+
+Ollama is designed to run as a standalone Docker container (not part of the portfolio Compose stacks), accessible on the server at `http://localhost:11434`.
 
 ### Container
 
@@ -38,9 +40,53 @@ docker ps --filter name=ollama
 # ollama   ollama/ollama:latest   Up X days   0.0.0.0:11434->11434/tcp
 ```
 
-GPU access is granted via Docker device requests (`--gpus all` or equivalent). Confirmed working: VRAM usage rises from ~1 MB idle to ~1 GB when tinyllama is loaded.
+GPU access is granted via Docker device requests (`--gpus all` or equivalent). Confirmed working in 2026-07: `ollama ps` reports `100% GPU` for a loaded model, and `nvidia-smi` shows utilization/VRAM rise during inference.
 
-### Installed models
+### GPU driver + Docker passthrough setup (from scratch)
+
+This is the full sequence needed on a fresh install (e.g. after the 2026-07 SSD migration, where the driver had to be reinstalled) to get `--gpus all` working. `nvidia-smi` existing is **not** sufficient on its own — Docker also needs the container toolkit wired in separately, and each step fails in a way that doesn't obviously point at the next one.
+
+```bash
+# 1. Driver + DKMS + utils (nvidia-smi comes from nvidia-utils, not the headless/no-dkms package)
+sudo apt install dkms nvidia-driver-580-server nvidia-utils-580-server
+
+# 2. Reboot — required for the kernel module to load. If Secure Boot is enabled,
+#    this triggers an MOK enrollment screen at boot (accept it, set a temp
+#    password, confirm again on the *next* boot) or the signed module won't load.
+sudo reboot
+
+# 3. Verify the driver loaded
+nvidia-smi   # should list the card; if "command not found" or no devices, the DKMS
+             # build or MOK enrollment didn't complete — check `dkms status`
+
+# 4. nvidia-container-toolkit is NOT in Ubuntu's default apt repos — add NVIDIA's own repo first,
+#    or `apt install nvidia-container-toolkit` fails with "Unable to locate package"
+curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
+  | sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+curl -s -L https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
+  | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
+  | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list
+sudo apt update
+sudo apt install nvidia-container-toolkit
+
+# 5. Register the nvidia runtime with Docker and restart the daemon — without this,
+#    `docker run --gpus all` fails with a misleading "AMD CDI spec not found" error
+#    even on an NVIDIA-only box, because Docker falls through to a CDI code path
+#    with no vendor spec registered at all.
+sudo nvidia-ctk runtime configure --runtime=docker
+sudo systemctl restart docker   # existing --restart always containers resume automatically
+
+# 6. Confirm the runtime registered
+docker info | grep -i runtime   # should list "nvidia" alongside "runc"
+
+# 7. (Re)start Ollama with GPU access
+docker rm -f ollama 2>/dev/null
+docker run -d --name ollama --restart always --gpus all \
+  -p 11434:11434 -v ollama:/root/.ollama ollama/ollama:latest
+docker exec ollama ollama ps   # PROCESSOR column should show "100% GPU" once a model is loaded
+```
+
+### Installed models (as of 2026-07)
 
 | Model | Size | Notes |
 |-------|------|-------|
@@ -94,14 +140,14 @@ On the server, both environments live under the same home directory:
 │   │   ├── deploy/           ← deploy scripts (dev/prod/server-setup)
 │   │   ├── ops/
 │   │   └── backup/
-│   ├── docker-compose.prod.yml
-│   ├── docker-compose.yml    ← local dev compose
+│   ├── docker-compose.yml          ← server compose (dev and prod)
+│   ├── docker-compose.local.yml    ← local dev compose
 │   └── .env                  ← production env vars (never committed)
 └── MyPortfolioSite-dev/      ← dev branch (LAN dev environment)
-    ├── docker-compose.dev-server.yml
+    ├── docker-compose.yml
     └── .env                  ← dev env vars (from .env.dev-server.example)
 
-~/backups/                    ← DB + uploads backups (local rotation)
+~/backups/                    ← DB and uploads backups (local rotation), plus any manual archives
 /etc/letsencrypt/             ← SSL certs (managed by certbot on host)
 ```
 
@@ -152,17 +198,17 @@ Backups are managed via scripts under `scripts/backup/` and cron.
 ### Local backups
 
 - **Script:** `scripts/backup/db-backup.sh`
-- **Cron:** `0 2 * * * ~/MyPortfolioSite/scripts/backup/db-backup.sh >> ~/backup.log 2>&1`
-- **Runs as:** root (via `sudo crontab -e`).
+- **Cron:** `0 2 * * * /home/<username>/MyPortfolioSite/scripts/backup/db-backup.sh >> /home/<username>/backup.log 2>&1`
+- **Runs as:** the deploy user, not root (via `crontab -e`, no sudo). An earlier root crontab entry used `~/MyPortfolioSite/...`, which resolves to `/root/MyPortfolioSite` for root's own crontab — that path never existed, so the entry was silently dead. Use an absolute path under the deploy user's crontab instead.
 
 Each run:
 
-1. Dumps the production database via `docker compose exec postgres` and gzips it to `~/backups/portfolio-YYYYMMDD-HHmmss.sql.gz`.
-2. Archives the uploads volume to `~/backups/uploads-YYYYMMDD-HHmmss.tar.gz`.
-3. Prunes local backups older than 7 days.
+1. Dumps the production database via `docker compose exec postgres` and gzips it to `~/backups/prod/portfolio-YYYYMMDD-HHmmss.sql.gz`.
+2. Archives the uploads volume from inside the `backend` container to `~/backups/prod/uploads-YYYYMMDD-HHmmss.tar.gz`. Archives made before release 2026-12-21 are empty (#592).
+3. Prunes local backups older than 7 days, always keeping the latest three of each type, unless this run failed. Failures log `[db-backup] ERROR` and exit 1.
 4. Triggers offsite sync (if configured).
 
-### Offsite backups (Backblaze B2 via rclone)
+### Offsite backups (Backblaze B2 via rclone) — not configured
 
 - **Script:** `scripts/backup/offsite-sync.sh`.
 - **Triggered by:** `db-backup.sh` (non-blocking).
@@ -177,15 +223,17 @@ rclone config  # add remote named 'b2', type: b2
 Then:
 
 - DB dumps → `b2:portfolio-backups/db/` (last 30 days).
-- Uploads → `b2:portfolio-backups/uploads/` (incremental).
+- Uploads archives → `b2:portfolio-backups/uploads/` (last 30 days, each a full copy).
 
 ### Restore from backup
 
 ```bash
-ls -lht ~/backups/*.sql.gz
+ls -lht ~/backups/prod/*.sql.gz
 bash ~/MyPortfolioSite/scripts/backup/db-restore.sh \
-  ~/backups/portfolio-YYYYMMDD-HHmmss.sql.gz
+  ~/backups/prod/portfolio-YYYYMMDD-HHmmss.sql.gz
 ```
+
+Full steps, including uploads: [BACKUP.md](./BACKUP.md).
 
 ---
 
@@ -321,5 +369,6 @@ For more detailed, environment-specific troubleshooting, see:
 - `DEV_ENVIRONMENT.md` — dev environment setup and operations.
 - `PROD_ENVIRONMENT.md` — production environment setup and operations.
 - `DOCKER_MIGRATION.md` — migrating from snap-based Docker to Docker CE.
+- `docs/archive/2026-07-12-ssd-migration-design.md` — 2026-07 OS migration to the 1 TB SSD; `scripts/ops/migration-capture.sh`, `migration-backup.sh`, and `migration-restore.sh` cover pre-migration snapshotting and post-install restore.
 - `DEPLOYMENT_LESSONS_LEARNED.md` — lessons from the first production deployment (pre-flight checks, phase-based deploy, troubleshooting patterns).
 - `MONITORING.md` (future) — optional dedicated doc for monitoring and alerting patterns once more checks are added.

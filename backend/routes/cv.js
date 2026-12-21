@@ -17,14 +17,13 @@ import path              from 'path';
 import fs                from 'fs';
 import { randomBytes }   from 'crypto';
 import { rateLimit }     from 'express-rate-limit';
+import { rateLimiterOptions } from '../middleware/rateLimiter.js';
 import { authenticate }  from '../middleware/authenticate.js';
-import { PostgresStore } from '../middleware/postgresStore.js';
-import { exemptIfTrusted } from '../utils/serviceKey.js';
 import { logger }        from '../utils/logger.js';
 import { logAudit }      from '../utils/audit.js';
 import { UPLOADS_DIR }   from '../utils/paths.js';
 import { wrapMulter }    from '../utils/wrapMulter.js';
-import { CV_RATE_WINDOW_MS, CV_RATE_LIMIT, CV_MAX_FILE_SIZE } from '../utils/constants.js';
+import { CV_RATE_WINDOW_MS, CV_RATE_LIMIT, CV_MAX_FILE_SIZE, CV_PUBLIC_FILENAME } from '../utils/constants.js';
 import { pool }          from '../db/pool.js';
 
 const router = Router();
@@ -32,17 +31,11 @@ const router = Router();
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Per-IP backstop on CV write operations.
-const cvRateLimit = rateLimit({
-  windowMs:        CV_RATE_WINDOW_MS,
-  limit:           CV_RATE_LIMIT,
-  keyGenerator:    (req) => req.headers['x-forwarded-for']?.split(',')[0] || req.socket.remoteAddress,
-  skip:            exemptIfTrusted,
-  message:         { error: 'Too many requests. Please try again later.' },
-  standardHeaders: true,
-  legacyHeaders:   false,
-  validate:        { positiveHits: false },
-  store:           new PostgresStore({ windowMs: CV_RATE_WINDOW_MS, keyType: 'cv' }),
-});
+const cvRateLimit = rateLimit(rateLimiterOptions({
+  windowMs: CV_RATE_WINDOW_MS,
+  limit:    CV_RATE_LIMIT,
+  keyType:  'cv',
+}));
 
 // Maximum stored versions before oldest is pruned
 const MAX_CV_VERSIONS = 5;
@@ -62,9 +55,11 @@ const upload = multer({
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-/** Build the filesystem path for a versioned CV file */
+/** Build the filesystem path for a versioned CV file.
+ *  Honours the UPLOADS_DIR env var at call time (falls back to the resolved
+ *  paths.js default) so the directory can be overridden after import. */
 function cvPath(filename) {
-  return path.join(UPLOADS_DIR, filename);
+  return path.join(process.env.UPLOADS_DIR || UPLOADS_DIR, filename);
 }
 
 /** Generate a timestamped CV filename with a random suffix to prevent same-second collisions */
@@ -142,7 +137,7 @@ router.get('/', cvRateLimit, async (req, res, next) => {
     if (!row) return res.status(404).json({ error: 'No CV uploaded yet' });
     const filePath = cvPath(row.filename);
     if (!fs.existsSync(filePath)) return res.status(404).json({ error: 'No CV uploaded yet' });
-    res.download(filePath, 'Andy_Keys_CV.pdf', (err) => {
+    res.download(filePath, CV_PUBLIC_FILENAME, (err) => {
       if (err && !res.headersSent) {
         res.status(500).json({ error: 'Failed to send CV' });
       }
@@ -192,8 +187,9 @@ router.post('/', cvRateLimit, authenticate, wrapMulter(upload.single('cv')), asy
     const newId = rows[0].id;
 
     if (isCurrent) {
+      // Never prune the current version even if it is an old upload (#522 M10).
       const all = await client.query(
-        `SELECT id, filename FROM cvs ORDER BY uploaded_at DESC OFFSET $1`,
+        `SELECT id, filename FROM cvs WHERE is_current = FALSE ORDER BY uploaded_at DESC OFFSET $1`,
         [MAX_CV_VERSIONS]
       );
       for (const old of all.rows) {
@@ -273,8 +269,10 @@ router.post('/:id/confirm', cvRateLimit, authenticate, async (req, res, next) =>
     await client.query(`UPDATE cvs SET is_current = FALSE WHERE is_current = TRUE`);
     await client.query(`UPDATE cvs SET is_current = TRUE WHERE id = $1`, [req.params.id]);
 
+    // Never prune the version just confirmed as current, even if it is an old
+    // upload — excluding is_current = TRUE avoids deleting it (#522 M10).
     const all = await client.query(
-      `SELECT id, filename FROM cvs ORDER BY uploaded_at DESC OFFSET $1`,
+      `SELECT id, filename FROM cvs WHERE is_current = FALSE ORDER BY uploaded_at DESC OFFSET $1`,
       [MAX_CV_VERSIONS]
     );
     for (const old of all.rows) {

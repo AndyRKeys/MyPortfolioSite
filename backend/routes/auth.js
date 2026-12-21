@@ -11,8 +11,8 @@ import { pool } from '../db/pool.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { resolveUser } from '../middleware/resolveUser.js';
 import { rateLimit } from 'express-rate-limit';
-import { PostgresStore } from '../middleware/postgresStore.js';
-import { exemptIfServiceAccount, exemptIfTrusted } from '../utils/serviceKey.js';
+import { rateLimiterOptions } from '../middleware/rateLimiter.js';
+import { exemptIfServiceAccount } from '../utils/serviceKey.js';
 import { sendMagicLink } from '../utils/email.js';
 import { logger }   from '../utils/logger.js';
 import { logAudit } from '../utils/audit.js';
@@ -25,6 +25,7 @@ import {
 } from '../middleware/validate.js';
 import {
   EMAIL_RATE_WINDOW_MS,   EMAIL_RATE_LIMIT,
+  EMAIL_VERIFY_RATE_WINDOW_MS, EMAIL_VERIFY_RATE_LIMIT,
   PASSKEY_RATE_WINDOW_MS, PASSKEY_RATE_LIMIT,
   ACCOUNT_RATE_WINDOW_MS, ACCOUNT_RATE_LIMIT,
   WEBAUTHN_CHALLENGE_TTL, MAGIC_LINK_TTL,
@@ -40,29 +41,32 @@ const ORIGIN     = process.env.WEBAUTHN_ORIGIN;
 const JWT_EXPIRY = process.env.JWT_EXPIRY || '1h';
 
 // Rate limiters for sensitive auth endpoints (per IP)
-const emailRateLimit = rateLimit({
-  windowMs:        EMAIL_RATE_WINDOW_MS,
-  limit:           EMAIL_RATE_LIMIT,
-  keyGenerator:    (req) => req.headers['x-forwarded-for']?.split(',')[0] || req.socket.remoteAddress,
-  skip:            exemptIfServiceAccount,
-  message:         { error: 'Too many login attempts. Please try again later.' },
-  standardHeaders: true,
-  legacyHeaders:   false,
-  validate:        { positiveHits: false },
-  store:           new PostgresStore({ windowMs: EMAIL_RATE_WINDOW_MS, keyType: 'email' }),
-});
+// Requesting a magic link (sends mail) — kept tight.
+const emailRateLimit = rateLimit(rateLimiterOptions({
+  windowMs: EMAIL_RATE_WINDOW_MS,
+  limit:    EMAIL_RATE_LIMIT,
+  keyType:  'email',
+  skip:     exemptIfServiceAccount,
+  message:  'Too many login attempts. Please try again later.',
+}));
 
-const passkeyRateLimit = rateLimit({
-  windowMs:        PASSKEY_RATE_WINDOW_MS,
-  limit:           PASSKEY_RATE_LIMIT,
-  keyGenerator:    (req) => req.headers['x-forwarded-for']?.split(',')[0] || req.socket.remoteAddress,
-  skip:            exemptIfServiceAccount,
-  message:         { error: 'Too many authentication attempts. Please try again later.' },
-  standardHeaders: true,
-  legacyHeaders:   false,
-  validate:        { positiveHits: false },
-  store:           new PostgresStore({ windowMs: PASSKEY_RATE_WINDOW_MS, keyType: 'passkey' }),
-});
+// Using a magic link — its own budget, so clicks and deploy/regression probes
+// of /email/verify can't lock the admin out of requesting a link (#581).
+const emailVerifyRateLimit = rateLimit(rateLimiterOptions({
+  windowMs: EMAIL_VERIFY_RATE_WINDOW_MS,
+  limit:    EMAIL_VERIFY_RATE_LIMIT,
+  keyType:  'email-verify',
+  skip:     exemptIfServiceAccount,
+  message:  'Too many login attempts. Please try again later.',
+}));
+
+const passkeyRateLimit = rateLimit(rateLimiterOptions({
+  windowMs: PASSKEY_RATE_WINDOW_MS,
+  limit:    PASSKEY_RATE_LIMIT,
+  keyType:  'passkey',
+  skip:     exemptIfServiceAccount,
+  message:  'Too many authentication attempts. Please try again later.',
+}));
 
 // Account-management surface (/setup/status, /me, /passkeys, /passkeys/:id).
 // Owner is exempt via exemptIfTrusted (which verifies the JWT inline); cap
@@ -70,17 +74,11 @@ const passkeyRateLimit = rateLimit({
 // protected endpoints. Separate keyType from passkey/email (#445).
 // The limiter precedes resolveUser in each route so CodeQL's
 // js/missing-rate-limiting detector sees it before any authorization step.
-const accountRateLimit = rateLimit({
-  windowMs:        ACCOUNT_RATE_WINDOW_MS,
-  limit:           ACCOUNT_RATE_LIMIT,
-  keyGenerator:    (req) => req.headers['x-forwarded-for']?.split(',')[0] || req.socket.remoteAddress,
-  skip:            exemptIfTrusted,
-  message:         { error: 'Too many requests. Please try again later.' },
-  standardHeaders: true,
-  legacyHeaders:   false,
-  validate:        { positiveHits: false },
-  store:           new PostgresStore({ windowMs: ACCOUNT_RATE_WINDOW_MS, keyType: 'account' }),
-});
+const accountRateLimit = rateLimit(rateLimiterOptions({
+  windowMs: ACCOUNT_RATE_WINDOW_MS,
+  limit:    ACCOUNT_RATE_LIMIT,
+  keyType:  'account',
+}));
 
 function signJWT(user) {
   return jwt.sign(
@@ -164,8 +162,8 @@ router.post('/passkey/register/start', passkeyRateLimit, authenticate, async (re
     const sessionKey = uuidv4();
     await pool.query(
       `INSERT INTO webauthn_challenges (session_key, challenge, user_id, expires_at)
-       VALUES ($1, $2, $3, NOW() + INTERVAL '${WEBAUTHN_CHALLENGE_TTL}')`,
-      [sessionKey, options.challenge, userId]
+       VALUES ($1, $2, $3, NOW() + $4::interval)`,
+      [sessionKey, options.challenge, userId, WEBAUTHN_CHALLENGE_TTL]
     );
 
     res.json({ options, session_key: sessionKey });
@@ -200,20 +198,25 @@ router.post('/passkey/register/finish', passkeyRateLimit, authenticate, validate
       return res.status(400).json({ error: 'Verification failed' });
     }
 
-    const { credentialPublicKey, credentialID, counter, credentialDeviceType, credentialBackedUp } =
-      verification.registrationInfo;
+    // @simplewebauthn/server v13 (#556): credential data lives under
+    // registrationInfo.credential. credential.id is already a base64url
+    // string — the same encoding we always stored — and publicKey is a
+    // Uint8Array that we store base64url-encoded, exactly as before.
+    const { credential, credentialDeviceType, credentialBackedUp } = verification.registrationInfo;
+    logger.info({ userId: req.user.id, deviceType: credentialDeviceType, backedUp: credentialBackedUp },
+      '[auth] passkey registered');
 
     await pool.query(
       `INSERT INTO passkeys (user_id, credential_id, public_key, counter, device_type, backed_up, transports, name)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
       [
         req.user.id,
-        Buffer.from(credentialID).toString('base64url'),
-        Buffer.from(credentialPublicKey).toString('base64url'),
-        counter,
+        credential.id,
+        Buffer.from(credential.publicKey).toString('base64url'),
+        credential.counter,
         credentialDeviceType,
         credentialBackedUp,
-        response.response?.transports ?? [],
+        credential.transports ?? response.response?.transports ?? [],
         passkeyName || 'My passkey',
       ]
     );
@@ -258,8 +261,8 @@ router.post('/passkey/login/start', passkeyRateLimit, async (req, res, next) => 
     const sessionKey = uuidv4();
     await pool.query(
       `INSERT INTO webauthn_challenges (session_key, challenge, expires_at)
-       VALUES ($1, $2, NOW() + INTERVAL '${WEBAUTHN_CHALLENGE_TTL}')`,
-      [sessionKey, options.challenge]
+       VALUES ($1, $2, NOW() + $3::interval)`,
+      [sessionKey, options.challenge, WEBAUTHN_CHALLENGE_TTL]
     );
 
     res.json({ options, session_key: sessionKey });
@@ -303,11 +306,13 @@ router.post('/passkey/login/finish', passkeyRateLimit, validate(PasskeyLoginFini
       expectedChallenge:  challengeRow.rows[0].challenge,
       expectedOrigin:     ORIGIN,
       expectedRPID:       RP_ID,
-      authenticator: {
-        credentialID:        Buffer.from(passkey.credential_id, 'base64url'),
-        credentialPublicKey: Buffer.from(passkey.public_key, 'base64url'),
-        counter:             passkey.counter,
-        transports:          passkey.transports,
+      // v13 (#556): `credential` replaces v7's `authenticator`; id is the
+      // stored base64url string, publicKey the decoded bytes.
+      credential: {
+        id:         passkey.credential_id,
+        publicKey:  new Uint8Array(Buffer.from(passkey.public_key, 'base64url')),
+        counter:    Number(passkey.counter),
+        transports: passkey.transports ?? undefined,
       },
     });
 
@@ -376,8 +381,8 @@ router.post('/email/send', emailRateLimit, validate(EmailSendSchema), async (req
     const token = uuidv4();
     await pool.query(
       `INSERT INTO email_tokens (user_id, token, expires_at)
-       VALUES ($1, crypt($2, gen_salt('bf')), NOW() + INTERVAL '${MAGIC_LINK_TTL}')`,
-      [userId, token]
+       VALUES ($1, crypt($2, gen_salt('bf')), NOW() + $3::interval)`,
+      [userId, token, MAGIC_LINK_TTL]
     );
     logger.info('[auth/email/send] Token inserted — attempting email send');
     await sendMagicLink(normalizedEmail, token).catch(err => {
@@ -397,12 +402,12 @@ router.post('/email/send', emailRateLimit, validate(EmailSendSchema), async (req
 
 // Retired (#566): GET put the bearer token in the URL, where nginx access
 // logs record it. Kept only to answer stale clients with a clear pointer.
-router.get('/email/verify', emailRateLimit, (req, res) => {
+router.get('/email/verify', emailVerifyRateLimit, (req, res) => {
   logger.info({ tokenPresent: Boolean(req.query.token) }, '[auth/email/verify] GET rejected — retired (#566)');
   res.status(410).json({ error: 'This login link format is retired. Request a new link.' });
 });
 
-router.post('/email/verify', emailRateLimit, validate(EmailVerifySchema), async (req, res, next) => {
+router.post('/email/verify', emailVerifyRateLimit, validate(EmailVerifySchema), async (req, res, next) => {
   try {
     const { token } = req.body;
     // Never log the raw token — it is a bearer credential.

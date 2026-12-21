@@ -50,6 +50,8 @@ set -euo pipefail
 # ── Deployment state tracking ─────────────────────────────────────────────────
 
 DEPLOY_ROLLED_BACK=0  # Set to 1 if we rolled back instead of deploying the intended branch
+ROLLBACK_FROM_SHA=""  # Commit that was serving when a rollback started (#579)
+ROLLBACK_TO_SHA=""    # Commit the rollback actually deployed (#579)
 DEPLOY_STEP=0         # Auto-incrementing checkpoint counter (see dstatus)
 
 # ── Colours and logging ───────────────────────────────────────────────────────
@@ -286,11 +288,34 @@ record_deploy_sha() {
 
   cd "$REPO_DIR"
 
-  PRE_SHA=$(git rev-parse HEAD 2>/dev/null || echo "none")
-  NEW_SHA="$PRE_SHA"
+  local actual_branch
+  actual_branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown")
+  if [ "$actual_branch" != "$BRANCH" ]; then
+    dstatus git status=mismatch expected="$BRANCH" actual="$actual_branch"
+    ddie "Repo is on '$actual_branch' but this deploy was requested for '$BRANCH' — the branch-switch step (switch-branch.sh) did not complete. Aborting before any build/test work. Check the wrapper's output/exit code."
+  fi
 
-  dstatus git status=wrapper-managed branch="$BRANCH" sha="${NEW_SHA:0:7}"
-  dinfo "Branch update handled by wrapper — current HEAD: ${NEW_SHA:0:7}"
+  NEW_SHA=$(git rev-parse HEAD 2>/dev/null || echo "none")
+
+  # PRE_SHA = the commit that was deployed BEFORE switch-branch.sh moved HEAD
+  # (#579). Without it, rollback's previous-commit method has nothing to go
+  # back to. Falls back to HEAD (no previous-commit rollback) if not recorded.
+  PRE_SHA="$NEW_SHA"
+  local pre_file recorded
+  pre_file="$(git rev-parse --git-dir 2>/dev/null)/pre-deploy-sha"
+  if [ -f "$pre_file" ]; then
+    recorded=$(awk 'NR==1 {print $1}' "$pre_file")
+    if [ -n "$recorded" ] && git cat-file -e "${recorded}^{commit}" 2>/dev/null; then
+      PRE_SHA="$recorded"
+    else
+      dwarn "Ignoring unreadable pre-deploy record in $pre_file"
+    fi
+  else
+    dwarn "No pre-deploy record (.git/pre-deploy-sha) — previous-commit rollback unavailable for this deploy"
+  fi
+
+  dstatus git status=wrapper-managed branch="$BRANCH" sha="${NEW_SHA:0:7}" pre="${PRE_SHA:0:7}"
+  dinfo "Branch update handled by wrapper — current HEAD: ${NEW_SHA:0:7} (previously deployed: ${PRE_SHA:0:7})"
 }
 
 # ── Reporting — see deploy-lib-report.sh ──────────────────────────────────────

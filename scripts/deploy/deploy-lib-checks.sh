@@ -360,3 +360,84 @@ check_backup_health() {
     dwarn "Backup health: one or more checks failed — see RUNBOOK.md §Backups to set up automated backups"
   fi
 }
+
+# Non-fatal but loud: inspects the Let's Encrypt cert prod nginx is actually
+# serving, plus the renewal machinery around it. Added after the prod cert
+# silently expired for ~4.5 months because certbot was never installed after
+# the SSD migration and nothing looked at expiry (#554).
+# Checks:
+#   1. Days until the served cert expires. certbot renews at 30 days left, so
+#      under 21 means renewal is failing (WARN); expired is an ERROR line.
+#   2. A certbot systemd timer exists (snap.certbot.renew.timer or certbot.timer).
+#   3. The pre/post hooks that free port 80 for the standalone authenticator
+#      are installed and executable.
+# Fix for 2+3: bash scripts/infra/install-certbot-hooks.sh
+# Does not block the deploy — a failed deploy won't renew a cert.
+check_ssl_cert_health() {
+  dsection "SSL certificate health"
+  local host="${DOMAIN:-}" port="${NGINX_PORT:-443}" warn_days=21 ok=1
+
+  if [ -z "$host" ]; then
+    dstatus ssl-cert status=skip reason=no-domain
+    dwarn "SSL check skipped — DOMAIN is not set"
+    return 0
+  fi
+
+  # ── Check 1: served cert expiry ──
+  local end_date
+  end_date=$(echo | timeout 10 openssl s_client -connect "localhost:${port}" -servername "$host" 2>/dev/null \
+    | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2) || true
+  if [ -z "$end_date" ]; then
+    dstatus ssl-cert status=warn reason=no-cert host="$host" port="$port"
+    dwarn "Could not read the TLS cert served on localhost:${port} for ${host} — is nginx up?"
+    ok=0
+  else
+    local days_left
+    days_left=$(( ( $(date -d "$end_date" +%s) - $(date +%s) ) / 86400 ))
+    if [ "$days_left" -lt 0 ]; then
+      dstatus ssl-cert status=expired host="$host" expires="$end_date" days_left="$days_left"
+      dfail "TLS cert for ${host} EXPIRED ${end_date} ($(( -days_left )) days ago) — visitors get browser errors"
+      dfail "Renew: sudo certbot renew --cert-name ${host}   (see PROD_ENVIRONMENT.md §SSL renewal)"
+      ok=0
+    elif [ "$days_left" -lt "$warn_days" ]; then
+      dstatus ssl-cert status=warn host="$host" expires="$end_date" days_left="$days_left"
+      dwarn "TLS cert for ${host} expires in ${days_left} days (${end_date}) — auto-renewal should have run by now"
+      dwarn "Check: sudo certbot renew --dry-run ; sudo journalctl -u snap.certbot.renew.service"
+      ok=0
+    else
+      dstatus ssl-cert status=ok host="$host" expires="$end_date" days_left="$days_left"
+      dok "TLS cert for ${host} valid for ${days_left} more days ✓"
+    fi
+  fi
+
+  # ── Check 2: renewal timer ──
+  if systemctl list-timers --all 2>/dev/null | grep -q "certbot"; then
+    dstatus ssl-renew-timer status=ok
+    dok "certbot renewal timer present ✓"
+  else
+    dstatus ssl-renew-timer status=missing
+    dwarn "No certbot systemd timer — certs will NOT auto-renew. Fix: bash scripts/infra/install-certbot-hooks.sh"
+    ok=0
+  fi
+
+  # ── Check 3: port-80 hooks ──
+  local hook missing=0
+  for hook in /etc/letsencrypt/renewal-hooks/pre/stop-nginx.sh /etc/letsencrypt/renewal-hooks/post/start-nginx.sh; do
+    if [ ! -x "$hook" ]; then
+      dstatus ssl-renew-hook status=missing hook="$hook"
+      dwarn "Renewal hook missing or not executable: ${hook}"
+      missing=1
+    fi
+  done
+  if [ "$missing" = "1" ]; then
+    dwarn "Without the hooks, renewal fails (nginx holds port 80). Fix: bash scripts/infra/install-certbot-hooks.sh"
+    ok=0
+  else
+    dstatus ssl-renew-hook status=ok
+    dok "certbot nginx stop/start hooks installed ✓"
+  fi
+
+  if [ "$ok" = "0" ]; then
+    dwarn "SSL health: one or more checks failed — see PROD_ENVIRONMENT.md §SSL renewal"
+  fi
+}

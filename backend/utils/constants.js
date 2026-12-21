@@ -17,11 +17,17 @@ export const EXCERPT_LENGTH = 300;
 
 // Rate-limit windows (milliseconds)
 export const EMAIL_RATE_WINDOW_MS   = 60 * 60 * 1000; // 1 hour
+export const EMAIL_VERIFY_RATE_WINDOW_MS = 60 * 60 * 1000; // 1 hour
 export const PASSKEY_RATE_WINDOW_MS = 60 * 60 * 1000; // 1 hour
 export const ACCOUNT_RATE_WINDOW_MS = 60 * 1000;       // 1 minute
 
 // Rate-limit request caps
-export const EMAIL_RATE_LIMIT   = 5;  // per EMAIL_RATE_WINDOW_MS
+export const EMAIL_RATE_LIMIT   = 5;  // per EMAIL_RATE_WINDOW_MS — /email/send only
+// Separate budget for /email/verify (#581): link clicks and deploy/regression
+// probes must not use up the admin's allowance for REQUESTING a link. Tokens
+// are random, bcrypt-hashed, single-use and expire in MAGIC_LINK_TTL, so 20/h
+// per IP still makes guessing hopeless.
+export const EMAIL_VERIFY_RATE_LIMIT = 20; // per EMAIL_VERIFY_RATE_WINDOW_MS
 export const PASSKEY_RATE_LIMIT = 10; // per PASSKEY_RATE_WINDOW_MS
 export const ACCOUNT_RATE_LIMIT = 60; // per ACCOUNT_RATE_WINDOW_MS
 
@@ -33,10 +39,19 @@ export const WEBAUTHN_CHALLENGE_TTL = '5 minutes';
 // is valid. Changing this requires updating auth.js email/verify query too.
 export const MAGIC_LINK_TTL = '15 minutes';
 
+// ── GitHub ────────────────────────────────────────────────────────────────────
+
+// Repository (owner/name) used by the GitHub activity proxy and scheduler.
+// Overridable via the GITHUB_REPO env var so a fork can point at its own repo.
+export const GITHUB_REPO = process.env.GITHUB_REPO || 'AndyRKeys/MyPortfolioSite';
+
 // ── CV upload ─────────────────────────────────────────────────────────────────
 
 // Maximum size (bytes) for CV PDF uploads.
 export const CV_MAX_FILE_SIZE = 5 * 1024 * 1024; // 5 MB
+
+// Canonical public download filename for the current CV.
+export const CV_PUBLIC_FILENAME = 'Andy_Keys_CV.pdf';
 
 // ── Media upload ──────────────────────────────────────────────────────────────
 
@@ -60,6 +75,22 @@ export const MEDIA_ALLOWED_MIME = new Set([
   'video/mp4', 'video/webm', 'video/quicktime',
 ]);
 
+// On-disk extension for each allowed MIME type. Generated multer filenames
+// use this instead of the client-supplied original filename's extension —
+// CodeQL (js/path-injection) flags any path built from file.originalname
+// that reaches an fs.* call, even where the resulting value could never
+// actually contain a path separator; mapping from the already-validated
+// MIME type instead severs that taint at the source (#511).
+export const MEDIA_EXTENSION_BY_MIME = {
+  'image/jpeg':      '.jpg',
+  'image/png':       '.png',
+  'image/gif':       '.gif',
+  'image/webp':      '.webp',
+  'video/mp4':       '.mp4',
+  'video/webm':      '.webm',
+  'video/quicktime': '.mov',
+};
+
 // ── Posts / travel rate limits ────────────────────────────────────────────────
 
 export const POSTS_RATE_WINDOW_MS  = 60 * 1000; // 1 minute
@@ -73,3 +104,32 @@ export const UPLOAD_RATE_LIMIT     = 30;
 
 export const CV_RATE_WINDOW_MS     = 60 * 1000; // 1 minute
 export const CV_RATE_LIMIT         = 30;
+
+// ── Deploy / debug / stats / search / audit rate limits ───────────────────────
+
+export const DEPLOY_READ_RATE_WINDOW_MS  = 60 * 1000; // 1 minute
+export const DEPLOY_READ_RATE_LIMIT       = 60;
+
+export const DEPLOY_WRITE_RATE_WINDOW_MS = 60 * 1000; // 1 minute
+export const DEPLOY_WRITE_RATE_LIMIT      = 10;
+
+export const DEBUG_RATE_WINDOW_MS        = 60 * 1000; // 1 minute
+export const DEBUG_RATE_LIMIT             = 50;
+
+export const STATS_RATE_WINDOW_MS        = 60 * 1000; // 1 minute
+export const STATS_RATE_LIMIT             = 60;
+
+export const SEARCH_RATE_WINDOW_MS       = 60 * 1000; // 1 minute
+export const SEARCH_RATE_LIMIT            = 60;
+
+export const AUDIT_RATE_WINDOW_MS        = 60 * 1000; // 1 minute
+export const AUDIT_RATE_LIMIT             = 120;
+
+// ── Health check ──────────────────────────────────────────────────────────────
+
+// Internal-only endpoint (not proxied by nginx), but still hits the DB — must
+// stay rate-limited per CodeQL's js/missing-rate-limiting detector. Docker's
+// healthcheck polls every 10s (6 req/min); this leaves generous headroom for
+// external monitoring too.
+export const HEALTH_RATE_WINDOW_MS = 60 * 1000; // 1 minute
+export const HEALTH_RATE_LIMIT     = 60;
