@@ -170,7 +170,7 @@ describe('processJob — video', () => {
   });
 });
 
-// ── Worker registration (pg-boss v10 batch handling) ─────────────────────────
+// ── Worker registration (pg-boss batch handling, v10 to v12) ─────────────────
 
 describe('registerMediaWorker', () => {
   it('creates the queue then registers a worker', async () => {
@@ -183,7 +183,7 @@ describe('registerMediaWorker', () => {
       .toBeLessThan(boss.work.mock.invocationCallOrder[0]);
   });
 
-  it('unwraps the pg-boss v10 job batch (array) before processing', async () => {
+  it('unwraps the pg-boss job batch (array) before processing', async () => {
     let handler;
     const boss = {
       createQueue: vi.fn().mockResolvedValue(),
@@ -191,7 +191,7 @@ describe('registerMediaWorker', () => {
     };
     await registerMediaWorker(boss);
 
-    // pg-boss v10 hands the callback an ARRAY of jobs — this is the regression
+    // pg-boss (v10 to v12) hands the callback an ARRAY of jobs — this is the regression
     // that broke every upload with "Cannot destructure property 'filePath'".
     await handler([
       { data: { filePath: '/tmp/test-uploads/original/a.jpg', mimeType: 'image/jpeg' } },
