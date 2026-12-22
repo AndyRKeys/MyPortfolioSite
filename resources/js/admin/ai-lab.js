@@ -74,13 +74,13 @@ export function initAiLab() {
             modeEl.textContent   = data.mode || '—';
         }
 
-        renderRecent(configured ? (data.recent || []) : []);
+        renderRecent(data.recent || [], configured);
         updateButtons();
     }
 
-    function renderRecent(recent) {
+    function renderRecent(recent, configured) {
         table.classList.toggle('hidden', recent.length === 0);
-        emptyEl.classList.toggle('hidden', recent.length !== 0);
+        emptyEl.classList.toggle('hidden', !configured || recent.length !== 0);
         tbody.innerHTML = recent.map(r => `
             <tr>
                 <td>${escapeHtml(r.title || '(untitled)')}</td>

@@ -819,8 +819,17 @@ try {
     const labErrors = consoleErrors.filter(e => !e.includes('zlib'));
     interact('AI Lab — no console errors on load', labErrors.length === 0, labErrors.join('; '));
     await page.click('#ai-lab-wake-btn');
-    await page.waitForFunction(() => document.getElementById('ai-lab-message')?.textContent.includes('Queued'), { timeout: 5000 });
-    interact('AI Lab — Wake POSTs /api/ai-lab/wake and says Queued', aiLabRequests[0]?.path === '/api/ai-lab/wake', JSON.stringify(aiLabRequests));
+    // The POST is recorded Node-side when intercepted; poll for it rather than trusting the message
+    const waitUntil = Date.now() + 5000;
+    while (aiLabRequests.length === 0 && Date.now() < waitUntil) await new Promise(r => setTimeout(r, 100));
+    interact('AI Lab — Wake POSTs /api/ai-lab/wake with an empty body', aiLabRequests[0]?.path === '/api/ai-lab/wake' && aiLabRequests[0]?.body === '{}', JSON.stringify(aiLabRequests));
+    const busy = await page.evaluate(() => ({
+      msg:  document.getElementById('ai-lab-message').textContent,
+      wake: document.getElementById('ai-lab-wake-btn').disabled,
+    }));
+    interact('AI Lab — says Queued and Wake is disabled while the run is pending', busy.msg === 'Queued…' && busy.wake === true, JSON.stringify(busy));
+    // Intercepted run is always pending; leave the page so its 60 s wait is dropped
+    await page.goto(`${baseUrl}/admin/`, { waitUntil: 'domcontentloaded', timeout: 20000 });
   } catch (e) {
     interact('AI Lab — page works', false, e.message);
   } finally {
