@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# test-deploy-daemon.sh — deploy daemon branch deploys and .git ownership check (#627)
+# test-deploy-daemon.sh — deploy daemon branch deploys and .git ownership check
+# (#627), run IDs and refusal banners for the dashboard stream (#632), and the
+# crash-safe flock lock (#631).
 #
 # Sources the real deploy-daemon.sh (which defines its functions without
 # starting the poll loop) against throwaway repos whose switch-branch.sh and
@@ -7,14 +9,21 @@
 # real switch-branch.sh against a throwaway git remote for the ownership check.
 #
 # Usage:  bash scripts/tests/test-deploy-daemon.sh
-# Needs:  bash, git, jq. No Docker, no network, no server — never touches
+# Needs:  bash, git, jq, flock. No Docker, no network, no server — never touches
 #         ~/deploy-queue, ~/logs or the real repos.
 
 set -uo pipefail
 
 DEPLOY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../deploy" && pwd)"
 WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
+BG_PIDS=()
+cleanup() {
+  local p
+  for p in "${BG_PIDS[@]}"; do kill -9 "$p" 2>/dev/null; done
+  chmod -R u+w "$WORK" 2>/dev/null
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
 
 PASS=0; FAIL=0
 pass() { PASS=$((PASS+1)); echo "  ✅ $1"; }
@@ -141,6 +150,7 @@ assert_eq "missing env: nothing run" "$(calls)" ""
 reset_case
 run_trigger '{"env":"staging"}'
 assert_eq "unknown env: nothing run" "$(calls)" ""
+[ -e "$WORK/logs/staging-deploy.log" ] && fail "  unknown env created a log file" || pass "  unknown env: no log file created from the env name"
 reset_case
 run_trigger 'not json'
 assert_eq "unparseable trigger: nothing run, daemon survives" "$(calls)|rc=$LAST_RC" "|rc=0"
@@ -159,6 +169,122 @@ export GIT_OWNERSHIP_EXPECT_UID=99999
 run_trigger '{"env":"dev","rollback_sha":"abc1234"}'
 assert_eq "foreign-owned .git: rollback NOT run either" "$(calls)" ""
 unset GIT_OWNERSHIP_EXPECT_UID
+
+echo "── Run IDs: every request's output starts with its marker (#632)"
+
+RUN_ID=11111111-2222-3333-4444-555555555555
+# line_no <regex> <file> — first matching line number (0 if none)
+line_no() { grep -nE -- "$1" "$2" | head -n1 | cut -d: -f1 | grep . || echo 0; }
+
+reset_case
+run_trigger "{\"env\":\"dev\",\"branch\":\"dev\",\"run_id\":\"$RUN_ID\"}"
+assert_grep "deploy: run marker in the deploy log" "\[deploy-daemon\] run=$RUN_ID env=dev kind=deploy" "$DEV_LOG"
+m=$(line_no "run=$RUN_ID" "$DEV_LOG"); s=$(line_no "switching env=dev" "$DEV_LOG")
+[ "$m" -gt 0 ] && [ "$m" -lt "$s" ] && pass "  marker comes before the run's own output" || fail "  marker line $m not before switch line $s"
+
+reset_case
+run_trigger "{\"env\":\"dev\",\"rollback_sha\":\"abc1234\",\"run_id\":\"$RUN_ID\"}"
+assert_grep "rollback: run marker in the deploy log" "\[deploy-daemon\] run=$RUN_ID env=dev kind=rollback" "$DEV_LOG"
+assert_eq "  rollback still runs" "$(calls)" "deploy --env dev --rollback abc1234"
+
+reset_case
+run_trigger "{\"env\":\"dev\",\"branch\":\"a..b\",\"run_id\":\"$RUN_ID\"}"
+m=$(line_no "run=$RUN_ID" "$DEV_LOG"); f=$(line_no "DEPLOY FAILED — dev —" "$DEV_LOG")
+[ "$m" -gt 0 ] && [ "$m" -lt "$f" ] && pass "refusal: marker precedes the FAILED banner (stream ends on its own run)" || fail "refusal: marker line $m, FAILED line $f"
+b=$(line_no "🚀 +Dev Deploy" "$DEV_LOG"); r=$(line_no "refused unsafe branch name" "$DEV_LOG")
+[ "$b" -lt "$r" ] && [ "$r" -lt "$f" ] && pass "  reason sits between the start and FAILED banners (shows in Deploy history)" || fail "  start $b, reason $r, FAILED $f"
+
+reset_case
+run_trigger '{"env":"dev","branch":"dev","run_id":"$(touch PWNED)"}'
+assert_grep "malformed run_id: ignored, logged as run=-" "\[deploy-daemon\] run=- env=dev" "$DEV_LOG"
+assert_grep "  journal says it was ignored" "ignoring malformed run_id" "$WORK/journal.log"
+assert_eq "  deploy still runs" "$(calls)" "switch dev $WORK/dev|deploy --env dev dev"
+
+reset_case
+run_trigger '{"env":"dev","branch":"dev"}'
+assert_grep "trigger without run_id (older backend): marker run=-" "\[deploy-daemon\] run=- env=dev kind=deploy" "$DEV_LOG"
+
+echo "── Trigger that can't be removed is reported to the dashboard (#632)"
+
+if [ "$(id -u)" -eq 0 ]; then
+  echo "  (skipped: running as root, a read-only queue dir doesn't stop root)"
+else
+  reset_case
+  UNREMOVABLE_REPORTED=""
+  f="$DEPLOY_DAEMON_QUEUE_DIR/0000-stuck.json"
+  printf '{"env":"dev","branch":"dev","run_id":"%s"}' "$RUN_ID" > "$f"
+  chmod a-w "$DEPLOY_DAEMON_QUEUE_DIR"
+  process_request "$f" > "$WORK/journal.log" 2>&1; rc=$?
+  assert_eq "unremovable trigger: returns 2 (daemon backs off)" "$rc" "2"
+  assert_eq "  nothing run" "$(calls)" ""
+  assert_grep "  journal names the chown fix" "cannot remove trigger .*sudo chown" "$WORK/journal.log"
+  assert_grep "  deploy log: marker for this run" "\[deploy-daemon\] run=$RUN_ID env=dev kind=deploy" "$DEV_LOG"
+  assert_grep "  deploy log: reason" "refused env=dev run=$RUN_ID reason=trigger-not-removable" "$DEV_LOG"
+  assert_grep "  deploy log: FAILED banner ends the stream" "DEPLOY FAILED — dev —" "$DEV_LOG"
+  process_request "$f" > "$WORK/journal.log" 2>&1
+  assert_eq "  retry does not write a second FAILED run" "$(grep -c 'DEPLOY FAILED' "$DEV_LOG")" "1"
+  chmod u+w "$DEPLOY_DAEMON_QUEUE_DIR"; rm -f "$f"
+  DEPLOY_LOG=""
+fi
+
+echo "── Daemon lock: flock, released when the holder dies (#631)"
+
+LOCK="$DEPLOY_DAEMON_LOCK_FILE"
+# wait_for <regex> <file> [tenths] — poll until the file matches
+wait_for() {
+  local i
+  for ((i = 0; i < ${3:-100}; i++)); do
+    grep -qE -- "$1" "$2" 2>/dev/null && return 0
+    sleep 0.1
+  done
+  return 1
+}
+start_daemon() {   # start_daemon <journal file> — sets DPID
+  DEPLOY_DAEMON_POLL_SECONDS=0.2 bash "$DEPLOY_DIR/deploy-daemon.sh" > "$1" 2>&1 &
+  DPID=$!; BG_PIDS+=("$DPID")
+}
+queue() { printf '%s' "$1" > "$DEPLOY_DAEMON_QUEUE_DIR/$(date +%s%N)-dev.json"; }
+
+reset_case
+rm -f "$LOCK" "$DEPLOY_DAEMON_QUEUE_DIR"/*.json
+start_daemon "$WORK/d1.log"
+wait_for "lock acquired" "$WORK/d1.log" && pass "daemon takes the lock at start" || fail "daemon never logged 'lock acquired'"
+kill -9 "$DPID"; wait "$DPID" 2>/dev/null
+[ -e "$LOCK" ] && pass "  SIGKILL leaves the lock file behind (as a crash or power cut does)" || fail "  lock file missing after SIGKILL"
+
+queue '{"env":"dev","branch":"dev","run_id":"22222222-aaaa"}'
+start_daemon "$WORK/d2.log"
+if wait_for "^deploy --env dev dev" "$CALLS" 100; then
+  pass "stale lock left by a killed daemon does NOT block the next trigger"
+else
+  fail "stale lock blocked the next trigger"; sed 's/^/      | /' "$WORK/d2.log"
+fi
+assert_grep "  journal explains the takeover" "left by an earlier daemon that is no longer running" "$WORK/d2.log"
+kill -9 "$DPID"; wait "$DPID" 2>/dev/null
+
+reset_case
+touch "$LOCK"     # the pre-#631 daemon's leftover touch file
+queue '{"env":"dev","branch":"dev"}'
+start_daemon "$WORK/d3.log"
+wait_for "^deploy --env dev dev" "$CALLS" 100 && pass "old-style leftover lock file does not block either" || fail "old-style lock file blocked the trigger"
+kill -9 "$DPID"; wait "$DPID" 2>/dev/null
+
+reset_case
+# A live holder (another daemon instance): flock held by a running process
+( exec 9>> "$LOCK"; flock 9; printf '%s\n' "$BASHPID" > "$LOCK"; sleep 60 9>&- ) &
+HOLDER=$!; BG_PIDS+=("$HOLDER")
+sleep 0.3
+queue '{"env":"dev","branch":"dev"}'
+start_daemon "$WORK/d4.log"
+wait_for "lock held by another live daemon" "$WORK/d4.log" 50 && pass "live lock: second daemon says it is waiting" || fail "live lock: no 'lock held' line"
+sleep 1.5
+assert_eq "  live lock: no trigger runs while it is held" "$(calls)" ""
+left=$(ls "$DEPLOY_DAEMON_QUEUE_DIR"/*.json 2>/dev/null | wc -l | tr -d ' ')
+assert_eq "  live lock: trigger left queued, not dropped" "$left" "1"
+kill -9 "$HOLDER"; wait "$HOLDER" 2>/dev/null
+wait_for "^deploy --env dev dev" "$CALLS" 100 && pass "  holder dies: waiting daemon takes over and runs the trigger" || fail "  waiting daemon never ran the trigger"
+assert_grep "  journal says the lock was released" "lock released by the other daemon" "$WORK/d4.log"
+kill -9 "$DPID"; wait "$DPID" 2>/dev/null
 
 echo "── switch-branch.sh (real script, throwaway remote)"
 

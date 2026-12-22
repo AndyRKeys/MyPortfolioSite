@@ -50,7 +50,7 @@ jobs:
       - name: Rollback target selection
         run: bash scripts/tests/test-deploy-rollback.sh
       # switch-branch.sh and deploy.sh are stubbed; real switch-branch.sh on a throwaway remote
-      - name: Deploy daemon branch deploys and .git ownership (#627)
+      - name: Deploy daemon branch deploys, .git ownership, run IDs and lock (#627, #631, #632)
         run: bash scripts/tests/test-deploy-daemon.sh
       - name: Log rotation (#559)
         run: bash scripts/tests/test-log-rotate.sh
