@@ -1,4 +1,5 @@
-# Seed the dev-server database from Windows via SSH.
+# Seed the dev-server database from Windows via SSH (same as Add sample data
+# on the dev Deploy page, #616).
 # Connects to the Ubuntu dev server, switches the repo to the requested
 # branch via switch-branch.sh, then runs scripts/dev/seed-dev-data.sh
 # (sample posts, travel memories, Workspace tasks and notes).

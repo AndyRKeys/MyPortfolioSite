@@ -4,6 +4,9 @@
 #
 # Usage: .\scripts\deploy\dev-deploy.ps1 [-Hostname <name>] [-Branch <branch>] [-SkipRegression $true] [-Quiet $true] [-Seed $true]
 #
+# -DryRun $true: fetch the branch and run deploy.sh --dry-run — no switch,
+# rebuild, restart or .env change (#616 review).
+#
 # -Seed $true: once every deploy check has passed, add sample posts, travel
 # memories and Workspace tasks. Skips what's already there; never rolls back.
 param(
@@ -42,6 +45,17 @@ $RemoteHome = (ssh $Hostname 'echo $HOME').Trim()
 $RepoUrl    = 'https://github.com/AndyRKeys/MyPortfolioSite.git'
 $DevRepo    = "$RemoteHome/MyPortfolioSite-dev"
 
+# A dry run never switches or resets the checkout (#616 review): nginx serves
+# admin/ and resources/ straight from it, so a switch would put the target's
+# frontend live. It only fetches origin/<branch>; deploy.sh --dry-run compares.
+if ($DryRun) {
+    $switchName = 'git fetch'
+    $switchCmd  = "git -C `"$DevRepo`" fetch --quiet origin `"+refs/heads/${Branch}:refs/remotes/origin/${Branch}`""
+} else {
+    $switchName = 'switch-branch.sh'
+    $switchCmd  = "bash `"$DevRepo/scripts/deploy/switch-branch.sh`" `"$Branch`" `"$DevRepo`""
+}
+
 $remoteCommand = @"
 if [ ! -d "$DevRepo/.git" ]; then
     git clone "$RepoUrl" "$DevRepo"
@@ -52,11 +66,11 @@ mkdir -p "$RemoteHome/logs"
 if [ -f "$DevRepo/scripts/ops/rotate-log.sh" ]; then
     bash "$DevRepo/scripts/ops/rotate-log.sh" "$RemoteHome/logs/dev-deploy.log" >> "$RemoteHome/logs/dev-deploy.log" 2>&1
 fi
-bash "$DevRepo/scripts/deploy/switch-branch.sh" "$Branch" "$DevRepo" >> "$RemoteHome/logs/dev-deploy.log" 2>&1
+$switchCmd >> "$RemoteHome/logs/dev-deploy.log" 2>&1
 SWITCH_RC=`$?
 tail -n 30 "$RemoteHome/logs/dev-deploy.log"
 if [ "`$SWITCH_RC" -ne 0 ]; then
-    echo "[ERROR] switch-branch.sh failed (exit `$SWITCH_RC) — aborting deploy without building. See $RemoteHome/logs/dev-deploy.log"
+    echo "[ERROR] $switchName failed (exit `$SWITCH_RC) — aborting without building. See $RemoteHome/logs/dev-deploy.log"
     exit `$SWITCH_RC
 fi
 bash "$DevRepo/scripts/deploy/deploy.sh" --env dev "$Branch" $flagStr

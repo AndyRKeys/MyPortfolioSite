@@ -127,7 +127,7 @@ sudo systemctl status deploy-daemon
 journalctl -u deploy-daemon -f
 ```
 
-**Restart after updating the daemon script:** bash reads the installed copy once at start, so a newly installed `deploy-daemon.sh` does nothing until you restart it (see above). The journal then shows `[deploy-daemon] started pid=… (branch deploys #627, flock + run IDs #631/#632)` and `[deploy-daemon] lock acquired …`. Until the restart, the old daemon ignores `run_id`. Dashboard deploys still run, but the dashboard can't find their output and reports a timeout after 15 minutes.
+**Restart after updating the daemon script:** bash reads the installed copy once at start, so a newly installed `deploy-daemon.sh` does nothing until you restart it (see above). The journal then shows `[deploy-daemon] started pid=… (branch deploys #627, flock + run IDs #631/#632, deploy options #616)`, `[deploy-daemon] lock acquired …` and `[deploy-daemon] features file written …`. Until the restart, the old daemon ignores `run_id`. Dashboard deploys still run, but the dashboard can't find their output and reports a timeout after 15 minutes.
 
 ```bash
 sudo systemctl restart deploy-daemon
@@ -139,8 +139,32 @@ sudo systemctl status deploy-daemon
 ```bash
 # Deploys dev; add "branch":"feature/x" to deploy another branch
 echo '{"env":"dev","requested_at":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}' \
-  > ~/deploy-queue/$(date +%s)-dev.json
+  > ~/deploy-queue/$(date +%s%3N)-dev.json
+# With deploy options (#616) the file must end in .opts, not .json — e.g. a dry run of dev:
+echo '{"env":"dev","branch":"dev","requested_at":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","options":{"dry_run":true}}' \
+  > ~/deploy-queue/$(date +%s%3N)-dev.opts
 ```
+
+**Deploy options (#616):** a trigger from the Deploy page may carry `"options": {"seed": true, "dry_run": true, "skip_regression": true}`. The daemon checks it again (the backend already did): only those three names, only `true`/`false`, and `seed` / `skip_regression` on dev only. It maps each to a fixed flag (`--seed`, `--dry-run`, `--skip-regression`); nothing from the trigger goes on the command line. Anything else refuses the whole run with `[deploy-daemon] refused deploy options env=… reason=…` between start and `DEPLOY FAILED` banners, before the branch switch. A good run logs `[deploy-daemon] deploy env=… branch=… options=… flags=…` in the deploy log and `triggering deploy … flags=…` in the journal. Rollbacks ignore options (and say so).
+
+**What a dry run does and doesn't touch (#616 review).** A dry run never runs `switch-branch.sh`: the checkout's branch, `HEAD` and working tree stay exactly as they are. That matters because nginx serves `admin/` and `resources/` straight from the checkout, so a switch would put the target's frontend live (and on prod, hard-reset to `origin/main`). The daemon only runs `git fetch origin <branch>` as your user (refs under `.git` change, nothing else) and logs `[deploy-daemon] dry run — no switch; would deploy env=… branch=… from=<branch>@<sha> to=origin/<branch>@<sha> commits_behind=N files_changed=N`. Then `deploy.sh --dry-run` compares the checkout with `origin/<branch>` (`[deploy:dry-run-target] … behind= ahead= files_changed= dirty=`), runs the pre-flight checks **on the current checkout's files** and ends with `🧪 DEPLOY DRY RUN`. It writes only the deploy log: `.env` is not rebuilt or migrated and no `.env.bak-*` is made (it reports `[deploy:envsync] status=dry-run would_add=… would_drop=…`), `LAN_IP` is not written, certs are not generated (`[deploy:certs] status=dry-run`), stale compose stacks are not torn down (even with `--auto-yes`), nothing is rebuilt, restarted or rolled back, and no last-good marker or backup is written. The one container it starts is the throwaway `docker compose run --rm nginx nginx -t`; the running ones are not touched. If the fetch fails the run is refused (`dry run fetch failed … nothing was changed`). `dev-deploy.ps1 -DryRun $true` / `prod-deploy.ps1 -DryRun $true` do the same (fetch, no `switch-branch.sh`).
+
+Quick check after a dashboard dry run: `git -C ~/MyPortfolioSite-dev rev-parse HEAD` and `git -C ~/MyPortfolioSite-dev status --short` show the same as before it.
+
+**Features file and heartbeat (#616).** At start, after taking the lock, the daemon deletes any `~/deploy-queue/.daemon-features` left by an earlier daemon (`features file removed at start — left by an earlier daemon (pid=… …)`), then writes its own: `deploy_options=1`, `options_queue=opts`, a per-start `instance=` id, `pid=`, `started=`, `commit=` (installed commit, or `checkout`) and `heartbeat_seconds=10`. It logs `features file written … instance=…` and `heartbeat started pid=… every=10s`. A background heartbeat touches the file every 10 s for as long as the daemon lives (during long deploys too) and stops by itself when the daemon dies, even by SIGKILL. On a normal stop (`systemctl stop/restart`) the daemon logs `stopping on SIGTERM` and `features file removed on exit`.
+
+The backend queues options only while that file has `deploy_options=1`, `options_queue=opts` and an `instance=`, **and** its mtime is under 60 s old. Otherwise the page greys the toggles out with the reason (`options_reason`: `missing`, `old-daemon` or `stale` in `GET /api/deploy/status`) and `POST /api/deploy` answers 409, logging `[deploy] options refused — daemon features <reason> age=…s`. This matters because since #629 every prod deploy of `main` re-installs the daemon from `main`: if `main` is behind, a daemon from before #616 comes back, and it would ignore options (a ticked Dry run would deploy for real).
+
+**Second line of defence: `.opts` triggers.** A trigger with options is written as `<ts>-<env>.opts`; plain deploys and rollbacks stay `<ts>-<env>.json`. A daemon from before #616 reads only `*.json`, so even if the backend were fooled it could never run an options trigger as a plain deploy; plain deploys keep working with any daemon. This daemon reads both kinds, oldest first. An `.opts` trigger left in the queue for more than 30 minutes (e.g. queued just before an older daemon took over) is refused, not run: `refused expired options trigger … deploy NOT run`. To see stranded ones: `ls ~/deploy-queue/*.opts`; delete them, or start the new daemon (it refuses the expired ones).
+
+So **the toggles work only after the new daemon is installed and restarted:**
+
+- dev, before the next prod release: put `~/MyPortfolioSite-dev` on `dev`, then `bash ~/MyPortfolioSite-dev/scripts/deploy/install-deploy-daemon.sh` and `sudo systemctl restart deploy-daemon`
+- otherwise: the prod deploy of `main` installs it (`[deploy:daemon-install] … restart=needed`); then `sudo systemctl restart deploy-daemon`
+
+Check with `journalctl -u deploy-daemon -n 20 --no-pager | grep -E "deploy options #616|features file written|heartbeat started"`, `cat ~/deploy-queue/.daemon-features` (expect `options_queue=opts` and an `instance=`) and `stat -c '%y' ~/deploy-queue/.daemon-features` (expect within the last 10 s or so).
+
+**Recovery:** toggles greyed out with "has not checked in for over a minute" → the daemon is stopped or was replaced: `systemctl status deploy-daemon`, then `sudo systemctl restart deploy-daemon` (and re-install from `dev` with `install-deploy-daemon.sh` if `journalctl` shows an older start line without `deploy options #616`). Going back to a pre-#616 daemon needs nothing by hand: a stop removes the file, a kill leaves it stale within a minute, and that daemon never reads `.opts` triggers.
 
 **Lock (#631):** the daemon holds an `flock` on `~/.deploy-daemon.lock` (needs `flock`, from util-linux, which Ubuntu installs by default) for as long as it runs. The kernel releases it when the process dies, so a crash, OOM kill or power cut can't leave a stale lock. The file stays there between runs, and that's normal: a leftover file isn't a held lock. At start the journal shows one of:
 

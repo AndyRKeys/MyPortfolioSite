@@ -106,6 +106,39 @@ async function replaceMedia(client, postId, mediaItems) {
   );
 }
 
+// Inserts one travel memory (and its media) with the given client, inside the
+// caller's transaction; returns its id. body is CreateTravelSchema's output.
+// isSample (#616) is for the dev seeding code only (utils/devSeed.js): no
+// request schema has an is_sample field, so the API can't set it.
+export async function insertTravel(client, body, { isSample = false } = {}) {
+  const { title, location, notes, media_items, lat, lng, post_date, publish } = body;
+  const latVal      = lat  != null ? parseFloat(lat)  : null;
+  const lngVal      = lng  != null ? parseFloat(lng)  : null;
+  const postDateVal = post_date || null;
+  const publishedAt = publish ? new Date() : null;
+
+  const slug = await findUniqueSlug(client, slugify(title, 'travel'));
+
+  const firstMedia = media_items && media_items.length ? media_items[0] : null;
+  const insert = await client.query(
+    `INSERT INTO posts
+       (post_type, title, slug, body_markdown, post_date, published_at,
+        location, media_url, media_type, lat, lng, is_sample)
+     VALUES ('travel', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+     RETURNING id`,
+    [title.trim(), slug, notes?.trim() || '', postDateVal, publishedAt,
+     location?.trim() || null,
+     firstMedia?.url || null, firstMedia?.type || null,
+     latVal, lngVal, isSample]
+  );
+  const postId = insert.rows[0].id;
+
+  if (media_items && media_items.length) {
+    await replaceMedia(client, postId, media_items);
+  }
+  return postId;
+}
+
 // Public: published travel posts
 router.get('/', travelRateLimit, resolveUser, publicCache(60), async (req, res, next) => {
   try {
@@ -174,40 +207,15 @@ router.post('/', travelRateLimit, resolveUser, authenticate, validate(CreateTrav
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const { title, location, notes, media_items, lat, lng, post_date, publish } = req.body;
+    const { title, publish } = req.body;
     // title guaranteed present by validate()
-
-    const latVal     = lat  != null ? parseFloat(lat)  : null;
-    const lngVal     = lng  != null ? parseFloat(lng)  : null;
-    const postDateVal = post_date || null;
-    const publishedAt = publish ? new Date() : null;
-
-    const slug = await findUniqueSlug(client, slugify(title, 'travel'));
-
-    const firstMedia = media_items && media_items.length ? media_items[0] : null;
-    const insert = await client.query(
-      `INSERT INTO posts
-         (post_type, title, slug, body_markdown, post_date, published_at,
-          location, media_url, media_type, lat, lng)
-       VALUES ('travel', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-       RETURNING id`,
-      [title.trim(), slug, notes?.trim() || '', postDateVal, publishedAt,
-       location?.trim() || null,
-       firstMedia?.url || null, firstMedia?.type || null,
-       latVal, lngVal]
-    );
-    const postId = insert.rows[0].id;
-
-    if (media_items && media_items.length) {
-      await replaceMedia(client, postId, media_items);
-    }
-
+    const postId = await insertTravel(client, req.body);
     await client.query('COMMIT');
 
     const result = await pool.query(
       `SELECT ${TRAVEL_COLS} FROM posts p WHERE p.id = $1`, [postId]
     );
-    await logAudit(req, 'travel.create', 'travel', postId, { title: title.trim(), published: !!publishedAt });
+    await logAudit(req, 'travel.create', 'travel', postId, { title: title.trim(), published: !!publish });
     res.status(201).json(result.rows[0]);
   } catch (err) {
     await client.query('ROLLBACK');

@@ -203,11 +203,37 @@ try {
   let deployReply = { status: 200, contentType: 'text/event-stream', body: 'data: {"type":"done"}\n\n' };
   // I5d: answer GET /api/deploy/branches with this instead of sending it
   let branchesReply = null;
+  // I5e (#616): answer GET /api/deploy/status / GET /api/dev/seed(/older-copies)
+  // with these when set. Sample data changes (POST/DELETE /api/dev/seed…) are
+  // ALWAYS answered here, never sent: a real Remove would delete sample data
+  // someone added to the dev site on purpose.
+  let statusReply = null;
+  let seedStatusReply = null;
+  let olderListReply = null;
+  const seedRequests = [];
+  let seedReply = { status: 200, contentType: 'application/json', body: '{}' };
   await page.setRequestInterception(true);
   page.on('request', (req) => {
-    if (branchesReply && req.method() === 'GET' && new URL(req.url()).pathname === '/api/deploy/branches') {
+    const reqPath = new URL(req.url()).pathname.replace(/\/+$/, '');
+    if (branchesReply && req.method() === 'GET' && reqPath === '/api/deploy/branches') {
       req.respond(branchesReply);
       return;
+    }
+    if (statusReply && req.method() === 'GET' && reqPath === '/api/deploy/status') {
+      req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(statusReply) });
+      return;
+    }
+    if (reqPath === '/api/dev/seed' || reqPath === '/api/dev/seed/older-copies') {
+      if (req.method() !== 'GET') {
+        seedRequests.push({ method: req.method(), path: reqPath, body: req.postData() || '' });
+        req.respond(seedReply);
+        return;
+      }
+      const canned = reqPath === '/api/dev/seed' ? seedStatusReply : olderListReply;
+      if (canned) {
+        req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(canned) });
+        return;
+      }
     }
     if (req.method() === 'POST' && req.url().includes('/api/debug/errors')) {
       req.respond({ status: 200, contentType: 'application/json', body: '{"received":true}' });
@@ -233,7 +259,9 @@ try {
   });
 
   // Auto-accept all confirm() dialogs (delete confirmations, etc.).
-  page.on('dialog', async dialog => dialog.accept());
+  // The last dialog's text is kept so a test can check what a confirm said (#616).
+  let lastDialog = '';
+  page.on('dialog', async dialog => { lastDialog = dialog.message(); await dialog.accept(); });
 
   // ── Authenticated page load ──────────────────────────────────────────────
 
@@ -591,6 +619,146 @@ try {
     interact('Branch list 429 — commit browser and history load for dev', false, e.message);
   } finally {
     branchesReply = null;
+  }
+
+  // ── I5e: deploy options and Sample data (#616) ───────────────────────────
+  // Every deploy POST and every sample data change is answered by the
+  // interception above — nothing is queued, added or removed.
+  console.log('\n🧪 I5e — deploy options and Sample data (requests intercepted)');
+  let realStatus = null;
+  try {
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    realStatus = await page.evaluate(async (token) => {
+      const r = await fetch('/api/deploy/status', { headers: { Authorization: `Bearer ${token}` } });
+      return r.json();
+    }, testToken);
+    const isProd = realStatus.env === 'prod';
+    const expectedOptions = isProd ? ['dry_run'] : ['seed', 'dry_run', 'skip_regression'];
+    interact(`Deploy options — the backend offers ${expectedOptions.join(', ')} on ${realStatus.env}, and says whether the daemon applies them`,
+      JSON.stringify(realStatus.deploy_options) === JSON.stringify(expectedOptions)
+        && ['ok', 'missing', 'old-daemon', 'stale'].includes(realStatus.options_reason),
+      JSON.stringify({ options: realStatus.deploy_options, reason: realStatus.options_reason }));
+
+    // A daemon that applies options: tick every one shown and check what Deploy sends
+    statusReply = { ...realStatus, can_deploy: true, options_supported: true, options_reason: 'ok' };
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
+    const shown = await page.$$eval('#deploy-options .deploy-option:not(.hidden) input', els => els.map(e => ({ name: e.name, disabled: e.disabled })));
+    interact('Deploy options — only this env\'s options are shown, enabled',
+      JSON.stringify(shown.map(o => o.name)) === JSON.stringify(expectedOptions) && shown.every(o => !o.disabled), JSON.stringify(shown));
+    const labelled = await page.$$eval('#deploy-options .deploy-option:not(.hidden)', els => els.every(l => l.querySelector('input') && l.textContent.trim().length > 0));
+    smoke('Deploy options — every checkbox is inside its text label', labelled);
+    for (const o of shown) await page.click(`#deploy-options input[name="${o.name}"]`);
+    deployRequests.length = 0;
+    deployReply = sse({ type: 'started', fromByte: 0, runId: '00000000-0000-4000-8000-0000000000e3' }, { type: 'done', status: 'dry_run' });
+    await page.$eval('#deploy-message', el => { el.textContent = ''; });
+    await page.click('#deploy-btn');
+    await page.waitForFunction(() => document.getElementById('deploy-message')?.textContent.trim().length > 0, { timeout: 10000 });
+    const sent = deployRequests[0] ? JSON.parse(deployRequests[0]) : {};
+    const wanted = Object.fromEntries(expectedOptions.map(n => [n, true]));
+    interact('Deploy options — ticked options are sent as { name: true }', JSON.stringify(sent.options) === JSON.stringify(wanted), JSON.stringify(sent));
+    // #616 review: a dry run never switches the checkout, so the confirm says exactly that
+    interact('Deploy options — the confirm names the options and says what a dry run does and does not change',
+      /Options: .*dry run/.test(lastDialog) && /fetches the branch/.test(lastDialog) && /Nothing is switched, rebuilt or restarted/.test(lastDialog), lastDialog);
+    const after = await page.evaluate(() => ({
+      message: document.getElementById('deploy-message').textContent,
+      ticked:  document.querySelectorAll('#deploy-options input:checked').length,
+    }));
+    interact('Deploy options — a dry run is reported as one, and the options are cleared', /Dry run complete — the branch was fetched; the site, checkout/.test(after.message) && after.ticked === 0, JSON.stringify(after));
+
+    // A daemon whose heartbeat stopped (or an older one): shown but disabled, with why; Deploy sends no options
+    statusReply = { ...realStatus, can_deploy: true, options_supported: false, options_reason: 'stale' };
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
+    const old = await page.evaluate(() => ({
+      disabled: [...document.querySelectorAll('#deploy-options .deploy-option:not(.hidden) input')].every(i => i.disabled),
+      hint:     document.getElementById('deploy-options-hint').textContent,
+    }));
+    deployRequests.length = 0;
+    deployReply = sse({ type: 'done', status: 'ok' });
+    await page.click('#deploy-btn');
+    await page.waitForFunction(() => document.getElementById('deploy-message')?.textContent.includes('Deploy'), { timeout: 10000 });
+    const plain = deployRequests[0] ? JSON.parse(deployRequests[0] || '{}') : {};
+    interact('Deploy options — with a stale or older daemon they are disabled, say why, and none are sent',
+      old.disabled && /not checked in for over a minute/.test(old.hint) && !('options' in plain), JSON.stringify({ old, plain }));
+  } catch (e) {
+    interact('Deploy options — shown, sent and cleared correctly', false, e.message);
+  } finally {
+    statusReply = null;
+    deployReply = sse({ type: 'done' });
+  }
+
+  try {
+    // The real GET /api/dev/seed decides whether the section exists: 404 on prod
+    seedStatusReply = null;
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    const realSeed = await page.evaluate(async (token) => (await fetch('/api/dev/seed', { headers: { Authorization: `Bearer ${token}` } })).status, testToken);
+    const hidden = await page.$eval('#sample-data-section', el => el.classList.contains('hidden'));
+    if (realStatus?.env === 'prod') {
+      interact('Sample data (prod) — routes are 404 and the section is hidden', realSeed === 404 && hidden, JSON.stringify({ realSeed, hidden }));
+    } else {
+      interact('Sample data (dev) — the section is shown', realSeed === 200 && !hidden, JSON.stringify({ realSeed, hidden }));
+
+      seedStatusReply = {
+        env: 'dev',
+        sample: { blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, tags: 4, total: 46 },
+        older_copies: { blog: 2, travel: 0, task: 0, note: 0, total: 2 },
+      };
+      await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await page.waitForSelector('#sample-data-section:not(.hidden)', { timeout: 8000 });
+      const counts = await page.$eval('#sample-data-counts', el => el.textContent);
+      interact('Sample data — shows what is there now', counts.includes('18 posts, 8 travel memories, 14 tasks and 6 notes'), counts);
+
+      const readMessage = async () => {
+        await page.waitForFunction(() => /^(Added|Removed|Could not)/.test(document.getElementById('sample-data-message')?.textContent || ''), { timeout: 8000 });
+        return page.$eval('#sample-data-message', el => el.textContent);
+      };
+      seedRequests.length = 0;
+      seedReply = { status: 200, contentType: 'application/json', body: JSON.stringify({ added: 3, skipped: 43, failed: 0, check: 'ok', problems: [], items: [] }) };
+      await page.click('#sample-add-btn');
+      let msg = await readMessage();
+      interact('Sample data — Add sends POST and says what it did', seedRequests[0]?.method === 'POST' && msg === 'Added 3, 43 already there.', JSON.stringify({ msg, seedRequests }));
+
+      await page.$eval('#sample-data-message', el => { el.textContent = ''; });
+      seedRequests.length = 0;
+      seedReply = { status: 200, contentType: 'application/json', body: JSON.stringify({ removed: { blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, tags: 4, total: 46 } }) };
+      await page.click('#sample-remove-btn');
+      msg = await readMessage();
+      interact('Sample data — Remove confirms with the counts first', lastDialog.startsWith('Remove 18 posts, 8 travel memories, 14 tasks and 6 notes?'), lastDialog);
+      interact('Sample data — Remove sends DELETE and says what went', seedRequests[0]?.method === 'DELETE' && seedRequests[0]?.path === '/api/dev/seed' && msg.startsWith('Removed 18 posts') && msg.includes('4 unused sample tags'), JSON.stringify({ msg, seedRequests }));
+
+      const ID1 = '11111111-2222-4333-8444-555555555555';
+      const ID2 = '11111111-2222-4333-8444-666666666666';
+      olderListReply = { items: [
+        { type: 'blog', id: ID1, title: '<img src=x onerror="window.e2eXss=1">Old copy', slug: 'old-copy-1' },
+        { type: 'blog', id: ID2, title: 'Old copy', slug: 'old-copy-2' },
+      ], counts: { blog: 2, travel: 0, task: 0, note: 0, total: 2 } };
+      const olderShown = await page.$eval('#sample-older', el => !el.classList.contains('hidden'));
+      await page.click('#sample-older-show-btn');
+      await page.waitForSelector('#sample-older-list:not(.hidden) li', { timeout: 8000 });
+      const listed = await page.evaluate(() => ({
+        items: [...document.querySelectorAll('#sample-older-list li')].map(li => li.textContent),
+        imgs:  document.querySelectorAll('#sample-older-list img').length,
+        xss:   Boolean(window.e2eXss),
+      }));
+      interact('Sample data — older copies are listed as text before removing', olderShown && listed.items.length === 2 && listed.imgs === 0 && !listed.xss
+        && listed.items[0].includes('<img'), JSON.stringify(listed));
+      await page.$eval('#sample-data-message', el => { el.textContent = ''; });
+      seedRequests.length = 0;
+      seedReply = { status: 200, contentType: 'application/json', body: JSON.stringify({ removed: { blog: 2, travel: 0, task: 0, note: 0, total: 2 }, ignored: 0 }) };
+      await page.click('#sample-older-remove-btn');
+      msg = await readMessage();
+      const body = seedRequests[0] ? JSON.parse(seedRequests[0].body) : {};
+      interact('Sample data — removing older copies sends exactly the listed ids',
+        seedRequests[0]?.method === 'DELETE' && seedRequests[0]?.path === '/api/dev/seed/older-copies'
+          && JSON.stringify(body.items) === JSON.stringify([{ type: 'blog', id: ID1 }, { type: 'blog', id: ID2 }])
+          && msg === 'Removed 2 older copies.', JSON.stringify({ msg, body }));
+    }
+  } catch (e) {
+    interact('Sample data — section works', false, e.message);
+  } finally {
+    seedStatusReply = null;
+    olderListReply = null;
   }
 
   // ── I6: full-text search returns results (#157) ──────────────────────────

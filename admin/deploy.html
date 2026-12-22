@@ -46,6 +46,22 @@
                     </select>
                     <input type="text" id="deploy-branch-input" placeholder="or type a branch name" />
                 </div>
+                <fieldset id="deploy-options" class="deploy-options hidden" aria-describedby="deploy-options-hint">
+                    <legend>Deploy options</legend>
+                    <label class="deploy-option hidden" data-option="seed">
+                        <input type="checkbox" id="deploy-opt-seed" name="seed">
+                        <span>Add sample data after deploying</span>
+                    </label>
+                    <label class="deploy-option hidden" data-option="dry_run">
+                        <input type="checkbox" id="deploy-opt-dry-run" name="dry_run">
+                        <span>Dry run (fetch and check only — nothing is switched, rebuilt or restarted)</span>
+                    </label>
+                    <label class="deploy-option hidden" data-option="skip_regression">
+                        <input type="checkbox" id="deploy-opt-skip-regression" name="skip_regression">
+                        <span>Skip regression tests</span>
+                    </label>
+                    <p id="deploy-options-hint" class="hint hidden"></p>
+                </fieldset>
                 <div class="form-actions" style="margin-top:1rem">
                     <button type="button" id="fetch-btn" class="btn-secondary" disabled>Fetch</button>
                     <button type="button" id="deploy-btn" class="btn-primary" disabled>Deploy latest</button>
@@ -66,6 +82,29 @@
                     <h3 style="font-size:0.9rem;color:var(--color-text-muted);margin-bottom:0.5rem">Deploy history</h3>
                     <div id="deploy-log-list"><p class="hint">Loading…</p></div>
                 </div>
+            </div>
+
+            <!-- Dev only (#616): shown when GET /api/dev/seed answers; it is 404 on prod -->
+            <div class="admin-card hidden" id="sample-data-section" aria-labelledby="sample-data-title">
+                <h2 class="admin-card-title" id="sample-data-title">Sample data</h2>
+                <p class="hint">Sample blog posts, travel memories, Workspace tasks and notes for trying dev. Remove deletes only items added as sample data; your own stay, even with the same title.</p>
+                <p id="sample-data-counts" class="sample-data-counts">Loading…</p>
+                <div class="form-actions">
+                    <button type="button" id="sample-add-btn" class="btn-primary">Add sample data</button>
+                    <button type="button" id="sample-remove-btn" class="btn-secondary btn-danger">Remove sample data</button>
+                </div>
+                <div id="sample-older" class="sample-older hidden">
+                    <h3>Older copies</h3>
+                    <p id="sample-older-text"></p>
+                    <div class="form-actions">
+                        <button type="button" id="sample-older-show-btn" class="btn-secondary">Show older copies</button>
+                    </div>
+                    <ul id="sample-older-list" class="sample-older-list hidden"></ul>
+                    <div class="form-actions">
+                        <button type="button" id="sample-older-remove-btn" class="btn-secondary btn-danger hidden">Remove these older copies</button>
+                    </div>
+                </div>
+                <p id="sample-data-message" class="admin-message" role="status" aria-live="polite"></p>
             </div>
         </section>
     </main>

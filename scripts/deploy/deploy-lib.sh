@@ -150,6 +150,11 @@ ddie() {
 #   out=$(try_root ufw status) && echo "$out" | grep ...
 #   if try_root systemctl is-active docker; then ...; fi
 #   try_root returns 126 → caller should dinfo-skip, not dwarn
+# True when deploy.sh was given --dry-run (#616 review): every step that would
+# write to the checkout, .env, certs or containers checks this and reports
+# what it would do instead.
+_dry_run() { [ "${DRY_RUN:-0}" = "1" ]; }
+
 try_root() {
   if [ "$(id -u)" -eq 0 ]; then
     "$@"
@@ -247,6 +252,10 @@ ensure_repo_cloned() {
   dsection "Phase 1: ensuring repository exists"
 
   if [ ! -d "$REPO_DIR" ]; then
+    if _dry_run; then
+      dstatus repo status=missing reason=dry-run-no-clone
+      ddie "Dry run: repo not found at $REPO_DIR — a real deploy would clone it; nothing was changed."
+    fi
     dinfo "Repo not found at $REPO_DIR — cloning..."
     git clone "$REPO_URL" "$REPO_DIR" 2>&1 | _log_cmd || ddie "git clone failed. Check your internet connection."
     cd "$REPO_DIR"
@@ -278,6 +287,44 @@ update_to_branch() {
     dok "Updated: ${PRE_SHA:0:7} → ${NEW_SHA:0:7}"
     dstatus git status=updated branch="$BRANCH" pre="${PRE_SHA:0:7}" sha="${NEW_SHA:0:7}"
   fi
+}
+
+# Dry run (#616 review): compare the checkout with origin/$BRANCH without
+# switching anything. The caller (deploy daemon, dev-deploy.ps1 -DryRun) has
+# fetched the branch. Sets PRE_SHA (current HEAD) and NEW_SHA (the commit a
+# real deploy would check out). Read-only: --no-optional-locks keeps
+# `git status` from refreshing the index.
+describe_dry_run_target() {
+  dsection "Phase 2: dry run — checkout vs origin/$BRANCH (nothing is switched)"
+
+  cd "$REPO_DIR"
+
+  local current target behind ahead files dirty
+  current=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || echo "detached")
+  PRE_SHA=$(git rev-parse HEAD 2>/dev/null || echo "none")
+  if ! target=$(git rev-parse --verify --quiet "refs/remotes/origin/${BRANCH}^{commit}"); then
+    dstatus dry-run-target status=failed reason=no-remote-ref branch="$BRANCH"
+    ddie "Dry run: origin/$BRANCH not found — run 'git fetch origin $BRANCH' first (the dashboard's dry run fetches it). Nothing was changed."
+  fi
+  NEW_SHA="$target"
+  behind=$(git rev-list --count "HEAD..$target" 2>/dev/null || echo "?")
+  ahead=$(git rev-list --count "$target..HEAD" 2>/dev/null || echo "?")
+  files=$(git diff --name-only HEAD "$target" 2>/dev/null | wc -l | tr -d ' ')
+  dirty=$(git --no-optional-locks status --porcelain --untracked-files=no 2>/dev/null | wc -l | tr -d ' ')
+
+  dstatus dry-run-target status=ok current="$current" current_sha="${PRE_SHA:0:7}" branch="$BRANCH" target_sha="${NEW_SHA:0:7}" behind="$behind" ahead="$ahead" files_changed="$files" dirty="$dirty"
+  dinfo "Checkout now : $current at ${PRE_SHA:0:7} (left as it is)"
+  dinfo "Would deploy : origin/$BRANCH at ${NEW_SHA:0:7} — $behind commit(s) to take, $files file(s) changed"
+  if [ "$current" != "$BRANCH" ]; then
+    dinfo "A real deploy would switch the checkout from $current to $BRANCH."
+  fi
+  if [ "$ahead" != "0" ] && [ "$ahead" != "?" ]; then
+    dwarn "The checkout has $ahead commit(s) not on origin/$BRANCH — a real deploy's hard reset would drop them from the checkout."
+  fi
+  if [ "$dirty" != "0" ]; then
+    dwarn "The checkout has $dirty modified tracked file(s) — a real deploy's hard reset would discard them."
+  fi
+  dinfo "The pre-flight checks below use the files in the current checkout (${PRE_SHA:0:7}), not origin/$BRANCH's."
 }
 
 # Record current HEAD as the deploy SHA without performing any git update.

@@ -39,6 +39,8 @@ const ACTION_CLASS = {
   'workspace.note.delete':   'activity-danger',
   'workspace.tag.rename':    'activity-info',
   'workspace.tag.delete':    'activity-danger',
+  'seed.add':                'activity-success',
+  'seed.remove':             'activity-danger',
 };
 
 function actionClass(action) {
@@ -77,6 +79,8 @@ const ACTION_ICON = {
   'workspace.note.delete':   '✗',
   'workspace.tag.rename':    '✎',
   'workspace.tag.delete':    '✗',
+  'seed.add':                '+',
+  'seed.remove':             '✗',
 };
 
 function actionIcon(action) {
@@ -111,6 +115,11 @@ function detailSummary(detail) {
   if (detail.title) return escapeHtml(detail.title);
   if (detail.sha)   return escapeHtml(detail.sha.slice(0, 8));
   if (detail.env)   return escapeHtml(detail.env);
+  // Sample data (#616): seed.add / seed.remove
+  if (typeof detail.added === 'number') return escapeHtml(`added ${detail.added}, ${detail.skipped ?? 0} already there`);
+  if (typeof detail.removed?.total === 'number') {
+    return escapeHtml(`removed ${detail.removed.total}${detail.kind === 'older-copies' ? ' older copies' : ''}`);
+  }
   return '';
 }
 

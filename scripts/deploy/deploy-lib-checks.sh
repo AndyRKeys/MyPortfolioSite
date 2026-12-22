@@ -167,6 +167,14 @@ auto_detect_lan_ip() {
 
   dinfo "Detected LAN IP: $detected"
 
+  if _dry_run; then
+    # Used for this run's checks only; .env is left as it is
+    export LAN_IP="$detected"
+    dstatus lan-ip status=detected reason=dry-run-not-written
+    dinfo "Dry run: .env not changed — a real deploy would write LAN_IP=$detected to $ENV_FILE"
+    return 0
+  fi
+
   if grep -qE '^LAN_IP=' "$ENV_FILE" 2>/dev/null; then
     sed -i "s|^LAN_IP=.*|LAN_IP=${detected}|" "$ENV_FILE"
   else

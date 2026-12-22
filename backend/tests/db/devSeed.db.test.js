@@ -1,0 +1,263 @@
+/**
+ * Dev sample data on real PostgreSQL (#616): the is_sample migration, adding
+ * twice, removing only sample rows (the owner's own items stay, even with a
+ * sample's title), sample tags, the older-copies clean-up, the routes, and
+ * that the normal API can't set or clear is_sample.
+ */
+import { describe, it, expect, beforeEach, afterAll, afterEach } from 'vitest';
+import { readFile } from 'fs/promises';
+import { api, pool, resetWorkspace, createTask, createNote, auditRows } from './helpers.js';
+import {
+  addSampleData, removeSampleData, countSampleData, listOlderCopies, removeOlderCopies, SeedBusyError,
+} from '../../utils/devSeed.js';
+import { BLOG_POSTS, TRAVEL_MEMORIES, WORKSPACE_TASKS, WORKSPACE_NOTES } from '../../scripts/seed-data.js';
+
+const TOTAL = BLOG_POSTS.length + TRAVEL_MEMORIES.length + WORKSPACE_TASKS.length + WORKSPACE_NOTES.length;
+const one = async (sql, params = []) => (await pool.query(sql, params)).rows[0];
+const count = async (sql, params = []) => (await one(sql, params)).n;
+
+// schema.sql lacks migration 002's media columns (full_url, thumb_url,
+// media_status), which the travel routes read, so apply 002 as a real DB has it
+const media002 = await readFile(new URL('../../db/migrations/002_media_processing_columns.sql', import.meta.url), 'utf8');
+
+const originalEnv = process.env.DEPLOY_ENV;
+beforeEach(async () => {
+  await resetWorkspace();
+  await pool.query(media002);
+  await pool.query('TRUNCATE posts CASCADE');
+  process.env.DEPLOY_ENV = 'dev';
+});
+afterEach(() => { process.env.DEPLOY_ENV = originalEnv; });
+afterAll(() => pool.end());
+
+async function ownPost(type, title) {
+  return one(`INSERT INTO posts (post_type, title, slug) VALUES ($1, $2, $3) RETURNING id`,
+    [type, title, `own-${Math.random().toString(36).slice(2)}`]);
+}
+
+describe('migration 006', () => {
+  it('applies twice, adds is_sample NOT NULL DEFAULT false, and marks no existing row', async () => {
+    await ownPost('blog', BLOG_POSTS[0].title);          // a row with a sample's title
+    await createTask({ title: WORKSPACE_TASKS[0].title, tags: ['home'] });
+    for (const t of ['posts', 'workspace_tasks', 'workspace_notes', 'workspace_tags']) {
+      await pool.query(`ALTER TABLE ${t} DROP COLUMN is_sample`);
+    }
+    const sql = await readFile(new URL('../../db/migrations/006_sample_data_flag.sql', import.meta.url), 'utf8');
+    await pool.query(sql);
+    await pool.query(sql);
+    const cols = (await pool.query(`SELECT table_name, data_type, is_nullable, column_default
+      FROM information_schema.columns WHERE column_name = 'is_sample' ORDER BY table_name`)).rows;
+    expect(cols).toEqual(['posts', 'workspace_notes', 'workspace_tags', 'workspace_tasks'].map((table_name) => ({
+      table_name, data_type: 'boolean', is_nullable: 'NO', column_default: 'false',
+    })));
+    expect(await count('SELECT count(*)::int AS n FROM posts WHERE is_sample')).toBe(0);
+    expect(await count('SELECT count(*)::int AS n FROM workspace_tasks WHERE is_sample')).toBe(0);
+    expect(await count('SELECT count(*)::int AS n FROM workspace_tags WHERE is_sample')).toBe(0);
+  });
+});
+
+describe('adding', () => {
+  it('adds every sample, flagged, and passes its own read-back', async () => {
+    const r = await addSampleData();
+    expect(r).toMatchObject({ added: TOTAL, skipped: 0, failed: 0, wrong: 0, check: 'ok', due_now: 6 });
+    expect(r.by_type).toEqual({
+      blog:   { added: BLOG_POSTS.length, skipped: 0, failed: 0 },
+      travel: { added: TRAVEL_MEMORIES.length, skipped: 0, failed: 0 },
+      task:   { added: WORKSPACE_TASKS.length, skipped: 0, failed: 0 },
+      note:   { added: WORKSPACE_NOTES.length, skipped: 0, failed: 0 },
+    });
+    expect(await count('SELECT count(*)::int AS n FROM posts WHERE NOT is_sample')).toBe(0);
+    expect(await countSampleData()).toEqual({
+      blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, tags: 4, total: TOTAL,
+    });
+    // Published and draft as listed; done tasks done; pinned notes pinned
+    expect(await count(`SELECT count(*)::int AS n FROM posts WHERE post_type = 'blog' AND published_at IS NULL`)).toBe(3);
+    expect(await count('SELECT count(*)::int AS n FROM workspace_tasks WHERE done AND completed_at IS NOT NULL')).toBe(2);
+    expect(await count('SELECT count(*)::int AS n FROM workspace_notes WHERE pinned')).toBe(2);
+  });
+
+  it('adds nothing the second time', async () => {
+    await addSampleData();
+    const r = await addSampleData();
+    expect(r).toMatchObject({ added: 0, skipped: TOTAL, failed: 0, check: 'ok' });
+    expect((await countSampleData()).total).toBe(TOTAL);
+  });
+
+  it('skips a title that is already there, flagged or not, and adds only what is missing', async () => {
+    await ownPost('blog', BLOG_POSTS[0].title);
+    await createTask({ title: WORKSPACE_TASKS[0].title });
+    const r = await addSampleData();
+    expect(r.added).toBe(TOTAL - 2);
+    expect(r.items.filter((i) => i.status === 'skipped').map((i) => i.title))
+      .toEqual([BLOG_POSTS[0].title, WORKSPACE_TASKS[0].title]);
+    expect(await count('SELECT count(*)::int AS n FROM posts WHERE title = $1', [BLOG_POSTS[0].title])).toBe(1);
+  });
+
+  it('reports extra copies of a post as a warning, not a failure', async () => {
+    await addSampleData();
+    await ownPost('blog', BLOG_POSTS[1].title);
+    const r = await addSampleData();
+    expect(r.check).toBe('ok');
+    expect(r.warnings).toEqual([`Blog "${BLOG_POSTS[1].title}" is there 2 times`]);
+  });
+
+  it('fails the check if a task is there twice', async () => {
+    await createTask({ title: WORKSPACE_TASKS[2].title });
+    await createTask({ title: WORKSPACE_TASKS[2].title });
+    const r = await addSampleData();
+    expect(r.check).toBe('failed');
+    expect(r.problems).toContain(`Task "${WORKSPACE_TASKS[2].title}" is there 2 times, expected once`);
+  });
+
+  it('flags only the tags it creates: an existing tag of the owner\'s stays theirs', async () => {
+    await createTask({ title: 'Own task', tags: ['Home'] });
+    await addSampleData();
+    const tags = (await pool.query('SELECT name, is_sample FROM workspace_tags ORDER BY lower(name)')).rows;
+    expect(tags).toEqual([
+      { name: 'Home', is_sample: false },
+      { name: 'reference', is_sample: true },
+      { name: 'server', is_sample: true },
+      { name: 'site', is_sample: true },
+    ]);
+  });
+
+  it('refuses to run alongside another add or remove', async () => {
+    const holder = await pool.connect();
+    try {
+      await holder.query('SELECT pg_advisory_lock($1)', [6160616]);
+      await expect(addSampleData()).rejects.toBeInstanceOf(SeedBusyError);
+      await expect(removeSampleData()).rejects.toBeInstanceOf(SeedBusyError);
+    } finally {
+      await holder.query('SELECT pg_advisory_unlock($1)', [6160616]);
+      holder.release();
+    }
+    expect((await addSampleData()).added).toBe(TOTAL);
+  });
+});
+
+describe('removing', () => {
+  it('deletes only sample rows: own items with a sample\'s title stay, one of each type', async () => {
+    await addSampleData();
+    const ownBlog   = await ownPost('blog', BLOG_POSTS[0].title);
+    const ownTravel = await ownPost('travel', TRAVEL_MEMORIES[0].title);
+    const ownTask   = await createTask({ title: WORKSPACE_TASKS[0].title, tags: ['server'] });
+    const ownNote   = await createNote({ title: WORKSPACE_NOTES[0].title, tags: ['mine'] });
+
+    expect(await countSampleData()).toMatchObject({ blog: 18, travel: 8, tasks: 14, notes: 6, tags: 3, total: TOTAL });
+    const removed = await removeSampleData();
+    expect(removed).toEqual({ blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, tags: 3, total: TOTAL });
+
+    expect((await pool.query('SELECT id FROM posts ORDER BY post_type')).rows.map((r) => r.id)).toEqual([ownBlog.id, ownTravel.id]);
+    expect((await pool.query('SELECT id FROM workspace_tasks')).rows).toEqual([{ id: ownTask.id }]);
+    expect((await pool.query('SELECT id FROM workspace_notes')).rows).toEqual([{ id: ownNote.id }]);
+    // 'server' is a sample tag still used by the owner's task: it stays, linked
+    const tags = (await pool.query('SELECT name FROM workspace_tags ORDER BY name')).rows.map((r) => r.name);
+    expect(tags).toEqual(['mine', 'server']);
+    expect((await api('get', `/workspace/tasks/${ownTask.id}`)).body.tags.map((t) => t.name)).toEqual(['server']);
+    // No tag links left pointing at deleted items
+    expect(await count(`SELECT count(*)::int AS n FROM workspace_item_tags l
+      WHERE NOT EXISTS (SELECT 1 FROM workspace_tasks WHERE id = l.item_id)
+        AND NOT EXISTS (SELECT 1 FROM workspace_notes WHERE id = l.item_id)`)).toBe(0);
+    expect(await countSampleData()).toMatchObject({ total: 0, tags: 0 });
+  });
+
+  it('removes nothing when there is nothing flagged', async () => {
+    await ownPost('blog', BLOG_POSTS[0].title);
+    expect((await removeSampleData()).total).toBe(0);
+    expect(await count('SELECT count(*)::int AS n FROM posts')).toBe(1);
+  });
+});
+
+describe('older copies (seeded before #616)', () => {
+  it('lists unflagged items with a sample title, extra copies included, and removes only confirmed ones that still match', async () => {
+    const a  = await ownPost('blog', BLOG_POSTS[0].title);
+    const a2 = await ownPost('blog', BLOG_POSTS[0].title);                   // the slug-1 copy
+    const t  = await ownPost('travel', TRAVEL_MEMORIES[0].title);
+    const task = await createTask({ title: WORKSPACE_TASKS[0].title, tags: ['home'] });
+    const note = await createNote({ title: WORKSPACE_NOTES[0].title });
+    const mine = await ownPost('blog', 'My own post');
+    const myTrip = await ownPost('travel', 'My Trip');
+    await addSampleData();                                                   // flagged ones aren't older copies
+    const flagged = await one('SELECT id FROM posts WHERE is_sample LIMIT 1');
+
+    const listed = await listOlderCopies();
+    expect(listed.counts).toEqual({ blog: 2, travel: 1, task: 1, note: 1, total: 5 });
+    expect(listed.items.map((i) => i.id).sort()).toEqual([a.id, a2.id, t.id, task.id, note.id].sort());
+
+    const res = await removeOlderCopies([
+      ...listed.items.map(({ type, id }) => ({ type, id })),
+      { type: 'blog', id: mine.id },          // not a sample title: never removed
+      { type: 'travel', id: myTrip.id },
+      { type: 'blog', id: flagged.id },       // flagged: Remove's job, not this one's
+      { type: 'note', id: a.id },             // wrong type for that id
+    ]);
+    expect(res).toEqual({ removed: { blog: 2, travel: 1, task: 1, note: 1, total: 5 }, ignored: 4 });
+    expect(await count('SELECT count(*)::int AS n FROM posts WHERE id = ANY($1)', [[mine.id, myTrip.id, flagged.id]])).toBe(3);
+    expect(await count(`SELECT count(*)::int AS n FROM workspace_item_tags WHERE item_id = $1`, [task.id])).toBe(0);
+    expect((await listOlderCopies()).counts.total).toBe(0);
+  });
+});
+
+describe('the normal API cannot set or clear is_sample', () => {
+  it('ignores is_sample on create, for every type', async () => {
+    const blog   = await api('post', '/posts').send({ title: 'B', is_sample: true });
+    const travel = await api('post', '/travel').send({ title: 'T', is_sample: true });
+    const task   = await api('post', '/workspace/tasks').send({ title: 'K', is_sample: true, tags: ['newtag'] });
+    const note   = await api('post', '/workspace/notes').send({ title: 'N', is_sample: true });
+    expect([blog.status, travel.status, task.status, note.status]).toEqual([201, 201, 201, 201]);
+    expect(await count('SELECT count(*)::int AS n FROM posts WHERE is_sample')).toBe(0);
+    expect(await count('SELECT count(*)::int AS n FROM workspace_tasks WHERE is_sample')).toBe(0);
+    expect(await count('SELECT count(*)::int AS n FROM workspace_notes WHERE is_sample')).toBe(0);
+    expect(await count('SELECT count(*)::int AS n FROM workspace_tags WHERE is_sample')).toBe(0);
+  });
+
+  it('ignores is_sample on update, so a sample stays removable', async () => {
+    await addSampleData();
+    const blog = await one(`SELECT id, title FROM posts WHERE is_sample AND post_type = 'blog' LIMIT 1`);
+    const travel = await one(`SELECT id, title FROM posts WHERE is_sample AND post_type = 'travel' LIMIT 1`);
+    const task = await one('SELECT id FROM workspace_tasks WHERE is_sample LIMIT 1');
+    const note = await one('SELECT id FROM workspace_notes WHERE is_sample LIMIT 1');
+    expect((await api('put', `/posts/${blog.id}`).send({ title: blog.title, is_sample: false })).status).toBe(200);
+    expect((await api('put', `/travel/${travel.id}`).send({ title: travel.title, is_sample: false })).status).toBe(200);
+    expect((await api('patch', `/workspace/tasks/${task.id}`).send({ priority: 'low', is_sample: false })).status).toBe(200);
+    expect((await api('patch', `/workspace/notes/${note.id}`).send({ body_md: 'x', is_sample: false })).status).toBe(200);
+    expect((await countSampleData()).total).toBe(TOTAL);
+  });
+});
+
+describe('routes on real PostgreSQL', () => {
+  it('add, add again, count, remove — with seed.add / seed.remove in the activity log', async () => {
+    const first = await api('post', '/dev/seed');
+    expect(first.status).toBe(200);
+    expect(first.body).toMatchObject({ added: TOTAL, skipped: 0, check: 'ok' });
+    expect((await api('post', '/dev/seed')).body).toMatchObject({ added: 0, skipped: TOTAL });
+    const counts = await api('get', '/dev/seed');
+    expect(counts.body).toEqual({
+      env: 'dev',
+      sample: { blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, tags: 4, total: TOTAL },
+      older_copies: { blog: 0, travel: 0, task: 0, note: 0, total: 0 },
+    });
+    const removed = await api('delete', '/dev/seed');
+    expect(removed.body.removed).toMatchObject({ total: TOTAL, tags: 4 });
+    const actions = (await auditRows()).map((r) => r.action);
+    expect(actions).toEqual(['seed.add', 'seed.add', 'seed.remove']);
+    expect((await auditRows())[0].detail).toMatchObject({ added: TOTAL, skipped: 0, check: 'ok' });
+  });
+
+  it('removes confirmed older copies through the route', async () => {
+    const old = await ownPost('travel', TRAVEL_MEMORIES[1].title);
+    const listed = await api('get', '/dev/seed/older-copies');
+    expect(listed.body.items).toEqual([{ type: 'travel', id: old.id, title: TRAVEL_MEMORIES[1].title, slug: expect.any(String) }]);
+    const res = await api('delete', '/dev/seed/older-copies').send({ items: [{ type: 'travel', id: old.id }] });
+    expect(res.body).toEqual({ removed: { blog: 0, travel: 1, task: 0, note: 0, total: 1 }, ignored: 0 });
+    expect((await auditRows()).at(-1)).toMatchObject({ action: 'seed.remove', detail: { kind: 'older-copies', ignored: 0 } });
+  });
+
+  it('is 404 off dev, and removes nothing', async () => {
+    await addSampleData();
+    process.env.DEPLOY_ENV = 'prod';
+    expect((await api('delete', '/dev/seed')).status).toBe(404);
+    expect((await api('post', '/dev/seed')).status).toBe(404);
+    expect((await countSampleData()).total).toBe(TOTAL);
+  });
+});
