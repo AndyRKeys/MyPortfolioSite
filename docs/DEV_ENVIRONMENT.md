@@ -1,6 +1,6 @@
 # Dev Environment
 
-Sets up and operates the `dev` branch as a second environment on the Ubuntu Server, accessible LAN-only at `https://<SITE_HOST>:3001` (`https://dev.andykeys.me:3001`) with a self-signed certificate.
+Sets up and operates the `dev` branch as a second environment on the Ubuntu Server, accessible LAN-only at `https://<SITE_HOST>:3001` (`https://dev.andykeys.me:3001`). The deploy creates a self-signed certificate. [Step 4](#step-4--trusted-certificate-lets-encrypt) replaces it with a trusted Let's Encrypt one, which phones and tablets need for passkeys.
 
 The deploy script handles cloning, `.env` creation, building, and health-checking automatically. You only need to do three things manually before the first run.
 
@@ -18,7 +18,17 @@ ip -4 addr show | grep inet | grep -v 127.0.0.1
 
 Note the address — it will look like `192.168.x.x`. You need it in step 3.
 
-You also need a hostname (`SITE_HOST`, e.g. `dev.andykeys.me`) that resolves to that address on every device you test from, through DNS or a hosts file entry. An IP address alone will not work, because WebAuthn rejects it.
+You also need a hostname (`SITE_HOST`, e.g. `dev.andykeys.me`) that resolves to that address on every device you test from. An IP address alone will not work. WebAuthn rejects it, and the backend accepts form posts and other write requests only from `SITE_HOST`, so magic-link login fails too.
+
+Use a public DNS record. A hosts-file entry also works on a PC, but phones and tablets can't have one.
+
+1. In Namecheap → Domain List → andykeys.me → Advanced DNS, add an **A Record** with host `dev`, value the LAN address (e.g. `192.168.68.81`) and TTL Automatic. ddclient only updates the root (`@`) record, so it leaves this one alone, and your changing public IP doesn't affect it.
+2. In the router app, **reserve the LAN address** for the server so DHCP always gives it the same one. Otherwise the record goes stale after a reboot or power cut.
+3. Check from any device on the network: `nslookup dev.andykeys.me` should return the LAN address.
+
+The site stays LAN-only. Outside your network the address is private and leads nowhere, and port 3001 is not forwarded.
+
+If a device looked the name up *before* the record existed, its resolver (often the ISP's, through the router) keeps answering "no such name" for up to an hour (the zone's negative-cache time, 3601 s). Wait it out, or ask Namecheap directly to confirm the record is there: `dig +short dev.andykeys.me @dns1.registrar-servers.com`.
 
 ---
 
@@ -96,6 +106,42 @@ The script validates `.env`, builds the containers, and polls the health endpoin
 
 ---
 
+## Step 4 — Trusted certificate (Let's Encrypt)
+
+The self-signed certificate gives a browser warning on every device, and browsers turn off passkeys on any page with a certificate error, even after you accept the warning. `scripts/infra/dev-cert.sh` (#626) replaces it with a Let's Encrypt certificate for `dev.andykeys.me`.
+
+**How it works.** Let's Encrypt can't reach a private address, so it can't use its usual web challenge (HTTP-01). It uses the **DNS-01** challenge instead, through [acme-dns](https://github.com/joohoi/acme-dns) (the public instance `auth.acme-dns.io`). A one-time CNAME hands `_acme-challenge.dev.andykeys.me` to acme-dns, and certbot sets the challenge record there. Namecheap's API isn't needed.
+
+- certbot runs in Docker as your user (pinned `certbot/certbot` image), with its own state in `~/dev-certs/`. It never touches prod's certbot in `/etc/letsencrypt`, whose renewal hooks stop prod nginx, so renewing dev never takes prod down. No sudo.
+- The certificate is copied to `scripts/config/certs/dev-server.{crt,key}`, the files dev nginx already uses, and dev nginx is reloaded. The previous pair is kept as `*.prev`.
+- The acme-dns credentials (`~/dev-certs/config/acme-dns.json`, mode 600) can change only that one challenge record. Anyone holding them could get certificates for `dev.andykeys.me` and nothing else.
+
+**One-time setup** (on the server, from the dev repo):
+
+```bash
+# 1. Registers with acme-dns, then prints the CNAME to add and stops (exit 3)
+bash ~/MyPortfolioSite-dev/scripts/infra/dev-cert.sh setup
+# 2. Add the printed record in Namecheap → Advanced DNS:
+#      CNAME Record   host _acme-challenge.dev   value <id>.auth.acme-dns.io
+# 3. Optional: test issuance against Let's Encrypt staging. Installs nothing.
+bash ~/MyPortfolioSite-dev/scripts/infra/dev-cert.sh setup --dry-run
+# 4. Get the certificate, install it, reload nginx and add the renewal cron job
+bash ~/MyPortfolioSite-dev/scripts/infra/dev-cert.sh setup
+```
+
+Expect `[dev-cert] ... setup status=ok`. Re-running is safe: it registers once, keeps a certificate that isn't due, and adds the cron line once.
+
+**Renewal.** A daily cron job (04:17, tagged `# dev-cert renew (#626)`) runs `dev-cert.sh renew`. certbot renews when 30 days are left. A new certificate is installed and nginx reloaded only when it changed, and every run checks that nginx serves the installed one. Output goes to `~/logs/dev-cert-renew.log`, rotated by `scripts/ops/rotate-log.sh`. Run without a terminal, as from cron, certbot first waits a random 0–8 minutes, so a renew that sits quiet for a few minutes is not stuck. To test renewal now without that wait: `bash -c '. ~/MyPortfolioSite-dev/scripts/infra/dev-cert.sh; run_certbot renew --dry-run --no-random-sleep-on-renew --cert-name dev.andykeys.me'`. Each deploy also warns when the dev certificate has under 21 days left.
+
+```bash
+# Read-only summary: credentials, CNAME, expiry, served certificate, cron
+bash ~/MyPortfolioSite-dev/scripts/infra/dev-cert.sh status
+```
+
+The deploy keeps a Let's Encrypt certificate: `generate-dev-certs.sh` replaces only self-signed ones, or a certificate for a different host. HSTS stays off on dev (see [SECURITY.md](SECURITY.md)).
+
+---
+
 ## Future deploys
 
 Whenever you want to pull the latest `dev` branch to the server, run the same command:
@@ -144,7 +190,20 @@ docker compose -f ~/MyPortfolioSite-dev/docker-compose.yml -p portfolio_dev logs
 docker compose -f ~/MyPortfolioSite-dev/docker-compose.yml -p portfolio_dev logs --tail=20 postgres
 ```
 
-**JS/CSS files fail to load after a cert change or browser restart (Firefox)**
+**Dev certificate warning is back, or renewal is failing**
+
+```bash
+bash ~/MyPortfolioSite-dev/scripts/infra/dev-cert.sh status   # which check fails
+grep 'status=failed' ~/logs/dev-cert-renew.log | tail -5        # why renewal failed
+tail -50 ~/dev-certs/logs/letsencrypt.log                       # certbot's own log
+```
+
+- `cname status=missing`: the `_acme-challenge.dev` CNAME was removed or changed in Namecheap. Re-add the record that `setup` prints.
+- `[acme-dns] status=failed reason=unreachable` or `http-401`: acme-dns is down, or the credentials no longer work. Move `~/dev-certs/config/acme-dns.json` aside, run `setup` again (it registers afresh and prints a new CNAME), and update the record.
+- `served status=failed reason=fingerprint-mismatch`: nginx is serving an older file. Run `docker exec portfolio_dev-nginx-1 nginx -s reload`.
+- To go back to the previous certificate: copy `scripts/config/certs/dev-server.crt.prev` and `dev-server.key.prev` over the live pair, then reload nginx.
+
+**JS/CSS files fail to load after a cert change or browser restart (Firefox, self-signed cert only)**
 
 Firefox applies self-signed cert exceptions per-origin but does not automatically extend them to sub-resource loads (JS, CSS). Symptom: the HTML page loads but scripts fail with "Loading failed for the module".
 
@@ -164,6 +223,7 @@ sudo lsof -i :3001     # confirm nginx is listening
 - Confirm `WEBAUTHN_RP_ID` in `.env` is the same hostname as `SITE_HOST` (not an IP, no `https://`, no port)
 - Confirm `WEBAUTHN_ORIGIN` is exactly `https://<SITE_HOST>:3001`
 - Open the site by hostname, not by IP
+- On a phone or tablet, check there's no certificate warning. Browsers turn off passkeys on pages with a certificate error. See [Step 4](#step-4--trusted-certificate-lets-encrypt)
 - Passkeys registered on prod will not work on dev (different origin — expected)
 
 **`.env` validation errors on deploy**

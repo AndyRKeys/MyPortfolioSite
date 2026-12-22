@@ -270,7 +270,7 @@ scripts/
 │   ├── db-backup.sh            Daily database and uploads backup (cron)
 │   ├── db-restore.sh           Restore a database dump
 │   └── offsite-sync.sh         Offsite copy via rclone (not configured)
-├── infra/                      Certbot hooks, DDNS setup, network diagnostics
+├── infra/                      Certbot hooks, DDNS setup, dev Let's Encrypt cert, network diagnostics
 ├── monitoring/                 monitor.sh, install-monitor.sh, watch-logs.sh
 ├── setup/                      Dev certs, systemd autostart, nuclear-rebuild.sh
 ├── ops/
