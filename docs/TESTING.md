@@ -162,12 +162,13 @@ The database suite covers tasks, tags, notes (search, tag filter, pinned-first o
 
 Put new database tests in `backend/tests/db/*.db.test.js`. The admin browser tests also take one task and one note from adding to deleting on every deploy (flows I8 and I9 in `test-admin-e2e.js`).
 
-To try the pages with realistic data, seed the dev server, or deploy with `-Seed $true` to seed once the deploy's checks pass. It adds 14 tasks dated from today, so every group on the Tasks page has something and the dashboard shows six under "Due now". Then it reads them back and fails if any is missing, doubled or in the wrong group. Running it again skips anything already there, posts and travel memories included; delete the tasks on the Tasks page to get fresh dates.
+To try the pages with realistic data, seed the dev server, or deploy with `-Seed $true` to seed once the deploy's checks pass. It adds 14 tasks dated from today, so every group on the Tasks page has something and the dashboard shows six under "Due now". It also adds six Markdown notes (headings, lists, a task list, links, code and tables, so the preview has something to show), two of them pinned, tagged `server`, `home`, `site` and `reference`. Then it reads them back and fails if any task is missing, doubled or in the wrong group, or any note is missing, doubled, or added with the wrong tags or pinned state. Running it again skips anything already there, posts, travel memories and notes included; delete the tasks on the Tasks page to get fresh dates. `tests/scripts/seed-workspace-notes.test.js` checks the sample notes are valid and free of HTML, and drives the note seeding against a stand-in API: adding, skipping on a re-run, and failing on a doubled, unpinned or wrongly tagged note.
 
 ```powershell
 # From Windows. Also seeds sample posts and travel memories.
 .\scripts\dev\Seed-DevData.ps1 -Branch <branch deployed to dev>
-# expect: [seed:workspace] check=ok wrong=0 due_now=6 (more if you have tasks of your own)
+# expect: [seed:workspace] notes added=6 skipped=0 failed=0 check=ok (skipped=6 on a re-run)
+#         [seed:workspace] check=ok wrong=0 due_now=6 (more if you have tasks of your own)
 ```
 
 ---

@@ -9,9 +9,11 @@
 #   - 15 published blog posts, 3 drafts
 #   - 6 published travel memories (with coordinates), 2 drafts
 #   - 14 Workspace tasks with tags, dated from today (backend/scripts/seed-workspace.js)
+#   - 6 Workspace notes in Markdown, 2 pinned (backend/scripts/seed-workspace-notes.js)
 #
 # Safe to run multiple times: anything whose title is already there is skipped,
-# so nothing is added twice. Workspace tasks are also checked for placement.
+# so nothing is added twice. Workspace tasks are also checked for placement,
+# and new notes for their tags and pinned state.
 # Exits 1 if anything couldn't be added or checked. deploy.sh --seed runs this. To wipe and re-seed cleanly:
 #   docker compose -f docker-compose.yml down -v
 #   bash scripts/deploy/dev-deploy.sh <branch>
@@ -462,12 +464,12 @@ seed_item "Travel: Rome, Italy (draft)" "/api/travel" <<'JSON'
 }
 JSON
 
-# ── Workspace tasks ───────────────────────────────────────────────────────────────────────────────
+# ── Workspace tasks and notes ───────────────────────────────────────────────────────────────────────────────
 # Runs inside the backend container and calls the backend directly, so no
 # certificate or JSON tools are needed here. It prints its own [OK]/[FAIL] lines.
 
 echo ""
-echo "Seeding Workspace tasks..."
+echo "Seeding Workspace tasks and notes..."
 ws_status=0
 docker compose -f "$COMPOSE_FILE" exec -T "$BACKEND_SVC" \
   node scripts/seed-workspace.js || ws_status=$?
