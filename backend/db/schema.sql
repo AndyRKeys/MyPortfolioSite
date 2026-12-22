@@ -146,6 +146,19 @@ WHERE post_type = 'travel'
     SELECT 1 FROM post_media pm WHERE pm.post_id = posts.id
   );
 
+-- Background media processing (#174, migration 002; mirrored here in #638).
+-- full_url / thumb_url: the worker's WebP (or video .jpg thumb) derivatives.
+-- media_status: NULL (not processed) | 'pending' | 'ready' | 'error'.
+ALTER TABLE posts
+  ADD COLUMN IF NOT EXISTS full_url    TEXT,
+  ADD COLUMN IF NOT EXISTS thumb_url   TEXT,
+  ADD COLUMN IF NOT EXISTS media_status TEXT;
+
+ALTER TABLE post_media
+  ADD COLUMN IF NOT EXISTS full_url    TEXT,
+  ADD COLUMN IF NOT EXISTS thumb_url   TEXT,
+  ADD COLUMN IF NOT EXISTS media_status TEXT;
+
 -- DB-backed rate limiting for contact form (#79)
 -- One row per IP; window_start resets when the window expires.
 CREATE TABLE IF NOT EXISTS rate_limits (
