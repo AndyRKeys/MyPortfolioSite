@@ -212,8 +212,28 @@ try {
   let olderListReply = null;
   const seedRequests = [];
   let seedReply = { status: 200, contentType: 'application/json', body: '{}' };
+  // I5f (#642): GET /api/ai-lab/status is answered with this; POSTs to /api/ai-lab/*
+  // are ALWAYS answered here, never sent: a real wake would start Claude on the server
+  let aiLabStatusReply = null;
+  const aiLabRequests = [];
   await page.setRequestInterception(true);
   page.on('request', (req) => {
+    const aiLabPath = new URL(req.url()).pathname.replace(/\/+$/, '');
+    if (aiLabPath.startsWith('/api/ai-lab/')) {
+      if (req.method() === 'POST') {
+        aiLabRequests.push({ path: aiLabPath, body: req.postData() || '' });
+        req.respond({ status: 202, contentType: 'application/json', body: '{"run_id":"e2e-run-0001"}' });
+        return;
+      }
+      if (aiLabStatusReply && aiLabPath === '/api/ai-lab/status') {
+        req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(aiLabStatusReply) });
+        return;
+      }
+      if (aiLabPath.startsWith('/api/ai-lab/runs/')) {
+        req.respond({ status: 202, contentType: 'application/json', body: '{"pending":true}' });
+        return;
+      }
+    }
     const reqPath = new URL(req.url()).pathname.replace(/\/+$/, '');
     if (branchesReply && req.method() === 'GET' && reqPath === '/api/deploy/branches') {
       req.respond(branchesReply);
@@ -296,17 +316,18 @@ try {
   smoke('Admin sub-nav present', subnavExists, '.admin-subnav not found');
   if (subnavExists) {
     const subnavCount = await page.$$eval('.admin-subnav-item', els => els.length);
-    smoke('Admin sub-nav has 10 items', subnavCount === 10, `found ${subnavCount}`);
+    smoke('Admin sub-nav has 11 items', subnavCount === 11, `found ${subnavCount}`);
     const subnavLabels = await page.$$eval('.admin-subnav-item .admin-subnav-label', els => els.map(e => e.textContent.trim()));
     smoke('Admin sub-nav includes Activity', subnavLabels.includes('Activity'), `labels: ${subnavLabels.join(', ')}`);
+    smoke('Admin sub-nav includes AI Lab', subnavLabels.includes('AI Lab'), `labels: ${subnavLabels.join(', ')}`);
     smoke('Admin sub-nav includes AI Blog', subnavLabels.includes('AI Blog'), `labels: ${subnavLabels.join(', ')}`);
     const activeLabel = await page.$eval('.admin-subnav-item.active', el => el.textContent.trim()).catch(() => '');
     smoke('Dashboard active in sub-nav', activeLabel.includes('Dashboard'), `active item: "${activeLabel}"`);
   }
 
-  // S4: all 9 dashboard navigation cards present (#378, +Activity #155, +AI Dev Blog #106, +Workspace #548)
+  // S4: all 10 dashboard navigation cards present (#378, +Activity #155, +AI Dev Blog #106, +Workspace #548)
   const cardCount = await page.$$eval('.admin-dashboard-card', els => els.length).catch(() => 0);
-  smoke('Dashboard has 9 navigation cards', cardCount === 9, `found ${cardCount}`);
+  smoke('Dashboard has 10 navigation cards', cardCount === 10, `found ${cardCount}`);
 
   // S5: Search link present in rendered nav on blog and travel pages (#157)
   // Nav is JS-rendered so check DOM after navigation, not raw HTML
@@ -759,6 +780,51 @@ try {
   } finally {
     seedStatusReply = null;
     olderListReply = null;
+  }
+
+  // ── I5f: AI Lab page (#642) ──────────────────────────────────────────────
+  // POSTs are intercepted above — nothing is woken on the server.
+  console.log('\n🧪 I5f — AI Lab page (requests intercepted)');
+  try {
+    aiLabStatusReply = {
+      configured: true,
+      daemon: { online: true, reason: 'ok', age_seconds: 3 },
+      mode: 'remote',
+      session: { name: 'claude', running: true, windows: ['main'] },
+      remote_control: true,
+      recent: [{
+        id: '11111111-2222-4333-8444-555555555555',
+        title: '<img src=x onerror=alert(1)>',
+        folder: '/home/modnar3/MyPortfolioSite-dev',
+        branch: 'dev',
+        updated_at: new Date().toISOString(),
+        open: false,
+      }],
+    };
+    consoleErrors.length = 0;
+    aiLabRequests.length = 0;
+    await page.goto(`${baseUrl}/admin/ai-lab.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#ai-lab-tbody tr', { timeout: 8000 });
+    const lab = await page.evaluate(() => ({
+      imgs:    document.querySelectorAll('#ai-lab-tbody img').length,
+      title:   document.querySelector('#ai-lab-tbody td')?.textContent,
+      folder:  document.querySelectorAll('#ai-lab-tbody td')[1]?.textContent,
+      wake:    document.getElementById('ai-lab-wake-btn').disabled,
+      resume:  document.querySelector('#ai-lab-tbody button')?.textContent,
+      daemon:  document.getElementById('ai-lab-daemon').textContent,
+    }));
+    interact('AI Lab — recent title is escaped (no element created)', lab.imgs === 0 && lab.title === '<img src=x onerror=alert(1)>', JSON.stringify(lab));
+    interact('AI Lab — folder shows only its last segment', lab.folder === 'MyPortfolioSite-dev', JSON.stringify(lab));
+    interact('AI Lab — daemon online, Wake enabled, Resume offered', lab.daemon === 'Online' && lab.wake === false && lab.resume === 'Resume', JSON.stringify(lab));
+    const labErrors = consoleErrors.filter(e => !e.includes('zlib'));
+    interact('AI Lab — no console errors on load', labErrors.length === 0, labErrors.join('; '));
+    await page.click('#ai-lab-wake-btn');
+    await page.waitForFunction(() => document.getElementById('ai-lab-message')?.textContent.includes('Queued'), { timeout: 5000 });
+    interact('AI Lab — Wake POSTs /api/ai-lab/wake and says Queued', aiLabRequests[0]?.path === '/api/ai-lab/wake', JSON.stringify(aiLabRequests));
+  } catch (e) {
+    interact('AI Lab — page works', false, e.message);
+  } finally {
+    aiLabStatusReply = null;
   }
 
   // ── I6: full-text search returns results (#157) ──────────────────────────

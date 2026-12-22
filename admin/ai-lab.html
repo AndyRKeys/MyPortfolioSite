@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <script type="module" src="/resources/js/error-logger.js"></script>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AI Lab | Admin | AK Portfolio</title>
+    <link rel="shortcut icon" href="/resources/img/AK.jpg" type="image/x-icon">
+    <link rel="stylesheet" href="/resources/css/reset.css" />
+    <link rel="stylesheet" href="/resources/css/styles.css" />
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+    <header>
+        <h1>A|K</h1>
+        <h2>Andy | Keys</h2>
+        <h2>Admin</h2>
+    </header>
+    <nav>
+        <button class="nav-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false">
+            <span class="nav-toggle-label">A|K</span>
+            <span class="nav-toggle-icon">☰</span>
+        </button>
+        <ul class="nav">
+            <li><a href="/">Home</a></li>
+            <li><a href="/blog/" target="_blank" rel="noopener noreferrer">✏ Blog</a></li>
+            <li><a href="/travel/" target="_blank" rel="noopener noreferrer">✈ Travel</a></li>
+            <li><a href="/login/" id="logout-link">Logout</a></li>
+            <li><button id="dark-mode-toggle" type="button" aria-label="Switch to dark mode">☾</button></li>
+        </ul>
+    </nav>
+
+    <main class="admin-page">
+        <section class="sec-cont admin-panel">
+            <div class="admin-card" id="ai-lab-session-card">
+                <h2 class="admin-card-title">Claude on the server</h2>
+                <p id="ai-lab-unconfigured" class="hint hidden">
+                    The AI lab is only available on the server deploys. See RUNBOOK §9 to set it up.
+                </p>
+                <dl id="ai-lab-status" class="ai-lab-status">
+                    <dt>Daemon</dt>
+                    <dd id="ai-lab-daemon">Loading…</dd>
+                    <dt>Session</dt>
+                    <dd id="ai-lab-session">—</dd>
+                    <dt>Remote Control</dt>
+                    <dd id="ai-lab-remote">—</dd>
+                    <dt>Mode</dt>
+                    <dd id="ai-lab-mode">—</dd>
+                </dl>
+                <div class="form-actions">
+                    <button type="button" id="ai-lab-wake-btn" class="btn-primary" disabled>Wake Claude</button>
+                    <a href="https://claude.ai/code" class="btn-secondary" target="_blank" rel="noopener noreferrer">Open claude.ai/code</a>
+                </div>
+                <p id="ai-lab-message" class="admin-message" role="status" aria-live="polite"></p>
+            </div>
+
+            <div class="admin-card" id="ai-lab-recent-card">
+                <h2 class="admin-card-title">Recent sessions</h2>
+                <p id="ai-lab-empty" class="hint hidden">No recent sessions.</p>
+                <div class="ai-lab-table-wrap">
+                    <table id="ai-lab-table" class="activity-table hidden">
+                        <thead>
+                            <tr>
+                                <th>Title</th>
+                                <th>Folder</th>
+                                <th>Branch</th>
+                                <th>Updated</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="ai-lab-tbody"></tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <script type="module" src="/resources/js/dev-env.js"></script>
+    <script src="/resources/js/darkmode.js"></script>
+    <script src="/resources/js/nav.js"></script>
+    <script src="/resources/js/admin-subnav.js"></script>
+    <script type="module" src="/resources/js/admin-ai-lab-page.js"></script>
+</body>
+</html>

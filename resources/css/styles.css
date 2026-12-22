@@ -3610,3 +3610,27 @@ a.travel-card:visited {
 .note-preview-empty { color: var(--color-text-secondary); }
 .note-editor .task-dates,
 .note-editor .task-actions { margin-top: 0; }
+
+/* ── AI Lab admin page (#642) ───────────────────────────────────────────────── */
+
+.ai-lab-status {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 0.4rem 1.25rem;
+    margin-bottom: 1rem;
+    font-size: 0.9rem;
+}
+
+.ai-lab-status dt {
+    font-weight: 600;
+    color: var(--color-text-secondary);
+}
+
+.ai-lab-status.hidden { display: none; }
+
+.ai-lab-table-wrap { overflow-x: auto; }
+
+.form-actions a.btn-secondary {
+    display: inline-block;
+    text-decoration: none;
+}
