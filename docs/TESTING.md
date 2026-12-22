@@ -162,7 +162,7 @@ The main backend tests fake the database, so they can't check ordering, dates or
 ```bash
 # Tables and API on a throwaway PostgreSQL. Needs its server programs, and `npm ci` in backend/.
 # Never uses a real site database.
-bash scripts/tests/test-workspace-db.sh            # expect: 5 test files passed, 0 failed
+bash scripts/tests/test-workspace-db.sh            # expect: 7 test files passed, 0 failed
 
 # Text and grouping used by the Workspace pages. Needs Node 22 or later.
 node --test scripts/tests/test-workspace-format.mjs   # expect: pass 6, fail 0
@@ -173,6 +173,16 @@ The database suite covers tasks, tags, notes (search, tag filter, pinned-first o
 Put new database tests in `backend/tests/db/*.db.test.js`. The admin browser tests also take one task and one note from adding to deleting on every deploy (flows I8 and I9 in `test-admin-e2e.js`).
 
 **Dev sample data (#616).** `tests/db/devSeed.db.test.js` runs on the same throwaway PostgreSQL: migration `006` applies twice and marks no existing row; adding adds every sample flagged `is_sample` and passes its read-back, and adding again adds nothing; a title already there is skipped; only tags the seeding creates are flagged; add and remove refuse to run alongside each other (advisory lock); removing deletes only sample rows while one of your own items of each type with a sample's title stays, with a sample tag you still use; the older-copies step lists unflagged items with sample titles and deletes only confirmed ids that still match; the normal create and update APIs can't set or clear `is_sample`; and the `/dev/seed` routes add, count, remove and write `seed.add` / `seed.remove` on real data, and are 404 off dev. `tests/routes/dev-seed.test.js` covers the routes with the database faked: 404 for every route on prod, another env or none (even logged in, and checked per request), 401 without a login, validation of the older-copies confirm (400, nothing removed), 409 when another add/remove runs, the audit rows and the `[dev-seed]` log lines. `tests/scripts/seed-data.test.js` checks every sample passes the API's create schema and titles are unique. The admin E2E I5e checks the Sample data section is hidden on prod (and `/api/dev/seed` is 404 there) and shown on dev, then, with every change answered by the test so nothing is added or removed, that Add and Remove send the right requests and say what they did, that Remove's confirm gives the counts, and that older copies are listed as text and only the listed ids are sent.
+
+**Schema parity (#638).** `tests/db/schemaParity.db.test.js` builds one database from `schema.sql` and one from `db/migrations/` (through the real migration runner), side by side in two PostgreSQL schemas, and compares every table's columns in `information_schema` (type, length, default, nullability, generated). A migration whose columns aren't copied into `schema.sql`, as happened with `002`'s media columns, fails it. When you add a migration, add the same change to `schema.sql` or this test fails.
+
+**Media processing (#634).** `tests/db/travelMedia.db.test.js` runs the real worker (real sharp, throwaway uploads dir) against the throwaway PostgreSQL: an upload processed *before* the travel editor saves ends up `ready` after a create or an edit, an upload still processing stays `pending` until the worker finishes, and `reprocessStuckMedia` (behind `scripts/reprocess-stuck-media.js`) marks ready from disk, processes again, marks a missing original `error`, leaves recent rows alone, changes nothing in a dry run and finds nothing on a second run. In the main suite, which runs at every deploy:
+
+- `tests/workers/mediaProcessor.real.test.js` uses the real sharp and ffmpeg on fixtures it generates (no binary files in the repo): a JPEG tagged EXIF Orientation 6 comes out as an upright portrait in both the full image and the thumb, and a video whose thumb is already there from an earlier attempt is processed without hanging at ffmpeg's overwrite prompt. The ffmpeg test is skipped where ffmpeg isn't installed; the backend image has it.
+- `tests/workers/mediaProcessor.test.js` (sharp and ffmpeg faked) checks `.rotate()` runs before `.resize()`, the ffmpeg flags (`-y`, `-nostdin`) and timeout, that a timed-out ffmpeg marks the job `error`, and the `[media] update matched 0 rows` warning.
+- `tests/utils/mediaDerivatives.test.js` and `tests/utils/mediaReprocess.test.js` cover the derivative paths, the on-disk check and the re-processing decisions.
+
+**Travel CSV import (#635).** `tests/routes/travel-csv.test.js` covers `parseCSV`: a line break, CRLF and escaped quotes (`""`) inside a quoted field, a lone CR, empty fields, with and without a trailing newline, blank lines, a UTF-8 BOM, and the line of an unclosed quote. `tests/routes/travel.test.js` imports a multi-line note as one memory and rejects a file with an unclosed quote (400, nothing imported).
 
 To try the pages with realistic data, seed the dev server, or deploy with `-Seed $true` to seed once the deploy's checks pass, or use **Sample data** on the dev Deploy page. It adds 14 tasks dated from today, so every group on the Tasks page has something and the dashboard shows six under "Due now". It also adds six Markdown notes (headings, lists, a task list, links, code and tables, so the preview has something to show), two of them pinned, tagged `server`, `home`, `site` and `reference`. Then it reads them back and fails if any task is missing, doubled or in the wrong group, or any note is missing, doubled, or added with the wrong tags or pinned state. Running it again skips anything already there, posts, travel memories and notes included; remove the sample data on the Deploy page and add it again to get fresh dates.
 
@@ -602,7 +612,8 @@ backend/
     ├── middleware/  ← Validation, error handler, user resolution
     ├── routes/      ← One or more files per route module
     ├── utils/       ← Helpers: email, metrics, migrations, deploy logs, scheduler…
-    ├── workers/     ← Media processor
+    ├── workers/     ← Media processor (faked and real sharp/ffmpeg)
+    ├── db/          ← Real PostgreSQL (`vitest.db.config.js`; see Workspace tests above)
     └── e2e/         ← Playwright specs (not part of `npm test`)
 ```
 
