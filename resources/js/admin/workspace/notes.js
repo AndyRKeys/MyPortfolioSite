@@ -9,11 +9,14 @@ const byId = id => document.getElementById(id);
 const SEARCH_DELAY_MS = 300;
 const SNIPPET_LENGTH = 120;
 
+// Plenty for a snippet, and the clean-up below never runs over a whole long note
+const SNIPPET_SOURCE_LENGTH = 2000;
+
 // The start of a note as plain text, without the commonest Markdown marks
 function snippet(md) {
-    const text = (md || '')
+    const text = (md || '').slice(0, SNIPPET_SOURCE_LENGTH)
         .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')            // links and images keep their text
-        .replace(/^\s*(#{1,6}|>|[-*+]|\d+\.)\s+/gm, '')        // headings, quotes and list markers
+        .replace(/^[ \t]*(#{1,6}|>|[-*+]|\d+\.)[ \t]+/gm, '')  // headings, quotes and list markers, one line at a time
         .replace(/\*\*|__|[*`~]/g, '')
         .replace(/\s+/g, ' ')
         .trim();

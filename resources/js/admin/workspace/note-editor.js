@@ -20,7 +20,7 @@ export function buildNoteEditor(note, { existingTags, onSaved, onPinned, onDelet
 
     const root = el('div', { className: 'note-editor' });
     const form = el('form', { novalidate: '' });
-    const title = el('input', { type: 'text', maxlength: '200', autocomplete: 'off' });
+    const title = el('input', { type: 'text', className: 'note-title-input', maxlength: '200', autocomplete: 'off' });
     title.value = note?.title || '';
     const tags = buildTagInput((note?.tags || []).map(t => t.name));
     tags.setExisting(existingTags);
