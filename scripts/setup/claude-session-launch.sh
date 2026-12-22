@@ -55,6 +55,7 @@ PERMISSION_MODE=auto
 SPAWN=same-dir
 VALIDATE_ONLY=0
 RESUME=
+RESUME_SET=0
 
 # KEY=VALUE lines for known keys only; the file is read, never sourced
 if [ -f "$CONFIG_FILE" ]; then
@@ -87,7 +88,7 @@ while [ $# -gt 0 ]; do
                 --mode) MODE="$2" ;;
                 --permission-mode) PERMISSION_MODE="$2" ;;
                 --spawn) SPAWN="$2" ;;
-                --resume) RESUME="$2" ;;
+                --resume) RESUME="$2"; RESUME_SET=1 ;;
             esac
             shift 2 ;;
         --validate-only) VALIDATE_ONLY=1; shift ;;
@@ -124,7 +125,7 @@ esac
 
 # Never logged in full; only the first 8 characters appear in logs and the window name
 RESUME_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-if [ -n "$RESUME" ] && ! [[ "$RESUME" =~ $RESUME_RE ]]; then
+if [ "$RESUME_SET" -eq 1 ] && ! [[ "$RESUME" =~ $RESUME_RE ]]; then
     log "ERROR: --resume needs a session id (lowercase UUID)"
     exit 2
 fi
@@ -180,7 +181,12 @@ fi
 # out, network) shows up in journalctl -t claude-session, not only in tmux
 inner="$claude_cmd; rc=\$?; msg=\"claude exited in session $SESSION (rc=\$rc, mode=$MODE)\"; logger -t claude-session -- \"\$msg\" 2>/dev/null; echo; echo \"[claude-session] \$msg. This window is a plain shell now; rerun: $claude_cmd\"; exec bash -l"
 
-window_open() { tmux list-windows -t "=$SESSION" -F '#{window_name}' 2>/dev/null | grep -qxF "$window"; }
+# Output captured first: grep -q exiting early could SIGPIPE tmux and fail the pipeline under pipefail
+window_open() {
+    local out
+    out=$(tmux list-windows -t "=$SESSION" -F '#{window_name}' 2>/dev/null || true)
+    grep -qxF "$window" <<<"$out"
+}
 
 if [ -n "$RESUME" ]; then
     if tmux has-session -t "=$SESSION" 2>/dev/null; then

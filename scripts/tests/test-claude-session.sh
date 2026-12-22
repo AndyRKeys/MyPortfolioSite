@@ -188,6 +188,8 @@ for bad in "nope" "0A1B2C3D-1111-4222-8333-444455556666" "$RID;rm" "0a1b2c3d-111
     reset; launch --resume "$bad"; rc=$?
     assert "bad resume id '$bad': exit 2, nothing started" '[ "$rc" -eq 2 ] && grep -q "needs a session id" "$WORK/err" && ! grep -q "^tmux" "$STATE/calls"'
 done
+reset; launch --resume ""; rc=$?
+assert "empty --resume id: exit 2, nothing started" '[ "$rc" -eq 2 ] && ! grep -q "^tmux" "$STATE/calls"'
 reset; launch --resume; rc=$?
 assert "--resume without a value: exit 2" '[ "$rc" -eq 2 ]'
 
