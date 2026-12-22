@@ -167,7 +167,11 @@ On `https://dev.andykeys.me:3001/admin/deploy.html`, pick a branch in the **Bran
 2. The host's deploy daemon runs `switch-branch.sh <branch>` (fetch, checkout, hard reset to `origin/<branch>`), then `deploy.sh --env dev <branch>`. It works whatever branch the folder was on before, and always builds the latest commit on GitHub.
 3. The output streams into the dashboard. The deploy summary names the branch and commit (`[deploy:summary] … branch=… sha=…`).
 
-If the branch switch fails, the deploy stops before building, and the output ends with `[deploy-daemon] switch failed branch=…` and `DEPLOY FAILED`. The `switch-branch` lines above it say why. If they say files in `.git` are not owned by you, run the `sudo chown -R …` command they print.
+If the branch switch fails, the deploy stops before building, and the output ends with `[deploy-daemon] switch failed branch=…` and `DEPLOY FAILED`. The `switch-branch` lines above it say why. If they say files in `.git` are not owned by you, run the `sudo chown -R …` command they print. The message line then says **Deploy failed** (#632). It used to say "Deploy complete" whenever the stream ended.
+
+If another deploy is still running, yours waits its turn. After 30 s the output says `Waiting for the deploy daemon…`, and then it shows your own run, never the earlier one's result. If nothing finishes within 15 minutes, the dashboard shows an error instead of "complete". If the backend restarts during a deploy, the page keeps polling for up to 15 minutes, then picks up the same run again. If it gives up, it says "Still deploying — refresh the page…" rather than failing (#633).
+
+**Roll back** buttons appear only when the commit list shows `dev`, because a rollback can only go to a commit on the branch this environment deploys from. The list opens on the most recently committed branch, so choose `dev` in **Branch** to roll back. Other branches show a note saying so.
 
 Prod's dashboard has no branch selector: it always deploys `main`.
 

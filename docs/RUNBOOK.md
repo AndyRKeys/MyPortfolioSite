@@ -33,8 +33,11 @@ for trigger files written by the admin panel and runs the deploy natively, as yo
 | `{"env":"prod", …}` | always `main`: any `branch` is ignored |
 | `{"env":"…","rollback_sha":"abc1234"}` | `deploy.sh --env … --rollback abc1234`, no branch switch |
 
+The backend also puts a `run_id` in every trigger (#632). Before anything else for that request, the daemon rotates the deploy log if needed and writes `[deploy-daemon] run=<id> env=… kind=deploy|rollback`. The dashboard's stream shows only the lines after its own marker. A trigger without `run_id` (manual, or from an older backend) is logged as `run=-` and runs normally.
+
 - `switch-branch.sh` fetches, checks out and hard-resets to `origin/<branch>`, so a dashboard deploy always builds the latest commit on GitHub, whatever branch the folder was on before.
-- If the switch fails, `deploy.sh` is **not** run. The daemon writes `[deploy-daemon] switch failed branch=… rc=…` and a `DEPLOY FAILED` banner to `~/logs/<env>-deploy.log`, so the dashboard's output and history show the reason (the `switch-branch` lines just above it).
+- If the switch fails, `deploy.sh` is **not** run. The daemon writes the start banner, `[deploy-daemon] switch failed branch=… rc=…` and a `DEPLOY FAILED` banner to `~/logs/<env>-deploy.log`, so the dashboard's output and history show the reason (with the `switch-branch` lines just above it).
+- The same applies to every other refusal for a known env (#632): an unsafe branch name, a foreign-owned `.git`, and a trigger the daemon can't delete (`reason=trigger-not-removable`; written once, not on every retry). The dashboard shows **Deploy failed** instead of waiting. Triggers with no `env` or an unknown one are logged only in the journal (`invalid trigger` / `unknown env`). The backend never writes those, so no dashboard is waiting on them.
 - The daemon re-checks the branch name before it reaches a shell: only `A-Z a-z 0-9 . _ / -`, no `..`, no leading `-`. Anything else is refused with `[deploy-daemon] refused unsafe branch name`. The backend has already checked it against `git branch -r`.
 - Before switching (or rolling back), the daemon and `switch-branch.sh` check that nothing in the repo's `.git` is owned by another user. If something is, they stop and print the fix, for example `sudo chown -R modnar3:modnar3 /home/modnar3/MyPortfolioSite-dev/.git`. `switch-branch.sh` exits 5 in that case.
 
@@ -76,7 +79,7 @@ sudo systemctl status deploy-daemon
 journalctl -u deploy-daemon -f
 ```
 
-**Restart after updating the daemon script:** systemd runs the script from `~/MyPortfolioSite-dev/scripts/deploy/`, and bash reads it once at start, so a change to `deploy-daemon.sh` (for example the branch deploys in #627) does nothing until you restart it. The journal then shows `[deploy-daemon] started pid=… (branch deploys #627)`.
+**Restart after updating the daemon script:** systemd runs the script from `~/MyPortfolioSite-dev/scripts/deploy/`, and bash reads it once at start, so a change to `deploy-daemon.sh` (for example the branch deploys in #627) does nothing until you restart it. The journal then shows `[deploy-daemon] started pid=… (branch deploys #627, flock + run IDs #631/#632)` and `[deploy-daemon] lock acquired …`. Until the restart, the old daemon ignores `run_id`. Dashboard deploys still run, but the dashboard can't find their output and reports a timeout after 15 minutes.
 
 ```bash
 sudo systemctl restart deploy-daemon
@@ -91,9 +94,17 @@ echo '{"env":"dev","requested_at":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}' \
   > ~/deploy-queue/$(date +%s)-dev.json
 ```
 
-> **Troubleshooting — stale lock:** If the daemon appears stuck and won't pick up new triggers,
-> a previous run may have left behind a lock file. Clear it with:
-> `rm -f ~/.deploy-daemon.lock`
+**Lock (#631):** the daemon holds an `flock` on `~/.deploy-daemon.lock` (needs `flock`, from util-linux, which Ubuntu installs by default) for as long as it runs. The kernel releases it when the process dies, so a crash, OOM kill or power cut can't leave a stale lock. The file stays there between runs, and that's normal: a leftover file isn't a held lock. At start the journal shows one of:
+
+| Journal line | Meaning |
+|---|---|
+| `lock acquired file=… pid=…` | normal start |
+| `lock file … was left by an earlier daemon that is no longer running … taking it over` | the previous daemon crashed or was the pre-#631 version; nothing to do |
+| `lock held by another live daemon (pid N) … waiting` | a second copy is running (e.g. someone ran the script by hand). This one runs no triggers until that process exits. Find it with `ps -fp N` and stop it. |
+
+The daemon never deletes the lock file, and you shouldn't either: deleting it while a daemon is waiting could let two daemons run at once. There is no stale-lock workaround to apply any more.
+
+**Overlapping deploys (#632):** triggers run one at a time, oldest first. A deploy or rollback requested while another is running is queued, not refused. Its dashboard shows `[admin] Waiting for the deploy daemon — another deploy may still be running…` after 30 s, then its own run once the first one ends. Each request's stream follows its own `run_id`, so it never reports the earlier run's result. The dashboard stops waiting after 15 minutes. It then shows an error: either the daemon didn't start this request (check `journalctl -u deploy-daemon -n 50`), or the run started but hasn't finished (check Deploy history later). The deploy itself carries on either way.
 
 > **Troubleshooting — crash loop / "Permission denied" on rm:** If
 > `journalctl -u deploy-daemon` shows `rm: cannot remove ... Permission denied`
