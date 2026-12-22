@@ -1,5 +1,5 @@
 # Tests for the deploy (#579, seeding #548), log rotation (#559), backup (#592), restore (#597)
-# and client error clean-up (#593) scripts, and for the nginx templates (#612).
+# and client error clean-up (#593) scripts, the dev site certificate (#626), and for the nginx templates (#612).
 #
 # The backend suite runs inside the deployed container (see ci.yml), but the
 # deploy scripts' own logic — e.g. which commit a failed deploy rolls back to —
@@ -24,7 +24,14 @@ on:
       - 'scripts/tests/lib-postgres.sh'
       - 'scripts/tests/test-nginx-versions.sh'
       - 'scripts/tests/test-deploy-seed.sh'
+      - 'scripts/tests/test-ssl-cert-names.sh'
+      - 'scripts/tests/test-certbot-hooks.sh'
+      - 'scripts/infra/install-certbot-hooks.sh'
       - 'scripts/dev/seed-dev-data.sh'
+      - 'scripts/infra/dev-cert.sh'
+      - 'scripts/infra/acme-dns-auth.py'
+      - 'scripts/setup/generate-dev-certs.sh'
+      - 'scripts/tests/test-dev-cert.sh'
       - 'scripts/config/nginx-*'
       - 'docker-compose*.yml'
       - '**.html'
@@ -54,6 +61,13 @@ jobs:
         run: bash scripts/tests/test-deploy-messages.sh
       - name: Seeding dev from the deploy (#548)
         run: bash scripts/tests/test-deploy-seed.sh
+      - name: Certificate names (#608)
+        run: bash scripts/tests/test-ssl-cert-names.sh
+      - name: Certificate reissue in install-certbot-hooks.sh (#608)
+        run: bash scripts/tests/test-certbot-hooks.sh
+      # acme-dns is a local stand-in; docker, dig and crontab are stubbed
+      - name: Dev site certificate (#626)
+        run: bash scripts/tests/test-dev-cert.sh
       # Uses the nginx that comes with the runner image, on local ports
       - name: Versioned styles and scripts (#612)
         run: bash scripts/tests/test-nginx-versions.sh

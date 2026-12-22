@@ -30,6 +30,19 @@ fi
 # Create cert directory if it doesn't exist
 mkdir -p "$CERT_DIR"
 
+# Never replace a CA-issued cert (Let's Encrypt, from scripts/infra/dev-cert.sh,
+# #626) that covers the hostname. It has no IP in its names, so the SAN check
+# below would otherwise throw it away and bring back the browser warning.
+if [ -f "$CERT_CRT" ] && [ -n "$WEBAUTHN_HOST" ]; then
+    ISSUER=$(openssl x509 -in "$CERT_CRT" -noout -issuer 2>/dev/null | sed 's/^issuer=//' || echo "")
+    SUBJECT=$(openssl x509 -in "$CERT_CRT" -noout -subject 2>/dev/null | sed 's/^subject=//' || echo "")
+    if [ -n "$ISSUER" ] && [ "$ISSUER" != "$SUBJECT" ] \
+        && openssl x509 -in "$CERT_CRT" -noout -ext subjectAltName 2>/dev/null | grep -q "DNS:${WEBAUTHN_HOST}\b"; then
+        echo "✓ Keeping CA-issued certificate for ${WEBAUTHN_HOST} (issuer: ${ISSUER})"
+        exit 0
+    fi
+fi
+
 # Idempotency: only regenerate if the cert doesn't already cover the values we
 # need. Check both the hostname (if any) and the IP appear in the SAN list.
 if [ -f "$CERT_CRT" ]; then

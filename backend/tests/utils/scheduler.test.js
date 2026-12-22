@@ -241,3 +241,31 @@ describe('startScheduler', () => {
     );
   });
 });
+
+// ── The real node-cron (#588) ─────────────────────────────────────────────────
+// The tests above mock node-cron. These check that the installed major still
+// behaves the way startScheduler() relies on, so an upgrade can't break it unseen.
+
+describe('node-cron as startScheduler() uses it', () => {
+  it('validates expressions the way AI_BLOG_SCHEDULE needs', async () => {
+    const { default: cron } = await vi.importActual('node-cron');
+    expect(cron.validate('59 23 * * *')).toBe(true);
+    expect(cron.validate('0 2 * * 1')).toBe(true);
+    expect(cron.validate('not a schedule')).toBe(false);
+    expect(cron.validate('61 23 * * *')).toBe(false);
+  });
+
+  it('returns a task that waits for its time, then stops', async () => {
+    const { default: cron } = await vi.importActual('node-cron');
+    const tick = vi.fn();
+    const task = cron.schedule('59 23 * * *', tick);
+    try {
+      expect(typeof task.stop).toBe('function');
+      expect(task.getStatus()).not.toBe('stopped');
+      expect(tick).not.toHaveBeenCalled();
+    } finally {
+      task.stop();
+    }
+    expect(task.getStatus()).toBe('stopped');
+  });
+});

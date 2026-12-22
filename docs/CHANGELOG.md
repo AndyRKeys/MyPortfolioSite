@@ -8,6 +8,27 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ## Unreleased (dev)
 
+### Added
+
+- **#626:** Trusted Let's Encrypt certificate for the LAN dev site, so phones and tablets get no certificate warning and passkeys work there. `scripts/infra/dev-cert.sh` gets it through the DNS-01 challenge with acme-dns, using one Namecheap CNAME and no Namecheap API. certbot runs in Docker as the normal user, with its own state in `~/dev-certs/`, separate from prod's certbot and its nginx-stopping hooks. A daily cron job renews it, installs it and reloads dev nginx only on change, then checks what nginx serves; it logs to `~/logs/dev-cert-renew.log`. `generate-dev-certs.sh` no longer replaces a CA-issued certificate, and each dev deploy warns when the certificate has under 21 days left. `docs/DEV_ENVIRONMENT.md` now covers the public `dev` A record and router address reservation.
+
+### Security
+
+- **#587:** Backups are readable only by the server user. The nightly backup writes dumps and uploads archives as `600` in a `700` folder, and tightens older backups it finds there. The migration snapshot script does the same for the dev dump and the `/etc/letsencrypt/` archive (which holds the TLS private keys), and reminds you to delete that archive afterwards. The deploy's first-backup fallback writes its dump as `600` too. `docs/BACKUP.md` §Permissions.
+
+### Changed
+
+- **#588:** Upgrade `node-cron` from v3 to v4 for the nightly AI blog drafts. Clears the moderate `uuid` advisory (GHSA-w5hq-g745-h8pq) that `npm audit --omit=dev` reported through it. No change to how the schedule is set or runs. New tests check the real package's `validate` and `schedule`.
+
+### Fixed
+
+- **#608:** `www.andykeys.me` showed a certificate warning, because the certificate named only `andykeys.me`. Three changes:
+  - `install-certbot-hooks.sh` now checks the certificate names both, and reissues it with both if not (renewals then keep them).
+  - `www` and plain HTTP now redirect to `https://andykeys.me` in one hop, keeping the path. `www` never fully worked anyway: the backend's CORS check and passkeys only accept `andykeys.me`.
+  - The prod deploy warns when the certificate misses a name (`[deploy:ssl-cert-names]`); it only checked the expiry date before.
+
+  New tests `test-ssl-cert-names.sh` and `test-certbot-hooks.sh`, and redirect checks in `test-nginx-versions.sh`.
+
 ---
 
 ## Release 2026-12-21-2
