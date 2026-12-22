@@ -51,20 +51,59 @@ export function parseDeployOptions(raw, env) {
   return { options: Object.keys(DEPLOY_OPTIONS).filter((name) => on.includes(name)) };
 }
 
-// The daemon writes this file into the queue folder when it starts (#616).
-// A daemon from before #616 doesn't, and would ignore options in a trigger:
-// a ticked "Dry run" would then deploy for real. So options are only queued
-// when the running daemon says it applies them.
+// ── Daemon features file and option triggers (#616, review)
+// A daemon that applies options writes .daemon-features into the queue folder
+// when it starts, removes it when it stops, and refreshes its mtime every
+// DAEMON_HEARTBEAT_SECONDS (deploy-daemon.sh, start_heartbeat). Options are
+// queued only while that file names the option queue and is fresh: a daemon
+// from before #616 ignores options (a ticked Dry run would deploy for real),
+// and since #629 a prod deploy of an older main can install one. A file left
+// by a daemon that was SIGKILLed or replaced stops being fresh within
+// DAEMON_FEATURES_MAX_AGE_MS. The container can't see host pids, so the mtime
+// is the liveness signal; host and container share the clock.
+//
+// Second line of defence: a trigger WITH options is written as
+// <ts>-<env>.opts, which an old daemon (it globs *.json) never runs. Plain
+// deploys and rollbacks stay <ts>-<env>.json, so they work with either daemon.
 export const DAEMON_FEATURES_FILE = '.daemon-features';
+export const DAEMON_FEATURES_MAX_AGE_MS = 60_000;
+export const OPTIONS_TRIGGER_EXT = '.opts';
+export const PLAIN_TRIGGER_EXT = '.json';
+
+// { supported, reason, ageSeconds?, instance? } — reason is ok | missing |
+// old-daemon (file without deploy_options=1 / options_queue=opts) | stale.
+// Read through a file handle: route tests mock fs/promises.stat.
+export async function daemonOptionsStatus({ now = Date.now() } = {}) {
+  const queueDir = process.env.DEPLOY_QUEUE_DIR || '/deploy-queue';
+  let fh;
+  try {
+    fh = await fsPromises.open(path.join(queueDir, DAEMON_FEATURES_FILE), 'r');
+  } catch {
+    return { supported: false, reason: 'missing' };
+  }
+  try {
+    const st   = await fh.stat();
+    const text = await fh.readFile('utf8');
+    const instance = text.match(/^instance=([A-Za-z0-9-]{1,64})$/m)?.[1];
+    if (!/^deploy_options=1$/m.test(text) || !/^options_queue=opts$/m.test(text) || !instance) {
+      return { supported: false, reason: 'old-daemon' };
+    }
+    const ageMs = now - st.mtimeMs;
+    const ageSeconds = Math.round(ageMs / 1000);
+    // A future mtime beyond the limit is as suspect as an old one
+    if (!Number.isFinite(ageMs) || Math.abs(ageMs) > DAEMON_FEATURES_MAX_AGE_MS) {
+      return { supported: false, reason: 'stale', ageSeconds, instance };
+    }
+    return { supported: true, reason: 'ok', ageSeconds, instance };
+  } catch {
+    return { supported: false, reason: 'missing' };
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
 
 export async function daemonSupportsOptions() {
-  const queueDir = process.env.DEPLOY_QUEUE_DIR || '/deploy-queue';
-  try {
-    const text = await fsPromises.readFile(path.join(queueDir, DAEMON_FEATURES_FILE), 'utf8');
-    return /^deploy_options=1$/m.test(text);
-  } catch {
-    return false;
-  }
+  return (await daemonOptionsStatus()).supported;
 }
 
 // Run IDs (#632): the backend puts one in every trigger; the daemon writes
@@ -93,20 +132,24 @@ function isRunMarker(line, runId) {
 // rollback_sha and no branch: the daemon resets to that commit instead.
 // run_id (#632) lets the stream pick out this request's output — see RUN_ID_RE.
 // options (#616, deploys only): names from parseDeployOptions, written as
-// { name: true }; none means no "options" field, exactly as before.
-// Returns the payload written, so callers can log exactly what was queued.
+// { name: true } into a <ts>-<env>.opts file; none means no "options" field
+// and the usual <ts>-<env>.json, exactly as before.
+// Returns the payload written plus `file` (its name), so callers can log
+// exactly what was queued.
 // Throws if the file can't be written (EACCES, ENOSPC): callers must treat
 // that as "nothing queued".
 export async function writeQueueTrigger(env, { rollbackSha = null, branch = null, runId = null, options = [] } = {}) {
   const queueDir = process.env.DEPLOY_QUEUE_DIR || '/deploy-queue';
-  const filename = `${Date.now()}-${env}.json`;
   const payload = { env, requested_at: new Date().toISOString() };
   if (runId) payload.run_id = runId;
   if (rollbackSha) payload.rollback_sha = rollbackSha;
   else if (branch) payload.branch = branch;
   if (!rollbackSha && options.length) payload.options = Object.fromEntries(options.map((name) => [name, true]));
-  await fsPromises.writeFile(path.join(queueDir, filename), JSON.stringify(payload));
-  return payload;
+  // Options → .opts, which only a daemon that applies them reads (see above)
+  const ext = payload.options ? OPTIONS_TRIGGER_EXT : PLAIN_TRIGGER_EXT;
+  const file = `${Date.now()}-${env}${ext}`;
+  await fsPromises.writeFile(path.join(queueDir, file), JSON.stringify(payload));
+  return { ...payload, file };
 }
 
 // Two separate limits (#629 review): a request queued behind another deploy

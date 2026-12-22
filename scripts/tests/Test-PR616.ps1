@@ -6,6 +6,8 @@
     Read-only and refusal checks only: nothing is seeded, removed or deployed.
     - /api/dev/seed is 404 off dev (even without a login), 401 without a login on dev
     - POST /api/deploy needs a login
+    - with -Token: GET /api/deploy/status names the options and options_reason
+      (ok only while the deploy daemon's heartbeat is fresh)
     - with -Token: bad deploy options are a 400 (nothing queued), the
       sample-data counts load on dev, and a malformed older-copies delete is a
       400 (nothing removed)
@@ -91,8 +93,10 @@ if (-not $Token) {
         $s = $r.Content | ConvertFrom-Json
         $want = if ($Env -eq 'prod') { 'dry_run' } else { 'seed,dry_run,skip_regression' }
         $got  = ($s.deploy_options -join ',')
-        if ($got -eq $want) { Pass "status lists deploy_options=$got (options_supported=$($s.options_supported))" }
-        else { Fail "status deploy_options=$got (expected $want)" }
+        # options_reason (#616 review): ok only while the daemon's features file is fresh
+        $reasonOk = @('ok', 'missing', 'old-daemon', 'stale') -contains $s.options_reason -and (($s.options_reason -eq 'ok') -eq ($s.options_supported -eq $true))
+        if ($got -eq $want -and $reasonOk) { Pass "status lists deploy_options=$got (options_supported=$($s.options_supported) options_reason=$($s.options_reason))" }
+        else { Fail "status deploy_options=$got (expected $want) options_supported=$($s.options_supported) options_reason=$($s.options_reason)" }
     } else { Fail "GET /api/deploy/status -> $($r.StatusCode)" }
 
     # ── 3. Sample data routes, logged in

@@ -69,14 +69,38 @@ set +e   # the daemon sets -e; tests inspect results themselves
 
 DEV_LOG="$WORK/logs/dev-deploy.log"
 
+# ── Dry-run fixture (#616 review): repos cloned from a throwaway origin, with
+# the same stub scripts committed, so the daemon's fetch has something real
+# to fetch and the tests can prove HEAD and the working tree never move.
+make_stub_repo "$WORK/stubsrc"
+git init -q --bare -b dev "$WORK/dryorigin.git"
+git clone -q "$WORK/dryorigin.git" "$WORK/dryseed" 2>/dev/null
+cp -r "$WORK/stubsrc/scripts" "$WORK/dryseed/"
+echo one > "$WORK/dryseed/page.html"
+git -C "$WORK/dryseed" add -A
+git -C "$WORK/dryseed" -c user.email=t@example.invalid -c user.name=t commit -qm base
+git -C "$WORK/dryseed" push -q origin HEAD:dev HEAD:main 2>/dev/null
+echo two > "$WORK/dryseed/page.html"
+git -C "$WORK/dryseed" -c user.email=t@example.invalid -c user.name=t commit -qam "feature change"
+git -C "$WORK/dryseed" push -q origin HEAD:refs/heads/feature/x HEAD:refs/heads/main 2>/dev/null
+git clone -q -b dev "$WORK/dryorigin.git" "$WORK/drydev" 2>/dev/null
+git clone -q -b main "$WORK/dryorigin.git" "$WORK/dryprod" 2>/dev/null
+git -C "$WORK/dryprod" reset -q --hard HEAD~1   # prod checkout one commit behind origin/main
+# repo_state <repo> — HEAD, branch, porcelain status and a tracked file: all must survive a dry run
+repo_state() {
+  printf '%s|%s|%s|%s' "$(git -C "$1" rev-parse HEAD)" "$(git -C "$1" symbolic-ref --short HEAD)" \
+    "$(git -C "$1" status --porcelain | tr '\n' ';')" "$(cat "$1/page.html")"
+}
+
 reset_case() {
   : > "$CALLS"; rm -rf "$WORK/logs" "$WORK/pwned"; echo 0 > "$WORK/switch-rc"
   unset GIT_OWNERSHIP_EXPECT_UID
 }
 
-# run_trigger <json> — write a trigger file and process it, as the poll loop does
+# run_trigger <json> [ext] — write a trigger file and process it, as the poll
+# loop does. ext: json (default) or opts (#616 review: triggers with options)
 run_trigger() {
-  local f="$DEPLOY_DAEMON_QUEUE_DIR/$(date +%s%N)-test.json"
+  local f="$DEPLOY_DAEMON_QUEUE_DIR/$(date +%s%N)-test.${2:-json}"
   printf '%s' "$1" > "$f"
   process_request "$f" > "$WORK/journal.log" 2>&1
   LAST_RC=$?
@@ -147,14 +171,16 @@ assert_eq "dev seed: deploy.sh gets --seed" "$(calls)" "switch dev $WORK/dev|dep
 assert_grep "  deploy log names the options and the flags passed" "\[deploy-daemon\] deploy env=dev branch=dev options=seed flags=--seed" "$DEV_LOG"
 assert_grep "  journal names the flags" "triggering deploy env=dev branch=dev run=- flags=--seed" "$WORK/journal.log"
 
+REPO_DIR_DEV="$WORK/drydev"
 reset_case
 run_trigger '{"env":"dev","branch":"feature/x","options":{"skip_regression":true,"dry_run":true,"seed":true}}'
-assert_eq "dev, all three: fixed flags in a fixed order" "$(calls)" \
-  "switch feature/x $WORK/dev|deploy --env dev feature/x --seed --dry-run --skip-regression"
+assert_eq "dev, all three: fixed flags in a fixed order (a dry run, so no switch)" "$(calls)" \
+  "deploy --env dev feature/x --seed --dry-run --skip-regression"
 
 reset_case
 run_trigger '{"env":"dev","branch":"dev","options":{"dry_run":true}}'
-assert_eq "dev dry run: --dry-run only" "$(calls)" "switch dev $WORK/dev|deploy --env dev dev --dry-run"
+assert_eq "dev dry run: --dry-run only, no switch" "$(calls)" "deploy --env dev dev --dry-run"
+REPO_DIR_DEV="$WORK/dev"
 
 reset_case
 run_trigger '{"env":"dev","branch":"dev","options":{"seed":false,"dry_run":false,"skip_regression":false}}'
@@ -169,9 +195,11 @@ reset_case
 run_trigger '{"env":"dev","branch":"dev","options":{}}'
 assert_eq "options {}: no flags" "$(calls)" "switch dev $WORK/dev|deploy --env dev dev"
 
+REPO_DIR_PROD="$WORK/dryprod"
 reset_case
 run_trigger '{"env":"prod","options":{"dry_run":true}}'
-assert_eq "prod dry run: --dry-run" "$(calls)" "switch main $WORK/prod|deploy --env prod main --dry-run"
+assert_eq "prod dry run: --dry-run, no switch" "$(calls)" "deploy --env prod main --dry-run"
+REPO_DIR_PROD="$WORK/prod"
 
 for opt in seed skip_regression; do
   reset_case
@@ -197,18 +225,116 @@ run_trigger '{"env":"dev","rollback_sha":"abc1234","options":{"seed":true,"dry_r
 assert_eq "rollback with options: options ignored, plain rollback" "$(calls)" "deploy --env dev --rollback abc1234"
 assert_grep "  says the options were ignored" "rollback env=dev ignores deploy options" "$DEV_LOG"
 
-QUEUE_DIR_SAVED="$QUEUE_DIR"; QUEUE_DIR="$WORK/features"; mkdir -p "$QUEUE_DIR"
+echo "── Dry run never touches the live checkout (#616 review)"
+
+REPO_DIR_DEV="$WORK/drydev"
+reset_case
+before=$(repo_state "$WORK/drydev")
+run_trigger '{"env":"dev","branch":"feature/x","options":{"dry_run":true}}' opts
+assert_eq "dev dry run of feature/x: switch-branch.sh never called, deploy.sh --dry-run only" "$(calls)" "deploy --env dev feature/x --dry-run"
+assert_eq "  HEAD, branch, git status and tracked files unchanged" "$(repo_state "$WORK/drydev")" "$before"
+assert_eq "  origin/feature/x was fetched (refs only)" "$(git -C "$WORK/drydev" rev-parse refs/remotes/origin/feature/x)" "$(git -C "$WORK/dryorigin.git" rev-parse feature/x)"
+assert_grep "  log: dry run, no switch, fetch only" "\[deploy-daemon\] dry run — no switch; fetching origin/feature/x only, HEAD and working tree are left alone" "$DEV_LOG"
+assert_grep "  log: current → target, commits behind, files changed" "\[deploy-daemon\] dry run — no switch; would deploy env=dev branch=feature/x from=dev@[0-9a-f]{7} to=origin/feature/x@[0-9a-f]{7} commits_behind=1 files_changed=1" "$DEV_LOG"
+assert_no_grep "  log: no 'switching' line" "\[deploy-daemon\] switching" "$DEV_LOG"
+
+reset_case
+git -C "$WORK/drydev" remote set-url origin "$WORK/no-such-origin.git"
+before=$(repo_state "$WORK/drydev")
+run_trigger '{"env":"dev","branch":"dev","options":{"dry_run":true}}' opts
+assert_eq "dry run, fetch fails: nothing run" "$(calls)" ""
+assert_eq "  checkout still unchanged" "$(repo_state "$WORK/drydev")" "$before"
+assert_grep "  says the fetch failed and nothing changed" "dry run fetch failed env=dev branch=dev — dry run NOT run, nothing was changed" "$DEV_LOG"
+assert_grep "  FAILED banner ends the stream" "DEPLOY FAILED — dev —" "$DEV_LOG"
+git -C "$WORK/drydev" remote set-url origin "$WORK/dryorigin.git"
+REPO_DIR_DEV="$WORK/dev"
+
+REPO_DIR_PROD="$WORK/dryprod"
+reset_case
+before=$(repo_state "$WORK/dryprod")
+run_trigger '{"env":"prod","options":{"dry_run":true}}' opts
+assert_eq "prod dry run: no switch (no hard reset to origin/main)" "$(calls)" "deploy --env prod main --dry-run"
+assert_eq "  prod checkout still one commit behind, files unchanged" "$(repo_state "$WORK/dryprod")" "$before"
+assert_grep "  log names the commit a real deploy would take" "would deploy env=prod branch=main from=main@[0-9a-f]{7} to=origin/main@[0-9a-f]{7} commits_behind=1 files_changed=1" "$WORK/logs/prod-deploy.log"
+REPO_DIR_PROD="$WORK/prod"
+
+reset_case
+run_trigger '{"env":"dev","branch":"dev","options":{"seed":true}}' opts
+assert_eq "a real deploy with options (.opts) still switches first" "$(calls)" "switch dev $WORK/dev|deploy --env dev dev --seed"
+
+echo "── Option triggers (.opts): only this daemon reads them (#616 review)"
+
+reset_case
+old_ts=$(date -u -d '-2 hours' '+%Y-%m-%dT%H:%M:%SZ')
+run_trigger "{\"env\":\"dev\",\"branch\":\"dev\",\"requested_at\":\"$old_ts\",\"options\":{\"seed\":true}}" opts
+assert_eq "an .opts trigger older than the max age is refused, nothing run" "$(calls)" ""
+assert_eq "  and removed" "$TRIGGER_LEFT" "0"
+assert_grep "  log says it expired" "refused expired options trigger env=dev branch=dev .*max_age=1800s — deploy NOT run" "$DEV_LOG"
+reset_case
+run_trigger "{\"env\":\"dev\",\"branch\":\"dev\",\"requested_at\":\"$old_ts\"}"
+assert_eq "  (a plain .json trigger of the same age still runs, as before)" "$(calls)" "switch dev $WORK/dev|deploy --env dev dev"
+reset_case
+run_trigger "{\"env\":\"dev\",\"branch\":\"dev\",\"requested_at\":\"$(date -u '+%Y-%m-%dT%H:%M:%SZ')\",\"options\":{\"skip_regression\":true}}" opts
+assert_eq "  a fresh .opts trigger runs" "$(calls)" "switch dev $WORK/dev|deploy --env dev dev --skip-regression"
+
+# What a daemon from before #616 runs: the loop body of origin/main's
+# deploy-daemon.sh, `for req in "$QUEUE_DIR"/*.json`. It must never see an .opts.
+OLDQ="$WORK/oldq"; mkdir -p "$OLDQ"
+printf '%s' '{"env":"dev","options":{"dry_run":true}}' > "$OLDQ/1000000000001-dev.opts"
+printf '%s' '{"env":"dev"}' > "$OLDQ/1000000000002-dev.json"
+seen=""; for req in "$OLDQ"/*.json; do [ -f "$req" ] && seen="$seen $(basename "$req")"; done
+assert_eq "old daemon's glob: sees only the plain trigger, never the options one" "$seen" " 1000000000002-dev.json"
+
+QUEUE_DIR_SAVED="$QUEUE_DIR"; FEATURES_SAVED="$FEATURES_FILE"
+QUEUE_DIR="$WORK/features"; FEATURES_FILE="$QUEUE_DIR/.daemon-features"; mkdir -p "$QUEUE_DIR"
+
+echo "── Features file: replaced at start, heartbeat, removed on exit (#616 review)"
+
+printf 'deploy_options=1\npid=4242\nstarted=2026-01-01T00:00:00Z\n' > "$FEATURES_FILE"
 write_daemon_features > "$WORK/features.log" 2>&1
-assert_grep "features file says deploy_options=1" "^deploy_options=1$" "$QUEUE_DIR/.daemon-features"
-assert_grep "  journal says it was written" "features file written .*deploy_options=1" "$WORK/features.log"
+assert_grep "a leftover file is removed at start, and the journal says whose it was" "features file removed at start — left by an earlier daemon \(pid=4242 started=2026-01-01T00:00:00Z" "$WORK/features.log"
+assert_no_grep "  the leftover's pid is gone from the new file" "^pid=4242$" "$FEATURES_FILE"
+assert_grep "features file says deploy_options=1" "^deploy_options=1$" "$FEATURES_FILE"
+assert_grep "  names the option queue the backend checks for" "^options_queue=opts$" "$FEATURES_FILE"
+assert_grep "  carries a per-start instance id" "^instance=[0-9]+-[0-9a-f]{16}$" "$FEATURES_FILE"
+assert_grep "  and pid, start time, commit and heartbeat interval" "^pid=$$$" "$FEATURES_FILE"
+assert_grep "  commit (checkout when not installed)" "^commit=[A-Za-z0-9]+$" "$FEATURES_FILE"
+assert_grep "  journal says it was written, with the instance" "features file written .*deploy_options=1 options_queue=opts instance=$DAEMON_INSTANCE" "$WORK/features.log"
 assert_eq "  no temp file left" "$(ls -A "$QUEUE_DIR" | tr '\n' ' ')" ".daemon-features "
-rm -f "$QUEUE_DIR/.daemon-features"; chmod a-w "$QUEUE_DIR"
+first_instance="$DAEMON_INSTANCE"
+write_daemon_features > "$WORK/features.log" 2>&1
+[ "$DAEMON_INSTANCE" != "$first_instance" ] && pass "  each start gets a new instance id" || fail "  instance id reused"
+
+HEARTBEAT_SECONDS=0.3
+touch -d '-10 minutes' "$FEATURES_FILE"
+start_heartbeat > "$WORK/hb.log" 2>&1
+sleep 1
+age=$(( $(date +%s) - $(stat -c %Y "$FEATURES_FILE") ))
+[ "$age" -le 2 ] && pass "heartbeat refreshes the file's mtime (age ${age}s)" || fail "heartbeat did not refresh the mtime (age ${age}s)"
+hb="$HEARTBEAT_PID"
+sed -i "s/^instance=.*/instance=someone-else/" "$FEATURES_FILE"
+sleep 1
+kill -0 "$hb" 2>/dev/null && fail "  heartbeat kept running after the file was replaced" || pass "  heartbeat stops when the file is another instance's"
+HEARTBEAT_PID=""
+remove_daemon_features > "$WORK/rm.log" 2>&1
+[ -e "$FEATURES_FILE" ] && pass "  exit cleanup leaves another instance's file alone" || fail "  exit cleanup removed another instance's file"
+write_daemon_features > /dev/null 2>&1
+start_heartbeat > /dev/null 2>&1; hb="$HEARTBEAT_PID"
+remove_daemon_features > "$WORK/rm.log" 2>&1
+[ -e "$FEATURES_FILE" ] && fail "exit cleanup did not remove this instance's file" || pass "exit cleanup removes this instance's file"
+assert_grep "  and says so" "features file removed on exit instance=" "$WORK/rm.log"
+sleep 0.5; kill -0 "$hb" 2>/dev/null && fail "  heartbeat still running after exit cleanup" || pass "  and stops the heartbeat"
+HEARTBEAT_SECONDS=10
+
+rm -f "$FEATURES_FILE"; chmod a-w "$QUEUE_DIR"
 if [ "$(id -u)" -ne 0 ]; then
   write_daemon_features > "$WORK/features.log" 2>&1; rc=$?
   assert_eq "  unwritable queue dir: no failure (daemon keeps running)" "$rc" "0"
   assert_grep "  and a WARN that options will be refused" "WARN: could not write .*refuse deploy options" "$WORK/features.log"
+  start_heartbeat > "$WORK/hb.log" 2>&1
+  assert_eq "  and no heartbeat without a file" "$HEARTBEAT_PID" ""
 fi
-chmod u+w "$QUEUE_DIR"; QUEUE_DIR="$QUEUE_DIR_SAVED"
+chmod u+w "$QUEUE_DIR"; QUEUE_DIR="$QUEUE_DIR_SAVED"; FEATURES_FILE="$FEATURES_SAVED"; DAEMON_INSTANCE=""
 
 echo "── Rollback: on the deploy branch, no switch; elsewhere, switch first (#629 review)"
 
@@ -428,6 +554,47 @@ kill -9 "$HOLDER"; wait "$HOLDER" 2>/dev/null
 wait_for "^deploy --env dev dev" "$CALLS" 100 && pass "  holder dies: waiting daemon takes over and runs the trigger" || fail "  waiting daemon never ran the trigger"
 assert_grep "  journal says the lock was released" "lock released by the other daemon" "$WORK/d4.log"
 kill -9 "$DPID"; wait "$DPID" 2>/dev/null
+
+echo "── Running daemon: both trigger kinds, features file lifecycle (#616 review)"
+
+FEAT="$DEPLOY_DAEMON_QUEUE_DIR/.daemon-features"
+reset_case
+rm -f "$LOCK" "$DEPLOY_DAEMON_QUEUE_DIR"/*.json "$DEPLOY_DAEMON_QUEUE_DIR"/*.opts
+printf 'deploy_options=1\npid=999999\n' > "$FEAT"     # left by a daemon that was SIGKILLed
+now_iso=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+# Oldest first by name: the .opts (seed) is older than the plain .json
+printf '{"env":"dev","branch":"dev","requested_at":"%s","options":{"seed":true}}' "$now_iso" > "$DEPLOY_DAEMON_QUEUE_DIR/1000000000001-dev.opts"
+printf '{"env":"dev","branch":"feature/x"}' > "$DEPLOY_DAEMON_QUEUE_DIR/1000000000002-dev.json"
+DEPLOY_DAEMON_HEARTBEAT_SECONDS=0.3 DEPLOY_DAEMON_POLL_SECONDS=0.2 bash "$DEPLOY_DIR/deploy-daemon.sh" > "$WORK/d5.log" 2>&1 &
+DPID=$!; BG_PIDS+=("$DPID")
+if wait_for "^deploy --env dev feature/x" "$CALLS" 100; then
+  pass "new daemon runs both an .opts and a .json trigger"
+else
+  fail "new daemon did not run both trigger kinds"; sed 's/^/      | /' "$WORK/d5.log"
+fi
+assert_eq "  oldest first across both kinds; options applied from the .opts" "$(calls)" \
+  "switch dev $WORK/dev|deploy --env dev dev --seed|switch feature/x $WORK/dev|deploy --env dev feature/x"
+assert_grep "  the SIGKILLed daemon's file was removed at start" "features file removed at start — left by an earlier daemon \(pid=999999" "$WORK/d5.log"
+assert_grep "  new file has this daemon's pid" "^pid=$DPID$" "$FEAT"
+assert_grep "  heartbeat started" "heartbeat started pid=[0-9]+ every=0.3s" "$WORK/d5.log"
+touch -d '-10 minutes' "$FEAT"; sleep 1
+age=$(( $(date +%s) - $(stat -c %Y "$FEAT") ))
+[ "$age" -le 2 ] && pass "  heartbeat keeps the file fresh (age ${age}s)" || fail "  heartbeat not refreshing (age ${age}s)"
+kill -TERM "$DPID"; wait "$DPID" 2>/dev/null
+[ -e "$FEAT" ] && fail "  SIGTERM (systemctl stop/restart): features file left behind" || pass "  SIGTERM (systemctl stop/restart): features file removed"
+assert_grep "  journal says why it stopped and that the file went" "stopping on SIGTERM.*|features file removed on exit" "$WORK/d5.log"
+
+reset_case
+DEPLOY_DAEMON_HEARTBEAT_SECONDS=0.3 DEPLOY_DAEMON_POLL_SECONDS=0.2 bash "$DEPLOY_DIR/deploy-daemon.sh" > "$WORK/d6.log" 2>&1 &
+DPID=$!; BG_PIDS+=("$DPID")
+wait_for "heartbeat started" "$WORK/d6.log" || fail "daemon 6 never started its heartbeat"
+kill -9 "$DPID"; wait "$DPID" 2>/dev/null
+sleep 1
+m1=$(stat -c %Y "$FEAT" 2>/dev/null); touch -d '-10 minutes' "$FEAT"; sleep 1.2
+age=$(( $(date +%s) - $(stat -c %Y "$FEAT") ))
+[ -n "$m1" ] && pass "SIGKILL: the file is left behind (no trap runs)" || fail "SIGKILL: file unexpectedly gone"
+[ "$age" -ge 500 ] && pass "  but the heartbeat dies with the daemon, so the file goes stale for the backend (age ${age}s)" || fail "  heartbeat outlived the daemon (age ${age}s)"
+rm -f "$FEAT"
 
 echo "── Which code the daemon runs (#629 review)"
 

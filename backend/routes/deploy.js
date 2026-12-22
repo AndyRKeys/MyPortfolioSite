@@ -12,7 +12,7 @@ import { logger }        from '../utils/logger.js';
 import { logAudit }      from '../utils/audit.js';
 import {
   writeQueueTrigger, tailLogFile, newRunId, RUN_ID_RE, MAX_WAIT_MS, MARKER_WAIT_MS,
-  parseDeployOptions, deployOptionsFor, daemonSupportsOptions,
+  parseDeployOptions, deployOptionsFor, daemonOptionsStatus,
 } from '../utils/deployQueue.js';
 import {
   DEPLOY_READ_RATE_WINDOW_MS,  DEPLOY_READ_RATE_LIMIT,
@@ -247,10 +247,20 @@ router.get('/branches', deployReadLimit, authenticateDeploy, async (req, res) =>
 // ── GET /api/deploy/status ────────────────────────────────────────────────────
 
 // Which deploy options the page may offer here (#616), and whether the
-// running daemon applies them (it writes .daemon-features when it starts).
+// running daemon applies them: .daemon-features present, naming the option
+// queue, and refreshed by the daemon's heartbeat within the last minute.
+// options_reason (ok | missing | old-daemon | stale) lets the page say why not.
 async function optionsStatus() {
-  return { deploy_options: deployOptionsFor(DEPLOY_ENV), options_supported: await daemonSupportsOptions() };
+  const daemon = await daemonOptionsStatus();
+  return { deploy_options: deployOptionsFor(DEPLOY_ENV), options_supported: daemon.supported, options_reason: daemon.reason };
 }
+
+// The 409 text for each reason options can't be queued
+const OPTIONS_REFUSED = {
+  'missing':    'The deploy daemon on the server has not said it applies deploy options (it is too old or not running), so nothing was queued.',
+  'old-daemon': 'The deploy daemon on the server is too old to apply deploy options, so nothing was queued.',
+  'stale':      'The deploy daemon on the server has not checked in for over a minute (stopped, or replaced by an older one), so deploy options were refused and nothing was queued.',
+};
 
 router.get('/status', deployReadLimit, authenticateDeploy, async (req, res) => {
   try {
@@ -421,11 +431,18 @@ router.post('/', deployWriteLimit, authenticateDeploy, async (req, res) => {
     return res.status(400).json({ error: parsed.error });
   }
   const { options } = parsed;
-  if (options.length && !await daemonSupportsOptions()) {
-    logger.warn({ env: DEPLOY_ENV, options }, '[deploy] refused — the deploy daemon does not apply options yet (no deploy_options in .daemon-features), nothing queued');
-    return res.status(409).json({
-      error: 'The deploy daemon on the server is too old to apply deploy options, so nothing was queued. Untick the options to deploy without them, or refresh the daemon (docs/RUNBOOK.md, Deploy daemon).',
-    });
+  if (options.length) {
+    const daemon = await daemonOptionsStatus();
+    if (!daemon.supported) {
+      logger.warn({ env: DEPLOY_ENV, options, reason: daemon.reason, ageSeconds: daemon.ageSeconds },
+        `[deploy] options refused — daemon features ${daemon.reason} age=${daemon.ageSeconds ?? '-'}s, nothing queued`);
+      return res.status(409).json({
+        error: `${OPTIONS_REFUSED[daemon.reason] || OPTIONS_REFUSED.missing} Untick the options to deploy without them, or check the daemon (docs/RUNBOOK.md, Deploy daemon).`,
+        reason: daemon.reason,
+      });
+    }
+    logger.info({ env: DEPLOY_ENV, options, instance: daemon.instance, ageSeconds: daemon.ageSeconds },
+      `[deploy] options allowed — daemon features fresh age=${daemon.ageSeconds}s instance=${daemon.instance}`);
   }
   const resolved = await resolveDeployBranch(req.body?.branch);
   if (resolved.error) {

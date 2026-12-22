@@ -25,10 +25,29 @@
 #                 else refuses the whole run. No field: no flags, as before.
 #                 Ignored (and logged) on a rollback.
 #
-# Features file (#616): at start the daemon writes $QUEUE_DIR/.daemon-features
-# with "deploy_options=1". The backend reads it and queues options only when
-# it is there, because a daemon from before #616 would ignore them (a ticked
-# Dry run would deploy for real). Not a *.json file, so never run as a trigger.
+# Trigger files: <ts>-<env>.json (plain deploys and rollbacks, as every daemon
+# has read) and <ts>-<env>.opts (#616 review: deploys WITH options). A daemon
+# from before #616 globs only *.json, so it can never run an options trigger
+# as a plain deploy (a ticked Dry run deploying for real). This daemon reads
+# both, oldest first by name. An .opts trigger whose requested_at is more than
+# OPTIONS_TRIGGER_MAX_AGE old is refused, not run: no dashboard is waiting for
+# it any more (the stream gives up after 30 minutes).
+#
+# Dry run (#616 review): a dry run never runs switch-branch.sh, so the live
+# checkout's HEAD and working tree are not touched (nginx serves admin/ and
+# resources/ straight from it). The daemon only fetches origin/<branch> as
+# this user, logs current → target, and runs deploy.sh --dry-run, which is
+# read-only apart from the deploy log and one throwaway `nginx -t` container.
+#
+# Features file (#616): after taking the lock the daemon deletes any
+# $QUEUE_DIR/.daemon-features left by an earlier daemon, writes its own
+# (deploy_options=1, options_queue=opts, a per-start instance id, pid, start
+# time, installed commit), and a heartbeat process refreshes its mtime every
+# HEARTBEAT_SECONDS for as long as the daemon lives. On exit the file is
+# removed. The backend queues options only while the file names the option
+# queue and is under a minute old, so an older daemon installed later (e.g.
+# by a prod deploy of an older main, #629) or a SIGKILLed one is never sent
+# options. A dotfile: never run as a trigger.
 #
 # Every request that names a known env ends in the env's deploy log with a
 # start banner and an end banner, even if it is refused before deploy.sh runs
@@ -43,6 +62,8 @@
 # A deploy request runs, like dev-deploy.ps1 / prod-deploy.ps1:
 #   switch-branch.sh <branch> <repo>   (fetch + checkout + hard reset to origin)
 #   deploy.sh --env <env> <branch>     (only if the switch succeeded)
+# A dry run instead runs `git fetch` of the one branch, then
+#   deploy.sh --env <env> <branch> --dry-run   (no switch — see "Dry run" above)
 # Switch output and failures go to ~/logs/<env>-deploy.log, which the admin
 # console streams, so the dashboard shows why a deploy stopped.
 #
@@ -58,7 +79,8 @@
 #
 # Test seams (scripts/tests/test-deploy-daemon.sh): DEPLOY_DAEMON_QUEUE_DIR,
 # DEPLOY_DAEMON_REPO_DEV, DEPLOY_DAEMON_REPO_PROD, DEPLOY_DAEMON_LOG_DIR,
-# DEPLOY_DAEMON_LOCK_FILE, DEPLOY_DAEMON_POLL_SECONDS. Sourcing the script
+# DEPLOY_DAEMON_LOCK_FILE, DEPLOY_DAEMON_POLL_SECONDS,
+# DEPLOY_DAEMON_HEARTBEAT_SECONDS, DEPLOY_DAEMON_OPTS_MAX_AGE. Sourcing the script
 # defines the functions without starting the poll loop.
 set -euo pipefail
 
@@ -68,6 +90,14 @@ REPO_DIR_PROD="${DEPLOY_DAEMON_REPO_PROD:-${HOME}/MyPortfolioSite}"
 LOG_DIR="${DEPLOY_DAEMON_LOG_DIR:-${HOME}/logs}"
 LOCK_FILE="${DEPLOY_DAEMON_LOCK_FILE:-${HOME}/.deploy-daemon.lock}"
 POLL_SECONDS="${DEPLOY_DAEMON_POLL_SECONDS:-2}"
+# Features-file heartbeat; the backend's limit is 60s (deployQueue.js
+# DAEMON_FEATURES_MAX_AGE_MS), so a few missed beats are tolerated
+HEARTBEAT_SECONDS="${DEPLOY_DAEMON_HEARTBEAT_SECONDS:-10}"
+# Seconds after which an .opts trigger is refused instead of run
+OPTIONS_TRIGGER_MAX_AGE="${DEPLOY_DAEMON_OPTS_MAX_AGE:-1800}"
+FEATURES_FILE="$QUEUE_DIR/.daemon-features"
+DAEMON_INSTANCE=""
+HEARTBEAT_PID=""
 
 # Physical path: when run through ~/.local/lib/deploy-daemon/current (a
 # symlink the installer swaps), source the libraries from the same release
@@ -208,17 +238,113 @@ deploy_option_flags() {
   return 0
 }
 
-# Tells the backend this daemon applies deploy options (see the header).
-# Written atomically; a failure only means the dashboard won't offer options.
+# ── Features file (see the header). The commit this daemon was installed
+# from, or "checkout" when it runs from a repo.
+daemon_commit() {
+  local c=""
+  [ -f "$DAEMON_DIR/INSTALLED" ] && c=$(sed -n 's/^commit=//p' "$DAEMON_DIR/INSTALLED" | head -n1)
+  printf '%s' "${c:-checkout}" | tr -cd 'A-Za-z0-9' | head -c 40
+}
+
+new_instance_id() {
+  local id
+  id=$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -cd '0-9a-f')
+  [ -n "$id" ] || id="${RANDOM}${RANDOM}${RANDOM}"
+  printf '%s-%s' "$(date +%s)" "$id"
+}
+
+# Deletes a features file left by an earlier daemon (stopped, crashed or
+# killed), then writes this one's, atomically. A failure only means the
+# dashboard won't offer options.
 write_daemon_features() {
-  local f="$QUEUE_DIR/.daemon-features"
-  if printf 'deploy_options=1\npid=%s\nstarted=%s\n' "$$" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > "$f.tmp" 2>/dev/null \
+  local f="$FEATURES_FILE" old
+  if [ -e "$f" ]; then
+    old=$(grep -E '^(instance|pid|started)=' "$f" 2>/dev/null | tr '\n' ' ' || true)
+    if rm -f "$f" 2>/dev/null; then
+      echo "[deploy-daemon] features file removed at start — left by an earlier daemon (${old}file=$f)"
+    else
+      echo "[deploy-daemon] WARN: could not remove the old features file $f — the backend may trust it until its heartbeat age passes 60s" >&2
+    fi
+  fi
+  DAEMON_INSTANCE=$(new_instance_id)
+  if printf 'deploy_options=1\noptions_queue=opts\ninstance=%s\npid=%s\nstarted=%s\ncommit=%s\nheartbeat_seconds=%s\n' \
+       "$DAEMON_INSTANCE" "$$" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$(daemon_commit)" "$HEARTBEAT_SECONDS" > "$f.tmp" 2>/dev/null \
      && mv -f "$f.tmp" "$f" 2>/dev/null; then
-    echo "[deploy-daemon] features file written file=$f deploy_options=1"
+    echo "[deploy-daemon] features file written file=$f deploy_options=1 options_queue=opts instance=$DAEMON_INSTANCE heartbeat=${HEARTBEAT_SECONDS}s"
   else
     rm -f "$f.tmp" 2>/dev/null
+    DAEMON_INSTANCE=""
     echo "[deploy-daemon] WARN: could not write $f — the dashboard will refuse deploy options until it exists" >&2
   fi
+}
+
+# Background heartbeat: touches the features file every HEARTBEAT_SECONDS
+# while this daemon (pid $1) is alive and the file is still this instance's.
+# Runs during long deploys too. Stops by itself if the daemon dies, even by
+# SIGKILL, so the file then goes stale and the backend refuses options.
+start_heartbeat() {
+  [ -n "$DAEMON_INSTANCE" ] || return 0
+  local parent=$$ f="$FEATURES_FILE" id="$DAEMON_INSTANCE" every="$HEARTBEAT_SECONDS"
+  (
+    trap - EXIT TERM INT
+    while kill -0 "$parent" 2>/dev/null; do
+      if ! grep -qx "instance=$id" "$f" 2>/dev/null; then
+        echo "[deploy-daemon] heartbeat stopped — features file gone or replaced instance=$id"
+        exit 0
+      fi
+      touch -c "$f" 2>/dev/null || true
+      sleep "$every"
+    done
+  ) 9>&- &
+  HEARTBEAT_PID=$!
+  echo "[deploy-daemon] heartbeat started pid=$HEARTBEAT_PID every=${every}s instance=$id"
+}
+
+# On exit (systemctl stop/restart, crash under set -e): stop the heartbeat and
+# delete the features file if it is still this instance's, so a daemon
+# installed next — possibly an older one — inherits nothing.
+remove_daemon_features() {
+  if [ -n "$HEARTBEAT_PID" ]; then
+    kill "$HEARTBEAT_PID" 2>/dev/null || true
+    HEARTBEAT_PID=""
+  fi
+  [ -n "$DAEMON_INSTANCE" ] || return 0
+  if grep -qx "instance=$DAEMON_INSTANCE" "$FEATURES_FILE" 2>/dev/null; then
+    rm -f "$FEATURES_FILE" 2>/dev/null \
+      && echo "[deploy-daemon] features file removed on exit instance=$DAEMON_INSTANCE" \
+      || echo "[deploy-daemon] WARN: could not remove $FEATURES_FILE on exit — it goes stale for the backend within 60s" >&2
+  fi
+  DAEMON_INSTANCE=""
+}
+
+# ── Dry run (#616 review): never switch the live checkout. Fetch the target
+# as this user (refs only — no checkout, no reset), then log what a real
+# deploy would change. Returns 1 (after the refusal banners) if the fetch fails.
+dry_run_prepare() {
+  local env_val="$1" branch="$2"
+  local current cur_sha target behind="?" files="?"
+  current=$(git -C "$REPO_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null || echo "detached")
+  cur_sha=$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo "none")
+  log_both "[deploy-daemon] dry run — no switch; fetching origin/$branch only, HEAD and working tree are left alone (repo on $current@$cur_sha)"
+  if ! git -C "$REPO_DIR" fetch --quiet origin "+refs/heads/$branch:refs/remotes/origin/$branch" >> "$DEPLOY_LOG" 2>&1 9>&-; then
+    reject_run "$env_val" "[deploy-daemon] dry run fetch failed env=$env_val branch=$branch — dry run NOT run, nothing was changed"
+    return 1
+  fi
+  target=$(git -C "$REPO_DIR" rev-parse --short "refs/remotes/origin/$branch" 2>/dev/null || echo "none")
+  behind=$(git -C "$REPO_DIR" rev-list --count "HEAD..refs/remotes/origin/$branch" 2>/dev/null || echo "?")
+  files=$(git -C "$REPO_DIR" diff --name-only HEAD "refs/remotes/origin/$branch" 2>/dev/null | wc -l | tr -d ' ')
+  log_both "[deploy-daemon] dry run — no switch; would deploy env=$env_val branch=$branch from=$current@$cur_sha to=origin/$branch@$target commits_behind=$behind files_changed=$files"
+  return 0
+}
+
+# True if an .opts trigger's requested_at is older than OPTIONS_TRIGGER_MAX_AGE.
+# An unreadable or missing time counts as not expired (the backend always sets it).
+options_trigger_expired() {
+  local requested="$1" req_epoch now
+  [ -n "$requested" ] || return 1
+  req_epoch=$(date -d "$requested" +%s 2>/dev/null) || return 1
+  now=$(date +%s)
+  [ $((now - req_epoch)) -gt "$OPTIONS_TRIGGER_MAX_AGE" ]
 }
 
 # ── Start this request's part of the deploy log: rotate first (a rotation
@@ -250,12 +376,13 @@ UNREMOVABLE_REPORTED=""
 # if the trigger could not be removed (the caller backs off).
 process_request() {
   local req="$1"
-  local env_val sha branch run_id options_json REPO_DIR="" kind=deploy
+  local env_val sha branch run_id options_json requested REPO_DIR="" kind=deploy
 
   env_val=$(jq -r '.env // empty' "$req" 2>/dev/null || true)
   sha=$(jq -r '.rollback_sha // empty' "$req" 2>/dev/null || true)
   branch=$(jq -r '.branch // empty' "$req" 2>/dev/null || true)
   run_id=$(jq -r '.run_id // empty' "$req" 2>/dev/null || true)
+  requested=$(jq -r '.requested_at // empty' "$req" 2>/dev/null || true)
   # Compact JSON, or "null" when absent; checked by deploy_option_flags below
   options_json=$(jq -c '.options // null' "$req" 2>/dev/null || echo '"unreadable"')
   [ -n "$sha" ] && kind=rollback
@@ -340,19 +467,29 @@ process_request() {
     return 0
   fi
 
+  if [[ "$req" == *.opts ]] && options_trigger_expired "$requested"; then
+    reject_run "$env_val" "[deploy-daemon] refused expired options trigger env=$env_val branch=$branch requested_at=$(printf '%q' "${requested:0:40}") max_age=${OPTIONS_TRIGGER_MAX_AGE}s — deploy NOT run (queued while no daemon read options; deploy again from the dashboard)"
+    return 0
+  fi
+
   if ! deploy_option_flags "$env_val" "$options_json"; then
     reject_run "$env_val" "[deploy-daemon] refused deploy options env=$env_val branch=$branch reason=$OPTION_ERROR — deploy NOT run"
     return 0
   fi
-  local flags_text="${OPTION_FLAGS[*]:-none}"
+  local flags_text="${OPTION_FLAGS[*]:-none}" dry_run=0 f
+  for f in ${OPTION_FLAGS[@]+"${OPTION_FLAGS[@]}"}; do [ "$f" = "--dry-run" ] && dry_run=1; done
 
   if ! check_git_ownership "$REPO_DIR" 2>> "$DEPLOY_LOG"; then
     reject_run "$env_val" "[deploy-daemon] switch failed branch=$branch env=$env_val reason=git-ownership — fix: sudo chown -R $(id -un):$(id -gn) $REPO_DIR/.git"
     return 0
   fi
 
-  log_both "[deploy-daemon] switching env=$env_val branch=$branch repo=$REPO_DIR"
-  switch_or_reject "$env_val" "$branch" deploy || return 0
+  if [ "$dry_run" -eq 1 ]; then
+    dry_run_prepare "$env_val" "$branch" || return 0
+  else
+    log_both "[deploy-daemon] switching env=$env_val branch=$branch repo=$REPO_DIR"
+    switch_or_reject "$env_val" "$branch" deploy || return 0
+  fi
 
   log_both "[deploy-daemon] deploy env=$env_val branch=$branch options=${OPTION_NAMES:-none} flags=$flags_text"
   echo "[deploy-daemon] triggering deploy env=$env_val branch=$branch run=${run_id:--} flags=$flags_text"
@@ -421,13 +558,21 @@ main() {
   report_daemon_code
 
   acquire_daemon_lock || exit 1
+  # From here on, leave no features file behind however the daemon stops
+  trap remove_daemon_features EXIT
+  trap 'echo "[deploy-daemon] stopping on SIGTERM pid=$$"; exit 143' TERM
+  trap 'echo "[deploy-daemon] stopping on SIGINT pid=$$"; exit 130' INT
   write_daemon_features
+  start_heartbeat
 
   # Triggers run one at a time, oldest first (file names start with a
-  # timestamp): a request queued while another deploy runs waits its turn,
-  # and its dashboard stream follows its own run ID (#632).
+  # timestamp; one glob, so .json and .opts are in one sorted list): a
+  # request queued while another deploy runs waits its turn, and its
+  # dashboard stream follows its own run ID (#632). Dotfiles (the features
+  # file, temp files) never match *.
   while true; do
-    for req in "$QUEUE_DIR"/*.json; do
+    for req in "$QUEUE_DIR"/*; do
+      case "$req" in *.json|*.opts) ;; *) continue ;; esac
       [ -f "$req" ] || continue
       local rc=0
       process_request "$req" || rc=$?

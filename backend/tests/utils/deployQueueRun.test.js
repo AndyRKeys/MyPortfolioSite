@@ -13,6 +13,7 @@ import os from 'os';
 import path from 'path';
 import {
   tailLogFile, writeQueueTrigger, newRunId, RUN_ID_RE, parseDeployOptions, deployOptionsFor,
+  daemonOptionsStatus, daemonSupportsOptions, DAEMON_FEATURES_FILE, DAEMON_FEATURES_MAX_AGE_MS,
 } from '../../utils/deployQueue.js';
 
 let dir;
@@ -204,16 +205,54 @@ describe('deploy options (#616)', () => {
     expect(outcome).toMatchObject({ reason: 'sentinel', status: 'dry_run' });
   });
 
-  it('writeQueueTrigger writes options as { name: true }, and none as no field', async () => {
+  it('writeQueueTrigger writes options as { name: true } to a .opts file, and none as a plain .json', async () => {
     process.env.DEPLOY_QUEUE_DIR = dir;
     const withOptions = await writeQueueTrigger('dev', { branch: 'dev', runId: RUN_A, options: ['seed', 'dry_run'] });
     expect(withOptions.options).toEqual({ seed: true, dry_run: true });
-    const [file] = (await fs.readdir(dir)).filter((f) => f.endsWith('.json'));
-    expect(JSON.parse(await fs.readFile(path.join(dir, file), 'utf8')).options).toEqual({ seed: true, dry_run: true });
+    expect(withOptions.file).toMatch(/^\d{13}-dev\.opts$/);
+    const opts = (await fs.readdir(dir)).filter((f) => f.endsWith('.opts'));
+    expect(opts).toEqual([withOptions.file]);
+    expect(JSON.parse(await fs.readFile(path.join(dir, opts[0]), 'utf8')).options).toEqual({ seed: true, dry_run: true });
+    // What a pre-#616 daemon runs: for req in "$QUEUE_DIR"/*.json — never the options trigger
+    expect((await fs.readdir(dir)).filter((f) => f.endsWith('.json'))).toEqual([]);
+
     const without = await writeQueueTrigger('dev', { branch: 'dev', runId: RUN_B });
     expect(without).not.toHaveProperty('options');
+    expect(without.file).toMatch(/^\d{13}-dev\.json$/);
     const rollback = await writeQueueTrigger('dev', { rollbackSha: 'abc1234', options: ['dry_run'] });
     expect(rollback).not.toHaveProperty('options');
+    expect(rollback.file).toMatch(/\.json$/);
+  });
+
+  describe('daemonOptionsStatus: the features file and its heartbeat', () => {
+    const FRESH = 'deploy_options=1\noptions_queue=opts\ninstance=0123abcd\npid=7\n';
+    const write = async (text, ageSeconds = 0) => {
+      const f = path.join(dir, DAEMON_FEATURES_FILE);
+      await fs.writeFile(f, text);
+      const t = (Date.now() - ageSeconds * 1000) / 1000;
+      await fs.utimes(f, t, t);
+    };
+    beforeEach(() => { process.env.DEPLOY_QUEUE_DIR = dir; });
+
+    it('missing file → missing', async () => {
+      expect(await daemonOptionsStatus()).toEqual({ supported: false, reason: 'missing' });
+      expect(await daemonSupportsOptions()).toBe(false);
+    });
+    it('fresh file naming the option queue → supported', async () => {
+      await write(FRESH, 5);
+      expect(await daemonOptionsStatus()).toMatchObject({ supported: true, reason: 'ok', instance: '0123abcd' });
+      expect(await daemonSupportsOptions()).toBe(true);
+    });
+    it('just inside the limit is fresh; just outside is stale', async () => {
+      await write(FRESH, DAEMON_FEATURES_MAX_AGE_MS / 1000 - 5);
+      expect((await daemonOptionsStatus()).supported).toBe(true);
+      await write(FRESH, DAEMON_FEATURES_MAX_AGE_MS / 1000 + 5);
+      expect(await daemonOptionsStatus()).toMatchObject({ supported: false, reason: 'stale', instance: '0123abcd' });
+    });
+    it('the first #616 daemon\'s file (no options_queue, no instance) → old-daemon even when fresh', async () => {
+      await write('deploy_options=1\npid=7\nstarted=2026-12-22T00:00:00Z\n');
+      expect(await daemonOptionsStatus()).toEqual({ supported: false, reason: 'old-daemon' });
+    });
   });
 
   it('parseDeployOptions: only known booleans, allowed in the env, in a fixed order', () => {

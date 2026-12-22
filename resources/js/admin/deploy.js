@@ -29,7 +29,8 @@ function outcomeMessage(kind, status) {
     }
     if (status === 'failed')      return { text: 'Deploy failed — see the output above.', isError: true };
     if (status === 'rolled_back') return { text: 'Deploy failed and was rolled back — see the output above.', isError: true };
-    if (status === 'dry_run')     return { text: 'Dry run complete — nothing was changed. See the output above.', isError: false };
+    // What a dry run touches (#616 review): a git fetch and the deploy log, nothing else
+    if (status === 'dry_run')     return { text: 'Dry run complete — the branch was fetched; the site, checkout, .env, containers and database were not changed. See the output above.', isError: false };
     return { text: 'Deploy complete.', isError: false };
 }
 
@@ -62,8 +63,9 @@ export function initDeploy() {
 
     // ── Deploy options (#616) ──────────────────────────────────────────────────
     // GET /deploy/status lists the options this env offers (prod: dry run only)
-    // and whether the daemon on the server applies them. An older daemon would
-    // ignore them, so they are shown but disabled until it is refreshed.
+    // and whether the daemon on the server applies them right now (features
+    // file present and refreshed by its heartbeat). An older or stopped daemon
+    // would not apply them, so they are shown but disabled, with the reason.
 
     let optionsUsable = false;
 
@@ -79,10 +81,17 @@ export function initDeploy() {
         });
         optionsBox.classList.toggle('hidden', offered.length === 0);
         const needsDaemon = offered.length > 0 && !optionsUsable;
-        optionsHint.textContent = needsDaemon
-            ? 'Options need the deploy daemon on the server to be refreshed first (docs/RUNBOOK.md, Deploy daemon). Deploying without them still works.'
-            : '';
+        optionsHint.textContent = needsDaemon ? optionsUnavailableText(s.options_reason) : '';
         optionsHint.classList.toggle('hidden', !needsDaemon);
+    }
+
+    // Why the options are disabled, from options_reason in GET /deploy/status
+    function optionsUnavailableText(reason) {
+        const why = {
+            'stale':      'The deploy daemon on the server has not checked in for over a minute (stopped, or replaced by an older one).',
+            'old-daemon': 'The deploy daemon on the server is too old to apply options.',
+        }[reason] || 'The deploy daemon on the server has not said it applies options (too old, or not running).';
+        return `${why} Options are off until it is refreshed or restarted (docs/RUNBOOK.md, Deploy daemon). Deploying without them still works.`;
     }
 
     // The ticked options, as POST /deploy expects them: { name: true }
@@ -454,7 +463,9 @@ export function initDeploy() {
         const options = selectedOptions();
         const names   = Object.keys(options);
         const withText = names.length ? `\n\nOptions: ${names.map(n => OPTION_LABELS[n] || n).join(', ')}.` : '';
-        const restart  = options.dry_run ? '\n\nDry run: nothing is rebuilt or restarted.' : '\n\nThe backend will restart briefly.';
+        const restart  = options.dry_run
+            ? '\n\nDry run: fetches the branch and runs the pre-flight checks on the current checkout. Nothing is switched, rebuilt or restarted, and .env and the database are not changed.'
+            : '\n\nThe backend will restart briefly.';
         if (!confirm(`${options.dry_run ? 'Dry run of deploying' : 'Deploy'} ${branch} (latest commit on GitHub) to ${deployEnv}?${withText}${restart}`)) return;
         setMessage('');
         try {

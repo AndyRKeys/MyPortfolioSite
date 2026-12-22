@@ -634,11 +634,13 @@ try {
     }, testToken);
     const isProd = realStatus.env === 'prod';
     const expectedOptions = isProd ? ['dry_run'] : ['seed', 'dry_run', 'skip_regression'];
-    interact(`Deploy options — the backend offers ${expectedOptions.join(', ')} on ${realStatus.env}`,
-      JSON.stringify(realStatus.deploy_options) === JSON.stringify(expectedOptions), JSON.stringify(realStatus.deploy_options));
+    interact(`Deploy options — the backend offers ${expectedOptions.join(', ')} on ${realStatus.env}, and says whether the daemon applies them`,
+      JSON.stringify(realStatus.deploy_options) === JSON.stringify(expectedOptions)
+        && ['ok', 'missing', 'old-daemon', 'stale'].includes(realStatus.options_reason),
+      JSON.stringify({ options: realStatus.deploy_options, reason: realStatus.options_reason }));
 
     // A daemon that applies options: tick every one shown and check what Deploy sends
-    statusReply = { ...realStatus, can_deploy: true, options_supported: true };
+    statusReply = { ...realStatus, can_deploy: true, options_supported: true, options_reason: 'ok' };
     await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
     await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
     const shown = await page.$$eval('#deploy-options .deploy-option:not(.hidden) input', els => els.map(e => ({ name: e.name, disabled: e.disabled })));
@@ -655,16 +657,17 @@ try {
     const sent = deployRequests[0] ? JSON.parse(deployRequests[0]) : {};
     const wanted = Object.fromEntries(expectedOptions.map(n => [n, true]));
     interact('Deploy options — ticked options are sent as { name: true }', JSON.stringify(sent.options) === JSON.stringify(wanted), JSON.stringify(sent));
-    interact('Deploy options — the confirm names the options and says a dry run changes nothing',
-      /Options: .*dry run/.test(lastDialog) && /nothing is rebuilt or restarted/.test(lastDialog), lastDialog);
+    // #616 review: a dry run never switches the checkout, so the confirm says exactly that
+    interact('Deploy options — the confirm names the options and says what a dry run does and does not change',
+      /Options: .*dry run/.test(lastDialog) && /fetches the branch/.test(lastDialog) && /Nothing is switched, rebuilt or restarted/.test(lastDialog), lastDialog);
     const after = await page.evaluate(() => ({
       message: document.getElementById('deploy-message').textContent,
       ticked:  document.querySelectorAll('#deploy-options input:checked').length,
     }));
-    interact('Deploy options — a dry run is reported as one, and the options are cleared', /Dry run complete/.test(after.message) && after.ticked === 0, JSON.stringify(after));
+    interact('Deploy options — a dry run is reported as one, and the options are cleared', /Dry run complete — the branch was fetched; the site, checkout/.test(after.message) && after.ticked === 0, JSON.stringify(after));
 
-    // An older daemon: shown but disabled, with the fix; Deploy sends no options
-    statusReply = { ...realStatus, can_deploy: true, options_supported: false };
+    // A daemon whose heartbeat stopped (or an older one): shown but disabled, with why; Deploy sends no options
+    statusReply = { ...realStatus, can_deploy: true, options_supported: false, options_reason: 'stale' };
     await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
     await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
     const old = await page.evaluate(() => ({
@@ -676,8 +679,8 @@ try {
     await page.click('#deploy-btn');
     await page.waitForFunction(() => document.getElementById('deploy-message')?.textContent.includes('Deploy'), { timeout: 10000 });
     const plain = deployRequests[0] ? JSON.parse(deployRequests[0] || '{}') : {};
-    interact('Deploy options — with an older daemon they are disabled, say why, and none are sent',
-      old.disabled && /refreshed/.test(old.hint) && !('options' in plain), JSON.stringify({ old, plain }));
+    interact('Deploy options — with a stale or older daemon they are disabled, say why, and none are sent',
+      old.disabled && /not checked in for over a minute/.test(old.hint) && !('options' in plain), JSON.stringify({ old, plain }));
   } catch (e) {
     interact('Deploy options — shown, sent and cleared correctly', false, e.message);
   } finally {

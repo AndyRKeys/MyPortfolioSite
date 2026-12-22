@@ -49,7 +49,7 @@ beforeEach(() => {
   process.env.JWT_SECRET = ADMIN_SECRET;
   queueDir = mkdtempSync(join(tmpdir(), 'deploy-options-prod-'));
   process.env.DEPLOY_QUEUE_DIR = queueDir;
-  writeFileSync(join(queueDir, '.daemon-features'), 'deploy_options=1\n');
+  writeFileSync(join(queueDir, '.daemon-features'), 'deploy_options=1\noptions_queue=opts\ninstance=0123abcd\n');
   vi.clearAllMocks();
 });
 afterEach(() => {

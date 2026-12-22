@@ -5,14 +5,15 @@
  * Only known options, each a real boolean, each allowed on dev; anything else
  * is a 400 and NOTHING is queued (options reach a shell script on the host,
  * which checks them again). Options are queued only when the running daemon
- * says it applies them (.daemon-features in the queue folder): an older daemon
- * would ignore them, and a ticked Dry run would deploy for real.
+ * says it applies them (.daemon-features in the queue folder, naming the option
+ * queue and refreshed by its heartbeat within a minute): an older daemon would
+ * ignore them, and a ticked Dry run would deploy for real.
  * Prod is in deploy-options-prod.test.js.
  */
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
 import request from 'supertest';
 import jwt from 'jsonwebtoken';
-import { mkdtempSync, writeFileSync, rmSync } from 'fs';
+import { mkdtempSync, writeFileSync, rmSync, utimesSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -60,13 +61,19 @@ const auth = () => `Bearer ${jwt.sign({ userId: 1 }, ADMIN_SECRET)}`;
 const deploy = (body) => request(app).post('/deploy').set('Authorization', auth()).send(body);
 
 let queueDir;
+const FRESH = 'deploy_options=1\noptions_queue=opts\ninstance=0123abcd\npid=1\n';
 const daemonFeatures = (text) => writeFileSync(join(queueDir, '.daemon-features'), text);
+// Backdate the features file, as a daemon that stopped beating would leave it
+const ageFeatures = (seconds) => {
+  const t = (Date.now() - seconds * 1000) / 1000;
+  utimesSync(join(queueDir, '.daemon-features'), t, t);
+};
 
 beforeEach(() => {
   process.env.JWT_SECRET = ADMIN_SECRET;
   queueDir = mkdtempSync(join(tmpdir(), 'deploy-options-'));
   process.env.DEPLOY_QUEUE_DIR = queueDir;
-  daemonFeatures('deploy_options=1\npid=1\n');
+  daemonFeatures(FRESH);
   vi.clearAllMocks();
 });
 afterEach(() => {
@@ -142,17 +149,58 @@ describe('POST /deploy on dev — options refused, nothing queued (#616)', () =>
     expect(logAudit).not.toHaveBeenCalled();
   });
 
-  it('409 and nothing queued when the daemon has not said it applies options (pre-#616 daemon)', async () => {
+  it('409 and nothing queued when there is no features file (pre-#616 daemon, or none running)', async () => {
     rmSync(join(queueDir, '.daemon-features'));
     const res = await deploy({ branch: 'dev', options: { dry_run: true } });
     expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ reason: 'missing' });
+    expect(res.body.error).toMatch(/has not said it applies deploy options/);
+    expect(writeQueueTrigger).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['no deploy_options=1', 'options_queue=opts\ninstance=0123abcd\n'],
+    ['the first #616 daemon (no options_queue=opts)', 'deploy_options=1\npid=1\nstarted=x\n'],
+    ['no instance id', 'deploy_options=1\noptions_queue=opts\n'],
+  ])('409 old-daemon when the file has %s', async (_label, text) => {
+    daemonFeatures(text);
+    const res = await deploy({ branch: 'dev', options: { seed: true } });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ reason: 'old-daemon' });
     expect(res.body.error).toMatch(/too old to apply deploy options/);
     expect(writeQueueTrigger).not.toHaveBeenCalled();
   });
 
-  it('409 when the features file does not say deploy_options=1', async () => {
-    daemonFeatures('pid=1\n');
-    expect((await deploy({ branch: 'dev', options: { seed: true } })).status).toBe(409);
+  it('409 stale when the heartbeat stopped (file older than a minute), and says so in the log', async () => {
+    const warn = vi.spyOn(logger, 'warn');
+    ageFeatures(120);
+    const res = await deploy({ branch: 'dev', options: { dry_run: true } });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ reason: 'stale' });
+    expect(res.body.error).toMatch(/has not checked in for over a minute/);
+    expect(writeQueueTrigger).not.toHaveBeenCalled();
+    expect(warn.mock.calls.some(([, msg]) => /^\[deploy\] options refused — daemon features stale age=1[12]\ds/.test(msg))).toBe(true);
+  });
+
+  it('a file stamped far in the future is stale too', async () => {
+    ageFeatures(-300);
+    expect((await deploy({ branch: 'dev', options: { dry_run: true } })).status).toBe(409);
+  });
+
+  it('a heartbeat 30 seconds ago is fresh: options queued, and the decision logged', async () => {
+    const info = vi.spyOn(logger, 'info');
+    ageFeatures(30);
+    const res = await deploy({ branch: 'dev', options: { dry_run: true } });
+    expect(res.status).toBe(200);
+    expect(writeQueueTrigger).toHaveBeenCalledWith('dev', expect.objectContaining({ options: ['dry_run'] }));
+    expect(info.mock.calls.some(([, msg]) => /^\[deploy\] options allowed — daemon features fresh age=3\ds instance=0123abcd/.test(msg))).toBe(true);
+  });
+
+  it('a stale file does not stop a deploy without options', async () => {
+    ageFeatures(600);
+    const res = await deploy({ branch: 'dev' });
+    expect(res.status).toBe(200);
+    expect(writeQueueTrigger).toHaveBeenCalledWith('dev', { rollbackSha: null, branch: 'dev', runId: expect.any(String) });
   });
 
   it('an old daemon still deploys when no option is ticked', async () => {
@@ -172,13 +220,19 @@ describe('POST /deploy on dev — options refused, nothing queued (#616)', () =>
 describe('GET /deploy/status — options for the page (#616)', () => {
   it('lists the dev options and says the daemon applies them', async () => {
     const res = await request(app).get('/deploy/status').set('Authorization', auth());
-    expect(res.body).toMatchObject({ env: 'dev', deploy_options: ['seed', 'dry_run', 'skip_regression'], options_supported: true });
+    expect(res.body).toMatchObject({ env: 'dev', deploy_options: ['seed', 'dry_run', 'skip_regression'], options_supported: true, options_reason: 'ok' });
   });
 
   it('options_supported is false without the features file', async () => {
     rmSync(join(queueDir, '.daemon-features'));
     const res = await request(app).get('/deploy/status').set('Authorization', auth());
-    expect(res.body).toMatchObject({ deploy_options: ['seed', 'dry_run', 'skip_regression'], options_supported: false });
+    expect(res.body).toMatchObject({ deploy_options: ['seed', 'dry_run', 'skip_regression'], options_supported: false, options_reason: 'missing' });
+  });
+
+  it('options_supported is false, reason stale, when the heartbeat stopped', async () => {
+    ageFeatures(90);
+    const res = await request(app).get('/deploy/status').set('Authorization', auth());
+    expect(res.body).toMatchObject({ options_supported: false, options_reason: 'stale' });
   });
 });
 
