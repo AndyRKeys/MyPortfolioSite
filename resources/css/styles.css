@@ -456,17 +456,10 @@ ul.nav {
     width: 100%;
 }
 
-.private-card textarea,
 .admin-card input[type="text"],
 .admin-card textarea,
 .admin-card input[type="file"] {
     width: 100%;
-}
-
-.private-card .hint {
-    margin-top: 1rem;
-    color: var(--color-text-muted);
-    font-size: 0.9rem;
 }
 
 img {
@@ -3427,7 +3420,8 @@ a.travel-card:visited {
 }
 
 .task-body { flex: 1; min-width: 0; padding-bottom: 0.65rem; }
-.workspace .task-title {
+.workspace .task-title,
+.workspace .note-title {
     display: flex;
     align-items: center;
     width: 100%;
@@ -3445,7 +3439,7 @@ a.travel-card:visited {
     overflow-wrap: anywhere;
     cursor: pointer;
 }
-.workspace .task-title:hover { color: var(--color-link); }
+.workspace :is(.task-title, .note-title):hover { color: var(--color-link); }
 .workspace .task.is-done .task-title { color: var(--color-text-secondary); text-decoration: line-through; }
 
 .task-meta { display: flex; flex-wrap: wrap; gap: 0.3rem 0.75rem; font-size: 0.83rem; color: var(--color-text-secondary); }
@@ -3468,7 +3462,8 @@ a.travel-card:visited {
 .tag-suggestions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
 
 .tag-button,
-.task-filters button {
+.task-filters button,
+.note-mode button {
     width: auto;
     height: auto;
     min-height: 44px;
@@ -3482,13 +3477,15 @@ a.travel-card:visited {
     cursor: pointer;
 }
 .tag-button[aria-pressed="true"],
-.task-filters button[aria-pressed="true"] { background: var(--color-text); color: var(--color-bg); }
+.task-filters button[aria-pressed="true"],
+.note-mode button[aria-pressed="true"] { background: var(--color-text); color: var(--color-bg); }
 
 .task-filters { display: flex; flex-wrap: wrap; gap: 0.5rem; justify-content: space-between; margin-top: 1rem; }
 .task-filters [role="group"] { display: flex; gap: 0.5rem; }
 .workspace .task-filters select { width: auto; max-width: 100%; margin: 0; padding-right: 2.2rem; }
 
-.task-editor { padding: 1rem; margin: 0.5rem 0; border: 1px solid var(--color-text-muted); border-radius: var(--radius-md); }
+.task-editor,
+.note-editor { padding: 1rem; margin: 0.5rem 0; border: 1px solid var(--color-text-muted); border-radius: var(--radius-md); }
 .task-links { display: grid; gap: 0.25rem; margin-top: 0.75rem; font-size: 0.9rem; overflow-wrap: anywhere; }
 .task-dates { margin: 0.75rem 0 0; line-height: 1.4; color: var(--color-text-secondary); font-size: 0.85rem; }
 .task-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 1rem; }
@@ -3514,3 +3511,18 @@ a.travel-card:visited {
 .workspace .tag-row input { flex: 1 1 10rem; width: auto; min-width: 0; margin: 0; }
 .tag-row .form-error { flex-basis: 100%; }
 .tag-row .form-error:empty { display: none; }
+
+/* Notes (#550) */
+.note-toolbar { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.workspace .note-toolbar input { flex: 1 1 12rem; width: auto; min-width: 0; margin: 0; }
+.workspace .note-toolbar select { width: auto; max-width: 100%; margin: 0; padding-right: 2.2rem; }
+.note-row { padding: 0 0 0.65rem 0.5rem; border-bottom: 1px solid var(--color-border); border-left: 3px solid transparent; }
+.note-row[aria-current="true"] { border-left-color: var(--color-link); }
+.note-snippet { margin: 0 0 0.35rem; color: var(--color-text-secondary); font-size: 0.9rem; overflow-wrap: anywhere; }
+.note-editor form { display: grid; gap: 0.75rem; }
+.note-mode { display: flex; gap: 0.5rem; }
+.workspace .note-editor textarea { resize: vertical; line-height: 1.5; }
+.note-preview { min-height: 10rem; padding: 0.25rem 1rem; border: 1px solid var(--color-border); border-radius: var(--radius-md); overflow-wrap: anywhere; }
+.note-preview-empty { color: var(--color-text-secondary); }
+.note-editor .task-dates,
+.note-editor .task-actions { margin-top: 0; }
