@@ -31,7 +31,7 @@
 # Safe to re-run: files are rewritten, and a running tmux session is never
 # killed (the unit uses KillMode=process). New settings apply the next time the
 # session starts: after a reboot, or after you exit it and run the launcher.
-# claude-lab.service holds no session, so a re-run restarts it to load the new daemon.
+# claude-lab.service is restarted on every re-run to load the new daemon; it uses\n# KillMode=process too, so a restart never kills a tmux session the daemon started.
 #
 # Exit codes: 0 done · 2 bad usage, run as root, or a tool is missing
 #             3 launcher missing or fails bash -n · 4 the launcher refused the settings
@@ -94,7 +94,7 @@ command -v systemctl >/dev/null 2>&1 || die 2 "systemctl not found"
 if [ "$UNINSTALL" -eq 1 ]; then
     log "uninstall: disabling $UNIT_NAME (a running tmux session is left alone)"
     systemctl --user disable "$UNIT_NAME" 2>/dev/null || log "unit was not enabled"
-    # claude-lab.service holds no session, so stopping it is safe (unlike claude-session.service)
+    # Stopping claude-lab.service is safe: KillMode=process leaves any session it started running
     systemctl --user stop "$LAB_UNIT_NAME" 2>/dev/null || log "$LAB_UNIT_NAME was not running"
     systemctl --user disable "$LAB_UNIT_NAME" 2>/dev/null || log "$LAB_UNIT_NAME was not enabled"
     rm -f "$UNIT" "$LAUNCHER" "$CONFIG" "$LAB_UNIT" "$DAEMON"
@@ -126,7 +126,7 @@ fi
 # The queue dir is checked before any file is written, so a refusal leaves nothing half-installed
 if [ "$LAB" -eq 1 ]; then
     if [ -e "$QUEUE_DIR" ] && { [ ! -d "$QUEUE_DIR" ] || [ ! -w "$QUEUE_DIR" ]; }; then
-        die 7 "$QUEUE_DIR exists but is not a directory you can write to (Docker may have created it as root). Run: sudo chown -R $USER:$USER $QUEUE_DIR — nothing installed"
+        die 7 "$QUEUE_DIR exists but is not a directory you can write to (Docker may have created it as root) — nothing installed. Fix with:"$'\n'"sudo chown -R $USER:$USER $QUEUE_DIR"
     fi
 fi
 
@@ -178,6 +178,9 @@ ExecStart=%h/.local/lib/claude-session/ai-lab-daemon.sh
 Restart=always
 RestartSec=5
 SyslogIdentifier=claude-lab
+# The launcher starts tmux as a child of the daemon; stopping, restarting or a crash of
+# the daemon must never kill that tmux server or the Claude windows in it
+KillMode=process
 
 [Install]
 WantedBy=default.target
@@ -201,7 +204,7 @@ if [ "$START" -eq 1 ]; then
     fi
 fi
 
-# Restart (not start) so a re-run loads the new daemon copy; it holds no session
+# Restart (not start) so a re-run loads the new daemon copy; KillMode=process means a session it started survives
 if [ "$LAB" -eq 1 ] && [ "$START" -eq 1 ]; then
     if systemctl --user restart "$LAB_UNIT_NAME"; then
         log "unit restarted — see: journalctl --user -u $LAB_UNIT_NAME -n 5 --no-pager"

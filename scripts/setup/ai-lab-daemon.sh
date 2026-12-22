@@ -14,13 +14,15 @@
 #   resume  claude-session-launch.sh --resume ID --dir FOLDER. ID must be in this
 #           daemon's own fresh recent list, and FOLDER comes from that list: no prompt
 #           text, folder or command is ever taken from a trigger. A conversation that
-#           is already open (open:true) is refused.
+#           is already open (open:true) is refused. open means: an r-<id8> tmux window,
+#           a process running --resume <id>, or a transcript written in the last
+#           AI_LAB_OPEN_WINDOW_SECONDS (a live conversation in any other window).
 # Triggers older than TRIGGER_MAX_AGE seconds (from the file name's epoch-ms) are
 # refused. Trigger values reach the launcher only as separate argv entries, after
 # validation. Titles are written to status.json (admin page only) and never logged.
 #
 # Config/test seams: AI_LAB_QUEUE_DIR (~/ai-lab-queue), AI_LAB_POLL_SECONDS (2),
-# AI_LAB_STATUS_SECONDS (15), AI_LAB_TRIGGER_MAX_AGE_SECONDS (600), AI_LAB_LAUNCHER
+# AI_LAB_STATUS_SECONDS (15), AI_LAB_TRIGGER_MAX_AGE_SECONDS (600), AI_LAB_OPEN_WINDOW_SECONDS (120), AI_LAB_LAUNCHER
 # (claude-session-launch.sh beside this script), AI_LAB_CLAUDE_PROJECTS
 # (~/.claude/projects), CLAUDE_SESSION_CONFIG (the launcher's KEY=VALUE file: SESSION,
 # MODE, DIR; read, never sourced), AI_LAB_DIRS (colon-separated folders whose
@@ -36,6 +38,7 @@ QUEUE_DIR="${AI_LAB_QUEUE_DIR:-$HOME/ai-lab-queue}"
 POLL_SECONDS="${AI_LAB_POLL_SECONDS:-2}"
 STATUS_SECONDS="${AI_LAB_STATUS_SECONDS:-15}"
 TRIGGER_MAX_AGE_SECONDS="${AI_LAB_TRIGGER_MAX_AGE_SECONDS:-600}"
+OPEN_WINDOW_SECONDS="${AI_LAB_OPEN_WINDOW_SECONDS:-120}"
 DAEMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 LAUNCHER="${AI_LAB_LAUNCHER:-$DAEMON_DIR/claude-session-launch.sh}"
 CLAUDE_PROJECTS="${AI_LAB_CLAUDE_PROJECTS:-$HOME/.claude/projects}"
@@ -131,7 +134,8 @@ conversation_branch() {
 # JSON array, newest first, at most MAX_RECENT, per the status.json shape
 list_recent() {
   local folder pdir f base mtime windows id id8 open title branch
-  local rows=()
+  local rows=() now_s
+  now_s="$(date +%s)"
   while IFS= read -r folder; do
     pdir="$(project_dir_for "$folder")"
     [ -d "$pdir" ] || continue
@@ -154,6 +158,8 @@ list_recent() {
         open=true
       elif pgrep -u "$(id -u)" -f -- "--resume $id" >/dev/null 2>&1; then
         open=true
+      elif [ $((now_s - ${mtime%.*})) -lt "$OPEN_WINDOW_SECONDS" ]; then
+        open=true # written moments ago: a live conversation in another window
       fi
       title="$(conversation_title "$f")"
       branch="$(conversation_branch "$f")"
@@ -274,7 +280,7 @@ process_trigger() {
   msg="$(clean_text "$(printf '%s\n' "$out" | tail -1)" 300)"
   if [ "$rc" -eq 0 ]; then
     [ -n "$msg" ] || msg="done"
-    log "finished run_id=$run_id action=$action outcome=ok"
+    log "finished run_id=$run_id action=$action outcome=ok message=$msg"
     write_result "$run_id" "$action" true "$msg" || log "ERROR: run_id=$run_id action=$action ran but its result could not be written"
   else
     [ -n "$msg" ] || msg="launcher failed"

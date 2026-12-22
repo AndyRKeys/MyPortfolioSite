@@ -50,6 +50,9 @@ export AI_LAB_QUEUE_DIR="$WORK/queue"
 export AI_LAB_CLAUDE_PROJECTS="$WORK/projects"
 export AI_LAB_LAUNCHER="$WORK/launcher.sh"
 export CLAUDE_SESSION_CONFIG="$WORK/none"
+# Fixture transcripts are written moments ago; 0 turns the recent-write "open" rule off so the
+# other tests see only tmux windows / --resume processes. The recent-write block below turns it on.
+export AI_LAB_OPEN_WINDOW_SECONDS=0
 mkdir -p "$AI_LAB_QUEUE_DIR/results" "$AI_LAB_CLAUDE_PROJECTS" "$WORK/repo" "$WORK/repo2"
 export AI_LAB_DIRS="$WORK/repo:$WORK/repo2:$WORK/repo"
 
@@ -106,6 +109,17 @@ echo "--resume $ID2" > "$STUB/procs"
 out="$(list_recent)"
 assert "open via tmux window r-<id8>" '[ "$(jq -r ".[2].open" <<<"$out")" = true ]'
 assert "open via a --resume process" '[ "$(jq -r ".[1].open" <<<"$out")" = true ] && [ "$(jq -r ".[0].open" <<<"$out")" = false ]'
+# recent transcript write = open (a live conversation in the main window or claude.ai/code)
+reset_state; clear_convs
+OPEN_WINDOW_SECONDS=120
+mkconv "$PD/$ID1.jsonl" $((NOW-10)) "Live"
+mkconv "$PD/$ID2.jsonl" $((NOW-600)) "Idle"
+out="$(list_recent)"
+assert "mtime 10 s ago: open (live conversation in another window)" '[ "$(jq -r "[.[]|select(.id==\"$ID1\")][0].open" <<<"$out")" = true ]'
+assert "mtime 10 min ago: not open" '[ "$(jq -r "[.[]|select(.id==\"$ID2\")][0].open" <<<"$out")" = false ]'
+OPEN_WINDOW_SECONDS=0
+out="$(list_recent)"
+assert "window 0 disables the mtime rule" '[ "$(jq -r "[.[]|select(.id==\"$ID1\")][0].open" <<<"$out")" = false ]'
 reset_state; clear_convs
 for i in $(seq 10 25); do mkconv "$PD/$(uuid $i).jsonl" $((NOW-1000+i)) "t$i"; done
 out="$(list_recent)"
@@ -142,7 +156,7 @@ assert "wake: launcher called with no args" '[ "$(launcher_calls)" = 1 ] && ! gr
 assert "wake: trigger deleted" '[ ! -e "$Q/$F" ]'
 assert "wake: result ok with launcher message" 'jq -e ".run_id==\"$RID\" and .action==\"wake\" and .ok==true and .message==\"[claude-session] ok\" and (.finished_at|test(\"Z$\"))" "$Q/results/$RID.json" >/dev/null'
 assert "wake: status refreshed" '[ -f "$Q/status.json" ]'
-assert "wake: logs run_id and outcome, never the title" 'grep -q "run_id=$RID" "$WORK/err" && grep -q "outcome=ok" "$WORK/err" && ! grep -q "First title" "$WORK/err"'
+assert "wake: logs run_id and outcome, never the title" 'grep -q "run_id=$RID" "$WORK/err" && grep -q "outcome=ok message=\[claude-session\] ok" "$WORK/err" && ! grep -q "First title" "$WORK/err"'
 
 reset_state; mkconv "$PD2/$ID3.jsonl" $((NOW-50)) "Second"
 RID=$(run_id r1); F="$(nowms)-resume.json"
@@ -168,6 +182,14 @@ refuse_case noid "{\"action\":\"resume\",\"run_id\":\"$(run_id noid)\"}" "invali
 refuse_case badact "{\"action\":\"rm\",\"run_id\":\"$(run_id badact)\"}" "unknown action" "$(nowms)-wake.json"
 refuse_case stale "{\"action\":\"wake\",\"run_id\":\"$(run_id stale)\"}" "too old" "$(( $(nowms) - 700000 ))-wake.json"
 refuse_case nonnum "{\"action\":\"wake\",\"run_id\":\"$(run_id nonnum)\"}" "no usable timestamp" "abc-wake.json"
+recent_resume_refused() {
+  reset_state; mkconv "$PD2/$ID3.jsonl" $((NOW-5)) "Second"; OPEN_WINDOW_SECONDS=120
+  local rid fname; rid=$(run_id recent); fname="$(nowms)-resume.json"; trig "$fname" "{\"action\":\"resume\",\"run_id\":\"$rid\",\"session_id\":\"$ID3\"}"
+  process_trigger "$Q/$fname" 2>/dev/null
+  assert "resume of a conversation written 5 s ago: refused as already open, launcher not called" '[ "$(launcher_calls)" = 0 ] && [[ "$(result "$rid" | jq -r .message)" == *"already open"* ]]'
+  OPEN_WINDOW_SECONDS=0
+}
+recent_resume_refused
 refuse_case isopen "{\"action\":\"resume\",\"run_id\":\"$(run_id isopen)\",\"session_id\":\"$ID3\"}" "already open" "$(nowms)-resume.json" "r-${ID3:0:8}"
 
 reset_state

@@ -247,6 +247,7 @@ assert "unit never kills the session on stop (KillMode=process)" 'grep -qx "Kill
 assert "unit logs as claude-session, starts at login/boot" 'grep -qx "SyslogIdentifier=claude-session" "$U" && grep -qx "WantedBy=default.target" "$U"'
 assert "daemon-reload, enable x2, start, restart lab in order" '[ "$(grep -o "^systemctl --user [a-z-]*" "$STATE/calls" | tr "\n" ,)" = "systemctl --user daemon-reload,systemctl --user enable,systemctl --user enable,systemctl --user start,systemctl --user restart," ]'
 LU="$H/.config/systemd/user/claude-lab.service"
+assert "lab unit never kills a session the daemon started (KillMode=process)" 'grep -qx "KillMode=process" "$LU"'
 assert "daemon copy installed, executable, identical" '[ -x "$H/.local/lib/claude-session/ai-lab-daemon.sh" ] && cmp -s "$SETUP_DIR/ai-lab-daemon.sh" "$H/.local/lib/claude-session/ai-lab-daemon.sh"'
 assert "queue dir created, mode 755" '[ -d "$H/ai-lab-queue" ] && [ "$(stat -c %a "$H/ai-lab-queue")" = 755 ]'
 assert "lab unit: simple, installed ExecStart, restart always, 5s, claude-lab, default.target, #642" 'grep -qx "Type=simple" "$LU" && grep -qx "ExecStart=%h/.local/lib/claude-session/ai-lab-daemon.sh" "$LU" && grep -qx "Restart=always" "$LU" && grep -qx "RestartSec=5" "$LU" && grep -qx "SyslogIdentifier=claude-lab" "$LU" && grep -qx "WantedBy=default.target" "$LU" && grep -q "#642" "$LU"'
@@ -274,7 +275,7 @@ reset
 mkdir -p "$H/ai-lab-queue" && chmod 555 "$H/ai-lab-queue"
 if [ -w "$H/ai-lab-queue" ]; then echo "  (skipped unwritable-queue test: running as root)"; else
 install_run; rc=$?
-assert "unwritable queue dir: exit 7, chown hint, nothing written" '[ "$rc" -eq 7 ] && grep -q "sudo chown -R tester:tester $H/ai-lab-queue" "$WORK/out" && [ ! -e "$U" ] && [ ! -e "$LU" ] && [ ! -e "$H/.local/lib/claude-session" ] && [ ! -e "$H/.config/claude-session" ] && [ ! -s "$STATE/calls" ]'
+assert "unwritable queue dir: exit 7, chown hint, nothing written" '[ "$rc" -eq 7 ] && grep -qx "sudo chown -R tester:tester $H/ai-lab-queue" "$WORK/out" && [ ! -e "$U" ] && [ ! -e "$LU" ] && [ ! -e "$H/.local/lib/claude-session" ] && [ ! -e "$H/.config/claude-session" ] && [ ! -s "$STATE/calls" ]'
 fi
 chmod 755 "$H/ai-lab-queue"
 
