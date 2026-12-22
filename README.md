@@ -274,7 +274,7 @@ scripts/
 │   └── offsite-sync.sh         Offsite copy via rclone (not configured)
 ├── infra/                      Certbot hooks, DDNS setup, dev Let's Encrypt cert, network diagnostics
 ├── monitoring/                 monitor.sh, install-monitor.sh, watch-logs.sh
-├── setup/                      Dev certs, systemd autostart, Claude Code session at boot (install-claude-session.sh, #641), nuclear-rebuild.sh
+├── setup/                      Dev certs, systemd autostart, Claude Code session at boot (install-claude-session.sh, #641) and the AI Lab daemon (ai-lab-daemon.sh, #642), nuclear-rebuild.sh
 ├── ops/
 │   ├── server-update.ps1       Install OS updates over SSH
 │   ├── claude-session.ps1      Attach to the server's Claude Code tmux session, starting it if needed (#641)
@@ -294,6 +294,7 @@ scripts/
 │   ├── test-deploy-messages.sh Deploy steps warn only when something is wrong (CI)
 │   ├── test-nginx-versions.sh  Pages link to versioned styles and scripts (CI)
 │   ├── test-claude-session.sh  Claude Code session launcher and installer (CI)
+│   ├── test-ai-lab-daemon.sh   AI Lab host daemon (CI)
 │   ├── test-workspace-db.sh    Workspace tables and API on real PostgreSQL (CI)
 │   ├── test-workspace-format.mjs  Workspace page text and grouping (CI)
 │   ├── lib-postgres.sh         Throwaway PostgreSQL server shared by the tests that need one

@@ -520,7 +520,35 @@ loginctl show-user "$USER" -p Linger                       # expect: Linger=yes
 | `ERROR: working directory … does not exist` (exit 3) | `DIR` in the config is wrong. Re-run the installer with `--dir` |
 | `claude exited in session claude (rc=…)` | Claude started and then stopped, often because Remote Control is signed out or the network was down. `tmux attach -t claude` shows its last output |
 
-**Uninstall:** `bash ~/MyPortfolioSite-dev/scripts/setup/install-claude-session.sh --uninstall`. A running session stays until you exit it. Linger is left on (`sudo loginctl disable-linger $USER` turns it off).
+**Uninstall:** `bash ~/MyPortfolioSite-dev/scripts/setup/install-claude-session.sh --uninstall`. A running session stays until you exit it. It also stops and removes `claude-lab.service` (that unit holds no session); `~/ai-lab-queue` is left in place. Linger is left on (`sudo loginctl disable-linger $USER` turns it off).
+
+#### AI Lab page (#642)
+
+The admin page **AI Lab** (`/admin/ai-lab.html`, dashboard card and sub-nav) shows whether the Claude session is up, lists the 10 most recent conversations, and has two buttons: **Wake** (start the session if it isn't running) and **Resume** (open one listed conversation in its own tmux window `r-<first 8 of the id>`, running `claude --resume <id>`; in `remote` mode with `--remote-control`, so it also appears in claude.ai/code). It never takes text from the browser: the backend can only ask the host to wake or to resume a conversation from the daemon's own list, and a conversation that is already open is refused. Titles are shown on this page only.
+
+How it works: the backend writes a trigger file into `~/ai-lab-queue` (mounted in the backend container as `/ai-lab-queue`, env `AI_LAB_QUEUE_DIR`). The host daemon `ai-lab-daemon.sh`, run by the user unit `claude-lab.service`, takes the oldest trigger every 2 s, deletes it, checks it again and runs `claude-session-launch.sh`. It writes `status.json` every 15 s and one `results/<run_id>.json` per request (kept 24 h). The page treats the daemon as online while `status.json` is under 60 s old.
+
+**Install:** `install-claude-session.sh` (above) now also installs `~/.local/lib/claude-session/ai-lab-daemon.sh`, the user unit `claude-lab.service` (enabled and restarted on every run, since it holds no session) and creates `~/ai-lab-queue`. `--no-lab` skips all three. A deploy creates `~/ai-lab-queue` as the deploying user before `docker compose up` (`[deploy:ai-lab-queue]` line in the deploy log), so Docker never creates it root-owned; if it is owned by someone else the deploy warns with the `chown` to run. The installer exits 7 if the folder exists but isn't writable by you.
+
+```bash
+systemctl --user status claude-lab --no-pager        # expect: active (running)
+journalctl -t claude-lab -n 20 --no-pager            # started / running / finished / refused lines, with run_id and reason
+jq .session ~/ai-lab-queue/status.json               # expect: {"name":"claude","running":true,"windows":[...]}
+ls -l ~/ai-lab-queue ~/ai-lab-queue/results          # owned by your user; one result file per request
+```
+
+| Page or log shows | Meaning and fix |
+|---|---|
+| "Offline (missing)", or `409 The AI lab daemon is not running` | No `status.json`: `claude-lab` isn't running. `systemctl --user status claude-lab`, then `journalctl -t claude-lab -b`. Re-run the installer to reinstall and restart it |
+| "Offline (stale)" | `status.json` is over 60 s old: the daemon stopped or hangs. Restart: `systemctl --user restart claude-lab` |
+| "Not configured" / `503 Queue not configured` | `/ai-lab-queue` isn't mounted in the backend. Check `AI_LAB_QUEUE_DIR` and the volume in `docker-compose.yml`, then redeploy |
+| `FATAL: … missing or not writable` (exit 3, `[ai-lab-daemon]`) | The folder is missing or owned by root (Docker made it). `sudo chown -R $USER:$USER ~/ai-lab-queue`, then `systemctl --user restart claude-lab` |
+| Resume answers 404 "Session not in the recent list" | The id isn't in the daemon's fresh list (older than the newest 10, or the page is out of date). Reload the page |
+| Resume answers 409 "already open", or `refused … reason=that conversation is already open` | That conversation is running in a tmux window or another `claude --resume` process. Attach with `tmux attach -t claude` instead |
+| `refused … reason=request is too old` | The daemon was down when you clicked; triggers over 10 minutes old are refused. Click again |
+| No result within 60 s on the page | The request may still run. Check `journalctl -t claude-lab`, and `ls ~/ai-lab-queue/results` |
+
+Every request is logged by the backend as `[ai-lab] queued … run=… ` and audited (`ai_lab.wake`, `ai_lab.resume`) with run and session ids only. Neither side logs titles.
 
 ---
 

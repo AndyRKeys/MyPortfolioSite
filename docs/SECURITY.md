@@ -204,9 +204,17 @@ All response security headers come from one snippet, `scripts/config/nginx-secur
 `scripts/setup/install-claude-session.sh` starts Claude Code on `ak-home-server` at boot. In `remote` mode (the default) it runs `claude remote-control`, so **anyone signed in to the Claude account can drive an agent that runs as `modnar3` on the server**. That user can read the prod checkout and its `.env`, run Docker without sudo, and use any git credentials stored on the server. Your Claude account login is now effectively a server login, so protect it like the SSH key.
 
 - **Permission mode:** `auto` by default. An automated check approves routine actions and blocks risky ones. `bypassPermissions` is refused by both the installer and the launcher. `default` asks before every action, if you want that instead.
-- **Prompts arrive from claude.ai and the app only.** Nothing on the website or the backend can send text to this session. The planned Wake/Resume buttons (#642) are meant to start or resume a session only, never to pass prompts.
+- **Prompts arrive from claude.ai and the app only.** Nothing on the website or the backend can send text to this session. The admin AI Lab page (#642) can only start the session or resume a listed conversation, never pass prompts (below).
 - **Turning it off:** in `terminal` mode (`--mode terminal`) nothing listens remotely. `--uninstall` removes the service, and any running session stays until you exit it (`tmux kill-session -t claude` ends it now).
 - Its logs (`journalctl -t claude-session`) record mode, folder, start, skip and exit only, never prompts.
+
+**AI Lab page (#642).** The backend can now ask the host to act, through one folder (`~/ai-lab-queue`, mounted into the backend container). It can ask for only two things:
+
+- **Two actions, no free text.** `POST /api/ai-lab/wake` and `POST /api/ai-lab/resume` write a trigger file `{action, run_id, requested_at, env, session_id?}`. No prompt text, folder, flag or command comes from the browser: the resume body takes one `session_id` and nothing else (unknown keys are a 400).
+- **The id must come from the daemon's own list.** The backend accepts a resume only for an id in the daemon's fresh `status.json` (under 60 s old), and the daemon checks again against its own list, takes the folder from that list, refuses a conversation that is already open, and passes values to `claude-session-launch.sh` only as separate arguments after validation. It deletes a trigger before acting on it and refuses triggers older than 10 minutes.
+- **Admin login, limits, audit.** Every `/api/ai-lab` route needs the admin JWT (no service tokens), and is rate limited before auth (reads 60/min, wake and resume 10 per 10 min). A queued wake or resume is audited as `ai_lab.wake` / `ai_lab.resume` with the run id (and session id) only, and only after the file was really written. Responses are `Cache-Control: no-store`.
+- **Titles are admin-only.** Conversation titles reach the browser only in `GET /api/ai-lab/status`. They are never logged by the backend or the daemon (`journalctl -t claude-lab`), never in audit detail and never in `/api/search`.
+- **Blast radius.** A stolen admin JWT can start the session or open one of the 10 listed conversations, and nothing more. What the session then does is bounded by its permission mode (above).
 
 ---
 
