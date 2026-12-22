@@ -28,6 +28,7 @@ Schema changes are managed by a lightweight migration runner (`backend/db/migrat
 - `backend/db/migrations/001_initial_schema.sql` — baseline migration (all tables as of #169).
 - `backend/db/migrations/002_media_processing_columns.sql` — media processing columns (#174).
 - `backend/db/migrations/003_strip_client_error_url_queries.sql` — strips query strings from stored error URLs (#567).
+- `backend/db/migrations/004_workspace_tasks.sql` — Workspace tasks, shared tags and item-tag links (#548).
 - `backend/db/migrations/005_workspace_notes.sql` — Workspace notes table (#550).
 - `backend/db/migrate.js` — migration runner; call `runMigrations(pool)` on startup.
 - `backend/tests/utils/migrate.test.js` — Vitest suite for the runner.

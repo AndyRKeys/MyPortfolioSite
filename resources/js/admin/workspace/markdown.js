@@ -3,8 +3,9 @@
 import DOMPurify from '/resources/vendor/dompurify@3.5.1/purify.es.js';
 
 const OPTIONS = {
-    // Controls that could submit or change the page's own forms, and styles that could cover it
-    FORBID_TAGS: ['style', 'form', 'button', 'select', 'textarea', 'dialog'],
+    // Controls that could submit or change the page's own forms, styles that could cover it,
+    // and inline SVG, which notes don't need and whose own <a> would dodge the link rule below
+    FORBID_TAGS: ['style', 'form', 'button', 'select', 'textarea', 'dialog', 'svg'],
     FORBID_ATTR: ['style'],
     // An id in a note can't take the place of one of the page's own elements
     SANITIZE_NAMED_PROPS: true,
@@ -13,7 +14,7 @@ const OPTIONS = {
 // Added once, for every sanitize call on this page
 DOMPurify.addHook('afterSanitizeAttributes', node => {
     // Links open in a new tab that gets no hold on this one
-    if (node.tagName === 'A') {
+    if (node.nodeName.toLowerCase() === 'a') {
         node.setAttribute('target', '_blank');
         node.setAttribute('rel', 'noopener noreferrer');
     }

@@ -167,7 +167,6 @@ These are the highest-impact fixes. Address these before any cosmetic debt.
 ### Poor naming
 
 - `[NAMING]` `resources/js/config.js:11-12` — `export const API = API_BASE` comment says "Deprecated alias remains"; verify no callers then delete
-- `[NAMING]` `resources/js/admin/notes.js:1-14` — `initNotes`, DOM ids `private-notes`/`private-project-notes`/`privateProjectNotes` mix three naming styles for the same concept
 - `[NAMING]` `resources/js/script.js:7-9,20-21` — `leftPaddle`, `rightPaddle`, `hsWrap`, `hs`, `portConts` are module-level globals with no comments
 - `[NAMING]` `resources/js/utils/dom.js:14` — `el(tag, attrs)` is too generic; `createEl` would read better in context
 - `[NAMING]` `resources/js/admin/travel.js:5-11` — module-level mutable state (`pendingFiles`, `existingMedia`, `removedMediaIds`, `geoconfirmMap`, `geoconfirmMarker`) without a namespacing object; tech-debt magnets

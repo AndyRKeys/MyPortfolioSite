@@ -54,7 +54,6 @@ const TEST_TRAVEL  = `${TEST_PREFIX} Admin E2E test memory`;
 const TEST_TASK    = `${TEST_PREFIX} Workspace task`;
 const TEST_TAG     = `${TEST_PREFIX} tag`;
 const TEST_NOTE    = `${TEST_PREFIX} Workspace note`;
-const TEST_NOTE_TAG = 'e2e-test';   // no prefix, so the clean-up names it
 // Hostile Markdown: the preview must run none of it, and keep the safe link.
 // The links get a paragraph of their own: on the <script> line they'd be raw HTML.
 const TEST_NOTE_BODY = '# Heading\n\n<script>window.e2eXss=1</script><img src=x onerror="window.e2eXss=1">\n\n'
@@ -167,8 +166,7 @@ async function deleteTestData(browser) {
   await checkAndDelete(`${baseUrl}/api/travel/all`, `${baseUrl}/api/travel`);
   await checkAndDelete(`${baseUrl}/api/workspace/tasks?status=all`, `${baseUrl}/api/workspace/tasks`);
   await checkAndDelete(`${baseUrl}/api/workspace/notes`, `${baseUrl}/api/workspace/notes`);
-  await checkAndDelete(`${baseUrl}/api/workspace/tags`, `${baseUrl}/api/workspace/tags`,
-    label => isTestItem(label) || label === TEST_NOTE_TAG);
+  await checkAndDelete(`${baseUrl}/api/workspace/tags`, `${baseUrl}/api/workspace/tags`);
   await cleanupPage.close();
 }
 
@@ -580,7 +578,7 @@ try {
     await page.evaluate((tag, body) => {
       document.querySelector('.note-editor input[type=text]:not(.note-title-input)').value = tag;
       document.querySelector('.note-editor textarea').value = body;
-    }, TEST_NOTE_TAG, TEST_NOTE_BODY);
+    }, TEST_TAG, TEST_NOTE_BODY);
     const created = awaitNoteRequest('POST');
     await page.click('.note-editor button[type=submit]');
     const createRes = await created;
@@ -635,11 +633,11 @@ try {
       const select = document.getElementById('note-tag-filter');
       select.value = [...select.options].find(o => o.textContent === tag).value;
       select.dispatchEvent(new Event('change'));
-    }, TEST_NOTE_TAG);
+    }, TEST_TAG);
     await waitForRedraw();
     await waitForNote(TEST_NOTE);
     const allTagged = await page.evaluate((tag) => [...document.querySelectorAll('.note-row')]
-      .every(row => [...row.querySelectorAll('.tag-chip')].some(c => c.textContent === tag)), TEST_NOTE_TAG);
+      .every(row => [...row.querySelectorAll('.tag-chip')].some(c => c.textContent === tag)), TEST_TAG);
     interact('Workspace note — filtered by tag', allTagged, 'a note without the tag is listed');
 
     const deleted = awaitNoteRequest('DELETE');
