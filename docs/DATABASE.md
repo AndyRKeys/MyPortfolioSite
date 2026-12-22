@@ -28,6 +28,7 @@ Schema changes are managed by a lightweight migration runner (`backend/db/migrat
 - `backend/db/migrations/001_initial_schema.sql` — baseline migration (all tables as of #169).
 - `backend/db/migrations/002_media_processing_columns.sql` — media processing columns (#174).
 - `backend/db/migrations/003_strip_client_error_url_queries.sql` — strips query strings from stored error URLs (#567).
+- `backend/db/migrations/005_workspace_notes.sql` — Workspace notes table (#550).
 - `backend/db/migrate.js` — migration runner; call `runMigrations(pool)` on startup.
 - `backend/tests/utils/migrate.test.js` — Vitest suite for the runner.
 
@@ -208,6 +209,7 @@ DB-backed rate limiting for the API (`backend/middleware/postgresStore.js`). One
 | `audit_log_user_id` | `audit_log` | `user_id` | Audit queries by user (#154) |
 | `workspace_tags_name_lower` | `workspace_tags` | `lower(name)` UNIQUE | One tag per name, whatever the case (#548) |
 | `workspace_item_tags_item` | `workspace_item_tags` | `item_type, item_id` | Find an item's tags (#548) |
+| `workspace_notes_order` | `workspace_notes` | `pinned DESC, updated_at DESC` | Pinned notes first, then most recently changed (#550) |
 | `cvs_one_current` | `cvs` | `is_current` WHERE true (partial unique) | Enforce one current CV (#109) |
 
 ---
@@ -302,6 +304,20 @@ Tasks in the admin Workspace (#548).
 
 ---
 
+### `workspace_notes`
+
+Markdown notes in the admin Workspace (#550). Admin-only: they never appear on public pages or in `/api/search`.
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | `UUID PK` | |
+| `title` | `TEXT NOT NULL` | Up to 200 characters, checked by the API. The only part of a note written to the audit log |
+| `body_md` | `TEXT NOT NULL DEFAULT ''` | Markdown, up to 50,000 characters, checked by the API. Never logged |
+| `pinned` | `BOOLEAN NOT NULL DEFAULT false` | Pinned notes are listed first |
+| `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+
+---
+
 ### `workspace_tags`
 
 Tags shared by every Workspace app. A unique index on `lower(name)` makes "Server" and "server" one tag.
@@ -321,7 +337,7 @@ Which items have which tags. `item_id` points at a different table for each `ite
 | Column | Type | Notes |
 |--------|------|-------|
 | `tag_id` | `UUID FK → workspace_tags(id)` | `ON DELETE CASCADE` |
-| `item_type` | `TEXT NOT NULL` | `task`, `note`, `snippet`, `bookmark` or `routine`. Only `task` is used so far |
+| `item_type` | `TEXT NOT NULL` | `task`, `note`, `snippet`, `bookmark` or `routine`. Only `task` and `note` are used so far |
 | `item_id` | `UUID NOT NULL` | |
 
 Primary key on all three columns.

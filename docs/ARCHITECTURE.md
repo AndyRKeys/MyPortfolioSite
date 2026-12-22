@@ -125,7 +125,7 @@ backend/
 │   ├── github.js           ← GitHub activity proxy
 │   ├── audit.js            ← Admin activity log
 │   ├── debug.js            ← Client error and CSP reports
-│   ├── workspace/          ← Admin Workspace: tasks, shared tags, counts
+│   ├── workspace/          ← Admin Workspace: tasks, notes, shared tags, counts
 │   └── health.js           ← Health check
 ├── middleware/             ← Auth, validation, rate limiting, caching, metrics, errors
 ├── workers/
@@ -165,8 +165,7 @@ resources/
 │   │   ├── auth.js         ← Auth session handling
 │   │   ├── passkeys.js     ← Passkey management
 │   │   ├── stats.js        ← Visit/error stats
-│   │   ├── notes.js        ← Notes section
-│   │   └── workspace/      ← Tasks, tags and the dashboard's Due now list
+│   │   └── workspace/      ← Tasks, notes (Markdown preview), tags, Due now list
 │   ├── darkmode.js, nav.js ← Theme and navigation toggles
 │   └── utils/              ← html.js, date.js, dom.js, lightbox.js, messenger.js, stats.js
 ├── css/
@@ -189,7 +188,7 @@ Served as static files by Nginx:
 ├── login/                      ← Login page (passkey + magic link)
 ├── setup/                      ← Retired setup page (#282)
 └── admin/                      ← index, posts, travel, ai-blog, media, deploy,
-                                  stats, activity, settings, workspace/ (index, tasks)
+                                  stats, activity, settings, workspace/ (index, tasks, notes)
 ```
 
 ---
