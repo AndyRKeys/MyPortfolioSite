@@ -264,6 +264,7 @@ scripts/
 │   ├── dev-deploy.ps1          Trigger dev deploy from Windows via SSH
 │   ├── prod-deploy.ps1         Trigger prod deploy from Windows via SSH
 │   ├── deploy-daemon.sh        Host service that runs deploys queued by the admin panel (switches branch first)
+│   ├── install-deploy-daemon.sh  Installs the daemon to ~/.local/lib/deploy-daemon (systemd runs that copy)
 │   ├── check-server-ready.sh   Read-only prerequisite check for a new server
 │   └── server-setup.sh         First-time Ubuntu Server provisioning
 ├── config/                     Nginx templates, security headers, systemd unit

@@ -31,9 +31,11 @@ for trigger files written by the admin panel and runs the deploy natively, as yo
 | `{"env":"dev","branch":"feature/x"}` | `switch-branch.sh feature/x ~/MyPortfolioSite-dev`, then `deploy.sh --env dev feature/x` |
 | `{"env":"dev"}` (no `branch`, e.g. from before #627) | as above with `dev` |
 | `{"env":"prod", …}` | always `main`: any `branch` is ignored |
-| `{"env":"…","rollback_sha":"abc1234"}` | `deploy.sh --env … --rollback abc1234`, no branch switch |
+| `{"env":"…","rollback_sha":"abc1234"}` | `deploy.sh --env … --rollback abc1234`. If the repo isn't on the env's deploy branch (`dev` / `main`), `switch-branch.sh <deploy branch>` runs first |
 
-The backend also puts a `run_id` in every trigger (#632). Before anything else for that request, the daemon rotates the deploy log if needed and writes `[deploy-daemon] run=<id> env=… kind=deploy|rollback`. The dashboard's stream shows only the lines after its own marker. A trigger without `run_id` (manual, or from an older backend) is logged as `run=-` and runs normally.
+The backend also puts a `run_id` in every trigger (#632). Before anything else for that request, the daemon rotates the deploy log if needed and writes `[deploy-daemon] run=<id> env=… kind=deploy|rollback`. The dashboard's stream shows only the lines after its own marker. A trigger without `run_id` (manual, or from an older backend) is logged as `run=-` and runs normally. The daemon then runs `deploy.sh` with `DEPLOY_LOG_ROTATED=1`, so `deploy.sh` skips its own rotation (`[deploy:log-rotate] … reason=rotated-by-daemon`) and can't move the marker into `<log>.1`. Manual runs (SSH, `*-deploy.ps1`) don't set it and rotate as before. A resumed stream also looks in `<log>.1` for its marker.
+
+- **Rollback on the deploy branch only:** `deploy.sh --rollback` hard-resets whatever is checked out. Since the dashboard can leave the dev repo on any branch, the daemon first checks the branch. If it is already on `dev` (or `main` for prod), it logs `repo already on dev, no switch` and nothing is fetched. Otherwise it logs `repo is on feature/x, not dev; switching to dev first` and runs `switch-branch.sh`. If that fails, the rollback is **not** run and the dashboard shows `switch failed branch=dev … rc=… — rollback NOT run` and `DEPLOY FAILED`.
 
 - `switch-branch.sh` fetches, checks out and hard-resets to `origin/<branch>`, so a dashboard deploy always builds the latest commit on GitHub, whatever branch the folder was on before.
 - If the switch fails, `deploy.sh` is **not** run. The daemon writes the start banner, `[deploy-daemon] switch failed branch=… rc=…` and a `DEPLOY FAILED` banner to `~/logs/<env>-deploy.log`, so the dashboard's output and history show the reason (with the `switch-branch` lines just above it).
@@ -54,6 +56,32 @@ find ~/MyPortfolioSite/.git ! -user "$USER" | head
 
 **Status (2026-12-22): installed on `ak-home-server`.** Without it, deploys queued from the admin panel wait and never run. Deploys from Windows (`*-deploy.ps1`) do not need it.
 
+**Where the daemon runs from (#629 review):** systemd runs an **installed copy** in `~/.local/lib/deploy-daemon/current/`, not the script in `~/MyPortfolioSite-dev`. The daemon switches that checkout to whatever branch the dashboard deploys. If systemd ran the script from there, a restart or reboot would start the daemon code of the last-deployed feature branch, and that daemon also runs prod deploys. Only the daemon's own files are installed (`deploy-daemon.sh` and the `output-lib.sh` and `git-ownership-lib.sh` it sources). The scripts it calls (`switch-branch.sh`, `deploy.sh`, `rotate-log.sh`) still come from the repo being deployed.
+
+```
+~/.local/lib/deploy-daemon/
+  current -> releases/20261222T180000Z-abc1234    swapped in one rename
+  releases/<UTC time>-<sha7>/                      newest 3 kept
+    deploy-daemon.sh  output-lib.sh  git-ownership-lib.sh
+    INSTALLED                                      source, branch, commit, time
+```
+
+`~/.local/lib` because it belongs to the daemon user, needs no sudo, and is outside every checkout. It isn't on `PATH`, since nobody runs the daemon by hand.
+
+**Installer:** `scripts/deploy/install-deploy-daemon.sh [--source <repo>] [--target <dir>]` (default source: the repo it is in). It installs only from a checkout on `dev` or `main` (exit 3 for any other branch or a detached HEAD). It refuses uncommitted changes in the daemon files (exit 4), a file that fails `bash -n` (5), running as root, a target inside a git checkout, or a `current` that isn't a symlink (6). Each release is staged in a temp dir and `current` is swapped with one `rename`, so a daemon that starts during an install gets either the old set or the new set, never a mix. If a step fails, the old install is left as it was (exit 7). If the files already match `current`, it prints `up to date … nothing changed` and exits 0. Every run logs `[deploy-daemon-install] installed release=… from … branch=… commit=…` or the refusal.
+
+**When it refreshes:** automatically only from released code. After a clean **prod deploy of `main`**, `deploy.sh` runs the installer from `~/MyPortfolioSite` (`[deploy:daemon-install] status=installed restart=needed | up-to-date | skipped | failed`). A failure is a WARN and never fails the deploy. Dev deploys never refresh it, so a feature branch can't replace the daemon, and dev and prod can't keep swapping it between two versions. To try a daemon change on dev before release, install it by hand from the dev checkout while it is on `dev`. The next prod deploy of `main` puts the released version back if they differ.
+
+**Restart to load a new copy:** the running daemon keeps its code until it restarts. Nothing restarts it automatically, so a broken daemon can't take itself down mid-deploy. After the installer (or a prod deploy) says `restart needed`:
+
+```bash
+sudo systemctl restart deploy-daemon
+journalctl -u deploy-daemon -n 5 --no-pager
+# expect: [deploy-daemon] code: installed copy dir=/home/modnar3/.local/lib/deploy-daemon/releases/<…> branch=… commit=…
+```
+
+If the journal shows `WARN: running from … not an installed copy`, the unit still points at a checkout. Do the migration below.
+
 **Install (one-time):**
 
 ```bash
@@ -62,10 +90,30 @@ find ~/MyPortfolioSite/.git ! -user "$USER" | head
 # (running as your user) cannot delete trigger files.
 mkdir -p ~/deploy-queue
 
+# Install the daemon's code outside the checkout (repo on dev or main)
+bash ~/MyPortfolioSite-dev/scripts/deploy/install-deploy-daemon.sh
+
 sudo cp ~/MyPortfolioSite-dev/scripts/config/deploy-daemon.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now deploy-daemon
 ```
+
+**Migrating from the old unit (daemon run from `~/MyPortfolioSite-dev/scripts/deploy/`):** once, after the change that added the installer is on `dev`:
+
+```bash
+# 1. Put the dev checkout on dev (the installer refuses any other branch)
+bash ~/MyPortfolioSite-dev/scripts/deploy/switch-branch.sh dev ~/MyPortfolioSite-dev | tail -1
+# 2. Install the daemon's code
+bash ~/MyPortfolioSite-dev/scripts/deploy/install-deploy-daemon.sh
+# 3. Point systemd at it and restart
+sudo cp ~/MyPortfolioSite-dev/scripts/config/deploy-daemon.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl restart deploy-daemon
+# 4. Check
+systemctl show deploy-daemon -p ExecStart | grep -o '/home/[^ ;]*deploy-daemon.sh'
+journalctl -u deploy-daemon -n 5 --no-pager
+```
+
+Step 4 should print `/home/modnar3/.local/lib/deploy-daemon/current/deploy-daemon.sh`, and the journal should show `code: installed copy …` and `lock acquired`.
 
 **Check status:**
 
@@ -79,7 +127,7 @@ sudo systemctl status deploy-daemon
 journalctl -u deploy-daemon -f
 ```
 
-**Restart after updating the daemon script:** systemd runs the script from `~/MyPortfolioSite-dev/scripts/deploy/`, and bash reads it once at start, so a change to `deploy-daemon.sh` (for example the branch deploys in #627) does nothing until you restart it. The journal then shows `[deploy-daemon] started pid=… (branch deploys #627, flock + run IDs #631/#632)` and `[deploy-daemon] lock acquired …`. Until the restart, the old daemon ignores `run_id`. Dashboard deploys still run, but the dashboard can't find their output and reports a timeout after 15 minutes.
+**Restart after updating the daemon script:** bash reads the installed copy once at start, so a newly installed `deploy-daemon.sh` does nothing until you restart it (see above). The journal then shows `[deploy-daemon] started pid=… (branch deploys #627, flock + run IDs #631/#632)` and `[deploy-daemon] lock acquired …`. Until the restart, the old daemon ignores `run_id`. Dashboard deploys still run, but the dashboard can't find their output and reports a timeout after 15 minutes.
 
 ```bash
 sudo systemctl restart deploy-daemon
@@ -104,7 +152,7 @@ echo '{"env":"dev","requested_at":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}' \
 
 The daemon never deletes the lock file, and you shouldn't either: deleting it while a daemon is waiting could let two daemons run at once. There is no stale-lock workaround to apply any more.
 
-**Overlapping deploys (#632):** triggers run one at a time, oldest first. A deploy or rollback requested while another is running is queued, not refused. Its dashboard shows `[admin] Waiting for the deploy daemon — another deploy may still be running…` after 30 s, then its own run once the first one ends. Each request's stream follows its own `run_id`, so it never reports the earlier run's result. The dashboard stops waiting after 15 minutes. It then shows an error: either the daemon didn't start this request (check `journalctl -u deploy-daemon -n 50`), or the run started but hasn't finished (check Deploy history later). The deploy itself carries on either way.
+**Overlapping deploys (#632):** triggers run one at a time, oldest first. A deploy or rollback requested while another is running is queued, not refused. Its dashboard shows `[admin] Waiting for the deploy daemon — another deploy may still be running…` after 30 s, then its own run once the first one ends. Each request's stream follows its own `run_id`, so it never reports the earlier run's result. The stream has two limits (#629 review): it waits up to **30 minutes** for the daemon to start the request, enough to sit behind another full deploy, and then allows the run **15 minutes from its own marker**. Hitting either shows an error that names the limit: `Wait limit reached: the deploy daemon did not start this request within 30 min` (check `journalctl -u deploy-daemon -n 50`), or `Run limit reached: no end banner 15 min after this deploy started` (check Deploy history later). The deploy itself carries on either way.
 
 > **Troubleshooting — crash loop / "Permission denied" on rm:** If
 > `journalctl -u deploy-daemon` shows `rm: cannot remove ... Permission denied`

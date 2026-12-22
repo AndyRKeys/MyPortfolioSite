@@ -169,13 +169,15 @@ On `https://dev.andykeys.me:3001/admin/deploy.html`, pick a branch in the **Bran
 
 If the branch switch fails, the deploy stops before building, and the output ends with `[deploy-daemon] switch failed branch=…` and `DEPLOY FAILED`. The `switch-branch` lines above it say why. If they say files in `.git` are not owned by you, run the `sudo chown -R …` command they print. The message line then says **Deploy failed** (#632). It used to say "Deploy complete" whenever the stream ended.
 
-If another deploy is still running, yours waits its turn. After 30 s the output says `Waiting for the deploy daemon…`, and then it shows your own run, never the earlier one's result. If nothing finishes within 15 minutes, the dashboard shows an error instead of "complete". If the backend restarts during a deploy, the page keeps polling for up to 15 minutes, then picks up the same run again. If it gives up, it says "Still deploying — refresh the page…" rather than failing (#633).
+If another deploy is still running, yours waits its turn. After 30 s the output says `Waiting for the deploy daemon…`, and then it shows your own run, never the earlier one's result. The dashboard waits up to 30 minutes for your run to start, then gives it 15 minutes from its start. If either runs out, it shows an error naming the limit (`Wait limit reached…` or `Run limit reached…`) instead of "complete". If the backend restarts during a deploy, the page keeps polling for up to 15 minutes, then picks up the same run again. If it gives up, it says "Still deploying — refresh the page…" rather than failing (#633).
 
-**Roll back** buttons appear only when the commit list shows `dev`, because a rollback can only go to a commit on the branch this environment deploys from. The list opens on the most recently committed branch, so choose `dev` in **Branch** to roll back. Other branches show a note saying so.
+**Roll back** buttons appear only when the commit list shows `dev`, because a rollback can only go to a commit on the branch this environment deploys from. The list opens on the most recently committed branch, so choose `dev` in **Branch** to roll back. Other branches show a note saying so. If the folder is on another branch when you roll back (say you deployed a feature branch), the daemon switches it to `dev` first, so the rollback never moves the feature branch.
+
+If the branch list can't be loaded (for example a 429 from pressing Fetch too often), the page says so in grey and shows `dev`, so the commits and Deploy history still load. Type another branch under *Other* if you need it.
 
 Prod's dashboard has no branch selector: it always deploys `main`.
 
-The daemon must be installed and running (see [RUNBOOK.md § Deploy daemon](RUNBOOK.md#0-deploy-daemon-first-time-setup-and-management)).
+The daemon must be installed and running (see [RUNBOOK.md § Deploy daemon](RUNBOOK.md#0-deploy-daemon-first-time-setup-and-management)). systemd runs an installed copy from `~/.local/lib/deploy-daemon/current/`, never the script in this folder. Deploying a branch from the dashboard can't change the daemon's own code. Dev deploys never refresh that copy: only a prod deploy of `main` or a manual `install-deploy-daemon.sh` from a checkout on `dev`/`main` does.
 
 ---
 
