@@ -276,6 +276,32 @@ describe('POST /travel/import — row handling', () => {
     expect(res.body.skipped).toBe(0);
   });
 
+  // #635: splitting on newlines first imported "Day 2" as a second memory
+  it('imports a quoted multi-line note as one memory with the whole note', async () => {
+    const csv = 'title,location,notes,post_date\r\n"Paris","France","Day 1\r\nDay 2 ""best""",2026-05-01\r\n';
+    const res = await request(app)
+      .post('/travel/import')
+      .set('Authorization', `Bearer ${makeToken()}`)
+      .attach('file', Buffer.from(csv), { filename: 'travel.csv', contentType: 'text/csv' });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ imported: 1, skipped: 0, errors: [] });
+    const insert = mockClient.query.mock.calls.find(([sql]) => typeof sql === 'string' && sql.includes('INSERT INTO posts'));
+    expect(insert[1][0]).toBe('Paris');
+    expect(insert[1][2]).toBe('Day 1\nDay 2 "best"');
+  });
+
+  it('rejects a CSV with an unclosed quote instead of importing the rest as one note', async () => {
+    const csv = 'title,notes\n"Paris","Day 1\n"Rome",fine\n';
+    const res = await request(app)
+      .post('/travel/import')
+      .set('Authorization', `Bearer ${makeToken()}`)
+      .attach('file', Buffer.from(csv), { filename: 'travel.csv', contentType: 'text/csv' });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/line 3 is never closed/);
+    const inserts = mockClient.query.mock.calls.filter(([sql]) => typeof sql === 'string' && sql.includes('INSERT INTO posts'));
+    expect(inserts).toHaveLength(0);
+  });
+
   it('imports an empty CSV (header only) without error', async () => {
     const csv = 'title,location,post_date\n';
     const res = await request(app)
