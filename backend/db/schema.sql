@@ -321,3 +321,10 @@ CREATE TABLE IF NOT EXISTS workspace_notes (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS workspace_notes_order ON workspace_notes (pinned DESC, updated_at DESC);
+
+-- Dev sample data flag (#616): set only by the dev seeding code, never by the
+-- create/update APIs. The Deploy page's Remove deletes WHERE is_sample.
+ALTER TABLE posts           ADD COLUMN IF NOT EXISTS is_sample BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE workspace_tasks ADD COLUMN IF NOT EXISTS is_sample BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE workspace_notes ADD COLUMN IF NOT EXISTS is_sample BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE workspace_tags  ADD COLUMN IF NOT EXISTS is_sample BOOLEAN NOT NULL DEFAULT false;
