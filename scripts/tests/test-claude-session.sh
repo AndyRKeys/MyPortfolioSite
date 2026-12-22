@@ -243,7 +243,12 @@ U="$H/.config/systemd/user/claude-session.service"
 assert "unit runs the installed copy" 'grep -qx "ExecStart=%h/.local/lib/claude-session/claude-session-launch.sh" "$U"'
 assert "unit never kills the session on stop (KillMode=process)" 'grep -qx "KillMode=process" "$U"'
 assert "unit logs as claude-session, starts at login/boot" 'grep -qx "SyslogIdentifier=claude-session" "$U" && grep -qx "WantedBy=default.target" "$U"'
-assert "daemon-reload, enable, start in order" '[ "$(grep -o "^systemctl --user [a-z-]*" "$STATE/calls" | tr "\n" ,)" = "systemctl --user daemon-reload,systemctl --user enable,systemctl --user start," ]'
+assert "daemon-reload, enable x2, start, restart lab in order" '[ "$(grep -o "^systemctl --user [a-z-]*" "$STATE/calls" | tr "\n" ,)" = "systemctl --user daemon-reload,systemctl --user enable,systemctl --user enable,systemctl --user start,systemctl --user restart," ]'
+LU="$H/.config/systemd/user/claude-lab.service"
+assert "daemon copy installed, executable, identical" '[ -x "$H/.local/lib/claude-session/ai-lab-daemon.sh" ] && cmp -s "$SETUP_DIR/ai-lab-daemon.sh" "$H/.local/lib/claude-session/ai-lab-daemon.sh"'
+assert "queue dir created, mode 755" '[ -d "$H/ai-lab-queue" ] && [ "$(stat -c %a "$H/ai-lab-queue")" = 755 ]'
+assert "lab unit: simple, installed ExecStart, restart always, 5s, claude-lab, default.target, #642" 'grep -qx "Type=simple" "$LU" && grep -qx "ExecStart=%h/.local/lib/claude-session/ai-lab-daemon.sh" "$LU" && grep -qx "Restart=always" "$LU" && grep -qx "RestartSec=5" "$LU" && grep -qx "SyslogIdentifier=claude-lab" "$LU" && grep -qx "WantedBy=default.target" "$LU" && grep -q "#642" "$LU"'
+assert "claude-lab enabled, then restarted (never claude-session)" 'grep -q "^systemctl --user enable claude-lab.service" "$STATE/calls" && grep -q "^systemctl --user restart claude-lab.service" "$STATE/calls" && ! grep -q "restart claude-session" "$STATE/calls"'
 assert "linger off → sudo loginctl enable-linger" 'grep -q "^sudo loginctl enable-linger tester" "$STATE/calls"'
 assert "installer doesn't touch tmux itself" '! grep -q "^tmux" "$STATE/calls"'
 
@@ -254,6 +259,22 @@ assert "linger already on → no sudo" '! grep -q "^sudo" "$STATE/calls"'
 
 LINGER_STUB=yes install_run --mode terminal --no-start; rc=$?
 assert "re-run is fine" '[ "$rc" -eq 0 ]'
+
+reset
+LINGER_STUB=yes install_run --no-lab --no-start; rc=$?
+assert "--no-lab: exit 0, no daemon, queue or lab unit, no lab systemctl" '[ "$rc" -eq 0 ] && [ ! -e "$LU" ] && [ ! -e "$H/.local/lib/claude-session/ai-lab-daemon.sh" ] && [ ! -e "$H/ai-lab-queue" ] && [ -e "$U" ] && ! grep -q claude-lab "$STATE/calls"'
+
+reset
+LINGER_STUB=yes install_run --no-start; rc=$?
+assert "--no-start: lab enabled but not restarted" '[ "$rc" -eq 0 ] && grep -q "^systemctl --user enable claude-lab.service" "$STATE/calls" && ! grep -q "restart claude-lab" "$STATE/calls"'
+
+reset
+mkdir -p "$H/ai-lab-queue" && chmod 555 "$H/ai-lab-queue"
+if [ -w "$H/ai-lab-queue" ]; then echo "  (skipped unwritable-queue test: running as root)"; else
+install_run; rc=$?
+assert "unwritable queue dir: exit 7, chown hint, nothing written" '[ "$rc" -eq 7 ] && grep -q "sudo chown -R tester:tester $H/ai-lab-queue" "$WORK/out" && [ ! -e "$U" ] && [ ! -e "$LU" ] && [ ! -e "$H/.local/lib/claude-session" ] && [ ! -e "$H/.config/claude-session" ] && [ ! -s "$STATE/calls" ]'
+fi
+chmod 755 "$H/ai-lab-queue"
 
 reset
 install_run --permission-mode bypassPermissions; rc=$?
@@ -277,7 +298,9 @@ reset
 LINGER_STUB=yes install_run >/dev/null; : > "$STATE/calls"
 install_run --uninstall; rc=$?
 assert "uninstall: exit 0, files gone, unit disabled" '[ "$rc" -eq 0 ] && [ ! -e "$U" ] && [ ! -e "$H/.local/lib/claude-session" ] && [ ! -e "$H/.config/claude-session" ] && grep -q "systemctl --user disable claude-session.service" "$STATE/calls"'
-assert "uninstall never stops the unit or kills tmux" '! grep -qE "systemctl --user stop|--now|^tmux kill" "$STATE/calls"'
+assert "uninstall never stops claude-session or kills tmux" '! grep -qE "systemctl --user stop claude-session|--now|^tmux kill" "$STATE/calls"'
+assert "uninstall stops and disables claude-lab, removes its unit and daemon" 'grep -q "^systemctl --user stop claude-lab.service" "$STATE/calls" && grep -q "^systemctl --user disable claude-lab.service" "$STATE/calls" && [ ! -e "$LU" ] && [ ! -e "$H/.local/lib/claude-session" ]'
+assert "uninstall leaves the queue dir and says so" '[ -d "$H/ai-lab-queue" ] && grep -q "queue dir left in place" "$WORK/out"'
 
 reset
 install_run --bogus; rc=$?

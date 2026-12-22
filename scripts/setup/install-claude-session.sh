@@ -7,13 +7,17 @@
 #                                                           switch in the dev repo can't change it
 #   ~/.config/claude-session/config                        settings the launcher reads
 #   ~/.config/systemd/user/claude-session.service          user unit, enabled
+#   ~/.local/lib/claude-session/ai-lab-daemon.sh           AI Lab daemon copy (#642)
+#   ~/.config/systemd/user/claude-lab.service              its user unit, enabled + restarted
+#   ~/ai-lab-queue                                         queue dir shared with the backend
+#                                                           container (admin AI Lab page)
 # and turns on linger (sudo loginctl enable-linger) so the unit starts at boot
 # without anyone logging in. Nothing starts before the disk is unlocked
 # through Dropbear (docs/INFRASTRUCTURE.md).
 #
 # Usage:
 #   bash scripts/setup/install-claude-session.sh [--mode remote|terminal]
-#        [--permission-mode MODE] [--spawn MODE] [--dir DIR] [--no-start]
+#        [--permission-mode MODE] [--spawn MODE] [--dir DIR] [--no-start] [--no-lab]
 #   bash scripts/setup/install-claude-session.sh --uninstall
 #
 #   --mode             remote (default): claude remote-control, used from claude.ai/code
@@ -22,15 +26,18 @@
 #   --spawn            Remote Control spawn mode: same-dir (default), worktree or session
 #   --dir              working directory; default ~/MyPortfolioSite-dev
 #   --no-start         install and enable, but don't start it now
+#   --no-lab           skip the AI Lab daemon, its unit and ~/ai-lab-queue (terminal-only use)
 #
 # Safe to re-run: files are rewritten, and a running tmux session is never
 # killed (the unit uses KillMode=process). New settings apply the next time the
 # session starts: after a reboot, or after you exit it and run the launcher.
+# claude-lab.service holds no session, so a re-run restarts it to load the new daemon.
 #
 # Exit codes: 0 done · 2 bad usage, run as root, or a tool is missing
 #             3 launcher missing or fails bash -n · 4 the launcher refused the settings
 #             5 installed but linger could not be turned on (won't start at boot)
 #             6 systemctl --user failed
+#             7 ~/ai-lab-queue exists but is not writable by you (nothing was written)
 
 set -euo pipefail
 
@@ -40,6 +47,11 @@ die() { local rc=$1; shift; echo "[claude-session-install] ERROR: $*" >&2; exit 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/claude-session-launch.sh"
 LIB_DIR="$HOME/.local/lib/claude-session"
 LAUNCHER="$LIB_DIR/claude-session-launch.sh"
+DAEMON_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ai-lab-daemon.sh"
+DAEMON="$LIB_DIR/ai-lab-daemon.sh"
+QUEUE_DIR="$HOME/ai-lab-queue"
+LAB_UNIT_NAME=claude-lab.service
+LAB_UNIT="$HOME/.config/systemd/user/$LAB_UNIT_NAME"
 CONFIG_DIR="$HOME/.config/claude-session"
 CONFIG="$CONFIG_DIR/config"
 UNIT_DIR="$HOME/.config/systemd/user"
@@ -51,6 +63,7 @@ PERMISSION_MODE=auto
 SPAWN=same-dir
 DIR="$HOME/MyPortfolioSite-dev"
 START=1
+LAB=1
 UNINSTALL=0
 
 while [ $# -gt 0 ]; do
@@ -65,6 +78,7 @@ while [ $# -gt 0 ]; do
             esac
             shift 2 ;;
         --no-start) START=0; shift ;;
+        --no-lab) LAB=0; shift ;;
         --uninstall) UNINSTALL=1; shift ;;
         -h|--help) sed -n '2,/^$/{s/^# \{0,1\}//;p}' "$0"; exit 0 ;;
         *) die 2 "unknown argument '$1' (see --help)" ;;
@@ -80,9 +94,13 @@ command -v systemctl >/dev/null 2>&1 || die 2 "systemctl not found"
 if [ "$UNINSTALL" -eq 1 ]; then
     log "uninstall: disabling $UNIT_NAME (a running tmux session is left alone)"
     systemctl --user disable "$UNIT_NAME" 2>/dev/null || log "unit was not enabled"
-    rm -f "$UNIT" "$LAUNCHER" "$CONFIG"
+    # claude-lab.service holds no session, so stopping it is safe (unlike claude-session.service)
+    systemctl --user stop "$LAB_UNIT_NAME" 2>/dev/null || log "$LAB_UNIT_NAME was not running"
+    systemctl --user disable "$LAB_UNIT_NAME" 2>/dev/null || log "$LAB_UNIT_NAME was not enabled"
+    rm -f "$UNIT" "$LAUNCHER" "$CONFIG" "$LAB_UNIT" "$DAEMON"
     rmdir "$LIB_DIR" "$CONFIG_DIR" 2>/dev/null || true
     systemctl --user daemon-reload || die 6 "systemctl --user daemon-reload failed"
+    log "AI Lab queue dir left in place: $QUEUE_DIR (remove it yourself if unwanted)"
     log "uninstalled. Linger is left on; turn it off with: sudo loginctl disable-linger $USER"
     log "a session that is still running stays until you exit it: tmux ls"
     exit 0
@@ -94,11 +112,22 @@ for bin in tmux claude loginctl; do
 done
 [ -f "$SRC" ] || die 3 "launcher not found at $SRC"
 bash -n "$SRC" || die 3 "$SRC fails bash -n"
+if [ "$LAB" -eq 1 ]; then
+    [ -f "$DAEMON_SRC" ] || die 3 "AI Lab daemon not found at $DAEMON_SRC (use --no-lab to skip it)"
+    bash -n "$DAEMON_SRC" || die 3 "$DAEMON_SRC fails bash -n"
+fi
 
 # The launcher checks the settings (exit 2/3) before anything is written;
 # --validate-only stops before tmux is touched
 if ! CLAUDE_SESSION_CONFIG=/dev/null bash "$SRC" --dir "$DIR" --mode "$MODE" --permission-mode "$PERMISSION_MODE" --spawn "$SPAWN" --validate-only 2>&1 | sed 's/^/  /'; then
     die 4 "the launcher refused these settings (see above) — nothing installed"
+fi
+
+# The queue dir is checked before any file is written, so a refusal leaves nothing half-installed
+if [ "$LAB" -eq 1 ]; then
+    if [ -e "$QUEUE_DIR" ] && { [ ! -d "$QUEUE_DIR" ] || [ ! -w "$QUEUE_DIR" ]; }; then
+        die 7 "$QUEUE_DIR exists but is not a directory you can write to (Docker may have created it as root). Run: sudo chown -R $USER:$USER $QUEUE_DIR — nothing installed"
+    fi
 fi
 
 # ── Install
@@ -133,15 +162,51 @@ WantedBy=default.target
 EOF
 log "unit written: $UNIT"
 
+if [ "$LAB" -eq 1 ]; then
+    mkdir -p "$QUEUE_DIR"
+    chmod 755 "$QUEUE_DIR"
+    install -m 755 "$DAEMON_SRC" "$DAEMON"
+    log "AI Lab daemon installed: $DAEMON (queue: $QUEUE_DIR)"
+    cat > "$LAB_UNIT" <<'EOF'
+# Written by scripts/setup/install-claude-session.sh (#642)
+[Unit]
+Description=AI Lab daemon: wake and resume Claude from the admin page (#642)
+
+[Service]
+Type=simple
+ExecStart=%h/.local/lib/claude-session/ai-lab-daemon.sh
+Restart=always
+RestartSec=5
+SyslogIdentifier=claude-lab
+
+[Install]
+WantedBy=default.target
+EOF
+    log "unit written: $LAB_UNIT"
+fi
+
 systemctl --user daemon-reload || die 6 "systemctl --user daemon-reload failed"
 systemctl --user enable "$UNIT_NAME" || die 6 "systemctl --user enable $UNIT_NAME failed"
 log "unit enabled"
+if [ "$LAB" -eq 1 ]; then
+    systemctl --user enable "$LAB_UNIT_NAME" || die 6 "systemctl --user enable $LAB_UNIT_NAME failed"
+    log "unit enabled: $LAB_UNIT_NAME"
+fi
 
 if [ "$START" -eq 1 ]; then
     if systemctl --user start "$UNIT_NAME"; then
         log "unit started — see: journalctl --user -u $UNIT_NAME -n 5 --no-pager"
     else
         die 6 "systemctl --user start $UNIT_NAME failed — see: journalctl --user -u $UNIT_NAME -n 20 --no-pager"
+    fi
+fi
+
+# Restart (not start) so a re-run loads the new daemon copy; it holds no session
+if [ "$LAB" -eq 1 ] && [ "$START" -eq 1 ]; then
+    if systemctl --user restart "$LAB_UNIT_NAME"; then
+        log "unit restarted — see: journalctl --user -u $LAB_UNIT_NAME -n 5 --no-pager"
+    else
+        die 6 "systemctl --user restart $LAB_UNIT_NAME failed — see: journalctl --user -u $LAB_UNIT_NAME -n 20 --no-pager"
     fi
 fi
 
