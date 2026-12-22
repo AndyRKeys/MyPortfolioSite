@@ -193,8 +193,14 @@ try {
   // sets deployReply to check how the page reports each outcome (#632).
   const deployRequests = [];
   let deployReply = { status: 200, contentType: 'text/event-stream', body: 'data: {"type":"done"}\n\n' };
+  // I5d: answer GET /api/deploy/branches with this instead of sending it
+  let branchesReply = null;
   await page.setRequestInterception(true);
   page.on('request', (req) => {
+    if (branchesReply && req.method() === 'GET' && new URL(req.url()).pathname === '/api/deploy/branches') {
+      req.respond(branchesReply);
+      return;
+    }
     if (req.method() === 'POST' && req.url().includes('/api/debug/errors')) {
       req.respond({ status: 200, contentType: 'application/json', body: '{"received":true}' });
       return;
@@ -549,6 +555,33 @@ try {
     }
   } catch (e) {
     interact('Rollback buttons follow the deploy branch', false, e.message);
+  }
+
+  // ── I5d: no branch list still loads the commit browser (#629 review) ─────
+  // GET /deploy/branches is answered with a 429 by the interception above.
+  console.log('\n🌿 I5d — branch list unavailable falls back to the deploy branch');
+  try {
+    branchesReply = { status: 429, contentType: 'application/json', body: JSON.stringify({ error: 'Too many requests' }) };
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    const isProd = await page.$eval('#branch-selector-group', el => el.classList.contains('hidden'));
+    if (isProd) {
+      console.log('  ⏭️  prod has no branch selector — skipped');
+    } else {
+      await page.waitForFunction(
+        () => (document.querySelector('#commit-browser h3')?.textContent || '').endsWith('— dev'),
+        { timeout: 8000 },
+      );
+      const st = await page.evaluate(() => ({
+        selected: document.getElementById('deploy-branch-select').value,
+        commits:  document.querySelectorAll('#commit-list .commit-row').length,
+        message:  document.getElementById('deploy-message').textContent,
+      }));
+      interact('Branch list 429 — commit browser and history load for dev', st.selected === 'dev' && st.commits > 0 && /Could not load the branch list/.test(st.message), JSON.stringify(st));
+    }
+  } catch (e) {
+    interact('Branch list 429 — commit browser and history load for dev', false, e.message);
+  } finally {
+    branchesReply = null;
   }
 
   // ── I6: full-text search returns results (#157) ──────────────────────────

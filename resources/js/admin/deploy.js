@@ -319,22 +319,34 @@ export function initDeploy() {
             : (branchInput.value.trim() || branchSelect.value);
     }
 
+    // On success the page opens on the most recently committed branch (the
+    // owner's choice for #627). If the list can't be loaded (429, git error)
+    // or is empty, fall back to the deploy branch, so the commit browser and
+    // Deploy history still load (#629 review).
     async function loadBranches() {
+        let branches = [];
+        let failure  = null;
         try {
             const r = await authFetch('/deploy/branches');
-            if (!r.ok) throw new Error(await r.text());
-            const { branches } = await r.json();
-
-            branchSelect.innerHTML = branches.map(b =>
-                `<option value="${escapeHtml(b)}">${escapeHtml(b)}</option>`
-            ).join('') + '<option value="__other__">Other (type below)</option>';
-
-            branchSelect.value = branches[0];
-            branchInput.value  = branches[0];
-            loadHistory(branches[0]);
-        } catch {
-            branchSelect.innerHTML = '<option value="__other__">Other (type below)</option>';
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            ({ branches = [] } = await r.json());
+        } catch (e) {
+            failure = e.message || 'request failed';
         }
+
+        const fallback = deployBranchFor(deployEnv);
+        const list     = branches.length ? branches : [fallback];
+        branchSelect.innerHTML = list.map(b =>
+            `<option value="${escapeHtml(b)}">${escapeHtml(b)}</option>`
+        ).join('') + '<option value="__other__">Other (type below)</option>';
+
+        branchSelect.value = list[0];
+        branchInput.value  = list[0];
+        if (!branches.length) {
+            console.warn(`[deploy] branch list unavailable (${failure || 'empty'}) — showing ${fallback}`);
+            setMessage(`Could not load the branch list (${failure || 'no branches'}) — showing ${fallback}. Type another branch under Other.`, false, true);
+        }
+        loadHistory(list[0]);
     }
 
     branchSelect.addEventListener('change', () => {
