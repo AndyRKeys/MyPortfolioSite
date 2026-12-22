@@ -50,13 +50,21 @@ OUTLOOK_EMAIL=...
 
 **Files:**
 
-- `dev-server.crt` — Self-signed certificate (generated for dev HTTPS)
-- `dev-server.key` — Private key (generated for dev HTTPS)
+- `dev-server.crt` — Dev HTTPS certificate: Let's Encrypt once `scripts/infra/dev-cert.sh setup` has run (#626), otherwise self-signed
+- `dev-server.key` — Its private key
+- `dev-server.crt.prev`, `dev-server.key.prev` — The pair before the last Let's Encrypt install, for rollback
 
 **How they're created:**
 
-- Automatically by deployment: `bash scripts/setup/generate-dev-certs.sh $LAN_IP $SITE_HOST`
+- Let's Encrypt: `bash scripts/infra/dev-cert.sh setup`, then renewed by its daily cron job (see [DEV_ENVIRONMENT.md](DEV_ENVIRONMENT.md) Step 4)
+- Self-signed fallback, automatically by deployment: `bash scripts/setup/generate-dev-certs.sh $LAN_IP $SITE_HOST`. This keeps a Let's Encrypt certificate for the host.
 - Or manually: `bash scripts/setup/generate-dev-certs.sh 192.168.x.x dev.andykeys.me`
+
+### `~/dev-certs/` — Dev Let's Encrypt state (server, outside the repo)
+
+- `config/acme-dns.json` — acme-dns credentials (mode 600). They can only set the `_acme-challenge.dev.andykeys.me` record. If lost, re-run `dev-cert.sh setup`; it registers again and prints a new CNAME to put in Namecheap.
+- `config/` (certbot's account, `live/`, `archive/`, `renewal/`), `work/`, `logs/letsencrypt.log`
+- Not backed up: a lost copy is re-created by `setup`, at the cost of one CNAME update.
 
 **Why it's untracked:**
 

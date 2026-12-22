@@ -348,12 +348,22 @@ ensure_dev_certs() {
   fi
 
   # Verify certificate hasn't expired
-  local expiry_date
+  local expiry_date issuer subject cert_kind=self-signed days_left=""
   expiry_date=$(openssl x509 -enddate -noout -in "$cert_file" 2>/dev/null | cut -d= -f2)
+  issuer=$(openssl x509 -issuer -noout -in "$cert_file" 2>/dev/null | sed 's/^issuer=//')
+  subject=$(openssl x509 -subject -noout -in "$cert_file" 2>/dev/null | sed 's/^subject=//')
+  [ -n "$issuer" ] && [ "$issuer" != "$subject" ] && cert_kind=ca-issued
   if [ -z "$expiry_date" ]; then
     dwarn "Could not verify certificate expiry date"
   else
-    dinfo "Certificate expires: $expiry_date"
+    days_left=$(( ( $(date -d "$expiry_date" +%s) - $(date +%s) ) / 86400 ))
+    dinfo "Certificate ($cert_kind) expires: $expiry_date ($days_left days)"
+    # A Let's Encrypt cert (scripts/infra/dev-cert.sh, #626) renews at 30 days
+    # left. Under 21 means the daily renewal is failing. Warn only: an expired
+    # dev cert gives a browser warning, which is no reason to block a deploy.
+    if [ "$cert_kind" = ca-issued ] && [ "$days_left" -lt 21 ]; then
+      dwarn "Dev TLS cert expires in $days_left days. Renewal is failing: check ~/logs/dev-cert-renew.log and run: bash scripts/infra/dev-cert.sh status"
+    fi
   fi
 
   # Verify certificate covers the WebAuthn host (or IP when no host configured)
@@ -367,7 +377,7 @@ ensure_dev_certs() {
     ddie "Certificate files exist but are not readable (permissions issue)"
   fi
 
-  dstatus certs status=ok host="$cert_match"
+  dstatus certs status=ok host="$cert_match" kind="$cert_kind" days_left="${days_left:-unknown}"
   dok "SSL certificates verified and ready for $cert_match"
 }
 

@@ -98,6 +98,17 @@ bash scripts/tests/test-deploy-messages.sh   # expect: Passed: 8  Failed: 0
 bash scripts/tests/test-deploy-seed.sh   # expect: Passed: 11  Failed: 0
 ```
 
+`scripts/tests/test-dev-cert.sh` (#626) covers the dev site's Let's Encrypt certificate:
+- `scripts/infra/acme-dns-auth.py`, the certbot hook, against a local stand-in for the acme-dns API. It checks the TXT value is set and stored, that failures (HTTP 401, unreachable, wrong value stored, missing credentials) exit non-zero with the reason, and that the password is never printed.
+- `scripts/infra/dev-cert.sh`, with docker, dig and crontab stubbed and real certificates. It checks that certbot runs as the user and never mounts prod's `/etc/letsencrypt`, that setup stops and prints the CNAME when it is missing, and that install refuses a mismatched key, keeps `.prev` and reloads nginx only on change. It also covers the cron line, renew failures and the expiry warning.
+- That `generate-dev-certs.sh` keeps a CA-issued certificate.
+
+Same workflow; it needs `python3` and `openssl`.
+
+```bash
+bash scripts/tests/test-dev-cert.sh   # expect: Passed: 39  Failed: 0
+```
+
 `scripts/tests/test-nginx-versions.sh` (#612) runs nginx with each of the three templates and checks that every page links to styles and scripts with a `?v=<commit>` version, so browsers fetch new ones after a deploy. Same workflow; it needs `nginx`, `envsubst`, `openssl` and `curl`.
 
 ```bash

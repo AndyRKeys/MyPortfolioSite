@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ## Unreleased (dev)
 
+### Added
+
+- **#626:** Trusted Let's Encrypt certificate for the LAN dev site, so phones and tablets get no certificate warning and passkeys work there. `scripts/infra/dev-cert.sh` gets it through the DNS-01 challenge with acme-dns, using one Namecheap CNAME and no Namecheap API. certbot runs in Docker as the normal user, with its own state in `~/dev-certs/`, separate from prod's certbot and its nginx-stopping hooks. A daily cron job renews it, installs it and reloads dev nginx only on change, then checks what nginx serves; it logs to `~/logs/dev-cert-renew.log`. `generate-dev-certs.sh` no longer replaces a CA-issued certificate, and each dev deploy warns when the certificate has under 21 days left. `docs/DEV_ENVIRONMENT.md` now covers the public `dev` A record and router address reservation.
+
 ---
 
 ## Release 2026-12-21-2
