@@ -27,9 +27,14 @@ export function newRunId() {
   return crypto.randomUUID();
 }
 
-function runMarkerRe(runId) {
-  // runId is RUN_ID_RE-checked, so it has no regex metacharacters
-  return new RegExp(`\\[deploy-daemon\\] run=${runId}(\\s|$)`);
+// True if line is the daemon's marker for exactly this run (not one whose ID
+// merely starts with it). Plain string search: no regex built from input.
+function isRunMarker(line, runId) {
+  const tag = `[deploy-daemon] run=${runId}`;
+  const at  = line.indexOf(tag);
+  if (at < 0) return false;
+  const next = line.charAt(at + tag.length);
+  return next === '' || /\s/.test(next);
 }
 
 // Write a JSON trigger file to the queue directory.
@@ -74,8 +79,7 @@ export async function* tailLogFile(logPath, fromByte, signal, { runId = null, ou
   let decoder = new StringDecoder('utf8');
   let pending = '';
   let ino = null;
-  const marker = runId ? runMarkerRe(runId) : null;
-  let inRun = !marker;
+  let inRun = !runId;
   outcome.sawRun = inRun;
 
   while (!signal?.aborted && Date.now() < deadline) {
@@ -113,7 +117,7 @@ export async function* tailLogFile(logPath, fromByte, signal, { runId = null, ou
       for (const line of lines) {
         const clean = line.replace(ANSI_RE, '');
         if (!inRun) {
-          if (!marker.test(clean)) continue;     // another run's output
+          if (!isRunMarker(clean, runId)) continue;   // another run's output
           inRun = true;
           outcome.sawRun = true;
           logger.info({ runId }, '[deploy-stream] run marker found — following this run');
