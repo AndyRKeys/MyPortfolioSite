@@ -2,6 +2,7 @@ import { Router }    from 'express';
 import { rateLimit } from 'express-rate-limit';
 
 import { rateLimiterOptions } from '../middleware/rateLimiter.js';
+import { exemptIfServiceAccount } from '../utils/serviceKey.js';
 import { authenticate }       from '../middleware/authenticate.js';
 import { noStore }            from '../middleware/cacheHeaders.js';
 import { validate, AiLabResumeSchema } from '../middleware/validate.js';
@@ -28,10 +29,13 @@ const aiLabReadLimit = rateLimit(rateLimiterOptions({
   keyType:  'ai-lab-read',
 }));
 
+// The default skip exempts any valid admin JWT, which is the only caller that passes authenticate,
+// so the write limit would never apply. Exempt the service account only, as the auth routes do (#415).
 const aiLabWriteLimit = rateLimit(rateLimiterOptions({
   windowMs: AI_LAB_WRITE_RATE_WINDOW_MS,
   limit:    AI_LAB_WRITE_RATE_LIMIT,
   keyType:  'ai-lab-write',
+  skip:     exemptIfServiceAccount,
 }));
 
 // ── Shared checks ─────────────────────────────────────────────────────────────

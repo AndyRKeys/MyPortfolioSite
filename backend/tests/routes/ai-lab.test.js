@@ -16,6 +16,7 @@ vi.mock('../../utils/audit.js', () => ({ logAudit: vi.fn().mockResolvedValue(und
 
 import { createApp } from '../../app.js';
 import { logAudit } from '../../utils/audit.js';
+import { pool } from '../../db/pool.js';
 import { logger } from '../../utils/logger.js';
 
 const app  = createApp();
@@ -51,6 +52,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'ai-lab-'));
   process.env.AI_LAB_QUEUE_DIR = dir;
   vi.clearAllMocks();
+  pool.query.mockResolvedValue({ rows: [] }); // no limiter state carries over between tests
 });
 afterEach(() => {
   delete process.env.JWT_SECRET;
@@ -257,5 +259,35 @@ describe('GET /ai-lab/runs/:runId', () => {
     const res = await get('/ai-lab/runs/abcdefgh-1234');
     expect(res.status).toBe(200);
     expect(res.body).toEqual(result);
+  });
+});
+
+describe('rate limits apply to the admin JWT (#642 review)', () => {
+  const hits = (count) => pool.query.mockResolvedValue({ rows: [{ count, window_start: new Date() }] });
+
+  it('allows the 10th wake in the window', async () => {
+    writeStatus(status());
+    hits(10);
+    expect((await post('/ai-lab/wake', {})).status).toBe(202);
+  });
+
+  it('answers 429 to the 11th wake in the window, even with a valid admin JWT', async () => {
+    writeStatus(status());
+    hits(11);
+    const res = await post('/ai-lab/wake', {});
+    expect(res.status).toBe(429);
+    expect(triggers()).toHaveLength(0);
+    expect(logAudit).not.toHaveBeenCalled();
+  });
+
+  it('answers 429 to the 11th resume too', async () => {
+    writeStatus(status());
+    hits(11);
+    expect((await post('/ai-lab/resume', { session_id: ID_A })).status).toBe(429);
+  });
+
+  it('keeps the read limiter owner-exempt: status still answers with a valid JWT', async () => {
+    hits(9999);
+    expect((await get('/ai-lab/status')).status).toBe(200);
   });
 });
