@@ -39,6 +39,8 @@ on:
       - 'scripts/setup/claude-session-launch.sh'
       - 'scripts/setup/install-claude-session.sh'
       - 'scripts/tests/test-claude-session.sh'
+      - 'scripts/setup/ai-lab-daemon.sh'
+      - 'scripts/tests/test-ai-lab-daemon.sh'
       - 'scripts/config/nginx-*'
       - 'docker-compose*.yml'
       - '**.html'
@@ -87,6 +89,9 @@ jobs:
       # tmux, claude, systemctl, loginctl and sudo are stubs; temp HOME
       - name: Claude Code session launcher and installer (#641)
         run: bash scripts/tests/test-claude-session.sh
+      # tmux, pgrep and the launcher are stubs; temp HOME and queue dir
+      - name: AI lab daemon (#642)
+        run: bash scripts/tests/test-ai-lab-daemon.sh
       # Uses the nginx that comes with the runner image, on local ports
       - name: Versioned styles and scripts (#612)
         run: bash scripts/tests/test-nginx-versions.sh

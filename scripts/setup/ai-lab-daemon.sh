@@ -1,0 +1,328 @@
+#!/usr/bin/env bash
+# ai-lab-daemon.sh — host daemon behind the admin AI Lab page (#642).
+# Runs as this (the host) user under the user unit claude-lab.service
+# (installed by install-claude-session.sh). Two jobs:
+#   every STATUS seconds: write $QUEUE_DIR/status.json (tmux session, windows,
+#                         Remote Control, the 10 most recent conversations)
+#   every POLL seconds:   take the oldest trigger $QUEUE_DIR/<epoch-ms>-<action>.json,
+#                         delete it, validate it, run claude-session-launch.sh and
+#                         write $QUEUE_DIR/results/<run_id>.json
+#
+# Trigger JSON: {"action":"wake"|"resume","run_id":"…","requested_at":"…",
+#                "env":"…","session_id":"…" (resume only)}
+#   wake    claude-session-launch.sh (starts the session if absent; never replaces one)
+#   resume  claude-session-launch.sh --resume ID --dir FOLDER. ID must be in this
+#           daemon's own fresh recent list, and FOLDER comes from that list: no prompt
+#           text, folder or command is ever taken from a trigger. A conversation that
+#           is already open (open:true) is refused.
+# Triggers older than TRIGGER_MAX_AGE seconds (from the file name's epoch-ms) are
+# refused. Trigger values reach the launcher only as separate argv entries, after
+# validation. Titles are written to status.json (admin page only) and never logged.
+#
+# Config/test seams: AI_LAB_QUEUE_DIR (~/ai-lab-queue), AI_LAB_POLL_SECONDS (2),
+# AI_LAB_STATUS_SECONDS (15), AI_LAB_TRIGGER_MAX_AGE_SECONDS (600), AI_LAB_LAUNCHER
+# (claude-session-launch.sh beside this script), AI_LAB_CLAUDE_PROJECTS
+# (~/.claude/projects), CLAUDE_SESSION_CONFIG (the launcher's KEY=VALUE file: SESSION,
+# MODE, DIR; read, never sourced), AI_LAB_DIRS (colon-separated folders whose
+# conversations are listed; default: DIR plus ~/MyPortfolioSite if it exists).
+# Sourcing the script defines the functions without starting the loop.
+#
+# Exit codes: 0 stopped, or another instance holds the lock · 2 jq/tmux/flock missing
+#             3 queue dir missing or not writable
+# Logs: "[ai-lab-daemon] ..." on stderr (journalctl -t claude-lab)
+set -euo pipefail
+
+QUEUE_DIR="${AI_LAB_QUEUE_DIR:-$HOME/ai-lab-queue}"
+POLL_SECONDS="${AI_LAB_POLL_SECONDS:-2}"
+STATUS_SECONDS="${AI_LAB_STATUS_SECONDS:-15}"
+TRIGGER_MAX_AGE_SECONDS="${AI_LAB_TRIGGER_MAX_AGE_SECONDS:-600}"
+DAEMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+LAUNCHER="${AI_LAB_LAUNCHER:-$DAEMON_DIR/claude-session-launch.sh}"
+CLAUDE_PROJECTS="${AI_LAB_CLAUDE_PROJECTS:-$HOME/.claude/projects}"
+CONFIG_FILE="${CLAUDE_SESSION_CONFIG:-$HOME/.config/claude-session/config}"
+MAX_RECENT=10
+RESULT_MAX_AGE_MINUTES=$((24 * 60))
+INSTANCE=""
+
+SESSION_ID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+RUN_ID_RE='^[A-Za-z0-9-]{8,64}$'
+
+log() { echo "[ai-lab-daemon] $*" >&2; }
+
+# ── Settings
+# Same file and keys as the launcher; read, never sourced
+load_config() {
+  SESSION=claude
+  DIR="$HOME/MyPortfolioSite-dev"
+  MODE=remote
+  local key value
+  if [ -f "$CONFIG_FILE" ]; then
+    while IFS='=' read -r key value || [ -n "$key" ]; do
+      case "$key" in
+        SESSION) SESSION="$value" ;;
+        DIR) DIR="$value" ;;
+        MODE) MODE="$value" ;;
+      esac
+    done < "$CONFIG_FILE"
+  fi
+  SESSION="${CLAUDE_SESSION_NAME:-$SESSION}"
+  DIR="${CLAUDE_SESSION_DIR:-$DIR}"
+  MODE="${CLAUDE_SESSION_MODE:-$MODE}"
+}
+load_config
+
+# Folders whose conversations are listed, one per line, de-duplicated
+lab_dirs() {
+  local d seen=":" list
+  if [ -n "${AI_LAB_DIRS:-}" ]; then
+    list="$AI_LAB_DIRS"
+  else
+    list="$DIR"
+    [ -d "$HOME/MyPortfolioSite" ] && list="$list:$HOME/MyPortfolioSite"
+  fi
+  local IFS=':'
+  for d in $list; do
+    [ -n "$d" ] || continue
+    case "$seen" in *":$d:"*) continue ;; esac
+    seen="$seen$d:"
+    printf '%s\n' "$d"
+  done
+}
+
+# ── Conversations
+# Claude Code keeps each folder's conversations in <projects>/<folder path with
+# every character other than letters and digits replaced by '-'>/<uuid>.jsonl
+project_dir_for() {
+  printf '%s/%s\n' "$CLAUDE_PROJECTS" "$(printf '%s' "$1" | sed 's/[^A-Za-z0-9]/-/g')"
+}
+
+iso_from_epoch() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
+
+# Drop control characters; cut to $2 characters
+clean_text() {
+  local t
+  t="$(printf '%s' "$1" | tr -d '[:cntrl:]')"
+  printf '%s' "${t:0:$2}"
+}
+
+open_window_names() {
+  tmux list-windows -t "=$SESSION" -F '#{window_name}' 2>/dev/null || true
+}
+
+# The whole file is never parsed: files run to many MB. grep -F finds the line, jq reads only it
+conversation_title() {
+  local line title
+  line="$(grep -F '"type":"ai-title"' "$1" 2>/dev/null | tail -1 || true)"
+  title=""
+  [ -n "$line" ] && title="$(printf '%s' "$line" | jq -r '.aiTitle // empty' 2>/dev/null || true)"
+  title="$(clean_text "$title" 120)"
+  [ -n "$title" ] || title="(untitled)"
+  printf '%s' "$title"
+}
+
+conversation_branch() {
+  local line branch
+  line="$(tac "$1" 2>/dev/null | grep -m1 -F '"gitBranch"' || true)"
+  branch=""
+  [ -n "$line" ] && branch="$(printf '%s' "$line" | jq -r '.gitBranch // empty' 2>/dev/null || true)"
+  clean_text "$branch" 200
+}
+
+# JSON array, newest first, at most MAX_RECENT, per the status.json shape
+list_recent() {
+  local folder pdir f base mtime windows id id8 open title branch
+  local rows=()
+  while IFS= read -r folder; do
+    pdir="$(project_dir_for "$folder")"
+    [ -d "$pdir" ] || continue
+    while IFS=$'\t' read -r mtime f; do
+      base="$(basename "$f" .jsonl)"
+      [[ "$base" =~ $SESSION_ID_RE ]] || continue
+      rows+=("$mtime"$'\t'"$folder"$'\t'"$f")
+    done < <(find "$pdir" -maxdepth 1 -type f -name '*.jsonl' -printf '%T@\t%p\n' 2>/dev/null)
+  done < <(lab_dirs)
+
+  windows="$(open_window_names)"
+  local out="[]" n=0 entry
+  if [ "${#rows[@]}" -gt 0 ]; then
+    while IFS=$'\t' read -r mtime folder f; do
+      [ "$n" -lt "$MAX_RECENT" ] || break
+      id="$(basename "$f" .jsonl)"
+      id8="${id:0:8}"
+      open=false
+      if grep -qxF "r-$id8" <<<"$windows"; then
+        open=true
+      elif pgrep -u "$(id -u)" -f -- "--resume $id" >/dev/null 2>&1; then
+        open=true
+      fi
+      title="$(conversation_title "$f")"
+      branch="$(conversation_branch "$f")"
+      entry="$(jq -n --arg id "$id" --arg title "$title" --arg folder "$folder" \
+        --arg branch "$branch" --arg updated "$(iso_from_epoch "${mtime%.*}")" --argjson open "$open" \
+        '{id:$id, title:$title, folder:$folder, branch:$branch, updated_at:$updated, open:$open}')"
+      out="$(jq -c --argjson e "$entry" '. + [$e]' <<<"$out")"
+      n=$((n + 1))
+    done < <(printf '%s\n' "${rows[@]}" | sort -t$'\t' -k1,1nr)
+  fi
+  printf '%s\n' "$out"
+}
+
+# ── Status
+write_status() {
+  local running=false windows_json="[]" rc=false recent tmp
+  if tmux has-session -t "=$SESSION" 2>/dev/null; then
+    running=true
+    windows_json="$(open_window_names | jq -R . | jq -s -c .)"
+  fi
+  pgrep -u "$(id -u)" -f -- 'remote-control' >/dev/null 2>&1 && rc=true
+  recent="$(list_recent)"
+  tmp="$QUEUE_DIR/status.json.tmp"
+  jq -n --arg written "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg instance "$INSTANCE" \
+    --arg mode "$MODE" --arg session "$SESSION" --argjson running "$running" \
+    --argjson windows "$windows_json" --argjson rc "$rc" --argjson recent "$recent" \
+    '{version:1, written_at:$written, instance:$instance, mode:$mode,
+      session:{name:$session, running:$running, windows:$windows},
+      remote_control:$rc, recent:$recent}' > "$tmp"
+  mv -f "$tmp" "$QUEUE_DIR/status.json"
+}
+
+# ── Triggers
+write_result() { # run_id action ok(true|false) message
+  local tmp="$QUEUE_DIR/results/.$1.tmp"
+  jq -n --arg run_id "$1" --arg action "$2" --argjson ok "$3" --arg message "$4" \
+    --arg finished "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '{run_id:$run_id, action:$action, ok:$ok, message:$message, finished_at:$finished}' > "$tmp"
+  mv -f "$tmp" "$QUEUE_DIR/results/$1.json"
+}
+
+refuse() { # run_id action reason
+  log "refused run_id=$1 action=${2:-?} outcome=refused reason=$3"
+  write_result "$1" "${2:-unknown}" false "$3"
+  write_status || log "WARN: write_status failed after refusal run_id=$1"
+  return 0
+}
+
+process_trigger() {
+  local file="$1" name ts action run_id session_id now_ms age_ms
+  local recent folder args out rc msg
+  name="$(basename "$file")"
+  action="$(jq -r '.action // empty' "$file" 2>/dev/null || true)"
+  run_id="$(jq -r '.run_id // empty' "$file" 2>/dev/null || true)"
+  session_id="$(jq -r '.session_id // empty' "$file" 2>/dev/null || true)"
+
+  if ! rm -f -- "$file" 2>/dev/null || [ -e "$file" ]; then
+    log "ERROR: cannot delete trigger $name — not acting on it (check ownership of $QUEUE_DIR)"
+    return 2
+  fi
+
+  if ! [[ "$run_id" =~ $RUN_ID_RE ]]; then
+    log "refused trigger=$name outcome=refused reason=invalid run_id (no result written)"
+    return 0
+  fi
+  case "$action" in
+    wake|resume) ;;
+    *) refuse "$run_id" "" "unknown action"; return 0 ;;
+  esac
+
+  ts="${name%%-*}"
+  if ! [[ "$ts" =~ ^[0-9]+$ ]]; then
+    refuse "$run_id" "$action" "trigger file name has no timestamp"; return 0
+  fi
+  now_ms="$(date +%s%3N)"
+  age_ms=$((now_ms - ts))
+  if [ "$age_ms" -gt $((TRIGGER_MAX_AGE_SECONDS * 1000)) ]; then
+    refuse "$run_id" "$action" "request is too old ($((age_ms / 1000))s) — nobody is waiting for it, ask again"; return 0
+  fi
+
+  args=()
+  if [ "$action" = resume ]; then
+    if ! [[ "$session_id" =~ $SESSION_ID_RE ]]; then
+      refuse "$run_id" "$action" "invalid session id"; return 0
+    fi
+    recent="$(list_recent)"
+    folder="$(jq -r --arg id "$session_id" '[.[] | select(.id == $id)][0].folder // empty' <<<"$recent")"
+    if [ -z "$folder" ]; then
+      refuse "$run_id" "$action" "session not in recent list"; return 0
+    fi
+    if [ "$(jq -r --arg id "$session_id" '[.[] | select(.id == $id)][0].open' <<<"$recent")" = true ]; then
+      refuse "$run_id" "$action" "that conversation is already open"; return 0
+    fi
+    args=(--resume "$session_id" --dir "$folder")
+  fi
+
+  log "running run_id=$run_id action=$action"
+  if out="$("$LAUNCHER" ${args[@]+"${args[@]}"} </dev/null 2>&1)"; then rc=0; else rc=$?; fi
+  msg="$(printf '%s\n' "$out" | tail -1 | tr -d '[:cntrl:]')"
+  msg="${msg:0:300}"
+  if [ "$rc" -eq 0 ]; then
+    [ -n "$msg" ] || msg="done"
+    log "finished run_id=$run_id action=$action outcome=ok"
+    write_result "$run_id" "$action" true "$msg"
+  else
+    [ -n "$msg" ] || msg="launcher failed"
+    log "finished run_id=$run_id action=$action outcome=failed rc=$rc reason=$msg"
+    write_result "$run_id" "$action" false "$msg (exit $rc)"
+  fi
+  write_status || log "WARN: write_status failed after run_id=$run_id"
+  return 0
+}
+
+next_trigger() {
+  local f
+  for f in "$QUEUE_DIR"/[0-9]*.json; do
+    [ -f "$f" ] && { printf '%s\n' "$f"; return 0; }
+  done
+  return 1
+}
+
+prune_results() {
+  find "$QUEUE_DIR/results" -maxdepth 1 -type f -name '*.json' -mmin "+$RESULT_MAX_AGE_MINUTES" -delete 2>/dev/null || true
+}
+
+# ── Main
+main() {
+  local bin
+  for bin in jq tmux flock; do
+    if ! command -v "$bin" >/dev/null 2>&1; then
+      log "FATAL: $bin not found in PATH=$PATH"
+      exit 2
+    fi
+  done
+  if [ ! -d "$QUEUE_DIR" ] || [ ! -w "$QUEUE_DIR" ]; then
+    log "FATAL: $QUEUE_DIR is missing or not writable — run: sudo chown -R $USER:$USER ~/ai-lab-queue"
+    exit 3
+  fi
+  exec 9>"$QUEUE_DIR/.daemon.lock"
+  if ! flock -n 9; then
+    log "another instance holds $QUEUE_DIR/.daemon.lock — exiting"
+    exit 0
+  fi
+  mkdir -p "$QUEUE_DIR/results"
+  INSTANCE="$(date -u +%Y%m%dT%H%M%SZ)-$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')"
+  log "started pid=$$ instance=$INSTANCE queue=$QUEUE_DIR session=$SESSION mode=$MODE"
+
+  trap 'rm -f "$QUEUE_DIR/status.json" "$QUEUE_DIR/status.json.tmp"' EXIT
+  trap 'log "stopping on SIGTERM"; exit 143' TERM
+  trap 'log "stopping on SIGINT"; exit 130' INT
+
+  local last_status=-1 now trigger sleeper
+  while true; do
+    now=$SECONDS
+    if [ "$last_status" -lt 0 ] || [ $((now - last_status)) -ge "$STATUS_SECONDS" ]; then
+      write_status || log "WARN: write_status failed"
+      prune_results
+      last_status=$now
+    fi
+    if trigger="$(next_trigger)"; then
+      # rc 2 (trigger could not be deleted) falls through to the sleep: no hot loop
+      process_trigger "$trigger" && continue
+    fi
+    sleep "$POLL_SECONDS" &
+    sleeper=$!
+    wait "$sleeper" || true
+  done
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi
