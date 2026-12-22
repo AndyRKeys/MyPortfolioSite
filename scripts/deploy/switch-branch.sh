@@ -27,6 +27,7 @@
 #   2 — Repo path does not exist or is not a git repo
 #   3 — Branch does not exist on origin
 #   4 — git operation failed
+#   5 — files in .git are owned by another user (prints the chown fix, #627)
 
 set -euo pipefail
 
@@ -52,6 +53,18 @@ if [ ! -d "$REPO_PATH/.git" ]; then
 fi
 
 cd "$REPO_PATH"
+
+# ---------------------------------------------------------------------------
+# .git ownership (#627): a fetch run as root leaves root-owned refs/logs that
+# make the fetch below fail with an opaque "Permission denied". Say why, and
+# print the exact chown fix, before trying.
+# ---------------------------------------------------------------------------
+# shellcheck source=git-ownership-lib.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/git-ownership-lib.sh"
+if ! check_git_ownership "$REPO_PATH"; then
+  echo "[ERROR][switch-branch] .git has files not owned by $(id -un) — fix ownership (command above) and retry." >&2
+  exit 5
+fi
 
 # ---------------------------------------------------------------------------
 # Fetch latest from origin
