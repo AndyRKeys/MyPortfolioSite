@@ -1,5 +1,5 @@
 /**
- * tailLogFile outcomes and run IDs, writeQueueTrigger run_id (#632).
+ * tailLogFile outcomes and run IDs, writeQueueTrigger run_id (#632), deploy options (#616).
  *
  * Real temp files: what matters is what the tail sees as the daemon appends.
  *  - with a runId, lines and banners before "[deploy-daemon] run=<id>" are
@@ -11,7 +11,9 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
-import { tailLogFile, writeQueueTrigger, newRunId, RUN_ID_RE } from '../../utils/deployQueue.js';
+import {
+  tailLogFile, writeQueueTrigger, newRunId, RUN_ID_RE, parseDeployOptions, deployOptionsFor,
+} from '../../utils/deployQueue.js';
 
 let dir;
 let log;
@@ -190,5 +192,39 @@ describe('writeQueueTrigger run_id (#632)', () => {
   it('throws when the queue folder is missing, so the route can refuse', async () => {
     process.env.DEPLOY_QUEUE_DIR = path.join(dir, 'missing');
     await expect(writeQueueTrigger('dev', { branch: 'dev', runId: newRunId() })).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+});
+
+describe('deploy options (#616)', () => {
+  it('a dry run ends the stream on its DRY RUN banner, with status dry_run', async () => {
+    await fs.writeFile(log, marker(RUN_A) + '[deploy:dry-run] status=ok\n' + banner('DRY RUN', '🧪'));
+    const outcome = {};
+    const got = await collect(tailLogFile(log, 0, undefined, { runId: RUN_A, outcome }));
+    expect(got.at(-1)).toMatch(/DEPLOY DRY RUN/);
+    expect(outcome).toMatchObject({ reason: 'sentinel', status: 'dry_run' });
+  });
+
+  it('writeQueueTrigger writes options as { name: true }, and none as no field', async () => {
+    process.env.DEPLOY_QUEUE_DIR = dir;
+    const withOptions = await writeQueueTrigger('dev', { branch: 'dev', runId: RUN_A, options: ['seed', 'dry_run'] });
+    expect(withOptions.options).toEqual({ seed: true, dry_run: true });
+    const [file] = (await fs.readdir(dir)).filter((f) => f.endsWith('.json'));
+    expect(JSON.parse(await fs.readFile(path.join(dir, file), 'utf8')).options).toEqual({ seed: true, dry_run: true });
+    const without = await writeQueueTrigger('dev', { branch: 'dev', runId: RUN_B });
+    expect(without).not.toHaveProperty('options');
+    const rollback = await writeQueueTrigger('dev', { rollbackSha: 'abc1234', options: ['dry_run'] });
+    expect(rollback).not.toHaveProperty('options');
+  });
+
+  it('parseDeployOptions: only known booleans, allowed in the env, in a fixed order', () => {
+    expect(parseDeployOptions(undefined, 'dev')).toEqual({ options: [] });
+    expect(parseDeployOptions({ skip_regression: true, seed: true }, 'dev')).toEqual({ options: ['seed', 'skip_regression'] });
+    expect(parseDeployOptions({ dry_run: true }, 'prod')).toEqual({ options: ['dry_run'] });
+    expect(parseDeployOptions({ seed: true }, 'prod').error).toMatch(/not available on prod/);
+    expect(parseDeployOptions({ nope: true }, 'dev').error).toMatch(/Unknown deploy option/);
+    expect(parseDeployOptions({ seed: 'yes' }, 'dev').error).toMatch(/true or false/);
+    expect(parseDeployOptions([], 'dev').error).toMatch(/object/);
+    expect(deployOptionsFor('dev')).toEqual(['seed', 'dry_run', 'skip_regression']);
+    expect(deployOptionsFor('prod')).toEqual(['dry_run']);
   });
 });

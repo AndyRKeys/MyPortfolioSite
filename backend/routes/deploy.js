@@ -12,6 +12,7 @@ import { logger }        from '../utils/logger.js';
 import { logAudit }      from '../utils/audit.js';
 import {
   writeQueueTrigger, tailLogFile, newRunId, RUN_ID_RE, MAX_WAIT_MS, MARKER_WAIT_MS,
+  parseDeployOptions, deployOptionsFor, daemonSupportsOptions,
 } from '../utils/deployQueue.js';
 import {
   DEPLOY_READ_RATE_WINDOW_MS,  DEPLOY_READ_RATE_LIMIT,
@@ -107,7 +108,7 @@ const MARKER_LIMIT_MINUTES = Math.round(MARKER_WAIT_MS / 60_000);
 // is probably finishing another deploy first (#632), or isn't running.
 const WAITING_NOTICE_MS = 30_000;
 
-async function queueDeploy(env, { rollbackSha = null, branch = null } = {}) {
+async function queueDeploy(env, { rollbackSha = null, branch = null, options = [] } = {}) {
   // Snapshot log size before triggering so tail starts from this run's output only
   let fromByte = 0;
   try {
@@ -115,7 +116,8 @@ async function queueDeploy(env, { rollbackSha = null, branch = null } = {}) {
   } catch { /* log may not exist yet — tail from 0 */ }
 
   const runId = newRunId();
-  await writeQueueTrigger(env, { rollbackSha, branch, runId });
+  // No options: the same call (and trigger) as before #616
+  await writeQueueTrigger(env, { rollbackSha, branch, runId, ...(options.length ? { options } : {}) });
   return { fromByte, runId };
 }
 
@@ -186,10 +188,10 @@ async function streamDeployLog(res, { fromByte, runId = null, intro = [] }) {
 
 // Queue, audit, then stream. A failed queue write is a JSON 500 with no audit
 // row and nothing left behind (#632).
-async function queueAndStream(req, res, { action, auditDetail, rollbackSha = null, branch = null }) {
+async function queueAndStream(req, res, { action, auditDetail, rollbackSha = null, branch = null, options = [] }) {
   let queued;
   try {
-    queued = await queueDeploy(DEPLOY_ENV, { rollbackSha, branch });
+    queued = await queueDeploy(DEPLOY_ENV, { rollbackSha, branch, options });
   } catch (err) {
     logger.error({ err: err.message, code: err.code, env: DEPLOY_ENV },
       `[deploy] queue write failed env=${DEPLOY_ENV} — nothing queued`);
@@ -199,9 +201,12 @@ async function queueAndStream(req, res, { action, auditDetail, rollbackSha = nul
   }
   const { fromByte, runId } = queued;
   await logAudit(req, action, 'deploy', null, { ...auditDetail, run_id: runId });
-  const what = rollbackSha ? `rollback to ${rollbackSha.slice(0, 7)}` : `branch ${branch}`;
-  logger.info({ env: DEPLOY_ENV, branch, sha: rollbackSha, runId },
-    `[deploy] queued env=${DEPLOY_ENV} ${rollbackSha ? `rollback sha=${rollbackSha}` : `branch=${branch}`} run=${runId}`);
+  const optionText = options.length ? options.join(',') : 'none';
+  const what = rollbackSha
+    ? `rollback to ${rollbackSha.slice(0, 7)}`
+    : `branch ${branch}${options.length ? `, options: ${options.join(', ').replaceAll('_', ' ')}` : ''}`;
+  logger.info({ env: DEPLOY_ENV, branch, sha: rollbackSha, runId, options },
+    `[deploy] queued env=${DEPLOY_ENV} ${rollbackSha ? `rollback sha=${rollbackSha}` : `branch=${branch} options=${optionText}`} run=${runId}`);
 
   await streamDeployLog(res, {
     fromByte,
@@ -241,6 +246,12 @@ router.get('/branches', deployReadLimit, authenticateDeploy, async (req, res) =>
 
 // ── GET /api/deploy/status ────────────────────────────────────────────────────
 
+// Which deploy options the page may offer here (#616), and whether the
+// running daemon applies them (it writes .daemon-features when it starts).
+async function optionsStatus() {
+  return { deploy_options: deployOptionsFor(DEPLOY_ENV), options_supported: await daemonSupportsOptions() };
+}
+
 router.get('/status', deployReadLimit, authenticateDeploy, async (req, res) => {
   try {
     await git(['fetch', 'origin', DEPLOY_BRANCH]).catch((err) => {
@@ -263,6 +274,7 @@ router.get('/status', deployReadLimit, authenticateDeploy, async (req, res) => {
       behind,
       up_to_date: behind === 0,
       can_deploy: await queueDirExists(),
+      ...await optionsStatus(),
     });
   } catch (err) {
     res.status(200).json({
@@ -273,6 +285,7 @@ router.get('/status', deployReadLimit, authenticateDeploy, async (req, res) => {
       up_to_date: false,
       can_deploy: false,
       git_error: err.message,
+      ...await optionsStatus(),
     });
   }
 });
@@ -397,7 +410,23 @@ async function resolveDeployBranch(requested) {
   return { branch: wanted };
 }
 
+// Body: { branch?, options? } — options (#616) is { seed?, dry_run?,
+// skip_regression? }, each true/false. Only known options, allowed in this env
+// (DEPLOY_OPTIONS in deployQueue.js): anything else is a 400 and nothing is
+// queued. The daemon checks them again before passing any flag to deploy.sh.
 router.post('/', deployWriteLimit, authenticateDeploy, async (req, res) => {
+  const parsed = parseDeployOptions(req.body?.options, DEPLOY_ENV);
+  if (parsed.error) {
+    logger.warn({ env: DEPLOY_ENV, error: parsed.error }, '[deploy] refused — invalid deploy options, nothing queued');
+    return res.status(400).json({ error: parsed.error });
+  }
+  const { options } = parsed;
+  if (options.length && !await daemonSupportsOptions()) {
+    logger.warn({ env: DEPLOY_ENV, options }, '[deploy] refused — the deploy daemon does not apply options yet (no deploy_options in .daemon-features), nothing queued');
+    return res.status(409).json({
+      error: 'The deploy daemon on the server is too old to apply deploy options, so nothing was queued. Untick the options to deploy without them, or refresh the daemon (docs/RUNBOOK.md, Deploy daemon).',
+    });
+  }
   const resolved = await resolveDeployBranch(req.body?.branch);
   if (resolved.error) {
     return res.status(resolved.status).json({ error: resolved.error });
@@ -407,7 +436,7 @@ router.post('/', deployWriteLimit, authenticateDeploy, async (req, res) => {
     return res.status(400).json({ error: 'Deploy queue not mounted — check DEPLOY_QUEUE_DIR and docker-compose.yml' });
   }
   await queueAndStream(req, res, {
-    action: 'deploy.start', auditDetail: { env: DEPLOY_ENV, branch }, branch,
+    action: 'deploy.start', auditDetail: { env: DEPLOY_ENV, branch, ...(options.length ? { options } : {}) }, branch, options,
   });
 });
 

@@ -16,6 +16,19 @@
 #   run_id        (#632) written to the deploy log as "[deploy-daemon] run=<id>"
 #                 before anything else of this run, so the admin console's
 #                 stream follows only its own run, never an earlier one's banner.
+#   options       (#616, deploys only) {"seed":true,"dry_run":true,
+#                 "skip_regression":true}. Checked again here (the backend
+#                 already did): only these names, only true/false, seed and
+#                 skip_regression dev only. Each maps to a FIXED flag string
+#                 (--seed, --dry-run, --skip-regression); nothing from the
+#                 trigger is ever put on the deploy.sh command line. Anything
+#                 else refuses the whole run. No field: no flags, as before.
+#                 Ignored (and logged) on a rollback.
+#
+# Features file (#616): at start the daemon writes $QUEUE_DIR/.daemon-features
+# with "deploy_options=1". The backend reads it and queues options only when
+# it is there, because a daemon from before #616 would ignore them (a ticked
+# Dry run would deploy for real). Not a *.json file, so never run as a trigger.
 #
 # Every request that names a known env ends in the env's deploy log with a
 # start banner and an end banner, even if it is refused before deploy.sh runs
@@ -153,6 +166,61 @@ is_safe_run_id() {
   [[ "$1" =~ ^[A-Za-z0-9-]{8,64}$ ]]
 }
 
+# ── Deploy options (#616): same table as DEPLOY_OPTIONS in
+# backend/utils/deployQueue.js. deploy_option_flags <env> <options-json>
+# fills OPTION_FLAGS with fixed strings and OPTION_NAMES with the names, or
+# returns 1 with OPTION_ERROR set. The JSON is only ever read by jq; no value
+# from it reaches the command line or is echoed unquoted.
+OPTION_FLAGS=()
+OPTION_NAMES=""
+OPTION_ERROR=""
+deploy_option_flags() {
+  local env_val="$1" json="$2" type bad name
+  OPTION_FLAGS=(); OPTION_NAMES=""; OPTION_ERROR=""
+  [ -z "$json" ] || [ "$json" = "null" ] && return 0
+  if ! type=$(jq -r 'type' <<< "$json" 2>/dev/null) || [ "$type" != "object" ]; then
+    OPTION_ERROR="options is not an object"
+    return 1
+  fi
+  bad=$(jq -r 'keys[] | select(. != "seed" and . != "dry_run" and . != "skip_regression")' <<< "$json" | head -n1)
+  if [ -n "$bad" ]; then
+    OPTION_ERROR="unknown option $(printf '%q' "${bad:0:40}")"
+    return 1
+  fi
+  bad=$(jq -r 'to_entries[] | select((.value | type) != "boolean") | .key' <<< "$json" | head -n1)
+  if [ -n "$bad" ]; then
+    OPTION_ERROR="option $bad is not true/false"
+    return 1
+  fi
+  for name in seed dry_run skip_regression; do
+    [ "$(jq -r --arg n "$name" '.[$n] == true' <<< "$json")" = "true" ] || continue
+    if [ "$env_val" != "dev" ] && [ "$name" != "dry_run" ]; then
+      OPTION_ERROR="option $name is for dev only"
+      return 1
+    fi
+    case "$name" in
+      seed)            OPTION_FLAGS+=(--seed) ;;
+      dry_run)         OPTION_FLAGS+=(--dry-run) ;;
+      skip_regression) OPTION_FLAGS+=(--skip-regression) ;;
+    esac
+    OPTION_NAMES="${OPTION_NAMES:+$OPTION_NAMES,}$name"
+  done
+  return 0
+}
+
+# Tells the backend this daemon applies deploy options (see the header).
+# Written atomically; a failure only means the dashboard won't offer options.
+write_daemon_features() {
+  local f="$QUEUE_DIR/.daemon-features"
+  if printf 'deploy_options=1\npid=%s\nstarted=%s\n' "$$" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > "$f.tmp" 2>/dev/null \
+     && mv -f "$f.tmp" "$f" 2>/dev/null; then
+    echo "[deploy-daemon] features file written file=$f deploy_options=1"
+  else
+    rm -f "$f.tmp" 2>/dev/null
+    echo "[deploy-daemon] WARN: could not write $f — the dashboard will refuse deploy options until it exists" >&2
+  fi
+}
+
 # ── Start this request's part of the deploy log: rotate first (a rotation
 # after the marker would move it into .1, out of the stream's sight), then
 # the run marker the admin console's stream waits for.
@@ -182,12 +250,14 @@ UNREMOVABLE_REPORTED=""
 # if the trigger could not be removed (the caller backs off).
 process_request() {
   local req="$1"
-  local env_val sha branch run_id REPO_DIR="" kind=deploy
+  local env_val sha branch run_id options_json REPO_DIR="" kind=deploy
 
   env_val=$(jq -r '.env // empty' "$req" 2>/dev/null || true)
   sha=$(jq -r '.rollback_sha // empty' "$req" 2>/dev/null || true)
   branch=$(jq -r '.branch // empty' "$req" 2>/dev/null || true)
   run_id=$(jq -r '.run_id // empty' "$req" 2>/dev/null || true)
+  # Compact JSON, or "null" when absent; checked by deploy_option_flags below
+  options_json=$(jq -c '.options // null' "$req" 2>/dev/null || echo '"unreadable"')
   [ -n "$sha" ] && kind=rollback
 
   if [ -n "$run_id" ] && ! is_safe_run_id "$run_id"; then
@@ -236,6 +306,9 @@ process_request() {
   # branch the dashboard deployed; deploy.sh --rollback is a hard reset of
   # whatever is checked out, so get onto the deploy branch first.
   if [ -n "$sha" ]; then
+    if [ "$options_json" != "null" ]; then
+      log_both "[deploy-daemon] rollback env=$env_val ignores deploy options — rollbacks take none"
+    fi
     if ! check_git_ownership "$REPO_DIR" 2>> "$DEPLOY_LOG"; then
       reject_run "$env_val" "[deploy-daemon] rollback refused env=$env_val sha=$sha — .git has files not owned by $(id -un); fix: sudo chown -R $(id -un):$(id -gn) $REPO_DIR/.git"
       return 0
@@ -267,6 +340,12 @@ process_request() {
     return 0
   fi
 
+  if ! deploy_option_flags "$env_val" "$options_json"; then
+    reject_run "$env_val" "[deploy-daemon] refused deploy options env=$env_val branch=$branch reason=$OPTION_ERROR — deploy NOT run"
+    return 0
+  fi
+  local flags_text="${OPTION_FLAGS[*]:-none}"
+
   if ! check_git_ownership "$REPO_DIR" 2>> "$DEPLOY_LOG"; then
     reject_run "$env_val" "[deploy-daemon] switch failed branch=$branch env=$env_val reason=git-ownership — fix: sudo chown -R $(id -un):$(id -gn) $REPO_DIR/.git"
     return 0
@@ -275,8 +354,9 @@ process_request() {
   log_both "[deploy-daemon] switching env=$env_val branch=$branch repo=$REPO_DIR"
   switch_or_reject "$env_val" "$branch" deploy || return 0
 
-  echo "[deploy-daemon] triggering deploy env=$env_val branch=$branch run=${run_id:--}"
-  run_deploy_sh "$REPO_DIR" --env "$env_val" "$branch" || true
+  log_both "[deploy-daemon] deploy env=$env_val branch=$branch options=${OPTION_NAMES:-none} flags=$flags_text"
+  echo "[deploy-daemon] triggering deploy env=$env_val branch=$branch run=${run_id:--} flags=$flags_text"
+  run_deploy_sh "$REPO_DIR" --env "$env_val" "$branch" ${OPTION_FLAGS[@]+"${OPTION_FLAGS[@]}"} || true
   return 0
 }
 
@@ -337,10 +417,11 @@ main() {
     exit 1
   fi
 
-  echo "[deploy-daemon] started pid=$$ (branch deploys #627, flock + run IDs #631/#632)"
+  echo "[deploy-daemon] started pid=$$ (branch deploys #627, flock + run IDs #631/#632, deploy options #616)"
   report_daemon_code
 
   acquire_daemon_lock || exit 1
+  write_daemon_features
 
   # Triggers run one at a time, oldest first (file names start with a
   # timestamp): a request queued while another deploy runs waits its turn,

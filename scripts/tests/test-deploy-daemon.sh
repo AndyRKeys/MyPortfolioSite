@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-deploy-daemon.sh — deploy daemon branch deploys and .git ownership check
-# (#627), run IDs and refusal banners for the dashboard stream (#632), and the
-# crash-safe flock lock (#631).
+# (#627), run IDs and refusal banners for the dashboard stream (#632), the
+# crash-safe flock lock (#631), and deploy options and the features file (#616).
 #
 # Sources the real deploy-daemon.sh (which defines its functions without
 # starting the poll loop) against throwaway repos whose switch-branch.sh and
@@ -138,6 +138,77 @@ run_trigger '{"env":"prod","branch":"dev"}'
 assert_eq "prod ignores a requested branch and deploys main" "$(calls)" \
   "switch main $WORK/prod|deploy --env prod main"
 assert_grep "  says so in the journal" "prod ignores requested branch" "$WORK/journal.log"
+
+echo "── Deploy options (#616): fixed flags, re-checked here"
+
+reset_case
+run_trigger '{"env":"dev","branch":"dev","options":{"seed":true}}'
+assert_eq "dev seed: deploy.sh gets --seed" "$(calls)" "switch dev $WORK/dev|deploy --env dev dev --seed"
+assert_grep "  deploy log names the options and the flags passed" "\[deploy-daemon\] deploy env=dev branch=dev options=seed flags=--seed" "$DEV_LOG"
+assert_grep "  journal names the flags" "triggering deploy env=dev branch=dev run=- flags=--seed" "$WORK/journal.log"
+
+reset_case
+run_trigger '{"env":"dev","branch":"feature/x","options":{"skip_regression":true,"dry_run":true,"seed":true}}'
+assert_eq "dev, all three: fixed flags in a fixed order" "$(calls)" \
+  "switch feature/x $WORK/dev|deploy --env dev feature/x --seed --dry-run --skip-regression"
+
+reset_case
+run_trigger '{"env":"dev","branch":"dev","options":{"dry_run":true}}'
+assert_eq "dev dry run: --dry-run only" "$(calls)" "switch dev $WORK/dev|deploy --env dev dev --dry-run"
+
+reset_case
+run_trigger '{"env":"dev","branch":"dev","options":{"seed":false,"dry_run":false,"skip_regression":false}}'
+assert_eq "all false: no flags" "$(calls)" "switch dev $WORK/dev|deploy --env dev dev"
+assert_grep "  logged as options=none flags=none" "options=none flags=none" "$DEV_LOG"
+
+reset_case
+run_trigger '{"env":"dev","branch":"dev","options":null}'
+assert_eq "options null: no flags" "$(calls)" "switch dev $WORK/dev|deploy --env dev dev"
+
+reset_case
+run_trigger '{"env":"dev","branch":"dev","options":{}}'
+assert_eq "options {}: no flags" "$(calls)" "switch dev $WORK/dev|deploy --env dev dev"
+
+reset_case
+run_trigger '{"env":"prod","options":{"dry_run":true}}'
+assert_eq "prod dry run: --dry-run" "$(calls)" "switch main $WORK/prod|deploy --env prod main --dry-run"
+
+for opt in seed skip_regression; do
+  reset_case
+  run_trigger "{\"env\":\"prod\",\"options\":{\"$opt\":true}}"
+  assert_eq "prod $opt: refused, nothing run (not even the switch)" "$(calls)" ""
+  assert_grep "  prod $opt: reason in the deploy log" "refused deploy options env=prod branch=main reason=option $opt is for dev only — deploy NOT run" "$WORK/logs/prod-deploy.log"
+  assert_grep "  prod $opt: FAILED banner ends the stream" "DEPLOY FAILED — prod —" "$WORK/logs/prod-deploy.log"
+done
+
+for bad in '{"seed":"true"}' '{"seed":1}' '{"seed":"--rollback abc"}' '{"dry_run":null}' '"--seed"' '["seed"]' 'true' \
+           '{"quiet":true}' '{"rollback":true}' '{"seed; touch PWNED":true}' '{"$(touch PWNED)":true}'; do
+  reset_case
+  json=$(jq -cn --argjson o "${bad//PWNED/$WORK/pwned}" '{env:"dev",branch:"dev",options:$o}')
+  run_trigger "$json"
+  assert_eq "options $bad: refused, nothing run" "$(calls)" ""
+  [ -e "$WORK/pwned" ] && fail "  $bad executed a command" || pass "  $bad did not execute anything"
+  assert_grep "  $bad: refusal reason in the deploy log" "refused deploy options env=dev" "$DEV_LOG"
+  assert_grep "  $bad: FAILED banner" "DEPLOY FAILED — dev —" "$DEV_LOG"
+done
+
+reset_case
+run_trigger '{"env":"dev","rollback_sha":"abc1234","options":{"seed":true,"dry_run":true}}'
+assert_eq "rollback with options: options ignored, plain rollback" "$(calls)" "deploy --env dev --rollback abc1234"
+assert_grep "  says the options were ignored" "rollback env=dev ignores deploy options" "$DEV_LOG"
+
+QUEUE_DIR_SAVED="$QUEUE_DIR"; QUEUE_DIR="$WORK/features"; mkdir -p "$QUEUE_DIR"
+write_daemon_features > "$WORK/features.log" 2>&1
+assert_grep "features file says deploy_options=1" "^deploy_options=1$" "$QUEUE_DIR/.daemon-features"
+assert_grep "  journal says it was written" "features file written .*deploy_options=1" "$WORK/features.log"
+assert_eq "  no temp file left" "$(ls -A "$QUEUE_DIR" | tr '\n' ' ')" ".daemon-features "
+rm -f "$QUEUE_DIR/.daemon-features"; chmod a-w "$QUEUE_DIR"
+if [ "$(id -u)" -ne 0 ]; then
+  write_daemon_features > "$WORK/features.log" 2>&1; rc=$?
+  assert_eq "  unwritable queue dir: no failure (daemon keeps running)" "$rc" "0"
+  assert_grep "  and a WARN that options will be refused" "WARN: could not write .*refuse deploy options" "$WORK/features.log"
+fi
+chmod u+w "$QUEUE_DIR"; QUEUE_DIR="$QUEUE_DIR_SAVED"
 
 echo "── Rollback: on the deploy branch, no switch; elsewhere, switch first (#629 review)"
 
@@ -319,6 +390,8 @@ reset_case
 rm -f "$LOCK" "$DEPLOY_DAEMON_QUEUE_DIR"/*.json
 start_daemon "$WORK/d1.log"
 wait_for "lock acquired" "$WORK/d1.log" && pass "daemon takes the lock at start" || fail "daemon never logged 'lock acquired'"
+wait_for "features file written" "$WORK/d1.log" && pass "daemon writes the features file after taking the lock (#616)" || fail "daemon never wrote the features file"
+assert_grep "  file is in the queue dir" "^deploy_options=1$" "$DEPLOY_DAEMON_QUEUE_DIR/.daemon-features"
 kill -9 "$DPID"; wait "$DPID" 2>/dev/null
 [ -e "$LOCK" ] && pass "  SIGKILL leaves the lock file behind (as a crash or power cut does)" || fail "  lock file missing after SIGKILL"
 

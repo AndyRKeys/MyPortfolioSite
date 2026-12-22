@@ -9,13 +9,63 @@ import { logger } from './logger.js';
 // (deploy-lib-report.sh) so free text — e.g. a commit message printed during
 // Phase 2 "Deployment details" that happens to contain "DEPLOY COMPLETE" —
 // can never falsely end the stream early.
-const SENTINEL_RE = /║\s+.*DEPLOY (COMPLETE|FAILED|ROLLED BACK) —/;
+// DRY RUN (#616): a dry run from the dashboard ends on that banner, not COMPLETE.
+const SENTINEL_RE = /║\s+.*DEPLOY (COMPLETE|FAILED|ROLLED BACK|DRY RUN) —/;
 const ANSI_RE     = /\x1b\[[0-9;]*m/g;
 const POLL_MS = 150;
 export const MAX_WAIT_MS = 15 * 60 * 1000; // 15 minutes per run, from its marker
 
 // Banner word → run status, as deployLogParser.js END_STATUS names them.
-const SENTINEL_STATUS = { 'COMPLETE': 'ok', 'FAILED': 'failed', 'ROLLED BACK': 'rolled_back' };
+const SENTINEL_STATUS = { 'COMPLETE': 'ok', 'FAILED': 'failed', 'ROLLED BACK': 'rolled_back', 'DRY RUN': 'dry_run' };
+
+// ── Deploy options (#616)
+// The deploy.sh options the dashboard may send, and where each is allowed.
+// The backend refuses anything else with a 400 (parseDeployOptions); the
+// daemon checks again and maps each name to its own fixed flag
+// (deploy-daemon.sh, deploy_option_flags): keep the two tables the same.
+// --quiet stays internal and --rollback has its own buttons.
+export const DEPLOY_OPTIONS = {
+  seed:            { flag: '--seed',            envs: ['dev'] },
+  dry_run:         { flag: '--dry-run',         envs: ['dev', 'prod'] },
+  skip_regression: { flag: '--skip-regression', envs: ['dev'] },
+};
+
+// The options the page may offer in this env, in display order
+export function deployOptionsFor(env) {
+  return Object.keys(DEPLOY_OPTIONS).filter((name) => DEPLOY_OPTIONS[name].envs.includes(env));
+}
+
+// Checks a request's `options`. Returns { options: [names that are on] } or
+// { error }. Absent or {} means no options. Only known names, each a real
+// boolean, each allowed in this env; anything else is an error, never ignored.
+export function parseDeployOptions(raw, env) {
+  if (raw === undefined || raw === null) return { options: [] };
+  if (typeof raw !== 'object' || Array.isArray(raw)) return { error: 'options must be an object of true/false values' };
+  const on = [];
+  for (const [name, value] of Object.entries(raw)) {
+    if (!Object.hasOwn(DEPLOY_OPTIONS, name)) return { error: `Unknown deploy option '${String(name).slice(0, 40)}'` };
+    if (typeof value !== 'boolean') return { error: `Deploy option '${name}' must be true or false` };
+    if (!DEPLOY_OPTIONS[name].envs.includes(env)) return { error: `Deploy option '${name}' is not available on ${env}` };
+    if (value) on.push(name);
+  }
+  return { options: Object.keys(DEPLOY_OPTIONS).filter((name) => on.includes(name)) };
+}
+
+// The daemon writes this file into the queue folder when it starts (#616).
+// A daemon from before #616 doesn't, and would ignore options in a trigger:
+// a ticked "Dry run" would then deploy for real. So options are only queued
+// when the running daemon says it applies them.
+export const DAEMON_FEATURES_FILE = '.daemon-features';
+
+export async function daemonSupportsOptions() {
+  const queueDir = process.env.DEPLOY_QUEUE_DIR || '/deploy-queue';
+  try {
+    const text = await fsPromises.readFile(path.join(queueDir, DAEMON_FEATURES_FILE), 'utf8');
+    return /^deploy_options=1$/m.test(text);
+  } catch {
+    return false;
+  }
+}
 
 // Run IDs (#632): the backend puts one in every trigger; the daemon writes
 // "[deploy-daemon] run=<id> …" to the deploy log before that run's output.
@@ -42,16 +92,19 @@ function isRunMarker(line, runId) {
 // switch-branch.sh (#627) and calls deploy.sh. A rollback carries
 // rollback_sha and no branch: the daemon resets to that commit instead.
 // run_id (#632) lets the stream pick out this request's output — see RUN_ID_RE.
+// options (#616, deploys only): names from parseDeployOptions, written as
+// { name: true }; none means no "options" field, exactly as before.
 // Returns the payload written, so callers can log exactly what was queued.
 // Throws if the file can't be written (EACCES, ENOSPC): callers must treat
 // that as "nothing queued".
-export async function writeQueueTrigger(env, { rollbackSha = null, branch = null, runId = null } = {}) {
+export async function writeQueueTrigger(env, { rollbackSha = null, branch = null, runId = null, options = [] } = {}) {
   const queueDir = process.env.DEPLOY_QUEUE_DIR || '/deploy-queue';
   const filename = `${Date.now()}-${env}.json`;
   const payload = { env, requested_at: new Date().toISOString() };
   if (runId) payload.run_id = runId;
   if (rollbackSha) payload.rollback_sha = rollbackSha;
   else if (branch) payload.branch = branch;
+  if (!rollbackSha && options.length) payload.options = Object.fromEntries(options.map((name) => [name, true]));
   await fsPromises.writeFile(path.join(queueDir, filename), JSON.stringify(payload));
   return payload;
 }
