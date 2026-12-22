@@ -313,7 +313,7 @@ async function resolveDeployBranch(requested) {
 
   if (DEPLOY_ENV === 'prod') {
     if (wanted && wanted !== 'main') {
-      logger.warn({ requested: wanted }, `[deploy] prod ignores requested branch=${wanted} — deploying main`);
+      logger.warn({ requested: wanted }, '[deploy] prod ignores the requested branch — deploying main');
     }
     return { branch: 'main' };
   }

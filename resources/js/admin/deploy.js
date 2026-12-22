@@ -197,10 +197,13 @@ export function initDeploy() {
             disconnected = true;
         }
 
-        if (streamError) {
+        // Fetch (no 'started'): report the error. Deploy/rollback streams keep
+        // their old behaviour below (treated as a drop, then resumed).
+        if (streamError && !sawStarted) {
             copyOutputBtn.disabled = false;
             throw new Error(streamError);
         }
+        if (streamError) disconnected = true;
 
         // A container restart can surface either as a read error (caught above)
         // or as a clean stream end without a 'done' event — resume in both cases.
