@@ -27,7 +27,9 @@ vi.mock('../../utils/shell.js', () => ({
   spawnStream: vi.fn().mockImplementation(() => (async function* () {})()),
 }));
 
-vi.mock('../../utils/deployQueue.js', () => ({
+// Real newRunId / RUN_ID_RE / MAX_WAIT_MS (#632); queue + tail mocked
+vi.mock('../../utils/deployQueue.js', async (importOriginal) => ({
+  ...(await importOriginal()),
   writeQueueTrigger: vi.fn().mockResolvedValue(undefined),
   tailLogFile: vi.fn().mockImplementation(async function* () {
     yield '║  ✅  DEPLOY COMPLETE — prod — 2026-12-22 18:00:00';
@@ -61,7 +63,7 @@ describe('POST /deploy on prod — always main (#627)', () => {
   it('queues main when no branch is sent', async () => {
     const res = await deploy(undefined);
     expect(res.status).toBe(200);
-    expect(writeQueueTrigger).toHaveBeenCalledWith('prod', { rollbackSha: null, branch: 'main' });
+    expect(writeQueueTrigger).toHaveBeenCalledWith('prod', { rollbackSha: null, branch: 'main', runId: expect.any(String) });
   });
 
   it.each(['dev', 'feature/x', 'not-on-origin', '../../etc/passwd'])(
@@ -69,6 +71,6 @@ describe('POST /deploy on prod — always main (#627)', () => {
       const res = await deploy({ branch });
       expect(res.status).toBe(200);
       expect(writeQueueTrigger).toHaveBeenCalledTimes(1);
-      expect(writeQueueTrigger).toHaveBeenCalledWith('prod', { rollbackSha: null, branch: 'main' });
+      expect(writeQueueTrigger).toHaveBeenCalledWith('prod', { rollbackSha: null, branch: 'main', runId: expect.any(String) });
     });
 });

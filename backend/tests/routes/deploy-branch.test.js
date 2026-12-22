@@ -40,7 +40,9 @@ vi.mock('../../utils/shell.js', () => ({
   spawnStream: vi.fn().mockImplementation(() => (async function* () { yield 'From github.com:x/y'; })()),
 }));
 
-vi.mock('../../utils/deployQueue.js', () => ({
+// Real newRunId / RUN_ID_RE / MAX_WAIT_MS (#632); queue + tail mocked
+vi.mock('../../utils/deployQueue.js', async (importOriginal) => ({
+  ...(await importOriginal()),
   writeQueueTrigger: vi.fn().mockResolvedValue(undefined),
   tailLogFile: vi.fn().mockImplementation(async function* () {
     yield '║  ✅  DEPLOY COMPLETE — dev — 2026-12-22 18:00:00';
@@ -84,7 +86,7 @@ describe('POST /deploy on dev — branch selection (#627)', () => {
   it('queues the selected branch when it is on origin', async () => {
     const res = await deploy({ branch: 'feature/issue-627-x' });
     expect(res.status).toBe(200);
-    expect(writeQueueTrigger).toHaveBeenCalledWith('dev', { rollbackSha: null, branch: 'feature/issue-627-x' });
+    expect(writeQueueTrigger).toHaveBeenCalledWith('dev', { rollbackSha: null, branch: 'feature/issue-627-x', runId: expect.any(String) });
   });
 
   it('records the branch in the deploy.start audit entry', async () => {
@@ -98,13 +100,13 @@ describe('POST /deploy on dev — branch selection (#627)', () => {
   it('defaults to dev when no branch is sent (e.g. the deploy webhook)', async () => {
     const res = await deploy(undefined);
     expect(res.status).toBe(200);
-    expect(writeQueueTrigger).toHaveBeenCalledWith('dev', { rollbackSha: null, branch: 'dev' });
+    expect(writeQueueTrigger).toHaveBeenCalledWith('dev', { rollbackSha: null, branch: 'dev', runId: expect.any(String) });
   });
 
   it('allows main, which is on origin even though the dropdown hides it', async () => {
     const res = await deploy({ branch: 'main' });
     expect(res.status).toBe(200);
-    expect(writeQueueTrigger).toHaveBeenCalledWith('dev', { rollbackSha: null, branch: 'main' });
+    expect(writeQueueTrigger).toHaveBeenCalledWith('dev', { rollbackSha: null, branch: 'main', runId: expect.any(String) });
   });
 
   it('returns 400 and queues nothing for a branch that is not on origin', async () => {

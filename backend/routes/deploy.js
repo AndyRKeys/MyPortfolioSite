@@ -10,7 +10,9 @@ import {
 import { parseDeployRuns, readRecentDeployLog } from '../utils/deployLogParser.js';
 import { logger }        from '../utils/logger.js';
 import { logAudit }      from '../utils/audit.js';
-import { writeQueueTrigger, tailLogFile } from '../utils/deployQueue.js';
+import {
+  writeQueueTrigger, tailLogFile, newRunId, RUN_ID_RE, MAX_WAIT_MS,
+} from '../utils/deployQueue.js';
 import {
   DEPLOY_READ_RATE_WINDOW_MS,  DEPLOY_READ_RATE_LIMIT,
   DEPLOY_WRITE_RATE_WINDOW_MS, DEPLOY_WRITE_RATE_LIMIT,
@@ -43,10 +45,6 @@ const DEPLOY_BRANCH   = DEPLOY_ENV === 'prod' ? 'main' : 'dev';
 
 // 7–40 hex chars — covers both short and full SHAs
 const SHA_RE    = /^[0-9a-f]{7,40}$/i;
-
-// Byte offset at which the current (or most recent) deploy started in DEPLOY_LOG.
-// Used by GET /stream so the frontend can resume after a container restart.
-let currentDeployFromByte = 0;
 
 async function queueDirExists() {
   // Read env var at call time so tests can override it without module reload
@@ -95,30 +93,44 @@ async function streamToSSE(res, iter) {
   return ok;
 }
 
-// Writes a queue trigger and streams the deploy log file as SSE.
-// The host daemon picks up the trigger within ~2s and writes to DEPLOY_LOG.
-async function streamQueuedDeploy(res, env, { rollbackSha = null, branch = null } = {}) {
-  res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache');
-  res.setHeader('Connection',    'keep-alive');
-  res.flushHeaders();
+// ── Queued deploys (#487, #632)
+// queueDeploy writes the trigger; streamDeployLog streams this run's part of
+// the deploy log as SSE. They are separate so that a trigger that can't be
+// written is a plain JSON 500 before any SSE header is sent, and so that the
+// audit row is written only for a deploy that really was queued.
 
-  const send = (data) => res.write(`data: ${JSON.stringify(data)}\n\n`);
+const TIMEOUT_MINUTES = Math.round(MAX_WAIT_MS / 60_000);
+// Sent once if this run's marker hasn't appeared after this long: the daemon
+// is probably finishing another deploy first (#632), or isn't running.
+const WAITING_NOTICE_MS = 30_000;
 
+async function queueDeploy(env, { rollbackSha = null, branch = null } = {}) {
   // Snapshot log size before triggering so tail starts from this run's output only
   let fromByte = 0;
   try {
     fromByte = (await fs.stat(DEPLOY_LOG)).size;
   } catch { /* log may not exist yet — tail from 0 */ }
-  currentDeployFromByte = fromByte;
 
-  await writeQueueTrigger(env, { rollbackSha, branch });
-  send({ type: 'started', fromByte });
-  // 'info' (not 'line'): this message is synthetic — not in the log file — so
-  // the frontend must not count it when computing how many lines to skip on
-  // resume after a container restart.
-  const what = rollbackSha ? `rollback to ${rollbackSha.slice(0, 7)}` : `branch ${branch}`;
-  send({ type: 'info', text: `[admin] Deploy queued (${env}, ${what}) — daemon will pick it up within ~2s…` });
+  const runId = newRunId();
+  await writeQueueTrigger(env, { rollbackSha, branch, runId });
+  return { fromByte, runId };
+}
+
+function sseHeaders(res) {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection',    'keep-alive');
+  res.flushHeaders();
+}
+
+// Tails DEPLOY_LOG for one run and ends the SSE response with exactly one of:
+//   {type:'done', status}            the run's end banner (ok|failed|rolled_back)
+//   {type:'error', code:'timeout'}   no end banner within the tail limit
+// and nothing if the client went away. Shared by POST / , /rollback, /stream.
+async function streamDeployLog(res, { fromByte, runId = null, intro = [] }) {
+  sseHeaders(res);
+  const send = (data) => res.write(`data: ${JSON.stringify(data)}\n\n`);
+  for (const event of intro) send(event);
 
   const ac = new AbortController();
   res.on('close', () => ac.abort());
@@ -129,17 +141,73 @@ async function streamQueuedDeploy(res, env, { rollbackSha = null, branch = null 
   // (leading ':') are ignored by SSE clients and our frontend parser.
   const heartbeat = setInterval(() => res.write(': hb\n\n'), 15_000);
 
+  const outcome = {};
+  let linesSent = 0;
+  const waiting = setTimeout(() => {
+    if (linesSent === 0 && !outcome.sawRun) {
+      logger.info({ runId }, '[deploy-stream] run not started after 30s — daemon busy with another deploy or stopped');
+      send({ type: 'info', text: '[admin] Waiting for the deploy daemon — another deploy may still be running; this one starts when it ends…' });
+    }
+  }, WAITING_NOTICE_MS);
+
   try {
-    for await (const line of tailLogFile(DEPLOY_LOG, fromByte, ac.signal)) {
+    for await (const line of tailLogFile(DEPLOY_LOG, fromByte, ac.signal, { runId, outcome })) {
+      linesSent++;
       send({ type: 'line', text: line });
     }
-    send({ type: 'done' });
+    if (outcome.reason === 'sentinel') {
+      logger.info({ runId, status: outcome.status }, `[deploy-stream] run ended status=${outcome.status}`);
+      send({ type: 'done', status: outcome.status });
+    } else if (outcome.reason === 'timeout') {
+      send({
+        type: 'error',
+        code: 'timeout',
+        text: outcome.sawRun
+          ? `No end banner after ${TIMEOUT_MINUTES} min — the deploy may still be running. Refresh the page later and check Deploy history.`
+          : `The deploy daemon did not start this request within ${TIMEOUT_MINUTES} min — it may be stopped or stuck. On the server: journalctl -u deploy-daemon -n 50`,
+      });
+    }
+    // 'aborted': the client has gone — nothing to send
   } catch (err) {
+    logger.error({ err: err.message, runId }, '[deploy-stream] tail failed');
     send({ type: 'error', text: err.message });
   } finally {
     clearInterval(heartbeat);
+    clearTimeout(waiting);
   }
   res.end();
+}
+
+// Queue, audit, then stream. A failed queue write is a JSON 500 with no audit
+// row and nothing left behind (#632).
+async function queueAndStream(req, res, { action, auditDetail, rollbackSha = null, branch = null }) {
+  let queued;
+  try {
+    queued = await queueDeploy(DEPLOY_ENV, { rollbackSha, branch });
+  } catch (err) {
+    logger.error({ err: err.message, code: err.code, env: DEPLOY_ENV },
+      `[deploy] queue write failed env=${DEPLOY_ENV} — nothing queued`);
+    return res.status(500).json({
+      error: `Could not queue the ${rollbackSha ? 'rollback' : 'deploy'} (${err.code || err.message}) — check the deploy-queue folder on the server`,
+    });
+  }
+  const { fromByte, runId } = queued;
+  await logAudit(req, action, 'deploy', null, { ...auditDetail, run_id: runId });
+  const what = rollbackSha ? `rollback to ${rollbackSha.slice(0, 7)}` : `branch ${branch}`;
+  logger.info({ env: DEPLOY_ENV, branch, sha: rollbackSha, runId },
+    `[deploy] queued env=${DEPLOY_ENV} ${rollbackSha ? `rollback sha=${rollbackSha}` : `branch=${branch}`} run=${runId}`);
+
+  await streamDeployLog(res, {
+    fromByte,
+    runId,
+    intro: [
+      { type: 'started', fromByte, runId },
+      // 'info' (not 'line'): this message is synthetic — not in the log file — so
+      // the frontend must not count it when computing how many lines to skip on
+      // resume after a container restart.
+      { type: 'info', text: `[admin] Deploy queued (${DEPLOY_ENV}, ${what}) — daemon will pick it up within ~2s…` },
+    ],
+  });
 }
 
 // ── GET /api/deploy/branches ──────────────────────────────────────────────────
@@ -205,33 +273,19 @@ router.get('/status', deployReadLimit, authenticateDeploy, async (req, res) => {
 
 // ── GET /api/deploy/stream ────────────────────────────────────────────────────
 // Resume streaming the in-progress deploy log after a container restart.
-// Tails from currentDeployFromByte — set when the deploy was triggered —
-// so the frontend reconnects to exactly this run without passing a byte offset.
+// ?runId= (#632) follows exactly that run: the tail reads the current log from
+// byte 0 and skips to the run's marker, so a rotation in between can't lose it.
+// Without runId (older page) it tails from ?fromByte= as before.
 
 router.get('/stream', deployReadLimit, authenticateDeploy, async (req, res) => {
-  const fromByte = Math.max(0, parseInt(req.query.fromByte) || 0);
-
-  res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache');
-  res.setHeader('Connection',    'keep-alive');
-  res.flushHeaders();
-
-  const send = (data) => res.write(`data: ${JSON.stringify(data)}\n\n`);
-  const ac   = new AbortController();
-  res.on('close', () => ac.abort());
-
-  const heartbeat = setInterval(() => res.write(': hb\n\n'), 15_000);
-  try {
-    for await (const line of tailLogFile(DEPLOY_LOG, fromByte, ac.signal)) {
-      send({ type: 'line', text: line });
-    }
-    send({ type: 'done' });
-  } catch (err) {
-    send({ type: 'error', text: err.message });
-  } finally {
-    clearInterval(heartbeat);
+  const rawRunId = typeof req.query.runId === 'string' ? req.query.runId : '';
+  if (rawRunId && !RUN_ID_RE.test(rawRunId)) {
+    return res.status(400).json({ error: 'Invalid runId' });
   }
-  res.end();
+  const runId    = rawRunId || null;
+  const fromByte = runId ? 0 : Math.max(0, parseInt(req.query.fromByte) || 0);
+  logger.info({ runId, fromByte }, '[deploy-stream] resume requested');
+  await streamDeployLog(res, { fromByte, runId });
 });
 
 // ── GET /api/deploy/history ───────────────────────────────────────────────────
@@ -346,9 +400,9 @@ router.post('/', deployWriteLimit, authenticateDeploy, async (req, res) => {
   if (!await queueDirExists()) {
     return res.status(400).json({ error: 'Deploy queue not mounted — check DEPLOY_QUEUE_DIR and docker-compose.yml' });
   }
-  await logAudit(req, 'deploy.start', 'deploy', null, { env: DEPLOY_ENV, branch });
-  logger.info({ env: DEPLOY_ENV, branch }, `[deploy] queued env=${DEPLOY_ENV} branch=${branch}`);
-  await streamQueuedDeploy(res, DEPLOY_ENV, { branch });
+  await queueAndStream(req, res, {
+    action: 'deploy.start', auditDetail: { env: DEPLOY_ENV, branch }, branch,
+  });
 });
 
 // ── POST /api/deploy/rollback ─────────────────────────────────────────────────
@@ -370,9 +424,9 @@ router.post('/rollback', deployWriteLimit, authenticateDeploy, async (req, res) 
     return res.status(400).json({ error: 'Deploy queue not mounted — check DEPLOY_QUEUE_DIR and docker-compose.yml' });
   }
 
-  await logAudit(req, 'deploy.rollback', 'deploy', null, { env: DEPLOY_ENV, sha });
-  logger.info({ env: DEPLOY_ENV, sha }, `[deploy] queued rollback env=${DEPLOY_ENV} sha=${sha}`);
-  await streamQueuedDeploy(res, DEPLOY_ENV, { rollbackSha: sha });
+  await queueAndStream(req, res, {
+    action: 'deploy.rollback', auditDetail: { env: DEPLOY_ENV, sha }, rollbackSha: sha,
+  });
 });
 
 export default router;

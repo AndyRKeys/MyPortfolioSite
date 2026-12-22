@@ -1,5 +1,6 @@
 import fsPromises from 'fs/promises';
 import path from 'path';
+import crypto from 'crypto';
 import { StringDecoder } from 'string_decoder';
 import { logger } from './logger.js';
 
@@ -11,17 +12,39 @@ import { logger } from './logger.js';
 const SENTINEL_RE = /║\s+.*DEPLOY (COMPLETE|FAILED|ROLLED BACK) —/;
 const ANSI_RE     = /\x1b\[[0-9;]*m/g;
 const POLL_MS = 150;
-const MAX_WAIT_MS = 15 * 60 * 1000; // 15 minutes
+export const MAX_WAIT_MS = 15 * 60 * 1000; // 15 minutes
+
+// Banner word → run status, as deployLogParser.js END_STATUS names them.
+const SENTINEL_STATUS = { 'COMPLETE': 'ok', 'FAILED': 'failed', 'ROLLED BACK': 'rolled_back' };
+
+// Run IDs (#632): the backend puts one in every trigger; the daemon writes
+// "[deploy-daemon] run=<id> …" to the deploy log before that run's output.
+// The stream follows only the lines after its own marker, so it can never
+// end on another run's banner. Same character rule as the daemon's check.
+export const RUN_ID_RE = /^[A-Za-z0-9-]{8,64}$/;
+
+export function newRunId() {
+  return crypto.randomUUID();
+}
+
+function runMarkerRe(runId) {
+  // runId is RUN_ID_RE-checked, so it has no regex metacharacters
+  return new RegExp(`\\[deploy-daemon\\] run=${runId}(\\s|$)`);
+}
 
 // Write a JSON trigger file to the queue directory.
 // The host daemon picks it up within ~2s, switches to `branch` with
 // switch-branch.sh (#627) and calls deploy.sh. A rollback carries
 // rollback_sha and no branch: the daemon resets to that commit instead.
+// run_id (#632) lets the stream pick out this request's output — see RUN_ID_RE.
 // Returns the payload written, so callers can log exactly what was queued.
-export async function writeQueueTrigger(env, { rollbackSha = null, branch = null } = {}) {
+// Throws if the file can't be written (EACCES, ENOSPC): callers must treat
+// that as "nothing queued".
+export async function writeQueueTrigger(env, { rollbackSha = null, branch = null, runId = null } = {}) {
   const queueDir = process.env.DEPLOY_QUEUE_DIR || '/deploy-queue';
   const filename = `${Date.now()}-${env}.json`;
   const payload = { env, requested_at: new Date().toISOString() };
+  if (runId) payload.run_id = runId;
   if (rollbackSha) payload.rollback_sha = rollbackSha;
   else if (branch) payload.branch = branch;
   await fsPromises.writeFile(path.join(queueDir, filename), JSON.stringify(payload));
@@ -30,6 +53,12 @@ export async function writeQueueTrigger(env, { rollbackSha = null, branch = null
 
 // Async generator: tails logPath from fromByte, yielding new lines as they arrive.
 // Returns when a deploy-completion sentinel is seen, signal is aborted, or timeout.
+// Callers that need to know which (#632) pass an `outcome` object; on return
+// it holds { reason: 'sentinel' | 'aborted' | 'timeout', status?, sawRun? }:
+// status is ok | failed | rolled_back for a sentinel. A timeout is NOT a
+// finished deploy and must not be reported as one.
+// With `runId`, lines before the daemon's "[deploy-daemon] run=<runId>"
+// marker are skipped (they belong to another run) and their banners ignored.
 // Buffers partial data across reads so that:
 //  - multi-byte UTF-8 chars split at a read boundary are not garbled (StringDecoder)
 //  - only complete lines are yielded (no half-written lines from the daemon)
@@ -39,12 +68,15 @@ export async function writeQueueTrigger(env, { rollbackSha = null, branch = null
 //    start of a run, AFTER the admin console snapshotted fromByte from the old
 //    file. A new inode, or a file smaller than our offset, means "new file":
 //    read it from byte 0, which is exactly this run's output.
-export async function* tailLogFile(logPath, fromByte, signal) {
+export async function* tailLogFile(logPath, fromByte, signal, { runId = null, outcome = {}, maxWaitMs = MAX_WAIT_MS } = {}) {
   let offset = fromByte;
-  const deadline = Date.now() + MAX_WAIT_MS;
+  const deadline = Date.now() + maxWaitMs;
   let decoder = new StringDecoder('utf8');
   let pending = '';
   let ino = null;
+  const marker = runId ? runMarkerRe(runId) : null;
+  let inRun = !marker;
+  outcome.sawRun = inRun;
 
   while (!signal?.aborted && Date.now() < deadline) {
     let size;
@@ -77,16 +109,32 @@ export async function* tailLogFile(logPath, fromByte, signal) {
       const lines = (pending + decoder.write(buf)).split('\n');
       pending = lines.pop(); // incomplete tail — kept for the next read
 
-      let sawSentinel = false;
+      let sentinel = null;
       for (const line of lines) {
         const clean = line.replace(ANSI_RE, '');
+        if (!inRun) {
+          if (!marker.test(clean)) continue;     // another run's output
+          inRun = true;
+          outcome.sawRun = true;
+          logger.info({ runId }, '[deploy-stream] run marker found — following this run');
+        }
         if (clean.trim()) yield clean;
-        if (SENTINEL_RE.test(clean)) sawSentinel = true;
+        const m = clean.match(SENTINEL_RE);
+        if (m) sentinel = m[1];
       }
-      if (sawSentinel) return;
+      if (sentinel) {
+        outcome.reason = 'sentinel';
+        outcome.status = SENTINEL_STATUS[sentinel];
+        return;
+      }
     } else {
       await sleep(POLL_MS);
     }
+  }
+  outcome.reason = signal?.aborted ? 'aborted' : 'timeout';
+  if (outcome.reason === 'timeout') {
+    logger.warn({ logPath, runId, sawRun: outcome.sawRun, maxWaitMs },
+      '[deploy-stream] timed out waiting for the end banner — reporting an error, not done');
   }
 }
 
