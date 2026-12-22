@@ -12,11 +12,17 @@ export const api = (method, path) => request(app)[method](path).set('Authorizati
 
 export async function resetWorkspace() {
   await pool.query(await readFile(new URL('../../db/schema.sql', import.meta.url), 'utf8'));
-  await pool.query('TRUNCATE workspace_tasks, workspace_tags, workspace_item_tags, audit_log CASCADE');
+  await pool.query('TRUNCATE workspace_tasks, workspace_notes, workspace_tags, workspace_item_tags, audit_log CASCADE');
 }
 
 export async function createTask(body) {
   const res = await api('post', '/workspace/tasks').send(body);
+  if (res.status !== 201) throw new Error(`create failed: ${res.status} ${JSON.stringify(res.body)}`);
+  return res.body;
+}
+
+export async function createNote(body) {
+  const res = await api('post', '/workspace/notes').send(body);
   if (res.status !== 201) throw new Error(`create failed: ${res.status} ${JSON.stringify(res.body)}`);
   return res.body;
 }

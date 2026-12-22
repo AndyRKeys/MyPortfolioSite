@@ -12,7 +12,7 @@ afterAll(() => pool.end());
 
 describe('Workspace tables', () => {
   beforeAll(async () => {
-    await pool.query('DROP TABLE IF EXISTS workspace_item_tags, workspace_tags, workspace_tasks CASCADE');
+    await pool.query('DROP TABLE IF EXISTS workspace_item_tags, workspace_tags, workspace_tasks, workspace_notes CASCADE');
   });
 
   it('applies schema.sql and all migrations twice without error', async () => {
@@ -21,6 +21,7 @@ describe('Workspace tables', () => {
     await runMigrations(pool);
     await pool.query(schema);
     await pool.query(await sqlFile('migrations/004_workspace_tasks.sql'));
+    await pool.query(await sqlFile('migrations/005_workspace_notes.sql'));
     const { rows } = await pool.query('SELECT count(*)::int AS n FROM workspace_tasks');
     expect(rows[0].n).toBe(0);
   });
@@ -31,8 +32,9 @@ describe('Workspace tables', () => {
        FROM information_schema.columns WHERE table_name LIKE 'workspace%' ORDER BY 1, 2`,
     )).rows;
     const fromSchema = await columns();
-    await pool.query('DROP TABLE workspace_item_tags, workspace_tags, workspace_tasks CASCADE');
+    await pool.query('DROP TABLE workspace_item_tags, workspace_tags, workspace_tasks, workspace_notes CASCADE');
     await pool.query(await sqlFile('migrations/004_workspace_tasks.sql'));
+    await pool.query(await sqlFile('migrations/005_workspace_notes.sql'));
     expect(fromSchema.length).toBeGreaterThan(0);
     expect(await columns()).toEqual(fromSchema);
   });

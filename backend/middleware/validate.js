@@ -129,7 +129,7 @@ export const PasskeyLoginFinishSchema = z.object({
 // PostgreSQL can't store a NUL character in text, so it would surface as a 500
 const text = z.string().refine(v => !v.includes('\0'), "Contains a character that can't be saved");
 
-const taskTitle = text.trim().min(1, 'Title is required').max(200, 'Must be 200 characters or fewer');
+const itemTitle = text.trim().min(1, 'Title is required').max(200, 'Must be 200 characters or fewer');
 const tagName = text.trim().min(1, 'Tag name is required').max(40, 'Must be 40 characters or fewer')
   .refine(v => !v.includes(','), "Can't contain a comma");
 
@@ -141,7 +141,7 @@ const tagNames = z.array(z.string())
   .pipe(z.array(tagName).max(10, 'At most 10 tags'));
 
 const taskFields = z.object({
-  title:    taskTitle,
+  title:    itemTitle,
   details:  text.max(10000, 'Must be 10,000 characters or fewer').nullable().optional(),
   priority: z.enum(['low', 'normal', 'high']).optional(),
   due_date: z.iso.date('Must be a real date, as YYYY-MM-DD')
@@ -161,4 +161,21 @@ export const ListTasksSchema = z.object({
   status: z.enum(['open', 'done', 'all']).default('open'),
   tag:    z.guid('Must be a tag id').optional(),
   due:    z.literal('now').optional(),
+});
+
+const noteFields = z.object({
+  title:   itemTitle,
+  body_md: text.max(50000, 'Must be 50,000 characters or fewer').optional(),
+  pinned:  z.boolean().optional(),
+  tags:    tagNames.optional(),
+});
+
+export const CreateNoteSchema = noteFields;
+
+export const UpdateNoteSchema = noteFields.partial()
+  .refine(changes => Object.keys(changes).length > 0, 'Nothing to change');
+
+export const ListNotesSchema = z.object({
+  q:   text.trim().max(200, 'Must be 200 characters or fewer').optional(),
+  tag: z.guid('Must be a tag id').optional(),
 });
