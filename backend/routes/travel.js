@@ -19,6 +19,7 @@ import { wrapMulter } from '../utils/wrapMulter.js';
 import { getBoss } from '../utils/boss.js';
 import { mediaUpload } from '../utils/mediaUpload.js';
 import { UPLOADS_ORIGINAL_DIR } from '../utils/paths.js';
+import { reconcilePendingMedia } from '../utils/mediaDerivatives.js';
 
 const router = Router();
 
@@ -104,6 +105,17 @@ async function replaceMedia(client, postId, mediaItems) {
      VALUES ${values.join(', ')}`,
     params,
   );
+}
+
+// After a save commits, mark pending uploads the worker already finished as
+// ready (#634: the job can finish before the editor saves the row). Never
+// fails the save — a miss here only leaves the row pending, as before.
+async function reconcileAfterSave(postId) {
+  try {
+    await reconcilePendingMedia(pool, postId);
+  } catch (err) {
+    logger.warn({ err: err.message, postId }, `[media] reconcile after save failed — post=${postId}`);
+  }
 }
 
 // Inserts one travel memory (and its media) with the given client, inside the
@@ -211,6 +223,7 @@ router.post('/', travelRateLimit, resolveUser, authenticate, validate(CreateTrav
     // title guaranteed present by validate()
     const postId = await insertTravel(client, req.body);
     await client.query('COMMIT');
+    await reconcileAfterSave(postId);
 
     const result = await pool.query(
       `SELECT ${TRAVEL_COLS} FROM posts p WHERE p.id = $1`, [postId]
@@ -271,6 +284,7 @@ router.put('/:id', travelRateLimit, resolveUser, authenticate, validate(UpdateTr
     }
 
     await client.query('COMMIT');
+    if (media_items !== undefined) await reconcileAfterSave(req.params.id);
 
     const result = await pool.query(
       `SELECT ${TRAVEL_COLS} FROM posts p WHERE p.id = $1`, [req.params.id]

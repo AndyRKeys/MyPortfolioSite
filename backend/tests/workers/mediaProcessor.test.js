@@ -4,19 +4,21 @@ import path from 'path';
 // ── Mocks ────────────────────────────────────────────────────────────────────
 
 vi.mock('../../db/pool.js', () => ({
-  pool: { query: vi.fn().mockResolvedValue({ rows: [] }) },
+  pool: { query: vi.fn().mockResolvedValue({ rows: [], rowCount: 1 }) },
 }));
 
 vi.mock('sharp', () => ({
   default: vi.fn(() => ({
+    rotate:  vi.fn().mockReturnThis(),
     resize:  vi.fn().mockReturnThis(),
     webp:    vi.fn().mockReturnThis(),
     toFile:  vi.fn().mockResolvedValue({}),
   })),
 }));
 
+// execFile(cmd, args, options, callback) — the callback is always last
 vi.mock('child_process', () => ({
-  execFile: vi.fn((_cmd, _args, cb) => cb(null, '', '')),
+  execFile: vi.fn((...args) => args[args.length - 1](null, '', '')),
 }));
 
 vi.mock('fs', async (importOriginal) => {
@@ -33,10 +35,12 @@ const { processJob, registerMediaWorker } = await import('../../workers/mediaPro
 const { pool }       = await import('../../db/pool.js');
 const sharp          = (await import('sharp')).default;
 const { execFile }   = await import('child_process');
+const { logger }     = await import('../../utils/logger.js');
+const { FFMPEG_TIMEOUT_MS } = await import('../../utils/constants.js');
 
 beforeEach(() => {
   vi.clearAllMocks();
-  pool.query.mockResolvedValue({ rows: [] });
+  pool.query.mockResolvedValue({ rows: [], rowCount: 1 });
 });
 
 // ── Image processing ─────────────────────────────────────────────────────────
@@ -67,6 +71,46 @@ describe('processJob — image', () => {
     await processJob(imageJob);
     expect(execFile).not.toHaveBeenCalled();
   });
+
+  // #634: without .rotate() the EXIF orientation is dropped, not applied
+  it('auto-orients (rotate with no angle) before resizing, in both pipelines', async () => {
+    await processJob(imageJob);
+    for (const { value: pipeline } of sharp.mock.results) {
+      expect(pipeline.rotate).toHaveBeenCalledWith();
+      expect(pipeline.rotate.mock.invocationCallOrder[0])
+        .toBeLessThan(pipeline.resize.mock.invocationCallOrder[0]);
+    }
+    expect(sharp.mock.results).toHaveLength(2);
+  });
+
+  it('writes the derivatives under full/ and thumb/ as <basename>.webp', async () => {
+    await processJob(imageJob);
+    const targets = sharp.mock.results.map(({ value }) => value.toFile.mock.calls[0][0]);
+    expect(targets).toEqual([
+      path.join('/tmp/test-uploads', 'full',  'test.webp'),
+      path.join('/tmp/test-uploads', 'thumb', 'test.webp'),
+    ]);
+  });
+});
+
+// ── Unmatched update (#634) ──────────────────────────────────────────────────
+
+describe('processJob — no row to update yet', () => {
+  it('logs "[media] update matched 0 rows" with the media URL and still succeeds', async () => {
+    pool.query.mockResolvedValue({ rows: [], rowCount: 0 });
+    const warn = vi.spyOn(logger, 'warn');
+    await processJob({ data: { filePath: '/tmp/test-uploads/original/early.jpg', mimeType: 'image/jpeg' } });
+    const messages = warn.mock.calls.map((c) => c[1]);
+    expect(messages.some((m) => m.startsWith('[media] update matched 0 rows — media_url=/uploads/original/early.jpg'))).toBe(true);
+    warn.mockRestore();
+  });
+
+  it('does not warn when a row was updated', async () => {
+    const warn = vi.spyOn(logger, 'warn');
+    await processJob({ data: { filePath: '/tmp/test-uploads/original/linked.jpg', mimeType: 'image/jpeg' } });
+    expect(warn.mock.calls.filter((c) => String(c[1]).includes('matched 0 rows'))).toHaveLength(0);
+    warn.mockRestore();
+  });
 });
 
 // ── Video processing ─────────────────────────────────────────────────────────
@@ -81,8 +125,31 @@ describe('processJob — video', () => {
     expect(execFile).toHaveBeenCalledWith(
       'ffmpeg',
       expect.arrayContaining(['-ss', '1', '-vframes', '1']),
+      expect.any(Object),
       expect.any(Function),
     );
+  });
+
+  // #634: a retry found the .jpg from the first attempt and waited at
+  // "Overwrite? [y/N]" until pg-boss expired the job
+  it('overwrites without prompting, never reads stdin, and has a timeout', async () => {
+    await processJob(videoJob);
+    const [, args, options] = execFile.mock.calls[0];
+    expect(args).toContain('-y');
+    expect(args).toContain('-nostdin');
+    expect(args[args.length - 1]).toBe(path.join('/tmp/test-uploads', 'thumb', 'clip.jpg'));
+    expect(options.timeout).toBe(FFMPEG_TIMEOUT_MS);
+    expect(FFMPEG_TIMEOUT_MS).toBeGreaterThan(0);
+  });
+
+  it('fails the job (marking it error) when ffmpeg is killed by the timeout', async () => {
+    execFile.mockImplementationOnce((...args) => {
+      const err = Object.assign(new Error('Command failed: ffmpeg'), { killed: true, signal: 'SIGKILL' });
+      args[args.length - 1](err, '', '');
+    });
+    await expect(processJob(videoJob)).rejects.toThrow('Command failed');
+    const errorCalls = pool.query.mock.calls.filter(c => c[1] && c[1][2] === 'error');
+    expect(errorCalls.length).toBe(2);
   });
 
   it('does not call sharp for video', async () => {
@@ -140,6 +207,7 @@ describe('registerMediaWorker', () => {
 describe('processJob — error handling', () => {
   it('sets media_status to error when sharp throws', async () => {
     sharp.mockImplementationOnce(() => ({
+      rotate: vi.fn().mockReturnThis(),
       resize: vi.fn().mockReturnThis(),
       webp:   vi.fn().mockReturnThis(),
       toFile: vi.fn().mockRejectedValue(new Error('sharp failed')),

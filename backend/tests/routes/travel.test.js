@@ -113,7 +113,9 @@ describe('PUT /travel/:id', () => {
       .mockResolvedValueOnce({ rows: [] })  // INSERT
       .mockResolvedValueOnce({ rows: [] }); // COMMIT
 
-    pool.query.mockResolvedValueOnce({ rows: [{ id: 'post-1', title: 'Test' }] }); // post-save SELECT
+    pool.query
+      .mockResolvedValueOnce({ rows: [] })                             // reconcile: no pending uploads (#634)
+      .mockResolvedValueOnce({ rows: [{ id: 'post-1', title: 'Test' }] }); // post-save SELECT
 
     await request(app)
       .put('/travel/post-1')
