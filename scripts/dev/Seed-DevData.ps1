@@ -1,6 +1,7 @@
 # Seed the dev-server database from Windows via SSH.
 # Connects to the Ubuntu dev server, switches the repo to the requested
-# branch via switch-branch.sh, then runs scripts/dev/seed-dev-data.sh.
+# branch via switch-branch.sh, then runs scripts/dev/seed-dev-data.sh
+# (sample posts, travel memories, Workspace tasks and notes).
 #
 # Usage: .\scripts\dev\Seed-DevData.ps1 [-Hostname <name>] [-Branch <branch>] [-RepoPath <path>]
 param(

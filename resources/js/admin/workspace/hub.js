@@ -1,7 +1,7 @@
 // The Workspace page: counts for each app, and the tags they share (#548)
 import { el } from '../../utils/dom.js';
 import { api, showError } from './api.js';
-import { showTaskCounts } from './counts.js';
+import { showCounts } from './counts.js';
 
 const items = n => `${n} item${n === 1 ? '' : 's'}`;
 
@@ -98,6 +98,9 @@ export function initHub() {
         }
     }
 
-    showTaskCounts(document.getElementById('workspace-counts'));
+    showCounts({
+        tasks: document.getElementById('workspace-counts'),
+        notes: document.getElementById('workspace-note-counts'),
+    });
     load();
 }

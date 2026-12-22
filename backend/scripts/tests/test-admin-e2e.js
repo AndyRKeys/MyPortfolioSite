@@ -7,7 +7,8 @@
  *                 free of JS console errors on load.
  *   Interaction — create/delete a blog post; create/delete a travel memory;
  *                 trigger a git fetch and verify streaming output; add, tick,
- *                 edit, filter and delete a Workspace task.
+ *                 edit, filter and delete a Workspace task; write, preview,
+ *                 pin, search, filter and delete a Workspace note.
  *
  * Auth: mints a short-lived JWT from JWT_SECRET (same technique as the
  * regression suite) and injects it into localStorage.adminToken — no passkey
@@ -52,6 +53,11 @@ const TEST_TITLE   = `${TEST_PREFIX} Admin E2E test post`;
 const TEST_TRAVEL  = `${TEST_PREFIX} Admin E2E test memory`;
 const TEST_TASK    = `${TEST_PREFIX} Workspace task`;
 const TEST_TAG     = `${TEST_PREFIX} tag`;
+const TEST_NOTE    = `${TEST_PREFIX} Workspace note`;
+// Hostile Markdown: the preview must run none of it, and keep the safe link.
+// The links get a paragraph of their own: on the <script> line they'd be raw HTML.
+const TEST_NOTE_BODY = '# Heading\n\n<script>window.e2eXss=1</script><img src=x onerror="window.e2eXss=1">\n\n'
+  + '[bad](javascript:window.e2eXss=1) [good](https://example.com)';
 
 const testToken = jwt.sign({ userId: 'e2e-test' }, JWT_SECRET, { expiresIn: '5m' });
 
@@ -135,7 +141,8 @@ async function deleteTestData(browser) {
   await cleanupPage.goto(`${baseUrl}/login/`, { waitUntil: 'domcontentloaded', timeout: 20000 });
   const authHeaders = { Authorization: `Bearer ${testToken}`, 'Content-Type': 'application/json' };
 
-  const checkAndDelete = async (listUrl, deleteBase) => {
+  const isTestItem = label => label?.startsWith(TEST_PREFIX);
+  const checkAndDelete = async (listUrl, deleteBase, matches = isTestItem) => {
     try {
       const items = await cleanupPage.evaluate(async (url, headers) => {
         try {
@@ -145,7 +152,7 @@ async function deleteTestData(browser) {
       }, listUrl, authHeaders);
       for (const item of (items || [])) {
         const label = item.title ?? item.name;
-        if (label?.startsWith(TEST_PREFIX)) {
+        if (matches(label)) {
           await cleanupPage.evaluate(async (url, headers) => {
             try { await fetch(url, { method: 'DELETE', headers }); } catch {}
           }, `${deleteBase}/${item.id}`, authHeaders);
@@ -158,6 +165,7 @@ async function deleteTestData(browser) {
   await checkAndDelete(`${baseUrl}/api/posts/all`, `${baseUrl}/api/posts`);
   await checkAndDelete(`${baseUrl}/api/travel/all`, `${baseUrl}/api/travel`);
   await checkAndDelete(`${baseUrl}/api/workspace/tasks?status=all`, `${baseUrl}/api/workspace/tasks`);
+  await checkAndDelete(`${baseUrl}/api/workspace/notes`, `${baseUrl}/api/workspace/notes`);
   await checkAndDelete(`${baseUrl}/api/workspace/tags`, `${baseUrl}/api/workspace/tags`);
   await cleanupPage.close();
 }
@@ -317,6 +325,7 @@ try {
   for (const [name, path, selector] of [
     ['Workspace page', '/admin/workspace/', '#tag-list'],
     ['Tasks page', '/admin/workspace/tasks.html', '#new-task-title'],
+    ['Notes page', '/admin/workspace/notes.html', '#note-search'],
   ]) {
     consoleErrors.length = 0;
     await page.goto(`${baseUrl}${path}`, { waitUntil: 'networkidle0', timeout: 20000 });
@@ -698,6 +707,103 @@ try {
     interact('Workspace task — deleted', true);
   } catch (e) {
     interact('Workspace task', false, e.message);
+  }
+
+  // ── I9: a Workspace note from start to finish (#550) ─────────────────────
+  console.log('\n🗒 I9 — Workspace note');
+  try {
+    const waitForNote = (title, present = true) => page.waitForFunction(
+      (t, want) => [...document.querySelectorAll('.note-title')].some(el => el.textContent === t) === want,
+      { timeout: 10000 }, title, present,
+    );
+    // Wait for the list to be redrawn: the old rows go when the new answer arrives
+    const markRows = () => page.evaluate(() => { window.e2eOldRows = [...document.getElementById('note-list').children]; });
+    const waitForRedraw = () => page.waitForFunction(
+      () => window.e2eOldRows.every(row => !row.isConnected), { timeout: 10000 });
+    const clickEditorButton = (text) => page.evaluate((t) => {
+      [...document.querySelectorAll('.note-editor button')].find(b => b.textContent === t).click();
+    }, text);
+    const awaitNoteRequest = (method) => page.waitForResponse(
+      r => r.request().method() === method && r.url().includes('/api/workspace/notes'), { timeout: 10000 });
+
+    await page.goto(`${baseUrl}/admin/workspace/notes.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.click('#new-note');
+    await page.waitForSelector('.note-editor .note-title-input', { timeout: 5000 });
+    await page.type('.note-editor .note-title-input', TEST_NOTE);
+    await page.evaluate((tag, body) => {
+      document.querySelector('.note-editor input[type=text]:not(.note-title-input)').value = tag;
+      document.querySelector('.note-editor textarea').value = body;
+    }, TEST_TAG, TEST_NOTE_BODY);
+    const created = awaitNoteRequest('POST');
+    await page.click('.note-editor button[type=submit]');
+    const createRes = await created;
+    if (!createRes.ok()) throw new Error(`create failed: HTTP ${createRes.status()}`);
+    await waitForNote(TEST_NOTE);
+    interact('Workspace note — created', true);
+
+    await clickEditorButton('Preview');
+    await page.waitForSelector('.note-editor .note-preview:not([hidden]) h1', { timeout: 5000 });
+    await new Promise(r => setTimeout(r, 500));   // time for a broken image's onerror to fire, were it kept
+    const preview = await page.evaluate(() => {
+      const box = document.querySelector('.note-editor .note-preview');
+      const good = box.querySelector('a[href="https://example.com"], a[href="https://example.com/"]');
+      return {
+        heading: box.querySelector('h1')?.textContent,
+        script:  box.querySelector('script') !== null,
+        onerror: box.querySelector('[onerror]') !== null,
+        jsLink:  [...box.querySelectorAll('a')].some(a => /^\s*javascript:/i.test(a.getAttribute('href') || '')),
+        xss:     window.e2eXss,
+        goodRel: good?.getAttribute('rel'),
+      };
+    });
+    interact('Workspace note — preview shows the heading', preview.heading === 'Heading', `h1 is "${preview.heading}"`);
+    interact('Workspace note — preview drops hostile HTML',
+      !preview.script && !preview.onerror && !preview.jsLink && preview.xss === undefined,
+      JSON.stringify(preview));
+    interact('Workspace note — links open with rel="noopener noreferrer"',
+      preview.goodRel === 'noopener noreferrer', `rel is "${preview.goodRel}"`);
+
+    const pinned = awaitNoteRequest('PATCH');
+    await clickEditorButton('Pin');
+    const pinRes = await pinned;
+    if (!pinRes.ok() || (await pinRes.json()).pinned !== true) throw new Error(`pin failed: HTTP ${pinRes.status()}`);
+    await page.waitForFunction((t) => {
+      const title = [...document.querySelectorAll('.note-title')].find(el => el.textContent === t);
+      return title?.closest('ul').previousElementSibling?.textContent === 'Pinned';
+    }, { timeout: 10000 }, TEST_NOTE);
+    interact('Workspace note — pinned', true);
+
+    await markRows();
+    await page.type('#note-search', 'Workspace note');
+    await waitForRedraw();
+    await waitForNote(TEST_NOTE);
+    interact('Workspace note — found by search', true);
+
+    // Clear the search first, so the tag filter is tested on its own
+    await markRows();
+    await page.$eval('#note-search', el => { el.value = ''; el.dispatchEvent(new Event('input')); });
+    await waitForRedraw();
+    await markRows();
+    await page.evaluate((tag) => {
+      const select = document.getElementById('note-tag-filter');
+      select.value = [...select.options].find(o => o.textContent === tag).value;
+      select.dispatchEvent(new Event('change'));
+    }, TEST_TAG);
+    await waitForRedraw();
+    await waitForNote(TEST_NOTE);
+    const allTagged = await page.evaluate((tag) => [...document.querySelectorAll('.note-row')]
+      .every(row => [...row.querySelectorAll('.tag-chip')].some(c => c.textContent === tag)), TEST_TAG);
+    interact('Workspace note — filtered by tag', allTagged, 'a note without the tag is listed');
+
+    const deleted = awaitNoteRequest('DELETE');
+    await page.click('.note-editor .btn-delete');   // the confirm() is accepted above
+    const deleteRes = await deleted;
+    if (!deleteRes.ok()) throw new Error(`delete failed: HTTP ${deleteRes.status()}`);
+    await waitForNote(TEST_NOTE, false);
+    await page.waitForFunction(() => !document.querySelector('.note-editor'), { timeout: 10000 });
+    interact('Workspace note — deleted', true);
+  } catch (e) {
+    interact('Workspace note', false, e.message);
   }
 
   // S-final: no unhandled JS exceptions fired during interactions (#397)

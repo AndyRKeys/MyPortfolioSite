@@ -1,5 +1,5 @@
 /**
- * Seed script — sample Workspace tasks and tags for the dev server (#548)
+ * Seed script — sample Workspace tasks, notes and tags for the dev server (#548, #550)
  *
  * Usage (inside the backend container; seed-dev-data.sh runs it for you):
  *   node scripts/seed-workspace.js [api-root]
@@ -9,14 +9,16 @@
  *
  * Goes through the API, so validation and the activity log work as usual.
  * Dates are set from today's UK date, so every group on the Tasks page has
- * something in it and the dashboard's "Due now" list has six.
+ * something in it and the dashboard's "Due now" list has six. Then it adds six
+ * Markdown notes, two of them pinned (seed-workspace-notes.js).
  *
- * Safe to run again: a task whose title is already there is skipped. To get
- * fresh dates, delete the sample tasks on the Tasks page, then run it again.
+ * Safe to run again: a task or note whose title is already there is skipped.
+ * To get fresh dates, delete the sample tasks on the Tasks page, then run it again.
  * Exits 1 if anything couldn't be added or isn't where it should be.
  */
 import jwt from 'jsonwebtoken';
 import { ukDate } from '../utils/ukDate.js';
+import { seedNotes } from './seed-workspace-notes.js';
 
 const apiRoot = (process.argv[2] || `http://localhost:${process.env.PORT || 3001}`).replace(/\/$/, '');
 
@@ -98,7 +100,15 @@ async function main() {
     }
   }
   const due = (await call('GET', '/tasks?due=now')).length;
-  console.log(`[seed:workspace] check=${wrong ? 'failed' : 'ok'} wrong=${wrong} due_now=${due}`);
+
+  console.log(`[seed:workspace] Adding sample notes via ${apiRoot}/workspace/notes`);
+  const notes = await seedNotes(call);
+  wrong += notes.wrong;
+  failed += notes.failed;
+
+  // Last, and covering tasks and notes: deploy.sh reads its check= for the deploy summary
+  const checked = wrong || notes.failed ? 'failed' : 'ok';
+  console.log(`[seed:workspace] check=${checked} wrong=${wrong} due_now=${due}`);
   return failed || wrong ? 1 : 0;
 }
 

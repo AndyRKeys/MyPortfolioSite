@@ -145,27 +145,30 @@ bash scripts/tests/test-certbot-hooks.sh     # expect: Passed: 13  Failed: 0
 bash scripts/tests/test-nginx-versions.sh   # expect: Passed: 14  Failed: 0
 ```
 
-### Workspace tests (#548)
+### Workspace tests (#548, #550)
 
 The main backend tests fake the database, so they can't check ordering, dates or transactions. Two extra suites run on GitHub for every PR that touches the backend or the Workspace pages (`.github/workflows/workspace.yml`):
 
 ```bash
 # Tables and API on a throwaway PostgreSQL. Needs its server programs, and `npm ci` in backend/.
 # Never uses a real site database.
-bash scripts/tests/test-workspace-db.sh            # expect: 3 test files passed, 0 failed
+bash scripts/tests/test-workspace-db.sh            # expect: 4 test files passed, 0 failed
 
 # Text and grouping used by the Workspace pages. Needs Node 22 or later.
 node --test scripts/tests/test-workspace-format.mjs   # expect: pass 6, fail 0
 ```
 
-Put new database tests in `backend/tests/db/*.db.test.js`. The admin browser tests also take one task from adding to deleting on every deploy.
+The database suite covers tasks, tags, notes (search, tag filter, pinned-first order, and a note's tags going when it's deleted) and the schema. The route tests in `tests/routes/workspace-notes.test.js` cover the notes API's validation, login and `Cache-Control: no-store`, and `tests/routes/search.test.js` checks that `/api/search` never queries a `workspace_` table, so notes stay out of public search.
 
-To try the pages with realistic data, seed the dev server, or deploy with `-Seed $true` to seed once the deploy's checks pass. It adds 14 tasks dated from today, so every group on the Tasks page has something and the dashboard shows six under "Due now". Then it reads them back and fails if any is missing, doubled or in the wrong group. Running it again skips anything already there, posts and travel memories included; delete the tasks on the Tasks page to get fresh dates.
+Put new database tests in `backend/tests/db/*.db.test.js`. The admin browser tests also take one task and one note from adding to deleting on every deploy (flows I8 and I9 in `test-admin-e2e.js`).
+
+To try the pages with realistic data, seed the dev server, or deploy with `-Seed $true` to seed once the deploy's checks pass. It adds 14 tasks dated from today, so every group on the Tasks page has something and the dashboard shows six under "Due now". It also adds six Markdown notes (headings, lists, a task list, links, code and tables, so the preview has something to show), two of them pinned, tagged `server`, `home`, `site` and `reference`. Then it reads them back and fails if any task is missing, doubled or in the wrong group, or any note is missing, doubled, or added with the wrong tags or pinned state. Running it again skips anything already there, posts, travel memories and notes included; delete the tasks on the Tasks page to get fresh dates. `tests/scripts/seed-workspace-notes.test.js` checks the sample notes are valid and free of HTML, and drives the note seeding against a stand-in API: adding, skipping on a re-run, and failing on a doubled, unpinned or wrongly tagged note.
 
 ```powershell
 # From Windows. Also seeds sample posts and travel memories.
 .\scripts\dev\Seed-DevData.ps1 -Branch <branch deployed to dev>
-# expect: [seed:workspace] check=ok wrong=0 due_now=6 (more if you have tasks of your own)
+# expect: [seed:workspace] notes added=6 skipped=0 failed=0 check=ok (skipped=6 on a re-run)
+#         [seed:workspace] check=ok wrong=0 due_now=6 (more if you have tasks of your own)
 ```
 
 ---
@@ -326,8 +329,10 @@ Runs a full authenticated Puppeteer session against the admin panel and exercise
 | 3 | Travel memory create | Form submit → `POST /api/travel` → record appears in list |
 | 4 | Travel memory delete | Delete the test record → record removed from list |
 | 5 | Deploy panel smoke | Deploy section renders and shows environment label |
+| I8 | Workspace task (#548) | Add a tagged task due today → listed under Today and on the dashboard → tick, untick, edit, filter by tag, delete |
+| I9 | Workspace note (#550) | Write a note tagged `[E2E] tag` with hostile Markdown → preview shows the heading but no `<script>`, `onerror` or `javascript:` link, nothing ran, and the safe link has `rel="noopener noreferrer"` → pin (listed under Pinned) → found by search → filtered by tag → delete |
 
-Test records are prefixed `[E2E]` and cleaned up at the start and end of each run. Cleanup is also attempted on failure to avoid data pollution.
+Test records are prefixed `[E2E]` (tags included) and cleaned up through the API at the start and end of each run. Cleanup is also attempted on failure to avoid data pollution.
 
 **Failure policy: hard-fail.** An assertion failure rolls the deploy back (same as Vitest). If Puppeteer fails to launch (e.g. missing Chromium), the test is skipped with a warning and the deploy proceeds.
 

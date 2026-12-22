@@ -10,6 +10,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ### Added
 
+- **#550:** **Notes** in the admin Workspace. Write Markdown notes with an Edit/Preview switch, pin them to the top, tag them with the shared Workspace tags, and search titles and text or filter by tag. Notes are stored in PostgreSQL, so they follow you to any device. Previews go through DOMPurify and links open with `rel="noopener noreferrer"`. The Workspace page shows the note count. New table `workspace_notes` (migration `005`) and `/api/workspace/notes` routes, behind the admin login and never cached (`Cache-Control: no-store`). Notes never appear on public pages or in site search. Creating, editing, pinning, unpinning and deleting a note appear in the activity log with the note's title only, never its text. The admin browser tests take a note from writing to deleting on every deploy, and check that a hostile note's preview runs no script. The dev seed (`seed-dev-data.sh`, or `-Seed $true` on a dev deploy) now adds six sample notes, two pinned, with Markdown that shows off the preview; it skips any already there and fails if one is missing, doubled, or added with the wrong tags or pinned state.
 - **#626:** Trusted Let's Encrypt certificate for the LAN dev site, so phones and tablets get no certificate warning and passkeys work there. `scripts/infra/dev-cert.sh` gets it through the DNS-01 challenge with acme-dns, using one Namecheap CNAME and no Namecheap API. certbot runs in Docker as the normal user, with its own state in `~/dev-certs/`, separate from prod's certbot and its nginx-stopping hooks. A daily cron job renews it, installs it and reloads dev nginx only on change, then checks what nginx serves; it logs to `~/logs/dev-cert-renew.log`. `generate-dev-certs.sh` no longer replaces a CA-issued certificate, and each dev deploy warns when the certificate has under 21 days left. `docs/DEV_ENVIRONMENT.md` now covers the public `dev` A record and router address reservation.
 
 ### Security
@@ -38,6 +39,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
   - The prod deploy warns when the certificate misses a name (`[deploy:ssl-cert-names]`); it only checked the expiry date before.
 
   New tests `test-ssl-cert-names.sh` and `test-certbot-hooks.sh`, and redirect checks in `test-nginx-versions.sh`.
+
+### Removed
+
+- **#550:** The private notes box on the Media page, which saved to one browser only. Notes replaces it. Nothing in it was imported: the owner confirmed none of it was worth keeping.
 
 ---
 

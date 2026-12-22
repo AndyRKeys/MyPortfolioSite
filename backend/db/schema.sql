@@ -310,3 +310,14 @@ CREATE TABLE IF NOT EXISTS workspace_item_tags (
   PRIMARY KEY (tag_id, item_type, item_id)
 );
 CREATE INDEX IF NOT EXISTS workspace_item_tags_item ON workspace_item_tags (item_type, item_id);
+
+-- Workspace notes: Markdown, tagged with the shared tags (#550)
+CREATE TABLE IF NOT EXISTS workspace_notes (
+  id         UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  title      TEXT        NOT NULL,
+  body_md    TEXT        NOT NULL DEFAULT '',
+  pinned     BOOLEAN     NOT NULL DEFAULT false,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS workspace_notes_order ON workspace_notes (pinned DESC, updated_at DESC);
