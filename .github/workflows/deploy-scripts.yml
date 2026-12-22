@@ -1,4 +1,4 @@
-# Tests for the deploy (#579, seeding #548), the deploy daemon (#627) and its installer, log rotation (#559), backup (#592), restore (#597)
+# Tests for the deploy (#579, seeding #548, read-only dry run #616), the deploy daemon (#627) and its installer, log rotation (#559), backup (#592), restore (#597)
 # and client error clean-up (#593) scripts, the dev site certificate (#626), and for the nginx templates (#612).
 #
 # The backend suite runs inside the deployed container (see ci.yml), but the
@@ -17,6 +17,7 @@ on:
       - 'scripts/ops/rotate-log.sh'
       - 'scripts/tests/test-deploy-rollback.sh'
       - 'scripts/tests/test-deploy-daemon.sh'
+      - 'scripts/tests/test-deploy-dry-run.sh'
       - 'scripts/tests/test-install-deploy-daemon.sh'
       - 'scripts/config/deploy-daemon.service'
       - 'scripts/tests/test-log-rotate.sh'
@@ -52,8 +53,11 @@ jobs:
       - name: Rollback target selection
         run: bash scripts/tests/test-deploy-rollback.sh
       # switch-branch.sh and deploy.sh are stubbed; real switch-branch.sh on a throwaway remote
-      - name: Deploy daemon branch deploys, .git ownership, run IDs and lock (#627, #631, #632)
+      - name: Deploy daemon branch deploys, .git ownership, run IDs, lock, options and features file (#627, #631, #632, #616)
         run: bash scripts/tests/test-deploy-daemon.sh
+      # Real deploy.sh --dry-run in a temp HOME; docker, ip and sudo are stubs
+      - name: Dry run is read-only (#616 review)
+        run: bash scripts/tests/test-deploy-dry-run.sh
       # Temp HOME and throwaway repos; never touches ~/.local/lib or systemd
       - name: Deploy daemon installer (#629 review)
         run: bash scripts/tests/test-install-deploy-daemon.sh

@@ -23,9 +23,16 @@
 # (prod: --dry-run only) through the queued trigger; deploy-daemon.sh checks
 # them and passes these fixed flags (#616).
 #
-# --dry-run: runs all pre-flight checks (env validation, certs, nginx config,
-#            disk space) then prints what would be deployed and exits without
-#            rebuilding containers or running tests.
+# --dry-run: read-only (#616 review). Never switches or resets the checkout
+#            (the caller only fetches origin/<branch>); compares the checkout
+#            with origin/<branch>, runs the pre-flight checks (env validation,
+#            certs, nginx config, disk, ports) on the CURRENT checkout, prints
+#            what a real deploy would do, and exits. Writes nothing but the
+#            deploy log: .env is not rebuilt or migrated (no backup either),
+#            LAN_IP is not written, certs are not generated, stale stacks are
+#            not torn down, no rollback, no last-good marker. The nginx check
+#            starts and removes one throwaway container (`compose run --rm
+#            nginx nginx -t`); the running containers are not touched.
 
 set -euo pipefail
 
@@ -379,7 +386,11 @@ fi
 # ── Record deploy SHA ────────────────────────────────────────────────────────
 # Branch update is always handled by switch-branch.sh before this script runs.
 
-record_deploy_sha
+if [ "$DRY_RUN" = "1" ]; then
+  describe_dry_run_target
+else
+  record_deploy_sha
+fi
 
 show_deployment_info
 
@@ -392,6 +403,13 @@ if [ "$RUN_DEV_CERTS" = "1" ]; then
 fi
 
 if ! check_nginx_config "$NGINX_SERVICE"; then
+  if [ "$DRY_RUN" = "1" ]; then
+    # Nothing was changed, so there is nothing to roll back
+    dstatus dry-run status=failed reason=nginx-config
+    _DEPLOY_REPORT_PRINTED=1
+    print_deploy_status "FAILED" "$DEPLOY_ENV"
+    exit 1
+  fi
   compose_up_with_rollback "$BACKEND_SERVICE" "nginx config test failed"
   print_deploy_status "FAILED" "$DEPLOY_ENV"
   exit 1
@@ -417,7 +435,7 @@ if [ "$DRY_RUN" = "1" ]; then
   dok "All pre-flight checks passed. Would deploy:"
   dinfo "  env:          $DEPLOY_ENV"
   dinfo "  branch:       $BRANCH"
-  dinfo "  commit:       ${NEW_SHA:0:7}"
+  dinfo "  commit:       ${NEW_SHA:0:7} (checkout now at ${PRE_SHA:0:7})"
   dinfo "  compose file: $COMPOSE_FILE"
   dinfo "  service:      $BACKEND_SERVICE"
   dinfo "  health URL:   $HEALTH_URL"
@@ -428,7 +446,10 @@ if [ "$DRY_RUN" = "1" ]; then
   [ "$RUN_BACKUP_CHECK"  = "1" ] && dinfo "  backup check:  would warn if backups absent/stale"
   [ "$SEED"              = "1" ] && dinfo "  seed:          would add sample data once every check has passed"
   dinfo ""
+  dinfo "Nothing was changed: no switch, rebuild, restart, .env edit, backup or rollback."
   dinfo "Re-run without --dry-run to perform the actual deploy."
+  # Without this the EXIT trap would print a FAILED banner after DRY RUN
+  _DEPLOY_REPORT_PRINTED=1
   print_deploy_status "DRY RUN" "$DEPLOY_ENV"
   exit 0
 fi

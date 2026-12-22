@@ -230,7 +230,9 @@ cleanup_stale_compose_projects() {
   fi
 
   local interactive=0
-  if [ "${AUTO_YES:-0}" = "1" ]; then
+  if _dry_run; then
+    interactive=3  # dry run: report only
+  elif [ "${AUTO_YES:-0}" = "1" ]; then
     interactive=2
   elif [ -t 0 ]; then
     interactive=1
@@ -270,6 +272,7 @@ cleanup_stale_compose_projects() {
          case "$reply" in
            ''|y|Y|yes|YES) do_remove=1 ;;
          esac ;;
+      3) dinfo "  dry run — not torn down; a real deploy with --auto-yes would run: docker compose -p $proj down --remove-orphans" ;;
       *) dwarn "  non-interactive run — manually run: docker compose -p $proj down --remove-orphans" ;;
     esac
 
@@ -283,7 +286,11 @@ cleanup_stale_compose_projects() {
     fi
   done
 
-  dstatus stalecleanup status=cleaned stale="${#stale_found[@]}" removed="$removed"
+  if _dry_run; then
+    dstatus stalecleanup status=dry-run stale="${#stale_found[@]}" removed=0
+  else
+    dstatus stalecleanup status=cleaned stale="${#stale_found[@]}" removed="$removed"
+  fi
 }
 
 # ── Dev certificates (HTTPS with self-signed) ──────────────────────────────────
@@ -319,6 +326,13 @@ ensure_dev_certs() {
   else
     dwarn "Dev certificates missing, generating fresh dev certificates..."
     should_regenerate=true
+  fi
+
+  # Dry run: never write certs — report and stop checking here
+  if [ "$should_regenerate" = true ] && _dry_run; then
+    dstatus certs status=dry-run reason=would-regenerate host="$cert_match"
+    dwarn "Dry run: certificates not generated — a real deploy would (re)generate them for $cert_match"
+    return 0
   fi
 
   # Generate certificates if needed

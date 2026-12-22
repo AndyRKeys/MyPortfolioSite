@@ -11,6 +11,11 @@ ensure_env_file() {
     return
   fi
 
+  if _dry_run; then
+    dstatus envfile status=missing reason=dry-run-not-created
+    ddie "Dry run: .env not found at $ENV_FILE — a real deploy would copy it from the template; nothing was changed."
+  fi
+
   if [ -n "${ENV_TEMPLATE:-}" ] && [ -f "$ENV_TEMPLATE" ]; then
     dstatus envfile status=created reason=copied-from-template
     dinfo ".env not found — copying from template: $ENV_TEMPLATE"
@@ -103,6 +108,17 @@ _envsync_backup_and_replace() {
     return 0
   fi
 
+  # Dry run: say what the rebuild would do, change nothing (no backup either)
+  if _dry_run; then
+    rm -f "$tmp_env"
+    dstatus envsync status=dry-run carried="$carried_count" would_add="${#_new_keys[@]}" would_drop="${#_dropped_keys[@]}" placeholders="${#_placeholder_keys[@]}"
+    dinfo "Dry run: .env not changed. A real deploy would rebuild it from the template (backup first): ${#_new_keys[@]} key(s) added, ${#_dropped_keys[@]} dropped."
+    local k
+    for k in "${_new_keys[@]:-}"; do [ -n "$k" ] && dinfo "    + $k"; done
+    for k in "${_dropped_keys[@]:-}"; do [ -n "$k" ] && dinfo "    - $k"; done
+    return 0
+  fi
+
   # Back up the old .env, then atomically replace.
   local backup="${ENV_FILE}.bak-$(date '+%Y%m%d-%H%M%S')"
   cp "$ENV_FILE" "$backup"
@@ -188,8 +204,12 @@ sync_env_from_template() {
   done < "$ENV_FILE"
 
   # ── Phase 3: walk template
-  # Build the new .env in a temp file by walking the template.
+  # Build the new .env in a temp file by walking the template. A dry run
+  # builds it outside the checkout (mktemp: private to this user).
   local tmp_env="${ENV_FILE}.sync.$$"
+  if _dry_run; then
+    tmp_env=$(mktemp) || ddie "Dry run: mktemp failed"
+  fi
   : > "$tmp_env"
 
   local template_keys_list=""
@@ -335,7 +355,9 @@ migrate_env_values() {
   # Auto-yes (set by --auto-yes / -AutoYes from the PS1 wrapper) accepts every
   # suggested migration without prompting. Otherwise prompt only on a real TTY.
   local interactive=0
-  if [ "${AUTO_YES:-0}" = "1" ]; then
+  if _dry_run; then
+    interactive=3  # dry run: report only, whatever --auto-yes says
+  elif [ "${AUTO_YES:-0}" = "1" ]; then
     interactive=2  # auto-accept
   elif [ -t 0 ]; then
     interactive=1
@@ -382,6 +404,10 @@ migrate_env_values() {
           ''|y|Y|yes|YES) do_update=1 ;;
         esac
         ;;
+      3)  # dry run: use the new value for this run's checks, leave .env alone
+        export "$key=$target"
+        dinfo "  dry run — .env not changed; a real deploy with --auto-yes would set $key='$target' (this run's checks use it)"
+        ;;
       *)  # non-interactive, no auto-yes: warn and leave alone
         dwarn "  non-interactive run — set $key=$target in $ENV_FILE before re-running (or pass --auto-yes)"
         ;;
@@ -414,8 +440,9 @@ migrate_env_values() {
 # contain placeholder values. Only runs when stdin is a TTY (not in CI or piped
 # deploys). Writes updated values directly to ENV_FILE so validate_env sees them.
 prompt_missing_vars() {
-  # Skip entirely if not interactive — piped/CI runs get a clear error from validate_env
-  if [ ! -t 0 ]; then
+  # Skip entirely if not interactive — piped/CI runs get a clear error from
+  # validate_env. A dry run never writes .env, so it never prompts either.
+  if [ ! -t 0 ] || _dry_run; then
     return 0
   fi
 
