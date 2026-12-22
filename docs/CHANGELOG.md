@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ## Unreleased (dev)
 
+### Security
+
+- **#587:** Backups are readable only by the server user. The nightly backup writes dumps and uploads archives as `600` in a `700` folder, and tightens older backups it finds there. The migration snapshot script does the same for the dev dump and the `/etc/letsencrypt/` archive (which holds the TLS private keys), and reminds you to delete that archive afterwards. The deploy's first-backup fallback writes its dump as `600` too. `docs/BACKUP.md` §Permissions.
+
 ### Changed
 
 - **#588:** Upgrade `node-cron` from v3 to v4 for the nightly AI blog drafts. Clears the moderate `uuid` advisory (GHSA-w5hq-g745-h8pq) that `npm audit --omit=dev` reported through it. No change to how the schedule is set or runs. New tests check the real package's `validate` and `schedule`.

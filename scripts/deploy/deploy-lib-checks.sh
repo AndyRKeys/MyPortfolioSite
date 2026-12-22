@@ -347,6 +347,7 @@ check_backup_health() {
         if dc exec -T postgres \
             pg_dump -U "${DB_USER:-postgres}" "${DB_NAME:-portfolio}" \
             2>/dev/null | gzip > "$db_backup" && [ -s "$db_backup" ]; then
+          chmod 600 "$db_backup"   # the whole database: owner-only, as db-backup.sh does (#587)
           dstatus backup-files status=ok dir="$backup_dir"
           dok "Initial backup created: $(basename "$db_backup") ($(du -sh "$db_backup" | cut -f1))"
         else
