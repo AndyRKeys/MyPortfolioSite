@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ## Unreleased (dev)
 
+### Fixed
+
+- **#608:** The prod deploy now warns when the TLS certificate doesn't cover both `andykeys.me` and `www.andykeys.me`, naming the missing one (`[deploy:ssl-cert-names]`); before, it only checked the expiry date, so a certificate issued for the bare domain alone went unnoticed. `docs/PROD_ENVIRONMENT.md` has the reissue command, and the certbot example in `docs/PRE_DEPLOYMENT_CHECKLIST.md` asks for both names. New test `scripts/tests/test-ssl-cert-names.sh`.
+
 ---
 
 ## Release 2026-12-21-2

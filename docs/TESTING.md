@@ -38,7 +38,7 @@ Dev and prod deploy scripts now run automated checks as part of every deployment
 
 - **Backend startup env validation** (#357) — on boot the backend asserts every required env var (`PORT`, `DB_*`, `JWT_SECRET`, `WEBAUTHN_*`, `FRONTEND_URL`, `SITE_HOST`, `ADMIN_EMAIL`) is present and non-empty via `validateEnvOrExit()` in `backend/utils/validateEnv.js`. A var defined in `.env` but not bridged into the compose `environment:` block resolves to empty in the container; the backend then logs each missing var and exits 1, so the deploy fails fast (and rolls back) instead of serving traffic with broken config. This closes the gap that let `SITE_HOST` reach the container undefined.
 - **Backend Vitest suite** runs inside the already-deployed container (`backend` on both dev and prod). If `npm test` fails in the container, the deploy script rolls back to a known-good state and marks the deploy as failed.
-- **SSL certificate health** (prod only, warn-only, #554) — `check_ssl_cert_health` reads the cert nginx actually serves on `localhost:443` and logs days until expiry: `[WARN]` under 21 days (certbot should have renewed at 30), `[ERROR]` lines if already expired. It also warns if the certbot systemd timer or the nginx stop/start renewal hooks are missing. Never fails the deploy — a failed deploy can't renew a cert — but the lines appear in every deploy report. See `docs/PROD_ENVIRONMENT.md` §SSL renewal.
+- **SSL certificate health** (prod only, warn-only, #554) — `check_ssl_cert_health` reads the cert nginx actually serves on `localhost:443` and logs days until expiry: `[WARN]` under 21 days (certbot should have renewed at 30), `[ERROR]` lines if already expired. It warns, naming the missing one, if the certificate doesn't cover both `DOMAIN` and `www.DOMAIN` (#608). It also warns if the certbot systemd timer or the nginx stop/start renewal hooks are missing. Never fails the deploy — a failed deploy can't renew a cert — but the lines appear in every deploy report. See `docs/PROD_ENVIRONMENT.md` §SSL renewal.
 - **HTTP regression smoke tests** run via `scripts/tests/test-regression.sh` against the live site (dev: `https://<SITE_HOST>:3001`, prod: `https://<SITE_HOST>`). These tests hit core public and auth-protected endpoints and will also fail the deploy if they do not pass. This includes a **CORS origin check** (#357): a `GET /api/health` with `Origin: https://<SITE_HOST>` (port omitted, as browsers send it) must not be CORS-rejected — catching the case where `SITE_HOST` is missing/wrong in the container and every site-host origin returns 500. The health endpoint is used (not `POST /api/debug/errors`) so the smoke test does not write to the `client_errors` table and trigger false alert emails.
 - **Post-deploy email (prod only)** runs after the regression suite passes and nothing rolled back. `backend/scripts/send-deploy-email.js` runs inside the backend container and sends a **real email to `ADMIN_EMAIL`** (subject `✅ prod deploy OK — <branch>@<commit>`) through the live transport, Outlook Graph or SMTP. That proves magic-link and alert mail actually deliver. The log line is `[deploy:deploy-email] status=ok|skipped|warn`. It is **warn-only**: a mail failure is reported loudly but doesn't roll back a healthy deploy. No email means mail is broken, so check the deploy log for the reason. Tests themselves never send mail (see the isolation note below).
 
@@ -96,6 +96,12 @@ bash scripts/tests/test-deploy-messages.sh   # expect: Passed: 8  Failed: 0
 
 ```bash
 bash scripts/tests/test-deploy-seed.sh   # expect: Passed: 11  Failed: 0
+```
+
+`scripts/tests/test-ssl-cert-names.sh` (#608) runs the real `check_ssl_cert_health` against self-signed certificates served by `openssl s_server` on a local port: the bare domain only, both names, a wildcard, one name missing, and nothing served. It also checks the name matching directly (case, wildcards covering one label only, look-alike names). Same workflow; it needs only `openssl`.
+
+```bash
+bash scripts/tests/test-ssl-cert-names.sh    # expect: Passed: 15  Failed: 0
 ```
 
 `scripts/tests/test-nginx-versions.sh` (#612) runs nginx with each of the three templates and checks that every page links to styles and scripts with a `?v=<commit>` version, so browsers fetch new ones after a deploy. Same workflow; it needs `nginx`, `envsubst`, `openssl` and `curl`.

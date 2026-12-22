@@ -380,6 +380,24 @@ check_backup_health() {
 #      are installed and executable.
 # Fix for 2+3: bash scripts/infra/install-certbot-hooks.sh
 # Does not block the deploy — a failed deploy won't renew a cert.
+# True if a subjectAltName list as `openssl x509 -ext subjectAltName` prints it
+# ("DNS:a.example, DNS:*.b.example") covers name. Case doesn't matter, and a
+# wildcard covers exactly one extra label, as browsers apply it.
+cert_covers_name() {
+  local list="${1,,}" name="${2,,}" entry first
+  local IFS=','
+  for entry in $list; do
+    entry="${entry//[[:space:]]/}"
+    entry="${entry#dns:}"
+    [ "$entry" = "$name" ] && return 0
+    if [[ "$entry" == '*.'* ]]; then
+      first="${name%%.*}"
+      [ -n "$first" ] && [ "$name" = "${first}.${entry#\*.}" ] && return 0
+    fi
+  done
+  return 1
+}
+
 check_ssl_cert_health() {
   dsection "SSL certificate health"
   local host="${DOMAIN:-}" port="${NGINX_PORT:-443}" warn_days=21 ok=1
@@ -391,9 +409,10 @@ check_ssl_cert_health() {
   fi
 
   # ── Check 1: served cert expiry ──
-  local end_date
-  end_date=$(echo | timeout 10 openssl s_client -connect "localhost:${port}" -servername "$host" 2>/dev/null \
-    | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2) || true
+  local cert end_date=""
+  cert=$(echo | timeout 10 openssl s_client -connect "localhost:${port}" -servername "$host" 2>/dev/null \
+    | openssl x509 2>/dev/null) || true
+  [ -n "$cert" ] && { end_date=$(openssl x509 -noout -enddate <<<"$cert" 2>/dev/null | cut -d= -f2) || true; }
   if [ -z "$end_date" ]; then
     dstatus ssl-cert status=warn reason=no-cert host="$host" port="$port"
     dwarn "Could not read the TLS cert served on localhost:${port} for ${host} — is nginx up?"
@@ -417,7 +436,26 @@ check_ssl_cert_health() {
     fi
   fi
 
-  # ── Check 2: renewal timer ──
+  # ── Check 2: the cert names every public name prod nginx answers to (#608) ──
+  # Those are DOMAIN and www.DOMAIN (server_name in nginx-portfolio.conf.template).
+  if [ -n "$cert" ]; then
+    local sans name missing_names=""
+    sans=$(openssl x509 -noout -ext subjectAltName <<<"$cert" 2>/dev/null | tail -n +2) || true
+    for name in "$host" "www.${host}"; do
+      cert_covers_name "$sans" "$name" || missing_names="${missing_names:+$missing_names }$name"
+    done
+    if [ -n "$missing_names" ]; then
+      dstatus ssl-cert-names status=warn host="$host" missing="${missing_names// /,}"
+      dwarn "TLS cert for ${host} doesn't cover: ${missing_names} — visitors using that address get a name-mismatch warning"
+      dwarn "Reissue with every name: see PROD_ENVIRONMENT.md §SSL renewal, \"Add a name to the certificate\""
+      ok=0
+    else
+      dstatus ssl-cert-names status=ok host="$host"
+      dok "TLS cert covers ${host} and www.${host} ✓"
+    fi
+  fi
+
+  # ── Check 3: renewal timer ──
   if systemctl list-timers --all 2>/dev/null | grep -q "certbot"; then
     dstatus ssl-renew-timer status=ok
     dok "certbot renewal timer present ✓"
@@ -427,7 +465,7 @@ check_ssl_cert_health() {
     ok=0
   fi
 
-  # ── Check 3: port-80 hooks ──
+  # ── Check 4: port-80 hooks ──
   local hook missing=0
   for hook in /etc/letsencrypt/renewal-hooks/pre/stop-nginx.sh /etc/letsencrypt/renewal-hooks/post/start-nginx.sh; do
     if [ ! -x "$hook" ]; then

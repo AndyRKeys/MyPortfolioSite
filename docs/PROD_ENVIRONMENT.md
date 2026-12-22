@@ -158,11 +158,13 @@ Expect ~10–30 s of prod downtime per actual renewal (roughly every 60 days).
 bash ~/MyPortfolioSite/scripts/infra/install-certbot-hooks.sh
 ```
 
-**Verify** — every prod deploy runs `check_ssl_cert_health` (days left on the served cert, timer present, hooks executable) and prints `[deploy:ssl-cert]` / `[deploy:ssl-renew-timer]` / `[deploy:ssl-renew-hook]` checkpoints. To check by hand:
+**Verify** — every prod deploy runs `check_ssl_cert_health` (days left on the served cert, both `andykeys.me` and `www.andykeys.me` on it, timer present, hooks executable) and prints `[deploy:ssl-cert]` / `[deploy:ssl-cert-names]` / `[deploy:ssl-renew-timer]` / `[deploy:ssl-renew-hook]` checkpoints. To check by hand:
 
 ```bash
 # Served cert expiry
 echo | openssl s_client -connect localhost:443 -servername andykeys.me 2>/dev/null | openssl x509 -noout -enddate
+# Names on the served cert: expect DNS:andykeys.me, DNS:www.andykeys.me
+echo | openssl s_client -connect localhost:443 -servername andykeys.me 2>/dev/null | openssl x509 -noout -ext subjectAltName
 # Timer present
 systemctl list-timers | grep certbot
 # Full renewal cycle without touching the real cert (stops nginx briefly)
@@ -177,6 +179,14 @@ sudo less /var/log/letsencrypt/letsencrypt.log
 ```bash
 sudo certbot renew --cert-name andykeys.me
 ```
+
+**Add a name to the certificate** (#608). nginx answers to both `andykeys.me` and `www.andykeys.me`, so the certificate must list both; the deploy warns (`[deploy:ssl-cert-names] status=warn missing=…`) when it doesn't. Renewal keeps whatever names the certificate already has, so a missing name needs a reissue. It needs sudo and takes the site down for up to a minute; if certbot fails, nginx starts again with the current certificate:
+
+```bash
+sudo -v && { docker stop portfolio_prod-nginx-1; sudo certbot certonly --standalone --cert-name andykeys.me --expand -d andykeys.me -d www.andykeys.me; docker start portfolio_prod-nginx-1; }
+```
+
+Then check the names (command above) and `sudo certbot renew --dry-run`.
 
 When pasting these over SSH, keep each command on one line — a terminal-wrapped `tee` into a hook file writes a broken hook (seen in #554).
 
