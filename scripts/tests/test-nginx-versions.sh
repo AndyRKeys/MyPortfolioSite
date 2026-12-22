@@ -5,6 +5,7 @@
 # ?v=<commit> leaves returning visitors on old styles after a deploy.
 # Renders each real template with only the settings its compose file supplies,
 # runs nginx with it on local ports, and requests every page in the repo.
+# The prod template is also checked for its www → bare-address redirect (#608).
 #
 # Usage:  bash scripts/tests/test-nginx-versions.sh
 # Needs:  nginx, envsubst, openssl and curl (GitHub's Ubuntu runners have them).
@@ -77,7 +78,25 @@ test_template() {
   else
     fail "the versioned stylesheet address does not serve the stylesheet"
   fi
+  [ "$template" = nginx-portfolio.conf.template ] && test_www_redirect
   stop_nginx; sleep 1
+}
+
+# The prod template (DOMAIN=localhost here) sends www and plain HTTP to
+# https://localhost in one hop, keeping the path and query (#608)
+redirect_of() { curl -sk -o /dev/null -w '%{http_code} %{redirect_url}' "$@"; }
+test_www_redirect() {
+  local got
+  got=$(redirect_of --resolve www.localhost:18443:127.0.0.1 "https://www.localhost:18443/blog/?q=a%20b")
+  [ "$got" = "301 https://localhost/blog/?q=a%20b" ] && pass "https://www → https://localhost, path and query kept" || fail "https://www redirect: got '$got'"
+  got=$(redirect_of -H "Host: www.localhost" "http://127.0.0.1:18080/travel/?x=1")
+  [ "$got" = "301 https://localhost/travel/?x=1" ] && pass "http://www → https://localhost in one hop" || fail "http://www redirect: got '$got'"
+  got=$(redirect_of -H "Host: localhost" "http://127.0.0.1:18080/")
+  [ "$got" = "301 https://localhost/" ] && pass "http:// → https://localhost" || fail "http redirect: got '$got'"
+  got=$(curl -skI --resolve www.localhost:18443:127.0.0.1 "https://www.localhost:18443/" | grep -i '^strict-transport-security:')
+  [ -n "$got" ] && pass "the www redirect sends the security headers (HSTS)" || fail "the www redirect sends no Strict-Transport-Security header"
+  got=$(redirect_of "https://127.0.0.1:18443/")
+  [ "${got%% *}" = 200 ] && pass "requests by IP still get the site (default server unchanged)" || fail "request by IP: got '$got'"
 }
 
 test_template nginx-portfolio.conf.template  docker-compose.yml       abc1234

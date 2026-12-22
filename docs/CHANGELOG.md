@@ -16,6 +16,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 - **#588:** Upgrade `node-cron` from v3 to v4 for the nightly AI blog drafts. Clears the moderate `uuid` advisory (GHSA-w5hq-g745-h8pq) that `npm audit --omit=dev` reported through it. No change to how the schedule is set or runs. New tests check the real package's `validate` and `schedule`.
 
+### Fixed
+
+- **#608:** `www.andykeys.me` showed a certificate warning, because the certificate named only `andykeys.me`. Three changes:
+  - `install-certbot-hooks.sh` now checks the certificate names both, and reissues it with both if not (renewals then keep them).
+  - `www` and plain HTTP now redirect to `https://andykeys.me` in one hop, keeping the path. `www` never fully worked anyway: the backend's CORS check and passkeys only accept `andykeys.me`.
+  - The prod deploy warns when the certificate misses a name (`[deploy:ssl-cert-names]`); it only checked the expiry date before.
+
+  New tests `test-ssl-cert-names.sh` and `test-certbot-hooks.sh`, and redirect checks in `test-nginx-versions.sh`.
+
 ---
 
 ## Release 2026-12-21-2
