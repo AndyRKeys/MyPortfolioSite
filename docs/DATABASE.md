@@ -30,6 +30,7 @@ Schema changes are managed by a lightweight migration runner (`backend/db/migrat
 - `backend/db/migrations/003_strip_client_error_url_queries.sql` — strips query strings from stored error URLs (#567).
 - `backend/db/migrations/004_workspace_tasks.sql` — Workspace tasks, shared tags and item-tag links (#548).
 - `backend/db/migrations/005_workspace_notes.sql` — Workspace notes table (#550).
+- `backend/db/migrations/006_sample_data_flag.sql` — `is_sample` on `posts`, `workspace_tasks`, `workspace_notes` and `workspace_tags` (#616). No backfill.
 - `backend/db/migrate.js` — migration runner; call `runMigrations(pool)` on startup.
 - `backend/tests/utils/migrate.test.js` — Vitest suite for the runner.
 
@@ -134,6 +135,7 @@ Unified table for blog posts, travel memories and AI blog posts. Discriminated b
 | `full_url` | `TEXT` | Processed full-size version (#174) |
 | `thumb_url` | `TEXT` | Processed thumbnail (#174) |
 | `media_status` | `TEXT` | Background processing state (#174) |
+| `is_sample` | `BOOLEAN NOT NULL DEFAULT false` | Dev sample data (#616) — see [Sample data flag](#sample-data-flag-is_sample) |
 
 **Slug generation:** `slugify(title)` → lowercase, strip non-alphanumeric, collapse spaces to `-`, truncate at 90 chars. On UNIQUE conflict, retry with `-1`, `-2` … `-100`.
 
@@ -302,6 +304,7 @@ Tasks in the admin Workspace (#548).
 | `done` | `BOOLEAN NOT NULL DEFAULT false` | |
 | `completed_at` | `TIMESTAMPTZ` | Set when done, cleared when reopened |
 | `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+| `is_sample` | `BOOLEAN NOT NULL DEFAULT false` | Dev sample data (#616) |
 
 ---
 
@@ -316,6 +319,7 @@ Markdown notes in the admin Workspace (#550). Admin-only: they never appear on p
 | `body_md` | `TEXT NOT NULL DEFAULT ''` | Markdown, up to 50,000 characters, checked by the API. Never logged |
 | `pinned` | `BOOLEAN NOT NULL DEFAULT false` | Pinned notes are listed first |
 | `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+| `is_sample` | `BOOLEAN NOT NULL DEFAULT false` | Dev sample data (#616) |
 
 ---
 
@@ -328,6 +332,18 @@ Tags shared by every Workspace app. A unique index on `lower(name)` makes "Serve
 | `id` | `UUID PK` | |
 | `name` | `TEXT NOT NULL` | Up to 40 characters, no commas, checked by the API |
 | `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+| `is_sample` | `BOOLEAN NOT NULL DEFAULT false` | Set only on a tag the dev seeding **created** (#616); a tag that already existed keeps `false` |
+
+---
+
+### Sample data flag (`is_sample`)
+
+Marks the dev sample data (#616), so **Remove sample data** on the dev Deploy page deletes exactly what seeding added. On `posts` (blog, travel and AI blog), `workspace_tasks`, `workspace_notes` and `workspace_tags`.
+
+- **Only the seeding code sets it:** `backend/utils/devSeed.js`, which saves each item from the sample list (`backend/scripts/seed-data.js`) with the route's own insert function and `{ isSample: true }`. No create or update schema in `middleware/validate.js` has the field, so the normal API can't set or clear it.
+- **Remove** deletes `WHERE is_sample` (and those items' tag links), so your own items stay, even one with a sample's title. A sample tag is deleted only once no other item uses it.
+- **No backfill:** migration `006` also runs on prod, where marking rows by title could catch real posts. Items seeded before #616 have `false`; the Deploy page's one-time **older copies** step lists unflagged items with a sample title and deletes the ones you confirm.
+- Always `false` on prod: the seeding routes are 404 there and `seed-dev.js` refuses to run.
 
 ---
 

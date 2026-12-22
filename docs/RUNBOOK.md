@@ -127,7 +127,7 @@ sudo systemctl status deploy-daemon
 journalctl -u deploy-daemon -f
 ```
 
-**Restart after updating the daemon script:** bash reads the installed copy once at start, so a newly installed `deploy-daemon.sh` does nothing until you restart it (see above). The journal then shows `[deploy-daemon] started pid=… (branch deploys #627, flock + run IDs #631/#632)` and `[deploy-daemon] lock acquired …`. Until the restart, the old daemon ignores `run_id`. Dashboard deploys still run, but the dashboard can't find their output and reports a timeout after 15 minutes.
+**Restart after updating the daemon script:** bash reads the installed copy once at start, so a newly installed `deploy-daemon.sh` does nothing until you restart it (see above). The journal then shows `[deploy-daemon] started pid=… (branch deploys #627, flock + run IDs #631/#632, deploy options #616)`, `[deploy-daemon] lock acquired …` and `[deploy-daemon] features file written …`. Until the restart, the old daemon ignores `run_id`. Dashboard deploys still run, but the dashboard can't find their output and reports a timeout after 15 minutes.
 
 ```bash
 sudo systemctl restart deploy-daemon
@@ -137,10 +137,20 @@ sudo systemctl status deploy-daemon
 **Manual trigger (bypass the admin panel):**
 
 ```bash
-# Deploys dev; add "branch":"feature/x" to deploy another branch
+# Deploys dev; add "branch":"feature/x" to deploy another branch,
+# and e.g. "options":{"dry_run":true} for deploy options (#616)
 echo '{"env":"dev","requested_at":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}' \
   > ~/deploy-queue/$(date +%s)-dev.json
 ```
+
+**Deploy options (#616):** a trigger from the Deploy page may carry `"options": {"seed": true, "dry_run": true, "skip_regression": true}`. The daemon checks it again (the backend already did): only those three names, only `true`/`false`, and `seed` / `skip_regression` on dev only. It maps each to a fixed flag (`--seed`, `--dry-run`, `--skip-regression`); nothing from the trigger goes on the command line. Anything else refuses the whole run with `[deploy-daemon] refused deploy options env=… reason=…` between start and `DEPLOY FAILED` banners, before the branch switch. A good run logs `[deploy-daemon] deploy env=… branch=… options=… flags=…` in the deploy log and `triggering deploy … flags=…` in the journal. Rollbacks ignore options (and say so).
+
+At start, after taking the lock, the daemon writes `~/deploy-queue/.daemon-features` (`deploy_options=1`, its pid and start time) and logs `features file written`. The backend queues options only when that file says `deploy_options=1`; otherwise the page greys the toggles out and `POST /api/deploy` answers 409, because a daemon from before #616 would ignore the options and a ticked Dry run would deploy for real. So **the toggles work only after the new daemon is installed and restarted:**
+
+- dev, before the next prod release: put `~/MyPortfolioSite-dev` on `dev`, then `bash ~/MyPortfolioSite-dev/scripts/deploy/install-deploy-daemon.sh` and `sudo systemctl restart deploy-daemon`
+- otherwise: the prod deploy of `main` installs it (`[deploy:daemon-install] … restart=needed`); then `sudo systemctl restart deploy-daemon`
+
+Check with `journalctl -u deploy-daemon -n 10 --no-pager | grep -E "deploy options #616|features file written"` and `cat ~/deploy-queue/.daemon-features`. If you ever go back to a pre-#616 daemon, delete `~/deploy-queue/.daemon-features` so the page stops offering options it would ignore.
 
 **Lock (#631):** the daemon holds an `flock` on `~/.deploy-daemon.lock` (needs `flock`, from util-linux, which Ubuntu installs by default) for as long as it runs. The kernel releases it when the process dies, so a crash, OOM kill or power cut can't leave a stale lock. The file stays there between runs, and that's normal: a leftover file isn't a held lock. At start the journal shows one of:
 

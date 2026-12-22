@@ -60,7 +60,7 @@ bash ~/MyPortfolioSite-dev/scripts/deploy/deploy.sh --env dev
 
 > **Fail-loud guarantee (#542):** `dev-deploy.ps1` now aborts before `deploy.sh` runs if `switch-branch.sh` fails (e.g. an unrecognised branch name) — it no longer silently deploys whatever was already checked out. `switch-branch.sh`'s own output is appended to `~/logs/dev-deploy.log` alongside the rest of the deploy report, so a failed branch switch is visible in the same log file. `deploy.sh` also independently verifies it's on the requested branch before doing any build/test work, as a second line of defense.
 
-> **Sample data:** add `-Seed $true` (or `--seed` on the server) to fill dev with sample posts, travel memories, Workspace tasks and Workspace notes once every deploy check has passed. Anything whose title is already there is skipped, so it's safe on every deploy. If seeding fails, the deploy stays in place and the summary shows `[deploy:seed] status=failed` with the reasons. `deploy.sh` refuses `--seed` on prod. To seed without deploying, run `.\scripts\dev\Seed-DevData.ps1`.
+> **Sample data:** add `-Seed $true` (or `--seed` on the server) to fill dev with sample posts, travel memories, Workspace tasks and Workspace notes once every deploy check has passed. Anything whose title is already there is skipped, so it's safe on every deploy. If seeding fails, the deploy stays in place and the summary shows `[deploy:seed] status=failed` with the reasons. `deploy.sh` refuses `--seed` on prod. To seed without deploying, run `.\scripts\dev\Seed-DevData.ps1`, or use **Sample data** on the dev Deploy page (see [Sample data](#sample-data-616)).
 
 > **Do not use `sudo`** with `deploy.sh`. Running as root sets `$HOME=/root`, causing the script to clone a fresh repo into `/root/` and read a template `.env` with placeholder values instead of your configured one. The script calls `try_root` internally for any commands that need elevation (UFW, certs). The script will exit immediately with a clear error if invoked as root.
 
@@ -177,7 +177,31 @@ If the branch list can't be loaded (for example a 429 from pressing Fetch too of
 
 Prod's dashboard has no branch selector: it always deploys `main`.
 
+**Deploy options (#616).** Beside **Deploy latest**, tick any of:
+
+| Toggle | Flag passed to `deploy.sh` | Where |
+|---|---|---|
+| Add sample data after deploying | `--seed` | dev only |
+| Dry run (show what would happen, change nothing) | `--dry-run` | dev and prod |
+| Skip regression tests | `--skip-regression` | dev only |
+
+The confirm names the options you ticked, and they are cleared after each deploy. The backend accepts only these names, each `true`/`false`, and only where allowed (anything else is a 400 and nothing is queued); it records them in the `deploy.start` audit entry and the `[deploy] queued … options=…` log line. The daemon checks them again and passes fixed flags, logging `[deploy-daemon] deploy env=… options=… flags=…` in the deploy log. A dry run ends with **Dry run complete — nothing was changed**. With `--seed`, a seeding failure doesn't roll the deploy back, as with `-Seed $true`.
+
+The toggles need a deploy daemon from #616 or later, which writes `~/deploy-queue/.daemon-features` when it starts. With an older daemon they are greyed out with a note, and the backend refuses options with a 409 rather than let that daemon ignore them (a ticked Dry run would otherwise deploy for real). Deploying without options still works. To update the daemon on dev before the next prod release: `bash ~/MyPortfolioSite-dev/scripts/deploy/install-deploy-daemon.sh` from the checkout while it is on `dev`, then `sudo systemctl restart deploy-daemon` ([RUNBOOK §0](RUNBOOK.md#0-deploy-daemon-first-time-setup-and-management)).
+
 The daemon must be installed and running (see [RUNBOOK.md § Deploy daemon](RUNBOOK.md#0-deploy-daemon-first-time-setup-and-management)). systemd runs an installed copy from `~/.local/lib/deploy-daemon/current/`, never the script in this folder. Deploying a branch from the dashboard can't change the daemon's own code. Dev deploys never refresh that copy: only a prod deploy of `main` or a manual `install-deploy-daemon.sh` from a checkout on `dev`/`main` does.
+
+---
+
+## Sample data (#616)
+
+The dev Deploy page has a **Sample data** section (only on dev: its routes, `/api/dev/seed`, are 404 anywhere else, and the page doesn't show it):
+
+- **Add sample data** adds the sample blog posts, travel memories, Workspace tasks and notes, skipping any whose title is already there, and says what it did ("Added 3, 43 already there"). Adding twice adds nothing.
+- **Remove sample data** asks first, with the counts ("Remove 18 posts, 8 travel memories, 14 tasks and 6 notes?"), then deletes only items added as sample data (`is_sample`, see [DATABASE.md](DATABASE.md#sample-data-flag-is_sample)). Your own items stay, even with the same title as a sample. Sample tags go once nothing else uses them.
+- **Older copies** (one-time clean-up): items seeded before #616 aren't marked, so Remove can't see them. When there are any, the section says how many; **Show older copies** lists them (title, and slug for posts), and **Remove these older copies** deletes only the listed items that still have a sample title. "My Trip" memories from import tests aren't sample data and are never listed.
+
+The one sample list is `backend/scripts/seed-data.js`. The page, `seed-dev-data.sh` / `Seed-DevData.ps1` and the deploy's `--seed` all add from it through `backend/utils/devSeed.js` (the server scripts run `node scripts/seed-dev.js` in the backend container). Each run logs `[dev-seed] add|remove — added=N skipped=N removed=N` in the backend log, and the activity log shows `seed.add` / `seed.remove`.
 
 ---
 

@@ -95,6 +95,7 @@ Two independent methods are supported. Either can be used to obtain a JWT.
 | `GET /api/cv`, `GET /api/cv/exists` | No | Current CV download |
 | Other `/api/cv` routes | Yes | Upload, versions, delete |
 | `/api/deploy/*` | Yes | Admin JWT or scoped service JWT |
+| `/api/dev/seed`, `/api/dev/seed/older-copies` | Yes | **Dev only (#616):** 404 for every request unless `DEPLOY_ENV=dev`, checked on each request before the login. Adds, counts and removes sample data. `Cache-Control: no-store` |
 | `GET /api/audit` | Yes | Admin activity log |
 | `GET /api/search`, `GET /api/github/activity` | No | Published content; public GitHub activity |
 | `POST /api/stats/visit` | No | Records a page visit |
@@ -107,6 +108,10 @@ Two independent methods are supported. Either can be used to obtain a JWT.
 | `GET /health` | No | **Internal only** â€” direct backend port; nginx does not proxy this path (#279). The public health check is `GET /api/health` |
 
 **Deploy branch input (#627).** `POST /api/deploy` takes a `branch` that ends up as an argument to `switch-branch.sh` and `deploy.sh` on the host. It is checked twice: the backend requires `^[A-Za-z0-9._/-]+$`, no `..`, no leading `-`, and that the branch is in `git branch -r`; the deploy daemon re-checks the same rule before running anything. It is only ever passed quoted, never through `eval`. Prod ignores it and deploys `main`. The backend runs all git commands as the repo folder's owner (not root) with a minimal environment, so a Fetch can't leave root-owned files in the host repo's `.git`.
+
+**Deploy options (#616).** `POST /api/deploy` may take `options`, an object of `true`/`false`. The backend accepts only `seed` and `skip_regression` (dev) and `dry_run` (dev and prod); an unknown name, a non-boolean value or an option not allowed on this environment is a 400, and nothing is queued or audited. Ticked names go into the trigger as `{ "name": true }`. The deploy daemon checks them again with the same rules and maps each name to a fixed flag (`--seed`, `--dry-run`, `--skip-regression`); no text from the trigger reaches the command line, and anything it rejects refuses the whole run before the branch switch. Options are queued only when the running daemon has written `deploy_options=1` to `~/deploy-queue/.daemon-features` (409 otherwise), so an older daemon can't silently ignore a Dry run and deploy for real.
+
+**Dev sample data (#616).** `/api/dev/seed` checks `DEPLOY_ENV` on every request and is 404 anywhere but dev, before any login check, so its existence isn't advertised. Then the usual order: rate limit (20/min, inline), `resolveUser`, `authenticate`. Rows it adds carry `is_sample = true`; no normal create or update schema has that field, so it can't be set or cleared through the content APIs. **Remove** deletes only `is_sample` rows. The one-time older-copies delete takes a list of `{type, id}` (strict schema, at most 2000) and deletes only ids that are still unflagged and still have a sample title, so a confirmed list can't be used to delete anything else.
 
 ---
 
@@ -143,6 +148,7 @@ The following routes are rate-limited using the `rate_limits` table (DB-backed â
 | `/api/posts`, `/api/ai-blog`, `/api/travel`, `/api/audit` | 120/min each |
 | `/api/upload`, `/api/cv` | 30/min each |
 | `/api/deploy` | 60/min reads, 10/min writes |
+| `/api/dev/seed` (dev only) | 20/min |
 | `/api/debug` reports and error list | 50/min |
 | `/api/stats`, `/api/search`, `/api/health` | 60/min each |
 
