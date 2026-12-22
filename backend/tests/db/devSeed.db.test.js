@@ -16,9 +16,14 @@ const TOTAL = BLOG_POSTS.length + TRAVEL_MEMORIES.length + WORKSPACE_TASKS.lengt
 const one = async (sql, params = []) => (await pool.query(sql, params)).rows[0];
 const count = async (sql, params = []) => (await one(sql, params)).n;
 
+// schema.sql lacks migration 002's media columns (full_url, thumb_url,
+// media_status), which the travel routes read, so apply 002 as a real DB has it
+const media002 = await readFile(new URL('../../db/migrations/002_media_processing_columns.sql', import.meta.url), 'utf8');
+
 const originalEnv = process.env.DEPLOY_ENV;
 beforeEach(async () => {
   await resetWorkspace();
+  await pool.query(media002);
   await pool.query('TRUNCATE posts CASCADE');
   process.env.DEPLOY_ENV = 'dev';
 });
