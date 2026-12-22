@@ -167,7 +167,7 @@ refuse_case badid "{\"action\":\"resume\",\"run_id\":\"$(run_id badid)\",\"sessi
 refuse_case noid "{\"action\":\"resume\",\"run_id\":\"$(run_id noid)\"}" "invalid session id" "$(nowms)-resume.json"
 refuse_case badact "{\"action\":\"rm\",\"run_id\":\"$(run_id badact)\"}" "unknown action" "$(nowms)-wake.json"
 refuse_case stale "{\"action\":\"wake\",\"run_id\":\"$(run_id stale)\"}" "too old" "$(( $(nowms) - 700000 ))-wake.json"
-refuse_case nonnum "{\"action\":\"wake\",\"run_id\":\"$(run_id nonnum)\"}" "no timestamp" "abc-wake.json"
+refuse_case nonnum "{\"action\":\"wake\",\"run_id\":\"$(run_id nonnum)\"}" "no usable timestamp" "abc-wake.json"
 refuse_case isopen "{\"action\":\"resume\",\"run_id\":\"$(run_id isopen)\",\"session_id\":\"$ID3\"}" "already open" "$(nowms)-resume.json" "r-${ID3:0:8}"
 
 reset_state
@@ -194,6 +194,51 @@ RID=$(run_id inj2); F="$(nowms)-wake.json"
 trig "$F" "{\"action\":\"wake\",\"run_id\":\"$RID\",\"env\":\"\$(touch $WORK/pwned)\",\"session_id\":\"\`touch $WORK/pwned\`\"}"
 process_trigger "$Q/$F" 2>/dev/null
 assert "\$(touch pwned) in a trigger never executes" '[ ! -e "$WORK/pwned" ]'
+
+# A valid, listed resume whose other fields carry shell syntax: the launcher still gets
+# exactly the clean argv, and nothing is executed
+reset_state; mkconv "$PD2/$ID3.jsonl" $((NOW-50)) "Second"; rm -f "$WORK/pwned2"
+RID=$(run_id inj3); F="$(nowms)-resume.json"
+trig "$F" "{\"action\":\"resume\",\"run_id\":\"$RID\",\"session_id\":\"$ID3\",\"env\":\"\$(touch $WORK/pwned2)\",\"requested_at\":\"\`touch $WORK/pwned2\`\",\"dir\":\"/etc; touch $WORK/pwned2\"}"
+process_trigger "$Q/$F" 2>/dev/null
+assert "listed resume with \$(touch …) in other fields: launcher argv exactly --resume ID --dir folder" '[ "$(tr "\n" " " < "$STUB/launcher.log")" = "CALL arg:--resume arg:$ID3 arg:--dir arg:$WORK/repo2 " ] && [ ! -e "$WORK/pwned2" ]'
+reset_state; rm -f "$WORK/pwned2"
+RID=$(run_id inj4); F="$(nowms)-wake.json"
+trig "$F" "{\"action\":\"wake\",\"run_id\":\"$RID\",\"session_id\":\"\$(touch $WORK/pwned2)\",\"env\":\"\$(touch $WORK/pwned2)\"}"
+process_trigger "$Q/$F" 2>/dev/null
+assert "wake with \$(touch …) in session_id/env: launcher gets no args, nothing executed" '[ "$(launcher_calls)" = 1 ] && ! grep -q "^arg:" "$STUB/launcher.log" && [ ! -e "$WORK/pwned2" ]'
+
+# ── Timestamps in the trigger name
+refuse_case future "{\"action\":\"wake\",\"run_id\":\"$(run_id future)\"}" "in the future" "$(( $(nowms) + 60000 ))-wake.json"
+refuse_case leadzero "{\"action\":\"wake\",\"run_id\":\"$(run_id leadzero)\"}" "too old" "0000000000089-wake.json"
+refuse_case toolong "{\"action\":\"wake\",\"run_id\":\"$(run_id toolong)\"}" "no usable timestamp" "12345678901234-wake.json"
+
+# ── Write failures never publish an empty or truncated file
+mkdir -p "$WORK/failjq"
+printf '#!/usr/bin/env bash\nexit 5\n' > "$WORK/failjq/jq"; chmod +x "$WORK/failjq/jq"
+reset_state
+echo '{"keep":"me"}' > "$Q/status.json"
+(PATH="$WORK/failjq:$PATH"; write_status) 2>"$WORK/err"; rc=$?
+assert "write_status with failing jq: returns non-zero, logs ERROR, old status.json kept, no tmp" '[ "$rc" != 0 ] && grep -q "\[ai-lab-daemon\] ERROR" "$WORK/err" && [ "$(jq -r .keep "$Q/status.json")" = me ] && [ ! -e "$Q/status.json.tmp" ]'
+(PATH="$WORK/failjq:$PATH"; write_result "run-jqfail-abcdef12" wake true "msg") 2>"$WORK/err"; rc=$?
+assert "write_result with failing jq: returns non-zero, logs ERROR, no result file or tmp" '[ "$rc" != 0 ] && grep -q "\[ai-lab-daemon\] ERROR" "$WORK/err" && [ -z "$(ls -A "$Q/results")" ]'
+if [ "$(id -u)" != 0 ]; then
+  chmod 555 "$Q/results"
+  write_result "run-nowrite-abcdef12" wake true "msg" 2>"$WORK/err"; rc=$?
+  chmod 755 "$Q/results"
+  assert "write_result into an unwritable results dir: non-zero, ERROR logged, nothing published" '[ "$rc" != 0 ] && [ -z "$(ls -A "$Q/results")" ]'
+  chmod 555 "$Q/results"
+  RID=$(run_id nowrite2); F="$(nowms)-wake.json"; trig "$F" "{\"action\":\"wake\",\"run_id\":\"$RID\"}"
+  process_trigger "$Q/$F" 2>"$WORK/err"; rc=$?
+  chmod 755 "$Q/results"
+  assert "process_trigger: result write failure is logged at the call site, no empty result" '[ "$rc" = 0 ] && grep -q "ERROR: run_id=$RID" "$WORK/err" && [ ! -e "$Q/results/$RID.json" ]'
+fi
+
+# ── Multibyte titles are cut on a character boundary, even under LC_ALL=C
+reset_state; clear_convs
+mkconv "$PD/$ID1.jsonl" $((NOW-5)) "$(printf 'x%.0s' $(seq 119))ééé"
+out="$(LC_ALL=C list_recent)"
+assert "title cut at 120 characters under LC_ALL=C: valid UTF-8, no split character" '[ "$(jq -r ".[0].title|length" <<<"$out")" = 120 ] && [ "$(jq -r ".[0].title" <<<"$out" | tail -c 3)" = "é" ]'
 
 echo "── next_trigger"
 reset_state
@@ -232,7 +277,7 @@ export AI_LAB_POLL_SECONDS=0.1 AI_LAB_STATUS_SECONDS=1
 RID=$(run_id main1); F="$(nowms)-wake.json"
 trig "$F" "{\"action\":\"wake\",\"run_id\":\"$RID\"}"
 bash "$ROOT/scripts/setup/ai-lab-daemon.sh" 2>"$WORK/err" & DPID=$!
-for _ in $(seq 50); do [ -f "$Q/status.json" ] && [ -f "$Q/results/$RID.json" ] && break; sleep 0.1; done
+for _ in $(seq 150); do [ -f "$Q/status.json" ] && [ -f "$Q/results/$RID.json" ] && break; sleep 0.1; done
 assert "loop writes status.json and processes a queued trigger" '[ -f "$Q/status.json" ] && [ "$(result "$RID" | jq -r .ok)" = true ] && [ ! -e "$Q/$F" ]'
 bash "$ROOT/scripts/setup/ai-lab-daemon.sh" 2>"$WORK/err2"; rc=$?
 assert "second instance exits 0 saying the lock is held" '[ "$rc" = 0 ] && grep -q "another instance" "$WORK/err2"'

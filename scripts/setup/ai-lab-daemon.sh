@@ -100,9 +100,9 @@ iso_from_epoch() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 
 # Drop control characters; cut to $2 characters
 clean_text() {
-  local t
-  t="$(printf '%s' "$1" | tr -d '[:cntrl:]')"
-  printf '%s' "${t:0:$2}"
+  # tr drops ASCII control bytes (multibyte bytes are >= 0x80, untouched); jq cuts by
+  # code point, so a UTF-8 character is never split, whatever the locale
+  printf '%s' "$1" | tr -d '[:cntrl:]' | jq -Rjs --argjson n "$2" '.[0:$n]'
 }
 
 open_window_names() {
@@ -159,8 +159,8 @@ list_recent() {
       branch="$(conversation_branch "$f")"
       entry="$(jq -n --arg id "$id" --arg title "$title" --arg folder "$folder" \
         --arg branch "$branch" --arg updated "$(iso_from_epoch "${mtime%.*}")" --argjson open "$open" \
-        '{id:$id, title:$title, folder:$folder, branch:$branch, updated_at:$updated, open:$open}')"
-      out="$(jq -c --argjson e "$entry" '. + [$e]' <<<"$out")"
+        '{id:$id, title:$title, folder:$folder, branch:$branch, updated_at:$updated, open:$open}')" || return 1
+      out="$(jq -c --argjson e "$entry" '. + [$e]' <<<"$out")" || return 1
       n=$((n + 1))
     done < <(printf '%s\n' "${rows[@]}" | sort -t$'\t' -k1,1nr)
   fi
@@ -175,15 +175,22 @@ write_status() {
     windows_json="$(open_window_names | jq -R . | jq -s -c .)"
   fi
   pgrep -u "$(id -u)" -f -- 'remote-control' >/dev/null 2>&1 && rc=true
-  recent="$(list_recent)"
+  if ! recent="$(list_recent)"; then
+    log "ERROR: write_status could not list conversations — status.json left as it was"
+    return 1
+  fi
   tmp="$QUEUE_DIR/status.json.tmp"
   jq -n --arg written "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg instance "$INSTANCE" \
     --arg mode "$MODE" --arg session "$SESSION" --argjson running "$running" \
     --argjson windows "$windows_json" --argjson rc "$rc" --argjson recent "$recent" \
     '{version:1, written_at:$written, instance:$instance, mode:$mode,
       session:{name:$session, running:$running, windows:$windows},
-      remote_control:$rc, recent:$recent}' > "$tmp"
-  mv -f "$tmp" "$QUEUE_DIR/status.json"
+      remote_control:$rc, recent:$recent}' > "$tmp" || {
+    log "ERROR: write_status could not build status.json — left as it was"
+    rm -f "$tmp"
+    return 1
+  }
+  mv -f "$tmp" "$QUEUE_DIR/status.json" || { log "ERROR: write_status could not publish status.json"; rm -f "$tmp"; return 1; }
 }
 
 # ── Triggers
@@ -191,13 +198,17 @@ write_result() { # run_id action ok(true|false) message
   local tmp="$QUEUE_DIR/results/.$1.tmp"
   jq -n --arg run_id "$1" --arg action "$2" --argjson ok "$3" --arg message "$4" \
     --arg finished "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    '{run_id:$run_id, action:$action, ok:$ok, message:$message, finished_at:$finished}' > "$tmp"
-  mv -f "$tmp" "$QUEUE_DIR/results/$1.json"
+    '{run_id:$run_id, action:$action, ok:$ok, message:$message, finished_at:$finished}' > "$tmp" || {
+    log "ERROR: could not build result run_id=$1 — no result file written"
+    rm -f "$tmp"
+    return 1
+  }
+  mv -f "$tmp" "$QUEUE_DIR/results/$1.json" || { log "ERROR: could not publish result run_id=$1"; rm -f "$tmp"; return 1; }
 }
 
 refuse() { # run_id action reason
   log "refused run_id=$1 action=${2:-?} outcome=refused reason=$3"
-  write_result "$1" "${2:-unknown}" false "$3"
+  write_result "$1" "${2:-unknown}" false "$3" || log "ERROR: run_id=$1 outcome=refused but no result could be written"
   write_status || log "WARN: write_status failed after refusal run_id=$1"
   return 0
 }
@@ -225,11 +236,16 @@ process_trigger() {
   esac
 
   ts="${name%%-*}"
-  if ! [[ "$ts" =~ ^[0-9]+$ ]]; then
-    refuse "$run_id" "$action" "trigger file name has no timestamp"; return 0
+  if ! [[ "$ts" =~ ^[0-9]{1,13}$ ]]; then
+    refuse "$run_id" "$action" "trigger file name has no usable timestamp"; return 0
   fi
   now_ms="$(date +%s%3N)"
-  age_ms=$((now_ms - ts))
+  age_ms=$((now_ms - 10#$ts))
+  # up to 5 s of skew is tolerated: a strict "< 0" once refused a fresh trigger in 1 of ~10
+  # test runs on the server (queued and read within milliseconds)
+  if [ "$age_ms" -lt -5000 ]; then
+    refuse "$run_id" "$action" "request is dated in the future — check the clock"; return 0
+  fi
   if [ "$age_ms" -gt $((TRIGGER_MAX_AGE_SECONDS * 1000)) ]; then
     refuse "$run_id" "$action" "request is too old ($((age_ms / 1000))s) — nobody is waiting for it, ask again"; return 0
   fi
@@ -239,7 +255,10 @@ process_trigger() {
     if ! [[ "$session_id" =~ $SESSION_ID_RE ]]; then
       refuse "$run_id" "$action" "invalid session id"; return 0
     fi
-    recent="$(list_recent)"
+    if ! recent="$(list_recent)"; then
+      log "ERROR: run_id=$run_id could not list conversations"
+      refuse "$run_id" "$action" "could not list conversations"; return 0
+    fi
     folder="$(jq -r --arg id "$session_id" '[.[] | select(.id == $id)][0].folder // empty' <<<"$recent")"
     if [ -z "$folder" ]; then
       refuse "$run_id" "$action" "session not in recent list"; return 0
@@ -251,17 +270,16 @@ process_trigger() {
   fi
 
   log "running run_id=$run_id action=$action"
-  if out="$("$LAUNCHER" ${args[@]+"${args[@]}"} </dev/null 2>&1)"; then rc=0; else rc=$?; fi
-  msg="$(printf '%s\n' "$out" | tail -1 | tr -d '[:cntrl:]')"
-  msg="${msg:0:300}"
+  if out="$("$LAUNCHER" ${args[@]+"${args[@]}"} </dev/null 2>&1 9>&-)"; then rc=0; else rc=$?; fi
+  msg="$(clean_text "$(printf '%s\n' "$out" | tail -1)" 300)"
   if [ "$rc" -eq 0 ]; then
     [ -n "$msg" ] || msg="done"
     log "finished run_id=$run_id action=$action outcome=ok"
-    write_result "$run_id" "$action" true "$msg"
+    write_result "$run_id" "$action" true "$msg" || log "ERROR: run_id=$run_id action=$action ran but its result could not be written"
   else
     [ -n "$msg" ] || msg="launcher failed"
     log "finished run_id=$run_id action=$action outcome=failed rc=$rc reason=$msg"
-    write_result "$run_id" "$action" false "$msg (exit $rc)"
+    write_result "$run_id" "$action" false "$msg (exit $rc)" || log "ERROR: run_id=$run_id action=$action failed and its result could not be written"
   fi
   write_status || log "WARN: write_status failed after run_id=$run_id"
   return 0
@@ -317,7 +335,7 @@ main() {
       # rc 2 (trigger could not be deleted) falls through to the sleep: no hot loop
       process_trigger "$trigger" && continue
     fi
-    sleep "$POLL_SECONDS" &
+    sleep "$POLL_SECONDS" 9>&- &
     sleeper=$!
     wait "$sleeper" || true
   done
