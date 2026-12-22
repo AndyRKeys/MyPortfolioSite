@@ -47,10 +47,14 @@ EOF
   cat > "$repo/scripts/deploy/deploy.sh" <<EOF
 #!/usr/bin/env bash
 echo "deploy \$*" >> "$CALLS"
+echo "\${DEPLOY_LOG_ROTATED:-unset}" > "$WORK/rotated-flag"
 EOF
 }
 make_stub_repo "$WORK/dev"
 make_stub_repo "$WORK/prod"
+# Each repo starts on its env's deploy branch (no commits needed for symbolic-ref)
+git -C "$WORK/dev"  symbolic-ref HEAD refs/heads/dev
+git -C "$WORK/prod" symbolic-ref HEAD refs/heads/main
 
 export DEPLOY_DAEMON_QUEUE_DIR="$WORK/queue"
 export DEPLOY_DAEMON_REPO_DEV="$WORK/dev"
@@ -135,12 +139,76 @@ assert_eq "prod ignores a requested branch and deploys main" "$(calls)" \
   "switch main $WORK/prod|deploy --env prod main"
 assert_grep "  says so in the journal" "prod ignores requested branch" "$WORK/journal.log"
 
-echo "── Rollback (unchanged: no branch switch)"
+echo "── Rollback: on the deploy branch, no switch; elsewhere, switch first (#629 review)"
 
 reset_case
 run_trigger '{"env":"dev","rollback_sha":"abc1234","branch":"feature/ignored"}'
-assert_eq "rollback runs deploy.sh --rollback only, never switch-branch" "$(calls)" \
+assert_eq "repo on dev: rollback runs deploy.sh --rollback only, no switch" "$(calls)" \
   "deploy --env dev --rollback abc1234"
+assert_grep "  log says no switch was needed" "rollback env=dev sha=abc1234 — repo already on dev, no switch" "$DEV_LOG"
+
+reset_case
+git -C "$WORK/dev" symbolic-ref HEAD refs/heads/feature/x
+run_trigger '{"env":"dev","rollback_sha":"abc1234"}'
+assert_eq "repo on a feature branch: switch to dev BEFORE the rollback" "$(calls)" \
+  "switch dev $WORK/dev|deploy --env dev --rollback abc1234"
+assert_grep "  log names the branch it was on" "repo is on feature/x, not dev; switching to dev first" "$DEV_LOG"
+assert_grep "  switch-branch output goes to the deploy log" "stub branch='dev'" "$DEV_LOG"
+
+reset_case
+echo 4 > "$WORK/switch-rc"
+run_trigger '{"env":"dev","rollback_sha":"abc1234"}'
+assert_eq "switch to dev fails: rollback NOT run (feature branch never reset)" "$(calls)" "switch dev $WORK/dev"
+assert_grep "  log says why, with exit code" "\[deploy-daemon\] switch failed branch=dev env=dev rc=4 — rollback NOT run" "$DEV_LOG"
+assert_grep "  start banner for Deploy history" "║ +🚀 +Dev Deploy +— " "$DEV_LOG"
+assert_grep "  DEPLOY FAILED banner ends the dashboard stream" "║ +❌ +DEPLOY FAILED +— +dev +— " "$DEV_LOG"
+
+reset_case
+git -C "$WORK/dev" update-ref -d HEAD 2>/dev/null; printf '%s\n' 0123456789abcdef0123456789abcdef01234567 > "$WORK/dev/.git/HEAD"
+run_trigger '{"env":"dev","rollback_sha":"abc1234"}'
+assert_eq "detached HEAD: switch to dev before the rollback" "$(calls)" \
+  "switch dev $WORK/dev|deploy --env dev --rollback abc1234"
+git -C "$WORK/dev" symbolic-ref HEAD refs/heads/dev
+
+reset_case
+run_trigger '{"env":"prod","rollback_sha":"abc1234"}'
+assert_eq "prod on main: rollback without a switch" "$(calls)" "deploy --env prod --rollback abc1234"
+reset_case
+git -C "$WORK/prod" symbolic-ref HEAD refs/heads/dev
+run_trigger '{"env":"prod","rollback_sha":"abc1234"}'
+assert_eq "prod not on main: switch to main before the rollback" "$(calls)" \
+  "switch main $WORK/prod|deploy --env prod --rollback abc1234"
+git -C "$WORK/prod" symbolic-ref HEAD refs/heads/main
+
+echo "── Log rotation happens once per run: the daemon's, not deploy.sh's (#629 review)"
+
+reset_case; rm -f "$WORK/rotated-flag"
+run_trigger '{"env":"dev","branch":"dev"}'
+assert_eq "repo without rotate-log.sh: deploy.sh told to rotate itself" "$(cat "$WORK/rotated-flag")" "0"
+reset_case; rm -f "$WORK/rotated-flag"
+mkdir -p "$WORK/dev/scripts/ops"
+cp "$DEPLOY_DIR/../ops/rotate-log.sh" "$WORK/dev/scripts/ops/rotate-log.sh"
+run_trigger '{"env":"dev","branch":"dev"}'
+assert_eq "daemon rotated: deploy.sh gets DEPLOY_LOG_ROTATED=1" "$(cat "$WORK/rotated-flag")" "1"
+reset_case; rm -f "$WORK/rotated-flag"
+run_trigger '{"env":"dev","rollback_sha":"abc1234"}'
+assert_eq "  rollbacks too" "$(cat "$WORK/rotated-flag")" "1"
+rm -rf "$WORK/dev/scripts/ops"
+
+# The real deploy.sh: skips its rotation only when told. A stub docker that
+# fails makes it stop at its first prerequisite check, right after rotating.
+DH="$WORK/deploy-home"; mkdir -p "$DH/logs" "$WORK/nodocker"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/nodocker/docker"; chmod +x "$WORK/nodocker/docker"
+run_real_deploy() {
+  rm -f "$DH/logs/"*; printf 'old run line\n%.0s' {1..20} > "$DH/logs/dev-deploy.log"
+  env HOME="$DH" PATH="$WORK/nodocker:$PATH" ROTATE_MAX_BYTES=10 "$@" \
+    bash "$DEPLOY_DIR/deploy.sh" --env dev --quiet > "$WORK/real-deploy.out" 2>&1
+}
+run_real_deploy DEPLOY_LOG_ROTATED=1
+[ ! -e "$DH/logs/dev-deploy.log.1" ] && pass "real deploy.sh with DEPLOY_LOG_ROTATED=1: log NOT rotated again" || fail "real deploy.sh rotated despite DEPLOY_LOG_ROTATED=1"
+assert_grep "  says why in the log" "\[deploy:log-rotate\] step=[0-9]+ skip file=.* reason=rotated-by-daemon" "$DH/logs/dev-deploy.log"
+run_real_deploy
+[ -e "$DH/logs/dev-deploy.log.1" ] && pass "real deploy.sh run by hand (no flag): log rotated as before" || { fail "real deploy.sh by hand did not rotate"; tail -5 "$WORK/real-deploy.out"; }
 
 echo "── Bad triggers"
 
@@ -166,8 +234,10 @@ assert_grep "  deploy log says why" "reason=git-ownership" "$DEV_LOG"
 assert_grep "  FAILED banner written" "DEPLOY FAILED — dev —" "$DEV_LOG"
 reset_case
 export GIT_OWNERSHIP_EXPECT_UID=99999
+git -C "$WORK/dev" symbolic-ref HEAD refs/heads/feature/x
 run_trigger '{"env":"dev","rollback_sha":"abc1234"}'
-assert_eq "foreign-owned .git: rollback NOT run either" "$(calls)" ""
+assert_eq "foreign-owned .git: rollback NOT run either (nor its switch)" "$(calls)" ""
+git -C "$WORK/dev" symbolic-ref HEAD refs/heads/dev
 unset GIT_OWNERSHIP_EXPECT_UID
 
 echo "── Run IDs: every request's output starts with its marker (#632)"
@@ -285,6 +355,17 @@ kill -9 "$HOLDER"; wait "$HOLDER" 2>/dev/null
 wait_for "^deploy --env dev dev" "$CALLS" 100 && pass "  holder dies: waiting daemon takes over and runs the trigger" || fail "  waiting daemon never ran the trigger"
 assert_grep "  journal says the lock was released" "lock released by the other daemon" "$WORK/d4.log"
 kill -9 "$DPID"; wait "$DPID" 2>/dev/null
+
+echo "── Which code the daemon runs (#629 review)"
+
+DAEMON_DIR_SAVED="$DAEMON_DIR"
+DAEMON_DIR="$WORK/no-install"; mkdir -p "$DAEMON_DIR"
+report_daemon_code > "$WORK/code.log" 2>&1
+assert_grep "no INSTALLED file: WARN that it runs from a checkout, with the fix" "WARN: running from .* not an installed copy.*install-deploy-daemon.sh" "$WORK/code.log"
+printf 'branch=main\ncommit=0123456789abcdef0123\n' > "$DAEMON_DIR/INSTALLED"
+report_daemon_code > "$WORK/code.log" 2>&1
+assert_grep "installed copy: journal names branch and commit" "code: installed copy dir=.* branch=main commit=0123456789ab" "$WORK/code.log"
+DAEMON_DIR="$DAEMON_DIR_SAVED"
 
 echo "── switch-branch.sh (real script, throwaway remote)"
 

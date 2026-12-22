@@ -8,7 +8,11 @@
 #   env           dev | prod (required)
 #   branch        branch to deploy (#627). Default dev (dev) / main (prod).
 #                 Prod always deploys main, whatever is sent.
-#   rollback_sha  rollback request: deploy.sh --rollback <sha>, no branch switch.
+#   rollback_sha  rollback request: deploy.sh --rollback <sha>. If the repo is
+#                 not on the env's deploy branch (dev / main) — e.g. a feature
+#                 branch was deployed from the dashboard — it is switched there
+#                 first, so the reset can't move a feature branch onto a dev
+#                 commit (#629 review). Already on it: no switch, no fetch.
 #   run_id        (#632) written to the deploy log as "[deploy-daemon] run=<id>"
 #                 before anything else of this run, so the admin console's
 #                 stream follows only its own run, never an earlier one's banner.
@@ -29,8 +33,15 @@
 # Switch output and failures go to ~/logs/<env>-deploy.log, which the admin
 # console streams, so the dashboard shows why a deploy stopped.
 #
-# This script is read once at start: after changing it, restart the service
-# (sudo systemctl restart deploy-daemon).
+# Where it runs from (#629 review): systemd starts an INSTALLED copy in
+# ~/.local/lib/deploy-daemon/current/ (install-deploy-daemon.sh), never this
+# file in the dev checkout — the daemon itself switches that checkout to
+# arbitrary branches, and must not end up running a feature branch's code.
+# The scripts it CALLS (switch-branch.sh, deploy.sh, rotate-log.sh) still come
+# from the repo being deployed.
+#
+# This script is read once at start: after installing a new copy, restart the
+# service (sudo systemctl restart deploy-daemon).
 #
 # Test seams (scripts/tests/test-deploy-daemon.sh): DEPLOY_DAEMON_QUEUE_DIR,
 # DEPLOY_DAEMON_REPO_DEV, DEPLOY_DAEMON_REPO_PROD, DEPLOY_DAEMON_LOG_DIR,
@@ -45,12 +56,15 @@ LOG_DIR="${DEPLOY_DAEMON_LOG_DIR:-${HOME}/logs}"
 LOCK_FILE="${DEPLOY_DAEMON_LOCK_FILE:-${HOME}/.deploy-daemon.lock}"
 POLL_SECONDS="${DEPLOY_DAEMON_POLL_SECONDS:-2}"
 
-DAEMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Physical path: when run through ~/.local/lib/deploy-daemon/current (a
+# symlink the installer swaps), source the libraries from the same release
+# as this script even if a new one is installed while it starts.
+DAEMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 # shellcheck source=output-lib.sh
 . "$DAEMON_DIR/output-lib.sh"
-# Guarded: systemd starts this script from whatever the dev folder has checked
-# out. If that is a branch from before #627, a hard failure here would stop the
-# daemon from starting at all, and the dashboard could not deploy a fix.
+# Guarded: a daemon started from an old checkout or install may lack it, and a
+# hard failure here would stop the daemon from starting at all, so the
+# dashboard could not deploy a fix.
 if [ -f "$DAEMON_DIR/git-ownership-lib.sh" ]; then
   # shellcheck source=git-ownership-lib.sh
   . "$DAEMON_DIR/git-ownership-lib.sh"
@@ -98,11 +112,40 @@ is_safe_branch() {
 
 # ── Rotate the deploy log before this run writes its first line (#559),
 # exactly as dev-deploy.ps1 does. Guarded: older checkouts lack rotate-log.sh.
+# Sets LOG_ROTATED=1 when the rotation step ran, so deploy.sh is told not to
+# rotate again (DEPLOY_LOG_ROTATED=1): a second rotation after the run marker
+# would move the marker into <log>.1 (#629 review).
+LOG_ROTATED=0
 rotate_deploy_log() {
   local repo="$1"
+  LOG_ROTATED=0
   if [ -f "$repo/scripts/ops/rotate-log.sh" ]; then
-    bash "$repo/scripts/ops/rotate-log.sh" "$DEPLOY_LOG" >> "$DEPLOY_LOG" 2>&1 9>&- || true
+    if bash "$repo/scripts/ops/rotate-log.sh" "$DEPLOY_LOG" >> "$DEPLOY_LOG" 2>&1 9>&-; then
+      LOG_ROTATED=1
+    else
+      echo "[deploy-daemon] WARN: rotating $DEPLOY_LOG failed — deploy.sh will try its own rotation" >&2
+    fi
   fi
+}
+
+# deploy.sh, with DEPLOY_LOG_ROTATED=1 when this daemon already rotated the
+# log for this run. fd 9 (the daemon lock) closed for the child.
+run_deploy_sh() {
+  local repo="$1"; shift
+  DEPLOY_LOG_ROTATED="$LOG_ROTATED" bash "$repo/scripts/deploy/deploy.sh" "$@" 9>&-
+}
+
+# ── Switch the repo to a branch; on failure write the refusal the dashboard
+# needs and return non-zero. what = deploy | rollback (for the message).
+switch_or_reject() {
+  local env_val="$1" branch="$2" what="$3"
+  local rc=0
+  bash "$REPO_DIR/scripts/deploy/switch-branch.sh" "$branch" "$REPO_DIR" >> "$DEPLOY_LOG" 2>&1 9>&- || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    reject_run "$env_val" "[deploy-daemon] switch failed branch=$branch env=$env_val rc=$rc — $what NOT run (see switch-branch output above)"
+    return 1
+  fi
+  return 0
 }
 
 # ── Run IDs (#632): same rule as RUN_ID_RE in backend/utils/deployQueue.js
@@ -185,20 +228,32 @@ process_request() {
 
   begin_run "$REPO_DIR" "$env_val" "$kind" "$run_id"
 
-  # ── Rollback: reset to the given commit, no branch switch (unchanged)
+  local default_branch=dev
+  [ "$env_val" = "prod" ] && default_branch=main
+
+  # ── Rollback: reset the deploy branch to the given commit. The backend only
+  # accepts commits on the deploy branch, but the dev repo may be on any
+  # branch the dashboard deployed; deploy.sh --rollback is a hard reset of
+  # whatever is checked out, so get onto the deploy branch first.
   if [ -n "$sha" ]; then
     if ! check_git_ownership "$REPO_DIR" 2>> "$DEPLOY_LOG"; then
       reject_run "$env_val" "[deploy-daemon] rollback refused env=$env_val sha=$sha — .git has files not owned by $(id -un); fix: sudo chown -R $(id -un):$(id -gn) $REPO_DIR/.git"
       return 0
     fi
+    local current
+    current=$(git -C "$REPO_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+    if [ "$current" = "$default_branch" ]; then
+      log_both "[deploy-daemon] rollback env=$env_val sha=$sha — repo already on $default_branch, no switch"
+    else
+      log_both "[deploy-daemon] rollback env=$env_val sha=$sha — repo is on ${current:-a detached HEAD}, not $default_branch; switching to $default_branch first"
+      switch_or_reject "$env_val" "$default_branch" rollback || return 0
+    fi
     echo "[deploy-daemon] triggering rollback env=$env_val sha=$sha run=${run_id:--}"
-    bash "$REPO_DIR/scripts/deploy/deploy.sh" --env "$env_val" --rollback "$sha" 9>&- || true
+    run_deploy_sh "$REPO_DIR" --env "$env_val" --rollback "$sha" || true
     return 0
   fi
 
   # ── Deploy: switch to the branch, then deploy it
-  local default_branch=dev
-  [ "$env_val" = "prod" ] && default_branch=main
   if [ -z "$branch" ]; then
     branch="$default_branch"   # trigger from before #627, or the webhook
   elif [ "$env_val" = "prod" ] && [ "$branch" != "main" ]; then
@@ -218,15 +273,10 @@ process_request() {
   fi
 
   log_both "[deploy-daemon] switching env=$env_val branch=$branch repo=$REPO_DIR"
-  local rc=0
-  bash "$REPO_DIR/scripts/deploy/switch-branch.sh" "$branch" "$REPO_DIR" >> "$DEPLOY_LOG" 2>&1 9>&- || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    reject_run "$env_val" "[deploy-daemon] switch failed branch=$branch env=$env_val rc=$rc — deploy NOT run (see switch-branch output above)"
-    return 0
-  fi
+  switch_or_reject "$env_val" "$branch" deploy || return 0
 
   echo "[deploy-daemon] triggering deploy env=$env_val branch=$branch run=${run_id:--}"
-  bash "$REPO_DIR/scripts/deploy/deploy.sh" --env "$env_val" "$branch" 9>&- || true
+  run_deploy_sh "$REPO_DIR" --env "$env_val" "$branch" || true
   return 0
 }
 
@@ -261,6 +311,19 @@ acquire_daemon_lock() {
   echo "[deploy-daemon] lock acquired file=$LOCK_FILE pid=$$ (flock — released by the kernel if this process dies)"
 }
 
+# ── Which code this daemon is (#629 review): the installer writes INSTALLED
+# next to the scripts. Without it, the daemon is running from a checkout.
+report_daemon_code() {
+  if [ -f "$DAEMON_DIR/INSTALLED" ]; then
+    local branch commit
+    branch=$(sed -n 's/^branch=//p' "$DAEMON_DIR/INSTALLED" | head -n1)
+    commit=$(sed -n 's/^commit=//p' "$DAEMON_DIR/INSTALLED" | head -n1)
+    echo "[deploy-daemon] code: installed copy dir=$DAEMON_DIR branch=${branch:-?} commit=${commit:0:12}"
+  else
+    echo "[deploy-daemon] WARN: running from $DAEMON_DIR, not an installed copy — a branch switch of that checkout changes this daemon's code at the next restart. Fix: bash <repo>/scripts/deploy/install-deploy-daemon.sh, then install the new unit (docs/RUNBOOK.md §0)" >&2
+  fi
+}
+
 # ── Poll loop (only when executed, not when sourced by the tests)
 main() {
   mkdir -p "$QUEUE_DIR"
@@ -275,6 +338,7 @@ main() {
   fi
 
   echo "[deploy-daemon] started pid=$$ (branch deploys #627, flock + run IDs #631/#632)"
+  report_daemon_code
 
   acquire_daemon_lock || exit 1
 
