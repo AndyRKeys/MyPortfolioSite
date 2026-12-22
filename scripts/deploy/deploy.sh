@@ -14,9 +14,14 @@
 #   deploy.sh --env dev  [branch] [--skip-regression] [--quiet] [--dry-run] [--seed]
 #   deploy.sh --env prod [--rollback <sha>] [--skip-regression] [--quiet] [--dry-run]
 #
-# --seed:    dev only. After a deploy that passed every check, adds sample
-#            posts, travel memories and Workspace tasks (scripts/dev/seed-dev-data.sh).
-#            Skips what's already there. A seeding failure doesn't roll back.
+# --seed:    dev only. After a deploy that passed every check, adds the sample
+#            posts, travel memories, Workspace tasks and notes (scripts/dev/seed-dev-data.sh,
+#            list in backend/scripts/seed-data.js). Skips what's already there.
+#            A seeding failure doesn't roll back.
+#
+# The dev Deploy page can also send --seed, --dry-run and --skip-regression
+# (prod: --dry-run only) through the queued trigger; deploy-daemon.sh checks
+# them and passes these fixed flags (#616).
 #
 # --dry-run: runs all pre-flight checks (env validation, certs, nginx config,
 #            disk space) then prints what would be deployed and exits without

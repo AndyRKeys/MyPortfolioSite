@@ -37,7 +37,7 @@ const SELECT_NOTE = `
                    WHERE l.item_type = 'note' AND l.item_id = n.id), '[]') AS tags
   FROM workspace_notes n`;
 
-async function getNote(id, db = pool) {
+export async function getNote(id, db = pool) {
   const { rows } = await db.query(`${SELECT_NOTE} WHERE n.id = $1`, [id]);
   return rows[0];
 }
@@ -55,6 +55,19 @@ async function listNotes({ q, tag }) {
     [q ? likePattern(q) : null, tag ?? null],
   );
   return rows;
+}
+
+// Inserts one note and its tags inside the caller's transaction; returns its id.
+// body is CreateNoteSchema's output. isSample (#616) is for the dev seeding
+// code only (utils/devSeed.js): no request schema has an is_sample field.
+export async function insertNote(client, body, { isSample = false } = {}) {
+  const { title, body_md = '', pinned = false, tags = [] } = body;
+  const { rows } = await client.query(
+    'INSERT INTO workspace_notes (title, body_md, pinned, is_sample) VALUES ($1, $2, $3, $4) RETURNING id',
+    [title, body_md, pinned, isSample],
+  );
+  await setItemTags(client, 'note', rows[0].id, tags, { isSample });
+  return rows[0].id;
 }
 
 function fail(next, err, operation, id) {
@@ -84,15 +97,7 @@ router.get('/:id', notesRateLimit, resolveUser, authenticate, requireUuid(), asy
 
 router.post('/', notesRateLimit, resolveUser, authenticate, validate(CreateNoteSchema), async (req, res, next) => {
   try {
-    const { title, body_md = '', pinned = false, tags = [] } = req.body;
-    const note = await withTransaction(async (client) => {
-      const { rows } = await client.query(
-        'INSERT INTO workspace_notes (title, body_md, pinned) VALUES ($1, $2, $3) RETURNING id',
-        [title, body_md, pinned],
-      );
-      await setItemTags(client, 'note', rows[0].id, tags);
-      return getNote(rows[0].id, client);
-    });
+    const note = await withTransaction(async (client) => getNote(await insertNote(client, req.body), client));
     await logAudit(req, 'workspace.note.create', 'note', note.id, { title: note.title });
     res.status(201).json(note);
   } catch (err) {

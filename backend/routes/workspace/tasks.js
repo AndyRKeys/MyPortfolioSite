@@ -45,7 +45,7 @@ const SELECT_TASK = `
 const HAS_TAG = `($2::uuid IS NULL OR EXISTS (
   SELECT 1 FROM workspace_item_tags l WHERE l.item_type = 'task' AND l.item_id = t.id AND l.tag_id = $2))`;
 
-async function getTask(id, db = pool) {
+export async function getTask(id, db = pool) {
   const { rows } = await db.query(`${SELECT_TASK} WHERE t.id = $2`, [ukDate(), id]);
   return rows[0];
 }
@@ -72,6 +72,21 @@ async function listDone({ tag = null } = {}) {
 // so they always agree with the dashboard.
 export function findDueTasks(date) {
   return listOpen({ today: date, dueBy: date });
+}
+
+// Inserts one task and its tags inside the caller's transaction; returns its id.
+// body is CreateTaskSchema's output. The options are for the dev seeding code
+// only (utils/devSeed.js, #616): no request schema has is_sample, and a new
+// task is never done through the API.
+export async function insertTask(client, body, { isSample = false, done = false } = {}) {
+  const { title, details, priority = 'normal', due_date, tags = [] } = body;
+  const { rows } = await client.query(
+    `INSERT INTO workspace_tasks (title, details, priority, due_date, is_sample, done, completed_at)
+     VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6 THEN now() END) RETURNING id`,
+    [title, details || null, priority, due_date ?? null, isSample, done],
+  );
+  await setItemTags(client, 'task', rows[0].id, tags, { isSample });
+  return rows[0].id;
 }
 
 function fail(next, err, operation, id) {
@@ -105,15 +120,7 @@ router.get('/:id', tasksRateLimit, resolveUser, authenticate, noStore, requireUu
 
 router.post('/', tasksRateLimit, resolveUser, authenticate, validate(CreateTaskSchema), async (req, res, next) => {
   try {
-    const { title, details, priority = 'normal', due_date, tags = [] } = req.body;
-    const task = await withTransaction(async (client) => {
-      const { rows } = await client.query(
-        `INSERT INTO workspace_tasks (title, details, priority, due_date) VALUES ($1, $2, $3, $4) RETURNING id`,
-        [title, details || null, priority, due_date ?? null],
-      );
-      await setItemTags(client, 'task', rows[0].id, tags);
-      return getTask(rows[0].id, client);
-    });
+    const task = await withTransaction(async (client) => getTask(await insertTask(client, req.body), client));
     await logAudit(req, 'workspace.task.create', 'task', task.id, { title: task.title });
     res.status(201).json(task);
   } catch (err) {
