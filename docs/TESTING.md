@@ -104,10 +104,16 @@ bash scripts/tests/test-deploy-seed.sh   # expect: Passed: 11  Failed: 0
 bash scripts/tests/test-ssl-cert-names.sh    # expect: Passed: 15  Failed: 0
 ```
 
-`scripts/tests/test-nginx-versions.sh` (#612) runs nginx with each of the three templates and checks that every page links to styles and scripts with a `?v=<commit>` version, so browsers fetch new ones after a deploy. Same workflow; it needs `nginx`, `envsubst`, `openssl` and `curl`.
+`scripts/tests/test-certbot-hooks.sh` (#608) runs the real `install-certbot-hooks.sh` against a throwaway certificate folder, with `sudo`, `snap`, `certbot`, `docker` and `systemctl` stubbed. It checks the hooks are written, that a certificate missing `www` (or the bare domain) is reissued with `--expand` between stopping and starting nginx, without saving hooks into the renewal config, that a certbot failure still starts nginx and leaves the old certificate, and that a second run does nothing. Same workflow; it needs only `openssl`.
 
 ```bash
-bash scripts/tests/test-nginx-versions.sh   # expect: Passed: 9  Failed: 0
+bash scripts/tests/test-certbot-hooks.sh     # expect: Passed: 13  Failed: 0
+```
+
+`scripts/tests/test-nginx-versions.sh` (#612) runs nginx with each of the three templates and checks that every page links to styles and scripts with a `?v=<commit>` version, so browsers fetch new ones after a deploy. For the prod template it also checks the `www` → `andykeys.me` redirect (#608): HTTPS and HTTP, path and query kept, one hop, security headers sent, and requests by IP still served. Same workflow; it needs `nginx`, `envsubst`, `openssl` and `curl`. Without nginx locally, run it in the prod image: `docker run --rm -v "$PWD":/repo -w /repo nginx:alpine sh -c 'apk add -q bash curl git openssl; git config --global --add safe.directory /repo; bash scripts/tests/test-nginx-versions.sh'`.
+
+```bash
+bash scripts/tests/test-nginx-versions.sh   # expect: Passed: 14  Failed: 0
 ```
 
 ### Workspace tests (#548)

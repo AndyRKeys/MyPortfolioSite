@@ -447,7 +447,7 @@ check_ssl_cert_health() {
     if [ -n "$missing_names" ]; then
       dstatus ssl-cert-names status=warn host="$host" missing="${missing_names// /,}"
       dwarn "TLS cert for ${host} doesn't cover: ${missing_names} — visitors using that address get a name-mismatch warning"
-      dwarn "Reissue with every name: see PROD_ENVIRONMENT.md §SSL renewal, \"Add a name to the certificate\""
+      dwarn "Fix (reissues with every name; prod down up to a minute): bash ~/MyPortfolioSite/scripts/infra/install-certbot-hooks.sh"
       ok=0
     else
       dstatus ssl-cert-names status=ok host="$host"

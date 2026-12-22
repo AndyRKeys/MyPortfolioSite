@@ -10,7 +10,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ### Fixed
 
-- **#608:** The prod deploy now warns when the TLS certificate doesn't cover both `andykeys.me` and `www.andykeys.me`, naming the missing one (`[deploy:ssl-cert-names]`); before, it only checked the expiry date, so a certificate issued for the bare domain alone went unnoticed. `docs/PROD_ENVIRONMENT.md` has the reissue command, and the certbot example in `docs/PRE_DEPLOYMENT_CHECKLIST.md` asks for both names. New test `scripts/tests/test-ssl-cert-names.sh`.
+- **#608:** `www.andykeys.me` showed a certificate warning, because the certificate named only `andykeys.me`. Three changes:
+  - `install-certbot-hooks.sh` now checks the certificate names both, and reissues it with both if not (renewals then keep them).
+  - `www` and plain HTTP now redirect to `https://andykeys.me` in one hop, keeping the path. `www` never fully worked anyway: the backend's CORS check and passkeys only accept `andykeys.me`.
+  - The prod deploy warns when the certificate misses a name (`[deploy:ssl-cert-names]`); it only checked the expiry date before.
+
+  New tests `test-ssl-cert-names.sh` and `test-certbot-hooks.sh`, and redirect checks in `test-nginx-versions.sh`.
 
 ---
 

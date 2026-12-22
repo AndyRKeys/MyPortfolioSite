@@ -152,7 +152,7 @@ Automatic. The certbot **snap** ships `snap.certbot.renew.timer` (runs twice dai
 
 Expect ~10–30 s of prod downtime per actual renewal (roughly every 60 days).
 
-**Install / repair** certbot and the hooks (idempotent — also run by `server-setup.sh` and `migration-restore.sh`):
+**Install / repair** certbot and the hooks (idempotent — also run by `server-setup.sh` and `migration-restore.sh`). It also checks that the certificate names both `andykeys.me` and `www.andykeys.me`, and if one is missing it reissues the certificate with both (prod is down for up to a minute while it does; see below):
 
 ```bash
 bash ~/MyPortfolioSite/scripts/infra/install-certbot-hooks.sh
@@ -180,13 +180,18 @@ sudo less /var/log/letsencrypt/letsencrypt.log
 sudo certbot renew --cert-name andykeys.me
 ```
 
-**Add a name to the certificate** (#608). nginx answers to both `andykeys.me` and `www.andykeys.me`, so the certificate must list both; the deploy warns (`[deploy:ssl-cert-names] status=warn missing=…`) when it doesn't. Renewal keeps whatever names the certificate already has, so a missing name needs a reissue. It needs sudo and takes the site down for up to a minute; if certbot fails, nginx starts again with the current certificate:
+**Add a name to the certificate** (#608). nginx answers to `andykeys.me` and `www.andykeys.me` (`www` only to redirect to `andykeys.me`), and the browser checks the certificate before it sees the redirect, so the certificate must list both. Renewals keep whatever names a certificate already has, so a missing name needs a one-off reissue. The deploy warns when one is missing (`[deploy:ssl-cert-names] status=warn missing=…`). To fix it, run the install script above: it stops nginx, runs `certbot certonly --standalone --cert-name andykeys.me --expand -d andykeys.me -d www.andykeys.me`, and starts nginx again, even if certbot fails. Renewals then keep both names. Check afterwards:
 
 ```bash
-sudo -v && { docker stop portfolio_prod-nginx-1; sudo certbot certonly --standalone --cert-name andykeys.me --expand -d andykeys.me -d www.andykeys.me; docker start portfolio_prod-nginx-1; }
+# Expect DNS:andykeys.me, DNS:www.andykeys.me
+echo | openssl s_client -connect localhost:443 -servername andykeys.me 2>/dev/null | openssl x509 -noout -ext subjectAltName
+# Expect "all simulated renewals succeeded"
+sudo certbot renew --dry-run
 ```
 
-Then check the names (command above) and `sudo certbot renew --dry-run`.
+### One address: www redirects to andykeys.me
+
+`https://www.andykeys.me/…` and `http://` on either name return `301` to `https://andykeys.me/…`, keeping the path and query, in one hop (`nginx-portfolio.conf.template`, #608). The site needs one address: the backend's CORS check only accepts `andykeys.me` (`SITE_HOST`), passkeys are bound to it (`WEBAUTHN_ORIGIN`), and browsers keep logins separately for each address. Requests by IP or for an unknown name still get the site, as before.
 
 When pasting these over SSH, keep each command on one line — a terminal-wrapped `tee` into a hook file writes a broken hook (seen in #554).
 
