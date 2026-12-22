@@ -24,6 +24,9 @@ on:
       - 'scripts/tests/lib-postgres.sh'
       - 'scripts/tests/test-nginx-versions.sh'
       - 'scripts/tests/test-deploy-seed.sh'
+      - 'scripts/tests/test-ssl-cert-names.sh'
+      - 'scripts/tests/test-certbot-hooks.sh'
+      - 'scripts/infra/install-certbot-hooks.sh'
       - 'scripts/dev/seed-dev-data.sh'
       - 'scripts/infra/dev-cert.sh'
       - 'scripts/infra/acme-dns-auth.py'
@@ -58,6 +61,10 @@ jobs:
         run: bash scripts/tests/test-deploy-messages.sh
       - name: Seeding dev from the deploy (#548)
         run: bash scripts/tests/test-deploy-seed.sh
+      - name: Certificate names (#608)
+        run: bash scripts/tests/test-ssl-cert-names.sh
+      - name: Certificate reissue in install-certbot-hooks.sh (#608)
+        run: bash scripts/tests/test-certbot-hooks.sh
       # acme-dns is a local stand-in; docker, dig and crontab are stubbed
       - name: Dev site certificate (#626)
         run: bash scripts/tests/test-dev-cert.sh

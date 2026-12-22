@@ -300,7 +300,8 @@ bash scripts/deploy/server-setup.sh yourdomain.com
 - [ ] **Fix the root cause, then re-run certbot**
 
   ```bash
-  sudo certbot certonly --standalone -d yourdomain.com
+  # Every name nginx answers to, or visitors using the missing one get a warning (#608)
+  sudo certbot certonly --standalone -d yourdomain.com -d www.yourdomain.com
   ```
 
   Don't manually create SSL files — certbot creates them automatically

@@ -90,7 +90,7 @@ echo ""
 echo "--- Installing certbot + renewal hooks ---"
 # Snap certbot brings its own renewal timer; the hooks stop/start the nginx
 # container so the standalone authenticator can bind port 80 on renewal (#554).
-bash "$REPO_DIR/scripts/infra/install-certbot-hooks.sh"
+DOMAIN="$DOMAIN" bash "$REPO_DIR/scripts/infra/install-certbot-hooks.sh"
 
 echo ""
 echo "--- Requesting SSL certificate ---"
