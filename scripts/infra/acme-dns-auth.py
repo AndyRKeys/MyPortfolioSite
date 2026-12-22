@@ -12,9 +12,9 @@ registering, at ACME_DNS_CREDS (default /etc/letsencrypt/acme-dns.json):
    "subdomain": "...", "fulldomain": "..."}
 
 Standard library only, because the certbot image has no curl.
-Logs one "[acme-dns] ..." line saying what happened. It never prints the
-password. Exits non-zero on any failure, so certbot stops instead of waiting
-on a record that was never set.
+Logs one "[acme-dns] ..." line saying what happened: success on stdout,
+failures on stderr. It never prints the password. Exits non-zero on any
+failure, so certbot stops instead of waiting on a record that was never set.
 """
 import json
 import os
@@ -25,8 +25,10 @@ import urllib.request
 TIMEOUT_S = 30
 
 
-def log(msg):
-    print(f"[acme-dns] {msg}", file=sys.stderr, flush=True)
+def log(msg, ok=False):
+    # certbot shows a hook's stderr as "error output", so success goes to stdout
+    # (kept in certbot's log) and only failures to stderr.
+    print(f"[acme-dns] {msg}", file=sys.stdout if ok else sys.stderr, flush=True)
 
 
 def main():
@@ -79,7 +81,7 @@ def main():
         log(f"status=failed reason=not-stored domain={domain} http={status} reply={reply!r}")
         return 1
 
-    log(f"status=ok domain={domain} record={fulldomain}")
+    log(f"status=ok domain={domain} record={fulldomain}", ok=True)
     return 0
 
 

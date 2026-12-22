@@ -131,7 +131,7 @@ bash ~/MyPortfolioSite-dev/scripts/infra/dev-cert.sh setup
 
 Expect `[dev-cert] ... setup status=ok`. Re-running is safe: it registers once, keeps a certificate that isn't due, and adds the cron line once.
 
-**Renewal.** A daily cron job (04:17, tagged `# dev-cert renew (#626)`) runs `dev-cert.sh renew`. certbot renews when 30 days are left. A new certificate is installed and nginx reloaded only when it changed, and every run checks that nginx serves the installed one. Output goes to `~/logs/dev-cert-renew.log`, rotated by `scripts/ops/rotate-log.sh`. Each deploy also warns when the dev certificate has under 21 days left.
+**Renewal.** A daily cron job (04:17, tagged `# dev-cert renew (#626)`) runs `dev-cert.sh renew`. certbot renews when 30 days are left. A new certificate is installed and nginx reloaded only when it changed, and every run checks that nginx serves the installed one. Output goes to `~/logs/dev-cert-renew.log`, rotated by `scripts/ops/rotate-log.sh`. Run without a terminal, as from cron, certbot first waits a random 0–8 minutes, so a renew that sits quiet for a few minutes is not stuck. To test renewal now without that wait: `bash -c '. ~/MyPortfolioSite-dev/scripts/infra/dev-cert.sh; run_certbot renew --dry-run --no-random-sleep-on-renew --cert-name dev.andykeys.me'`. Each deploy also warns when the dev certificate has under 21 days left.
 
 ```bash
 # Read-only summary: credentials, CNAME, expiry, served certificate, cron
