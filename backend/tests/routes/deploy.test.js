@@ -2,6 +2,7 @@
  * Deploy route tests — auth scope enforcement (#275) and queue-based
  * trigger behaviour (#487). POST /deploy and POST /rollback now write
  * a trigger file and tail the log; POST /fetch still uses spawnStream.
+ * Branch selection for POST /deploy (#627) is in deploy-branch.test.js.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
@@ -33,7 +34,9 @@ vi.mock('../../utils/shell.js', () => ({
   spawnStream: vi.fn().mockImplementation(() => (async function* () {})()),
 }));
 
-vi.mock('../../utils/deployQueue.js', () => ({
+// Real newRunId / RUN_ID_RE / MAX_WAIT_MS (#632); queue + tail mocked
+vi.mock('../../utils/deployQueue.js', async (importOriginal) => ({
+  ...(await importOriginal()),
   writeQueueTrigger: vi.fn().mockResolvedValue(undefined),
   tailLogFile: vi.fn().mockImplementation(async function* () {
     yield '[deploy:start] step=1 status=ok';
@@ -165,7 +168,10 @@ describe('POST /deploy — queue-based trigger', () => {
       .set('Authorization', `Bearer ${adminToken()}`);
     expect(res.status).toBe(200);
     expect(res.headers['content-type']).toMatch(/text\/event-stream/);
-    expect(writeQueueTrigger).toHaveBeenCalledWith(expect.any(String), null);
+    // No body → the env's default branch. This suite runs inside the deployed
+    // container (DEPLOY_ENV=dev or prod) and locally (unset → dev).
+    const defaultBranch = process.env.DEPLOY_ENV === 'prod' ? 'main' : 'dev';
+    expect(writeQueueTrigger).toHaveBeenCalledWith(process.env.DEPLOY_ENV, { rollbackSha: null, branch: defaultBranch, runId: expect.any(String) });
   });
 
   it('returns 400 when queue directory is not mounted', async () => {
@@ -343,7 +349,8 @@ describe('POST /deploy/rollback — queue-based trigger', () => {
       .set('Authorization', `Bearer ${adminToken()}`)
       .send({ sha: 'abc1234' });
     expect(res.status).toBe(200);
-    expect(writeQueueTrigger).toHaveBeenCalledWith(expect.any(String), 'abc1234');
+    // A rollback carries the SHA and no branch — the daemon must not switch branches
+    expect(writeQueueTrigger).toHaveBeenCalledWith(process.env.DEPLOY_ENV, { rollbackSha: 'abc1234', branch: null, runId: expect.any(String) });
   });
 
   it('returns 401 without auth', async () => {

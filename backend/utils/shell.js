@@ -1,9 +1,20 @@
 import { spawn } from 'child_process';
 
+// Only the options callers may set: working dir, and the identity/environment
+// used by repoGit.js to run git as the repo's owner (#627). Undefined keys are
+// dropped so spawn keeps its defaults (inherit uid/gid/env).
+function spawnOptions({ cwd, uid, gid, env } = {}) {
+  const opts = { cwd, shell: false };
+  if (uid !== undefined) opts.uid = uid;
+  if (gid !== undefined) opts.gid = gid;
+  if (env !== undefined) opts.env = env;
+  return opts;
+}
+
 // Spawns cmd with array args (shell: false always — no user input ever interpolated).
 // Yields stdout+stderr lines as an async iterable so callers can stream to SSE.
-export async function* spawnStream(cmd, args, { cwd } = {}) {
-  const proc = spawn(cmd, args, { cwd, shell: false });
+export async function* spawnStream(cmd, args, options = {}) {
+  const proc = spawn(cmd, args, spawnOptions(options));
 
   const pending = [];
   let notify = null;
@@ -35,9 +46,9 @@ export async function* spawnStream(cmd, args, { cwd } = {}) {
 }
 
 // Resolves with combined stdout+stderr, rejects on non-zero exit.
-export function spawnPromise(cmd, args, { cwd } = {}) {
+export function spawnPromise(cmd, args, options = {}) {
   return new Promise((resolve, reject) => {
-    const proc = spawn(cmd, args, { cwd, shell: false });
+    const proc = spawn(cmd, args, spawnOptions(options));
     const out  = [];
     proc.stdout.on('data', d => out.push(d.toString()));
     proc.stderr.on('data', d => out.push(d.toString()));

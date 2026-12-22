@@ -195,10 +195,28 @@ try {
   const page = await browser.newPage();
 
   // Suppress debug/errors POSTs so test runs don't pollute the client_errors table.
+  // POST /api/deploy and /api/deploy/rollback are ALWAYS answered here, never
+  // sent (#627): this suite runs during a deploy, and a real request would
+  // queue another deploy. I5b checks what the Deploy button would send; I5c
+  // sets deployReply to check how the page reports each outcome (#632).
+  const deployRequests = [];
+  let deployReply = { status: 200, contentType: 'text/event-stream', body: 'data: {"type":"done"}\n\n' };
+  // I5d: answer GET /api/deploy/branches with this instead of sending it
+  let branchesReply = null;
   await page.setRequestInterception(true);
   page.on('request', (req) => {
+    if (branchesReply && req.method() === 'GET' && new URL(req.url()).pathname === '/api/deploy/branches') {
+      req.respond(branchesReply);
+      return;
+    }
     if (req.method() === 'POST' && req.url().includes('/api/debug/errors')) {
       req.respond({ status: 200, contentType: 'application/json', body: '{"received":true}' });
+      return;
+    }
+    const deployPath = new URL(req.url()).pathname.replace(/\/+$/, '');
+    if (req.method() === 'POST' && (deployPath === '/api/deploy' || deployPath === '/api/deploy/rollback')) {
+      deployRequests.push(req.postData() || '');
+      req.respond(deployReply);
       return;
     }
     req.continue();
@@ -436,6 +454,143 @@ try {
     interact('Deploy fetch — output appeared', true);
   } catch (e) {
     interact('Deploy fetch — output appeared', false, e.message);
+  }
+
+  // ── I5b: Deploy sends the selected branch (dev) / nothing (prod) (#627) ──
+  // The POST is intercepted above — no deploy is queued.
+  console.log('\n🚀 I5b — deploy sends the selected branch (request intercepted)');
+  try {
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
+    const isProd = await page.$eval('#branch-selector-group', el => el.classList.contains('hidden'));
+    let expected;
+    if (!isProd) {
+      await page.waitForFunction(
+        () => document.querySelectorAll('#deploy-branch-select option').length > 1,
+        { timeout: 8000 },
+      );
+      expected = await page.$eval('#deploy-branch-select', el => el.options[0].value);
+      await page.select('#deploy-branch-select', expected);
+    }
+    deployRequests.length = 0;
+    await page.click('#deploy-btn');
+    await page.waitForFunction(
+      () => document.getElementById('deploy-message')?.textContent.includes('Deploy'),
+      { timeout: 10000 },
+    );
+    const sent = deployRequests[0] ?? null;
+    if (isProd) {
+      interact('Deploy (prod) — sends no branch, no selector shown', sent === '', `sent: ${sent}`);
+    } else {
+      const body = sent ? JSON.parse(sent) : {};
+      interact(`Deploy (dev) — sends the selected branch (${expected})`, body.branch === expected, `sent: ${sent}`);
+    }
+  } catch (e) {
+    interact('Deploy — sends the selected branch', false, e.message);
+  }
+
+  // ── I5c: deploy outcomes and rollback buttons (#632, #633) ──────────────
+  // Every POST is answered by the interception above — nothing is queued.
+  console.log('\n🧭 I5c — deploy outcomes and rollback buttons (requests intercepted)');
+  const sse = (...events) => ({
+    status: 200, contentType: 'text/event-stream',
+    body: events.map(e => `data: ${JSON.stringify(e)}\n\n`).join(''),
+  });
+  // deployAndRead(reply) → { text, color } of #deploy-message after Deploy
+  const deployAndRead = async (reply) => {
+    deployReply = reply;
+    await page.$eval('#deploy-message', el => { el.textContent = ''; });
+    await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
+    await page.click('#deploy-btn');
+    await page.waitForFunction(
+      () => document.getElementById('deploy-message')?.textContent.trim().length > 0,
+      { timeout: 10000 },
+    );
+    return page.$eval('#deploy-message', el => ({ text: el.textContent, color: el.style.color }));
+  };
+  try {
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    const started = { type: 'started', fromByte: 0, runId: '00000000-0000-4000-8000-0000000000e2' };
+
+    let m = await deployAndRead(sse(started, { type: 'done', status: 'failed' }));
+    interact('Deploy — a FAILED run is reported as failed, not complete', /Deploy failed/.test(m.text) && m.color.includes('error'), JSON.stringify(m));
+
+    m = await deployAndRead(sse(started, { type: 'error', code: 'timeout', text: 'The deploy daemon did not start this request within 15 min' }));
+    interact('Deploy — a stream timeout is an error, not complete', /did not start this request/.test(m.text) && m.color.includes('error'), JSON.stringify(m));
+
+    m = await deployAndRead({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Could not queue the deploy (EACCES) — check the deploy-queue folder on the server' }) });
+    interact('Deploy — a queue write failure (500) is shown as an error', /Could not queue the deploy/.test(m.text) && m.color.includes('error'), JSON.stringify(m));
+
+    m = await deployAndRead(sse(started, { type: 'done', status: 'ok' }));
+    interact('Deploy — an ok run is reported as complete', /Deploy complete/.test(m.text), JSON.stringify(m));
+  } catch (e) {
+    interact('Deploy — outcomes reported correctly', false, e.message);
+  } finally {
+    deployReply = sse({ type: 'done' });
+  }
+
+  try {
+    const isProd = await page.$eval('#branch-selector-group', el => el.classList.contains('hidden'));
+    const rollbackState = () => page.evaluate(() => ({
+      buttons: document.querySelectorAll('#commit-list .rollback-btn').length,
+      note:    Boolean(document.getElementById('rollback-note')),
+      heading: document.querySelector('#commit-browser h3')?.textContent || '',
+    }));
+    const waitForHeading = (branch) => page.waitForFunction(
+      b => (document.querySelector('#commit-browser h3')?.textContent || '').endsWith(`— ${b}`),
+      { timeout: 8000 }, branch,
+    );
+    if (isProd) {
+      await waitForHeading('main');
+      const st = await rollbackState();
+      interact('Rollback (prod) — buttons shown for main, no note', st.buttons > 0 && !st.note, JSON.stringify(st));
+    } else {
+      const options = await page.$$eval('#deploy-branch-select option', els => els.map(e => e.value));
+      const other = options.find(v => v !== 'dev' && v !== '__other__');
+      if (other) {
+        await page.select('#deploy-branch-select', other);
+        await waitForHeading(other);
+        const st = await rollbackState();
+        interact(`Rollback (dev) — no buttons for ${other}, note shown`, st.buttons === 0 && st.note, JSON.stringify(st));
+      } else {
+        console.log('  ⏭️  no branch other than dev on origin — skipped the "other branch" check');
+      }
+      if (options.includes('dev')) {
+        await page.select('#deploy-branch-select', 'dev');
+        await waitForHeading('dev');
+        const st = await rollbackState();
+        interact('Rollback (dev) — buttons shown for dev, no note', st.buttons > 0 && !st.note, JSON.stringify(st));
+      }
+    }
+  } catch (e) {
+    interact('Rollback buttons follow the deploy branch', false, e.message);
+  }
+
+  // ── I5d: no branch list still loads the commit browser (#629 review) ─────
+  // GET /deploy/branches is answered with a 429 by the interception above.
+  console.log('\n🌿 I5d — branch list unavailable falls back to the deploy branch');
+  try {
+    branchesReply = { status: 429, contentType: 'application/json', body: JSON.stringify({ error: 'Too many requests' }) };
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    const isProd = await page.$eval('#branch-selector-group', el => el.classList.contains('hidden'));
+    if (isProd) {
+      console.log('  ⏭️  prod has no branch selector — skipped');
+    } else {
+      await page.waitForFunction(
+        () => (document.querySelector('#commit-browser h3')?.textContent || '').endsWith('— dev'),
+        { timeout: 8000 },
+      );
+      const st = await page.evaluate(() => ({
+        selected: document.getElementById('deploy-branch-select').value,
+        commits:  document.querySelectorAll('#commit-list .commit-row').length,
+        message:  document.getElementById('deploy-message').textContent,
+      }));
+      interact('Branch list 429 — commit browser and history load for dev', st.selected === 'dev' && st.commits > 0 && /Could not load the branch list/.test(st.message), JSON.stringify(st));
+    }
+  } catch (e) {
+    interact('Branch list 429 — commit browser and history load for dev', false, e.message);
+  } finally {
+    branchesReply = null;
   }
 
   // ── I6: full-text search returns results (#157) ──────────────────────────

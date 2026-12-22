@@ -260,9 +260,11 @@ scripts/
 │   ├── deploy.sh               Unified deploy script — env-aware via --env dev|prod
 │   ├── deploy-lib.sh           Shared helpers; loads the deploy-lib-*.sh sub-libraries
 │   ├── switch-branch.sh        Updates repo to a branch before deploy runs
+│   ├── git-ownership-lib.sh    Stops with the chown fix if .git has files owned by another user
 │   ├── dev-deploy.ps1          Trigger dev deploy from Windows via SSH
 │   ├── prod-deploy.ps1         Trigger prod deploy from Windows via SSH
-│   ├── deploy-daemon.sh        Host service that runs deploys queued by the admin panel
+│   ├── deploy-daemon.sh        Host service that runs deploys queued by the admin panel (switches branch first)
+│   ├── install-deploy-daemon.sh  Installs the daemon to ~/.local/lib/deploy-daemon (systemd runs that copy)
 │   ├── check-server-ready.sh   Read-only prerequisite check for a new server
 │   └── server-setup.sh         First-time Ubuntu Server provisioning
 ├── config/                     Nginx templates, security headers, systemd unit

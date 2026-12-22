@@ -1,4 +1,4 @@
-# Tests for the deploy (#579, seeding #548), log rotation (#559), backup (#592), restore (#597)
+# Tests for the deploy (#579, seeding #548), the deploy daemon (#627) and its installer, log rotation (#559), backup (#592), restore (#597)
 # and client error clean-up (#593) scripts, the dev site certificate (#626), and for the nginx templates (#612).
 #
 # The backend suite runs inside the deployed container (see ci.yml), but the
@@ -16,6 +16,9 @@ on:
       - 'scripts/backup/**'
       - 'scripts/ops/rotate-log.sh'
       - 'scripts/tests/test-deploy-rollback.sh'
+      - 'scripts/tests/test-deploy-daemon.sh'
+      - 'scripts/tests/test-install-deploy-daemon.sh'
+      - 'scripts/config/deploy-daemon.service'
       - 'scripts/tests/test-log-rotate.sh'
       - 'scripts/tests/test-backup.sh'
       - 'scripts/tests/test-restore.sh'
@@ -48,6 +51,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Rollback target selection
         run: bash scripts/tests/test-deploy-rollback.sh
+      # switch-branch.sh and deploy.sh are stubbed; real switch-branch.sh on a throwaway remote
+      - name: Deploy daemon branch deploys, .git ownership, run IDs and lock (#627, #631, #632)
+        run: bash scripts/tests/test-deploy-daemon.sh
+      # Temp HOME and throwaway repos; never touches ~/.local/lib or systemd
+      - name: Deploy daemon installer (#629 review)
+        run: bash scripts/tests/test-install-deploy-daemon.sh
       - name: Log rotation (#559)
         run: bash scripts/tests/test-log-rotate.sh
       - name: Backup and offsite sync (#592)

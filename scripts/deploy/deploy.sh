@@ -222,10 +222,20 @@ extra_env_checks() {
 # deploy started from the admin console is already being streamed, by path,
 # from the old file. tailLogFile notices the swap and follows the new file.
 
-# shellcheck source=/dev/null
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../ops" && pwd)/rotate-log.sh"
-_rotate_msg=$(rotate_log "$LOG_FILE")
-dstatus log-rotate "${_rotate_msg#\[log-rotate\] }"
+# When the deploy daemon runs this script it has already rotated the log and
+# then written the run's "[deploy-daemon] run=<id>" marker, which the admin
+# console's stream looks for. Rotating again here could move that marker into
+# <log>.1 (#629 review), so the daemon passes DEPLOY_LOG_ROTATED=1 and this
+# step is skipped. Manual runs (SSH, dev-deploy.ps1, prod-deploy.ps1) don't
+# set it and rotate as before.
+if [ "${DEPLOY_LOG_ROTATED:-0}" = "1" ]; then
+  dstatus log-rotate "skip file=$LOG_FILE reason=rotated-by-daemon"
+else
+  # shellcheck source=/dev/null
+  . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../ops" && pwd)/rotate-log.sh"
+  _rotate_msg=$(rotate_log "$LOG_FILE")
+  dstatus log-rotate "${_rotate_msg#\[log-rotate\] }"
+fi
 
 # ── Exit trap — always print deploy report ────────────────────────────────────
 # ddie() calls exit 1 directly, bypassing the report block at the bottom.
@@ -465,6 +475,13 @@ run_regression_tests
 # safe rollback target. mark_deploy_good skips it if anything rolled back/failed.
 
 mark_deploy_good
+
+# ── Deploy daemon install (prod, #629 review) ─────────────────────────────────
+# Refresh the installed deploy daemon from main, only after a clean deploy.
+
+if [ "$REGRESSION_RC" -eq 0 ] && [ "${DEPLOY_ROLLED_BACK:-0}" != "1" ]; then
+  refresh_deploy_daemon
+fi
 
 # ── Sample data (dev, --seed) ─────────────────────────────────────────────────
 # Only after a clean deploy. A failure is reported below but never rolls back.
