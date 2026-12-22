@@ -68,10 +68,10 @@ bash scripts/tests/test-deploy-rollback.sh   # expect: Passed: 23  Failed: 0
 bash scripts/tests/test-log-rotate.sh        # expect: Passed: 12  Failed: 0
 ```
 
-`scripts/tests/test-backup.sh` (#592) runs the real `db-backup.sh` and `offsite-sync.sh` in a throwaway home folder, with `docker` and `rclone` stubbed. It covers a good run with a checksum-verified restore, an empty volume, stopped containers, truncated or incomplete backups, rotation (including the latest-three rule), and what gets copied offsite. It runs in the same workflow, on PRs touching `scripts/backup/`.
+`scripts/tests/test-backup.sh` (#592) runs the real `db-backup.sh` and `offsite-sync.sh` in a throwaway home folder, with `docker` and `rclone` stubbed. It covers a good run with a checksum-verified restore, an empty volume, stopped containers, truncated or incomplete backups, rotation (including the latest-three rule), owner-only permissions (#587), and what gets copied offsite. It runs in the same workflow, on PRs touching `scripts/backup/`.
 
 ```bash
-bash scripts/tests/test-backup.sh            # expect: Passed: 35  Failed: 0
+bash scripts/tests/test-backup.sh            # expect: Passed: 41  Failed: 0
 ```
 
 `scripts/tests/test-restore.sh` (#597) runs the real `db-restore.sh` against a throwaway PostgreSQL server in a temp folder; only `docker` is stubbed. It covers good restores, damaged or incomplete backups, failures part way (the live database must be untouched), and a backend that won't restart. It runs in the same workflow. It needs PostgreSQL's server programs (`apt install postgresql`, or set `PG_BIN`) and can't run as root.

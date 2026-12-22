@@ -107,6 +107,22 @@ Use this to keep an archive for longer than 7 days. These files sit outside `~/b
 - Nginx config templates — checked into git (`scripts/config/`)
 - Application code — lives in GitHub
 
+### Permissions
+
+Backups hold the whole database and every upload, so only the server user can read them (#587):
+
+- `db-backup.sh` runs with `umask 077`: every dump and archive is `600` and `~/backups/prod/` is `700`. Each run also tightens any `portfolio-*` or `uploads-*` file in that folder that others could read, and logs `[db-backup] NOTE permissions: made N older backup file(s) owner-only (600).` when it changes something.
+- `scripts/ops/migration-backup.sh` (used for the 2026-07 SSD migration, #529) writes the dev dump and the `/etc/letsencrypt/` archive the same way, and hands the archive to the server user. That archive holds the **TLS private keys**: delete it once a migration is finished and the site serves HTTPS.
+
+Check by hand:
+
+```bash
+# Expect drwx------ on the folder and -rw------- on every file
+ls -la ~/backups ~/backups/prod ~/backups/dev
+# Leftover certificate archives from a past migration: expect none
+ls -l ~/backups/letsencrypt-*.tar.gz 2>/dev/null
+```
+
 ---
 
 ## Offsite sync (deferred)

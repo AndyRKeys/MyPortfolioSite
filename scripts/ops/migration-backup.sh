@@ -4,6 +4,9 @@
 # Safe to run multiple times; does NOT rotate or prune any existing backups.
 set -euo pipefail
 
+# Everything this writes is private: database dumps and the TLS private keys (#587)
+umask 077
+
 PROD_REPO="$HOME/MyPortfolioSite"
 DEV_REPO="$HOME/MyPortfolioSite-dev"
 DEV_BACKUP_DIR="$HOME/backups/dev"
@@ -32,8 +35,11 @@ echo "  [dev] DB:  $DEV_DB_BACKUP ($(du -sh "$DEV_DB_BACKUP" | cut -f1))"
 # ── SSL cert archive ──────────────────────────────────────────────────────────
 echo "  [ssl] Archiving /etc/letsencrypt/..."
 SSL_BACKUP="$HOME/backups/letsencrypt-${TIMESTAMP:0:8}.tar.gz"
-sudo tar -czf "$SSL_BACKUP" /etc/letsencrypt/
-echo "  [ssl] Certs: $SSL_BACKUP ($(du -sh "$SSL_BACKUP" | cut -f1))"
+# Holds the private keys. sudo doesn't inherit our umask, so set it in the
+# root shell too, then hand the file to this user so it can be copied off.
+sudo sh -c 'umask 077; tar -czf "$1" /etc/letsencrypt/' _ "$SSL_BACKUP"
+sudo chown "$(id -u):$(id -g)" "$SSL_BACKUP"
+echo "  [ssl] Certs: $SSL_BACKUP ($(du -sh "$SSL_BACKUP" | cut -f1), $(stat -c %a "$SSL_BACKUP"))"
 
 # ── Summary ───────────────────────────────────────────────────────────────────
 echo ""
@@ -49,3 +55,6 @@ echo "  SSL cert archive:"
 echo "    $SSL_BACKUP ($(du -sh "$SSL_BACKUP" | cut -f1))"
 echo ""
 echo "  Verify the above before proceeding to Phase 2."
+echo ""
+echo "  The SSL archive holds the TLS private keys. Once the migration is done and"
+echo "  the site serves HTTPS, delete it: rm $SSL_BACKUP"
