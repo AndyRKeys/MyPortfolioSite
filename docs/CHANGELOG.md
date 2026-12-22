@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ## Unreleased (dev)
 
+### Changed
+
+- **#588:** Upgrade `node-cron` from v3 to v4 for the nightly AI blog drafts. Clears the moderate `uuid` advisory (GHSA-w5hq-g745-h8pq) that `npm audit --omit=dev` reported through it. No change to how the schedule is set or runs. New tests check the real package's `validate` and `schedule`.
+
 ---
 
 ## Release 2026-12-21-2

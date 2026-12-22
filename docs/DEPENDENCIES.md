@@ -126,6 +126,8 @@ A few packages are load-bearing for cross-cutting concerns and worth knowing abo
 
 - **`@simplewebauthn/server` (`^13`)** — WebAuthn passkey ceremonies in `backend/routes/auth.js`. v13's API differs from v7: `registrationInfo.credential.{id,publicKey,counter,transports}` and `verifyAuthenticationResponse({ credential })`. Stored format: `credential_id` is the base64url credential ID and `public_key` is the base64url-encoded COSE key. Majors change these shapes, so test both register and login (`tests/routes/auth-passkey-v13.test.js` plus a real device) before merging.
 
+- **`node-cron` (`^4`)** — runs the nightly AI blog drafts in `backend/scheduler.js` (#500). Upgraded from v3 in #588, which also dropped its old `uuid` dependency and that package's moderate advisory. The v4 calls we use behave as v3's did: `validate(expr)`, and `schedule(expr, fn)` starting at once and returning a task with `stop()`. `tests/utils/scheduler.test.js` checks both against the real package, so a future major that changes them fails the tests.
+
 - **`nodemailer` (`^10`)** — SMTP fallback only; the primary transport is Outlook Graph. Reviewed for #556: the 8→10 breaking changes (`ENOAUTH` rename, strict TLS for remote fetches, Node ≥ 20) don't affect our plain SMTP use, and the image is `node:20`.
 
 ## Frontend vendored libraries (#564)
