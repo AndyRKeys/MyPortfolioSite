@@ -34,7 +34,19 @@ set -a; source .env 2>/dev/null || true; set +a
 
 BACKUP_DIR="${BACKUP_DIR:-$HOME/backups/prod}"
 TIMESTAMP=$(date +%Y%m%d-%H%M%S)
+
+# Backups hold the whole database and every upload, so only this user may read
+# them (#587). umask covers everything written from here on; chmod fixes the
+# folder and any backups made before this was added.
+umask 077
 mkdir -p "$BACKUP_DIR"
+chmod 700 "$BACKUP_DIR" \
+    || echo "  [db-backup] WARN permissions: could not make $BACKUP_DIR owner-only (700)"
+LOOSE=$(find "$BACKUP_DIR" -maxdepth 1 -type f \( -name 'portfolio-*' -o -name 'uploads-*' \) -perm /077 \
+    -print -exec chmod 600 {} + | wc -l)
+if [ "$LOOSE" -gt 0 ]; then
+    echo "  [db-backup] NOTE permissions: made $LOOSE older backup file(s) owner-only (600)."
+fi
 
 echo "[$(now)] Starting backup..."
 
