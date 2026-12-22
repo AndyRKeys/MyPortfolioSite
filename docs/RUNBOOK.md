@@ -508,6 +508,42 @@ Use `--older-than <minutes>` to change the 15-minute age. The script leaves `rea
 
 **Logs to grep** (`docker compose logs backend`): `[media] update matched 0 rows — media_url=…` (a job finished before its row existed; the editor save then logs `[media] pending upload already processed — marked ready from disk`), `[media] reconcile — post=… pending=N marked_ready=N`, `[mediaProcessor] job failed` (with `killed: true` when ffmpeg hit its timeout).
 
+### 10. pg-boss 12 and Node 26: first deploy, rollback, old schema (#640)
+
+#640 moved the backend image to Node 26 LTS and pg-boss from 10 to 12. pg-boss can't migrate its v10 schema (`pgboss`, version 24), and the v10 backend can't use a newer one. So pg-boss 12 creates its own schema, `pgboss_v12`, on the first boot after the deploy, and leaves `pgboss` exactly as it was. On every boot the backend copies any v10 jobs that never finished (queued, waiting to retry, or cut off by the deploy's restart) into the new queue, keeping their ids, and marks them `cancelled` in `pgboss`. No manual step is needed: uploads queued just before the deploy are processed after it.
+
+**Logs to grep** (`docker compose logs backend | grep '\[boss\]'`), first boot on dev or prod:
+
+```text
+[boss] starting pg-boss 12.43.0 — schema pgboss_v12 vnone, v10 schema pgboss v24 found (left as is; its unfinished jobs are copied over)
+[boss] pg-boss started — schema pgboss_v12 created at v49
+[boss] legacy job carried over                  ← one per copied job, with jobId (only if any were unfinished)
+[boss] carried N unfinished job(s) over from the v10 schema pgboss (0 already present)
+```
+
+Later boots say `schema pgboss_v12 up to date at v49` (or `migrated vX → vY` after a pg-boss minor that changes its schema). Trouble shows as `[boss] pg-boss start failed — schema create/migration did not complete` (boot aborts and the deploy rolls back) or `[boss] carrying v10 jobs over failed` (the site runs; the jobs stay in `pgboss` and are tried again at the next boot).
+
+```bash
+# Dev: which pg-boss schemas exist, and their versions
+cd ~/MyPortfolioSite-dev
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT 'pgboss_v12' AS schema, version FROM pgboss_v12.version
+UNION ALL SELECT 'pgboss (v10)', version FROM pgboss.version;
+SELECT state, count(*) FROM pgboss.job GROUP BY 1;   -- v10: no created/retry/active left
+SQL
+# expect: pgboss_v12 | 49   and   pgboss (v10) | 24; the v10 jobs are completed / cancelled / failed only
+```
+
+**Rollback.** An automatic or manual rollback to a pre-#640 build works: that build runs pg-boss 10 on the untouched `pgboss` schema. Jobs it queues there are copied over when you deploy #640 again. Jobs already copied into `pgboss_v12` and not yet processed are not copied back: if a rollback happens mid-upload, run §9 (`reprocess-stuck-media.js`) afterwards for anything left `pending`.
+
+**Dropping the old schema (optional, later).** Once you no longer want to roll back past #640, and the v10 query above shows no `created` / `retry` / `active` jobs:
+
+```bash
+cd ~/MyPortfolioSite   # or ~/MyPortfolioSite-dev
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "DROP SCHEMA pgboss CASCADE"'
+# expect: DROP SCHEMA (the next boot logs no "v10 schema pgboss … found")
+```
+
 ---
 
 ## When Something Is Broken
@@ -603,7 +639,7 @@ If a prod deploy introduces a serious regression and you need to roll back quick
 3. Check the banner reads `DEPLOY ROLLED BACK` and `/api/health` returns 200.
 4. Fix `main` with a hotfix (see docs/AI.md); otherwise the next deploy brings the problem back.
 
-A rollback restores code, not data. Database migrations are not reversed.
+A rollback restores code, not data. Database migrations are not reversed. Rolling back past #640 (pg-boss 12) needs nothing extra: the old build uses its untouched `pgboss` schema (§10).
 
 ---
 

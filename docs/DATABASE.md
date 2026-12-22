@@ -371,7 +371,7 @@ Migrations already applied. Managed by `migrate.js`; do not edit by hand.
 | `filename` | `TEXT UNIQUE NOT NULL` | |
 | `applied_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
 
-The `pg-boss` job queue keeps its own tables in a separate `pgboss` schema.
+The `pg-boss` job queue keeps its own tables in a separate schema, which pg-boss creates and migrates itself on start: `pgboss_v12` since the pg-boss 12 upgrade (#640). The old `pgboss` schema is pg-boss 10's. It is left untouched so a rollback to a pre-#640 build still works, and the backend copies its unfinished jobs into `pgboss_v12` on boot. It can be dropped later (RUNBOOK §10). Both are in the nightly `pg_dump`.
 
 ---
 
