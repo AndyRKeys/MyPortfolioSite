@@ -22,12 +22,34 @@ See **[docs/DEV_ENVIRONMENT.md](./DEV_ENVIRONMENT.md)** and **[docs/PROD_ENVIRON
 ### 0. Deploy daemon (first-time setup and management)
 
 The deploy daemon runs on the host as a systemd service. It polls `~/deploy-queue/`
-for trigger files written by the admin panel and calls `deploy.sh` natively.
+for trigger files written by the admin panel and runs the deploy natively, as your user.
+
+**What a trigger does (#627):**
+
+| Trigger | Daemon runs |
+|---|---|
+| `{"env":"dev","branch":"feature/x"}` | `switch-branch.sh feature/x ~/MyPortfolioSite-dev`, then `deploy.sh --env dev feature/x` |
+| `{"env":"dev"}` (no `branch`, e.g. from before #627) | as above with `dev` |
+| `{"env":"prod", …}` | always `main`: any `branch` is ignored |
+| `{"env":"…","rollback_sha":"abc1234"}` | `deploy.sh --env … --rollback abc1234`, no branch switch |
+
+- `switch-branch.sh` fetches, checks out and hard-resets to `origin/<branch>`, so a dashboard deploy always builds the latest commit on GitHub, whatever branch the folder was on before.
+- If the switch fails, `deploy.sh` is **not** run. The daemon writes `[deploy-daemon] switch failed branch=… rc=…` and a `DEPLOY FAILED` banner to `~/logs/<env>-deploy.log`, so the dashboard's output and history show the reason (the `switch-branch` lines just above it).
+- The daemon re-checks the branch name before it reaches a shell: only `A-Z a-z 0-9 . _ / -`, no `..`, no leading `-`. Anything else is refused with `[deploy-daemon] refused unsafe branch name`. The backend has already checked it against `git branch -r`.
+- Before switching (or rolling back), the daemon and `switch-branch.sh` check that nothing in the repo's `.git` is owned by another user. If something is, they stop and print the fix, for example `sudo chown -R modnar3:modnar3 /home/modnar3/MyPortfolioSite-dev/.git`. `switch-branch.sh` exits 5 in that case.
+
+**Fetch button:** the backend container runs as root, but since #627 it runs every git command (Fetch, the status check's fetch, logs, branch list) as the owner of the repo folder, so nothing in `.git` ends up owned by root. If root-owned files are already there (left by an older backend), Fetch refuses and prints the same `chown` fix in the dashboard output. Check with:
+
+```bash
+# Should print nothing, in both repos
+find ~/MyPortfolioSite-dev/.git ! -user "$USER" | head
+find ~/MyPortfolioSite/.git ! -user "$USER" | head
+```
 
 > **Note:** `jq` is required by the daemon to parse trigger files. Install it once with:
 > `sudo apt install jq`
 
-**Status (2026-12-21): not installed on `ak-home-server`.** Deploys queued from the admin panel will wait and never run until you install it. Deploys from Windows (`*-deploy.ps1`) do not need it.
+**Status (2026-12-22): installed on `ak-home-server`.** Without it, deploys queued from the admin panel wait and never run. Deploys from Windows (`*-deploy.ps1`) do not need it.
 
 **Install (one-time):**
 
@@ -54,7 +76,7 @@ sudo systemctl status deploy-daemon
 journalctl -u deploy-daemon -f
 ```
 
-**Restart after updating the daemon script:**
+**Restart after updating the daemon script:** systemd runs the script from `~/MyPortfolioSite-dev/scripts/deploy/`, and bash reads it once at start, so a change to `deploy-daemon.sh` (for example the branch deploys in #627) does nothing until you restart it. The journal then shows `[deploy-daemon] started pid=… (branch deploys #627)`.
 
 ```bash
 sudo systemctl restart deploy-daemon
@@ -64,6 +86,7 @@ sudo systemctl status deploy-daemon
 **Manual trigger (bypass the admin panel):**
 
 ```bash
+# Deploys dev; add "branch":"feature/x" to deploy another branch
 echo '{"env":"dev","requested_at":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}' \
   > ~/deploy-queue/$(date +%s)-dev.json
 ```

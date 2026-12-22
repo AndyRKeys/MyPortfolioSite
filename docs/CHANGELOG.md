@@ -22,6 +22,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ### Fixed
 
+- **#627:** The admin Deploy button now deploys the branch chosen in the dropdown, at its latest commit on GitHub. It used to ignore the selection, never pull, and abort whenever the server folder was on another branch. The backend checks the name and that the branch is on GitHub (400, nothing queued, if not) and records it in the audit log. The deploy daemon runs `switch-branch.sh` before `deploy.sh`, as `dev-deploy.ps1` does. If the switch fails, nothing is built and the dashboard shows why. Prod always deploys `main`. Triggers without a branch, and rollbacks, work as before. The backend now runs every git command, including Fetch, as the repo's owner instead of root, so Fetch no longer leaves root-owned files in `.git`. Fetch, the daemon and `switch-branch.sh` stop and print the exact `sudo chown` fix if they find such files. Restart the daemon after this is deployed (`sudo systemctl restart deploy-daemon`). New tests: `test-deploy-daemon.sh` and Vitest suites for branch validation and Fetch.
 - **#608:** `www.andykeys.me` showed a certificate warning, because the certificate named only `andykeys.me`. Three changes:
   - `install-certbot-hooks.sh` now checks the certificate names both, and reissues it with both if not (renewals then keep them).
   - `www` and plain HTTP now redirect to `https://andykeys.me` in one hop, keeping the path. `www` never fully worked anyway: the backend's CORS check and passkeys only accept `andykeys.me`.

@@ -98,6 +98,12 @@ bash scripts/tests/test-deploy-messages.sh   # expect: Passed: 8  Failed: 0
 bash scripts/tests/test-deploy-seed.sh   # expect: Passed: 11  Failed: 0
 ```
 
+`scripts/tests/test-deploy-daemon.sh` (#627) sources the real `deploy-daemon.sh` against throwaway repos whose `switch-branch.sh` and `deploy.sh` are stubs that record their calls. It checks that a deploy switches to the requested branch before deploying it, that a failed switch skips the deploy and writes the reason plus the start and `DEPLOY FAILED` banners the dashboard needs, that unsafe branch names (`;`, `$(…)`, `..`, a leading `-`, spaces, newlines) are refused without running anything, that old triggers without `branch` deploy `dev` / `main`, that prod always deploys `main`, that a rollback never switches branch, and that a `.git` with files owned by someone else stops the deploy and prints the `chown` fix. It then runs the real `switch-branch.sh` against a throwaway remote: exit 5 with the fix for a foreign-owned `.git`, and a clean switch that leaves no foreign-owned files. Same workflow; it needs bash, git and jq, and never touches `~/deploy-queue` or the real repos. Backend side: `tests/routes/deploy-branch.test.js` (branch validation, what dev queues, Fetch running git as the repo owner), `tests/routes/deploy-branch-prod.test.js` (prod always queues `main`) and `tests/utils/repoGit.test.js`. The admin E2E (`test-admin-e2e.js` I5b) checks that Deploy sends the selected branch on dev and none on prod. Its `POST /api/deploy` is answered by the test itself, so it never queues a deploy.
+
+```bash
+bash scripts/tests/test-deploy-daemon.sh   # expect: Passed: 61  Failed: 0
+```
+
 `scripts/tests/test-dev-cert.sh` (#626) covers the dev site's Let's Encrypt certificate:
 - `scripts/infra/acme-dns-auth.py`, the certbot hook, against a local stand-in for the acme-dns API. It checks the TXT value is set and stored, that failures (HTTP 401, unreachable, wrong value stored, missing credentials) exit non-zero with the reason, and that the password is never printed.
 - `scripts/infra/dev-cert.sh`, with docker, dig and crontab stubbed and real certificates. It checks that certbot runs as the user and never mounts prod's `/etc/letsencrypt`, that setup stops and prints the CNAME when it is missing, and that install refuses a mismatched key, keeps `.prev` and reloads nginx only on change. It also covers the cron line, renew failures and the expiry warning.

@@ -159,6 +159,20 @@ bash ~/MyPortfolioSite-dev/scripts/deploy/deploy.sh --env dev
 
 Logs are written to `~/logs/dev-deploy.log` on the server.
 
+### From the admin dashboard (any branch, #627)
+
+On `https://dev.andykeys.me:3001/admin/deploy.html`, pick a branch in the **Branch** dropdown (or choose *Other* and type one) and press **Deploy latest**. No SSH needed:
+
+1. The backend checks the name and that it exists on GitHub (`git branch -r`). A bad name or an unknown branch is refused with an error and nothing is queued. If you pushed it moments ago, press **Fetch** first.
+2. The host's deploy daemon runs `switch-branch.sh <branch>` (fetch, checkout, hard reset to `origin/<branch>`), then `deploy.sh --env dev <branch>`. It works whatever branch the folder was on before, and always builds the latest commit on GitHub.
+3. The output streams into the dashboard. The deploy summary names the branch and commit (`[deploy:summary] … branch=… sha=…`).
+
+If the branch switch fails, the deploy stops before building, and the output ends with `[deploy-daemon] switch failed branch=…` and `DEPLOY FAILED`. The `switch-branch` lines above it say why. If they say files in `.git` are not owned by you, run the `sudo chown -R …` command they print.
+
+Prod's dashboard has no branch selector: it always deploys `main`.
+
+The daemon must be installed and running (see [RUNBOOK.md § Deploy daemon](RUNBOOK.md#0-deploy-daemon-first-time-setup-and-management)).
+
 ---
 
 ## Useful commands
