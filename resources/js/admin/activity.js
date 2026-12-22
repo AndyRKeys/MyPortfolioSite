@@ -32,6 +32,11 @@ const ACTION_CLASS = {
   'workspace.task.complete': 'activity-success',
   'workspace.task.reopen':   'activity-warn',
   'workspace.task.delete':   'activity-danger',
+  'workspace.note.create':   'activity-success',
+  'workspace.note.update':   'activity-info',
+  'workspace.note.pin':      'activity-info',
+  'workspace.note.unpin':    'activity-info',
+  'workspace.note.delete':   'activity-danger',
   'workspace.tag.rename':    'activity-info',
   'workspace.tag.delete':    'activity-danger',
 };
@@ -65,6 +70,11 @@ const ACTION_ICON = {
   'workspace.task.complete': '✓',
   'workspace.task.reopen':   '↩',
   'workspace.task.delete':   '✗',
+  'workspace.note.create':   '+',
+  'workspace.note.update':   '✎',
+  'workspace.note.pin':      '★',
+  'workspace.note.unpin':    '☆',
+  'workspace.note.delete':   '✗',
   'workspace.tag.rename':    '✎',
   'workspace.tag.delete':    '✗',
 };
