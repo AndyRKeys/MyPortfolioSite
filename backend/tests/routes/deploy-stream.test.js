@@ -101,25 +101,26 @@ describe('stream end: done only for this run\'s end banner (#632 case 1)', () =>
 
   it('sends an error, not done, when the tail times out before the daemon starts the run', async () => {
     tailState.lines   = [];
-    tailState.outcome = { reason: 'timeout', sawRun: false };
+    tailState.outcome = { reason: 'timeout', sawRun: false, limit: 'marker' };
     const ev = events((await deploy()).text);
     expect(ev.some(e => e.type === 'done')).toBe(false);
-    expect(ev.at(-1)).toMatchObject({ type: 'error', code: 'timeout' });
-    expect(ev.at(-1).text).toMatch(/daemon did not start this request.*journalctl -u deploy-daemon/);
+    expect(ev.at(-1)).toMatchObject({ type: 'error', code: 'timeout', limit: 'marker' });
+    // Names the wait limit (#629 review), not the run limit
+    expect(ev.at(-1).text).toMatch(/^Wait limit reached: the deploy daemon did not start this request within 30 min.*journalctl -u deploy-daemon/);
   });
 
   it('sends an error, not done, when the run started but no end banner came', async () => {
     tailState.lines   = ['[deploy-daemon] run=x env=dev kind=deploy', '[deploy:build] step=3'];
-    tailState.outcome = { reason: 'timeout', sawRun: true };
+    tailState.outcome = { reason: 'timeout', sawRun: true, limit: 'run' };
     const ev = events((await deploy()).text);
     expect(ev.some(e => e.type === 'done')).toBe(false);
-    expect(ev.at(-1)).toMatchObject({ type: 'error', code: 'timeout' });
-    expect(ev.at(-1).text).toMatch(/may still be running/);
+    expect(ev.at(-1)).toMatchObject({ type: 'error', code: 'timeout', limit: 'run' });
+    expect(ev.at(-1).text).toMatch(/^Run limit reached: no end banner 15 min after this deploy started.*may still be running/);
   });
 
   it('a rollback stream times out the same way', async () => {
     tailState.lines   = [];
-    tailState.outcome = { reason: 'timeout', sawRun: false };
+    tailState.outcome = { reason: 'timeout', sawRun: false, limit: 'marker' };
     const ev = events((await rollback()).text);
     expect(ev.some(e => e.type === 'done')).toBe(false);
     expect(ev.at(-1)).toMatchObject({ type: 'error', code: 'timeout' });

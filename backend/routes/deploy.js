@@ -11,7 +11,7 @@ import { parseDeployRuns, readRecentDeployLog } from '../utils/deployLogParser.j
 import { logger }        from '../utils/logger.js';
 import { logAudit }      from '../utils/audit.js';
 import {
-  writeQueueTrigger, tailLogFile, newRunId, RUN_ID_RE, MAX_WAIT_MS,
+  writeQueueTrigger, tailLogFile, newRunId, RUN_ID_RE, MAX_WAIT_MS, MARKER_WAIT_MS,
 } from '../utils/deployQueue.js';
 import {
   DEPLOY_READ_RATE_WINDOW_MS,  DEPLOY_READ_RATE_LIMIT,
@@ -99,7 +99,10 @@ async function streamToSSE(res, iter) {
 // written is a plain JSON 500 before any SSE header is sent, and so that the
 // audit row is written only for a deploy that really was queued.
 
-const TIMEOUT_MINUTES = Math.round(MAX_WAIT_MS / 60_000);
+// The two tail limits (#629 review): waiting for the daemon to start this
+// run, and the run itself, counted from its marker.
+const RUN_LIMIT_MINUTES    = Math.round(MAX_WAIT_MS / 60_000);
+const MARKER_LIMIT_MINUTES = Math.round(MARKER_WAIT_MS / 60_000);
 // Sent once if this run's marker hasn't appeared after this long: the daemon
 // is probably finishing another deploy first (#632), or isn't running.
 const WAITING_NOTICE_MS = 30_000;
@@ -125,7 +128,9 @@ function sseHeaders(res) {
 
 // Tails DEPLOY_LOG for one run and ends the SSE response with exactly one of:
 //   {type:'done', status}            the run's end banner (ok|failed|rolled_back)
-//   {type:'error', code:'timeout'}   no end banner within the tail limit
+//   {type:'error', code:'timeout', limit}  limit 'marker': the daemon never
+//                                    started the run; 'run': no end banner
+//                                    within the run limit after it started
 // and nothing if the client went away. Shared by POST / , /rollback, /stream.
 async function streamDeployLog(res, { fromByte, runId = null, intro = [] }) {
   sseHeaders(res);
@@ -162,9 +167,10 @@ async function streamDeployLog(res, { fromByte, runId = null, intro = [] }) {
       send({
         type: 'error',
         code: 'timeout',
-        text: outcome.sawRun
-          ? `No end banner after ${TIMEOUT_MINUTES} min — the deploy may still be running. Refresh the page later and check Deploy history.`
-          : `The deploy daemon did not start this request within ${TIMEOUT_MINUTES} min — it may be stopped or stuck. On the server: journalctl -u deploy-daemon -n 50`,
+        limit: outcome.limit,
+        text: outcome.limit === 'run'
+          ? `Run limit reached: no end banner ${RUN_LIMIT_MINUTES} min after this deploy started — it may still be running. Refresh the page later and check Deploy history.`
+          : `Wait limit reached: the deploy daemon did not start this request within ${MARKER_LIMIT_MINUTES} min — it may be stopped or stuck behind another deploy. On the server: journalctl -u deploy-daemon -n 50`,
       });
     }
     // 'aborted': the client has gone — nothing to send

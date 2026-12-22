@@ -59,7 +59,7 @@ describe('tailLogFile run IDs (#632)', () => {
 
   it('a different run ID that merely starts with ours is not our marker', async () => {
     const outcome = {};
-    const lines = collect(tailLogFile(log, 0, undefined, { runId: 'cccccccc', outcome, maxWaitMs: 800 }));
+    const lines = collect(tailLogFile(log, 0, undefined, { runId: 'cccccccc', outcome, markerWaitMs: 800 }));
     await fs.writeFile(log, marker('cccccccc-longer') + banner('COMPLETE'));
     expect(await lines).toEqual([]);
     expect(outcome).toMatchObject({ reason: 'timeout', sawRun: false });
@@ -100,6 +100,79 @@ describe('tailLogFile outcome: timeout and abort are not "done" (#632)', () => {
     ac.abort();
     await lines;
     expect(outcome.reason).toBe('aborted');
+  });
+});
+
+describe('tailLogFile: separate wait and run limits (#629 review)', () => {
+  it('a run queued behind a long deploy is not timed out: the run limit starts at its marker', async () => {
+    // Run limit 600 ms, but the run starts only after ~900 ms of waiting
+    const outcome = {};
+    const lines = collect(tailLogFile(log, 0, undefined, { runId: RUN_B, outcome, maxWaitMs: 600, markerWaitMs: 5000 }));
+    await fs.writeFile(log, marker(RUN_A) + '[deploy:build] run A building\n');
+    await tick(900);
+    await fs.appendFile(log, banner('COMPLETE') + marker(RUN_B) + '[deploy:build] run B\n');
+    await tick(300);
+    await fs.appendFile(log, banner('COMPLETE'));
+    const got = await lines;
+    expect(got.at(-1)).toMatch(/DEPLOY COMPLETE/);
+    expect(outcome).toMatchObject({ reason: 'sentinel', status: 'ok', sawRun: true });
+  });
+
+  it('never started: timeout names the wait limit', async () => {
+    const outcome = {};
+    await collect(tailLogFile(log, 0, undefined, { runId: RUN_A, outcome, maxWaitMs: 60_000, markerWaitMs: 400 }));
+    expect(outcome).toMatchObject({ reason: 'timeout', sawRun: false, limit: 'marker' });
+  });
+
+  it('started but no end banner: timeout names the run limit', async () => {
+    const outcome = {};
+    const lines = collect(tailLogFile(log, 0, undefined, { runId: RUN_A, outcome, maxWaitMs: 400, markerWaitMs: 60_000 }));
+    await fs.writeFile(log, marker(RUN_A) + '[deploy:build] still going\n');
+    expect(await lines).toHaveLength(2);
+    expect(outcome).toMatchObject({ reason: 'timeout', sawRun: true, limit: 'run' });
+  });
+
+  it('without a runId the run limit counts from the start', async () => {
+    const outcome = {};
+    await collect(tailLogFile(log, 0, undefined, { outcome, maxWaitMs: 300, markerWaitMs: 60_000 }));
+    expect(outcome).toMatchObject({ reason: 'timeout', limit: 'run' });
+  });
+});
+
+describe('tailLogFile: run markers survive a log rotation (#629 review)', () => {
+  it('resume by runId finds the marker in <log>.1 and continues in the new log', async () => {
+    await fs.writeFile(`${log}.1`, banner('COMPLETE') + marker(RUN_A) + '[deploy-daemon] switching env=dev\n');
+    await fs.writeFile(log, '[log-rotate] rotated\n[deploy:build] step\n' + banner('COMPLETE'));
+    const outcome = {};
+    const got = await collect(tailLogFile(log, 0, undefined, { runId: RUN_A, outcome }));
+    expect(got[0]).toMatch(`run=${RUN_A}`);
+    expect(got).toContain('[deploy:build] step');
+    expect(outcome).toMatchObject({ reason: 'sentinel', status: 'ok', sawRun: true });
+  });
+
+  it('resume ends on a banner already in <log>.1', async () => {
+    await fs.writeFile(`${log}.1`, marker(RUN_A) + '[deploy-daemon] refused\n' + banner('FAILED', '❌'));
+    await fs.writeFile(log, marker(RUN_B) + banner('COMPLETE'));
+    const outcome = {};
+    const got = await collect(tailLogFile(log, 0, undefined, { runId: RUN_A, outcome }));
+    expect(got.join('\n')).not.toMatch(RUN_B);
+    expect(outcome).toMatchObject({ reason: 'sentinel', status: 'failed' });
+  });
+
+  it('live tail: a marker written just before a rotation is read from <log>.1', async () => {
+    await fs.writeFile(log, 'old run output\n');
+    const fromByte = (await fs.stat(log)).size;
+    const outcome = {};
+    const lines = collect(tailLogFile(log, fromByte, undefined, { runId: RUN_A, outcome }));
+    await tick();                                    // tail has seen the old inode
+    // Marker and rotation land between two polls: rename the file, start a new one
+    await fs.appendFile(log, marker(RUN_A));
+    await fs.rename(log, `${log}.1`);
+    await fs.writeFile(log, '[deploy:build] after rotation\n' + banner('COMPLETE'));
+    const got = await lines;
+    expect(got[0]).toMatch(`run=${RUN_A}`);
+    expect(got).toContain('[deploy:build] after rotation');
+    expect(outcome).toMatchObject({ reason: 'sentinel', status: 'ok', sawRun: true });
   });
 });
 
