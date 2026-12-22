@@ -44,7 +44,7 @@ For a high-level view of where the project is heading and current priorities, se
 
 - Docker Desktop (recommended)
 - A passkey-capable browser (Chrome, Safari, Edge)
-- Node.js 20+ only needed if running without Docker
+- Node.js 26+ only needed if running without Docker (the backend image runs Node 26 LTS)
 
 ### Working against the dev server (preferred)
 

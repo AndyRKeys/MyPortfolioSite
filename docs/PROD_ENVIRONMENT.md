@@ -22,7 +22,7 @@ docker compose -f docker-compose.yml <command>
 | Service | Image | Port (host) | Purpose |
 |---------|-------|-------------|---------|
 | **nginx** | nginx:alpine | 80, 443 → host | Reverse proxy + static file serving; terminates SSL |
-| **backend** | portfolio_prod-backend (built from `node:20-bookworm-slim`) | 8080 (internal only) | Express API; handles `/api/*` routes |
+| **backend** | portfolio_prod-backend (built from `node:26-bookworm-slim`, Node 26 LTS since #640) | 8080 (internal only) | Express API; handles `/api/*` routes |
 | **postgres** | postgres:16-alpine | 5432 (internal only) | PostgreSQL database; data in named volume |
 
 **SSL:** Let's Encrypt certs managed by certbot on the host; `/etc/letsencrypt` is bind-mounted into the nginx container read-only.

@@ -4,7 +4,7 @@
 #
 # Debian bookworm-slim base: Alpine (musl libc) cannot run Playwright's patched
 # Firefox build, which is compiled for glibc. Switched in #527.
-FROM node:20-bookworm-slim
+FROM node:26-bookworm-slim
 
 # System tools + system Chromium (for Puppeteer's five legacy scripts)
 # wget: relied on by docker-compose.yml/.local.yml healthchecks and the
