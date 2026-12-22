@@ -118,6 +118,8 @@ bash scripts/tests/test-install-deploy-daemon.sh   # expect: Passed: 50  Failed:
 
 `scripts/tests/Test-PR627.ps1` checks the deployed backend from Windows: `POST /api/deploy` needs a login, and with `-Token` a bad or unknown branch gets 400. Refused requests queue nothing, so it never starts a deploy.
 
+`scripts/tests/Test-PR616.ps1` (#616) does the same for sample data and deploy options: `/api/dev/seed` is 404 on prod (even logged in) and 401 without a login on dev; with `-Token`, bad deploy options get 400 (and `seed` / `skip_regression` on prod), `GET /api/deploy/status` lists the env's options, the sample counts load on dev, and a malformed older-copies delete gets 400. It only reads and gets refusals, so it never seeds, removes or deploys. Add `-Env prod` against prod.
+
 `scripts/tests/test-dev-cert.sh` (#626) covers the dev site's Let's Encrypt certificate:
 - `scripts/infra/acme-dns-auth.py`, the certbot hook, against a local stand-in for the acme-dns API. It checks the TXT value is set and stored, that failures (HTTP 401, unreachable, wrong value stored, missing credentials) exit non-zero with the reason, and that the password is never printed.
 - `scripts/infra/dev-cert.sh`, with docker, dig and crontab stubbed and real certificates. It checks that certbot runs as the user and never mounts prod's `/etc/letsencrypt`, that setup stops and prints the CNAME when it is missing, and that install refuses a mismatched key, keeps `.prev` and reloads nginx only on change. It also covers the cron line, renew failures and the expiry warning.
