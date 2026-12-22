@@ -29,6 +29,7 @@ function outcomeMessage(kind, status) {
     }
     if (status === 'failed')      return { text: 'Deploy failed — see the output above.', isError: true };
     if (status === 'rolled_back') return { text: 'Deploy failed and was rolled back — see the output above.', isError: true };
+    if (status === 'dry_run')     return { text: 'Dry run complete — nothing was changed. See the output above.', isError: false };
     return { text: 'Deploy complete.', isError: false };
 }
 
@@ -48,6 +49,8 @@ export function initDeploy() {
     const branchSelect     = document.getElementById('deploy-branch-select');
     const branchInput      = document.getElementById('deploy-branch-input');
     const branchGroup      = document.getElementById('branch-selector-group');
+    const optionsBox       = document.getElementById('deploy-options');
+    const optionsHint      = document.getElementById('deploy-options-hint');
 
     const setMessage = createMessenger('deploy-message');
 
@@ -57,9 +60,47 @@ export function initDeploy() {
         commitList.querySelectorAll('.rollback-btn').forEach(btn => { btn.disabled = busy; });
     }
 
+    // ── Deploy options (#616) ──────────────────────────────────────────────────
+    // GET /deploy/status lists the options this env offers (prod: dry run only)
+    // and whether the daemon on the server applies them. An older daemon would
+    // ignore them, so they are shown but disabled until it is refreshed.
+
+    let optionsUsable = false;
+
+    function renderOptions(s) {
+        const offered = Array.isArray(s.deploy_options) ? s.deploy_options : [];
+        optionsUsable = offered.length > 0 && s.options_supported === true;
+        optionsBox.querySelectorAll('.deploy-option').forEach(label => {
+            const input = label.querySelector('input');
+            const shown = offered.includes(label.dataset.option);
+            label.classList.toggle('hidden', !shown);
+            input.disabled = !shown || !optionsUsable;
+            if (input.disabled) input.checked = false;
+        });
+        optionsBox.classList.toggle('hidden', offered.length === 0);
+        const needsDaemon = offered.length > 0 && !optionsUsable;
+        optionsHint.textContent = needsDaemon
+            ? 'Options need the deploy daemon on the server to be refreshed first (docs/RUNBOOK.md, Deploy daemon). Deploying without them still works.'
+            : '';
+        optionsHint.classList.toggle('hidden', !needsDaemon);
+    }
+
+    // The ticked options, as POST /deploy expects them: { name: true }
+    function selectedOptions() {
+        if (!optionsUsable) return {};
+        const picked = {};
+        optionsBox.querySelectorAll('.deploy-option:not(.hidden) input:checked:not(:disabled)').forEach(input => {
+            picked[input.name] = true;
+        });
+        return picked;
+    }
+
+    const OPTION_LABELS = { seed: 'add sample data', dry_run: 'dry run', skip_regression: 'skip regression tests' };
+
     function renderStatus(s) {
         if (s.env)            deployEnv  = s.env;
         if (s.head?.full_sha) currentSha = s.head.full_sha;
+        renderOptions(s);
         const badge = s.up_to_date
             ? '<span style="color:var(--color-success)">✓ Up to date</span>'
             : `<span style="color:var(--color-error)">↓ ${escapeHtml(String(s.behind))} commit${s.behind !== 1 ? 's' : ''} behind</span>`;
@@ -410,11 +451,20 @@ export function initDeploy() {
             setMessage('Choose a branch to deploy.', true);
             return;
         }
-        if (!confirm(`Deploy ${branch} (latest commit on GitHub) to ${deployEnv}?\n\nThe backend will restart briefly.`)) return;
+        const options = selectedOptions();
+        const names   = Object.keys(options);
+        const withText = names.length ? `\n\nOptions: ${names.map(n => OPTION_LABELS[n] || n).join(', ')}.` : '';
+        const restart  = options.dry_run ? '\n\nDry run: nothing is rebuilt or restarted.' : '\n\nThe backend will restart briefly.';
+        if (!confirm(`${options.dry_run ? 'Dry run of deploying' : 'Deploy'} ${branch} (latest commit on GitHub) to ${deployEnv}?${withText}${restart}`)) return;
         setMessage('');
         try {
-            // Prod ignores any branch server-side too; only dev sends one
-            const { status } = await runStream('POST', '/deploy/', deployEnv === 'prod' ? undefined : { branch });
+            // Prod ignores any branch server-side too; only dev sends one.
+            // Options only when ticked, so a plain deploy sends what it always did.
+            const body = deployEnv === 'prod' ? {} : { branch };
+            if (names.length) body.options = options;
+            const { status } = await runStream('POST', '/deploy/', Object.keys(body).length ? body : undefined);
+            // Options apply to one deploy: the next one is plain unless ticked again
+            optionsBox.querySelectorAll('input').forEach(input => { input.checked = false; });
             const m = outcomeMessage('deploy', status);
             setMessage(m.text, m.isError, m.isHint);
             setBusy(false);
@@ -437,12 +487,15 @@ export function initDeploy() {
         }
     });
 
-    loadStatus().then(() => {
+    // Resolves to the env the backend reported ('prod' if it couldn't say),
+    // so the page entry can start the dev-only Sample data section (#616).
+    return loadStatus().then(() => {
         if (deployEnv === 'prod') {
             branchGroup.classList.add('hidden');
             loadHistory();
         } else {
             loadBranches();
         }
+        return deployEnv;
     });
 }
