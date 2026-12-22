@@ -475,6 +475,25 @@ apply_schema() {
   fi
 }
 
+# ── AI lab queue dir
+
+# Create ~/ai-lab-queue as the deploying user before compose up (#642). The
+# backend bind-mounts it; if it is missing Docker creates it root-owned and the
+# claude-lab daemon (runs as this user) can no longer write status.json.
+ensure_ai_lab_queue_dir() {
+  local dir="${HOME}/ai-lab-queue" owner
+  if [ -d "$dir" ]; then
+    dstatus ai-lab-queue exists dir="$dir"
+  else
+    mkdir -p "$dir"
+    dstatus ai-lab-queue created dir="$dir"
+  fi
+  owner=$(stat -c %u "$dir" 2>/dev/null || echo "")
+  if [ -n "$owner" ] && [ "$owner" != "$(id -u)" ]; then
+    dwarn "[deploy:ai-lab-queue] $dir is owned by uid $owner, not $(id -un) — the claude-lab daemon cannot write to it. Fix: sudo chown -R $(id -un): $dir"
+  fi
+}
+
 # ── Compose and rollback ───────────────────────────────────────────────────────
 
 compose_up_with_rollback() {
@@ -504,6 +523,8 @@ compose_up_with_rollback() {
   DEPLOY_VERSION=$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo "dev")
   export DEPLOY_VERSION
   dinfo "DEPLOY_VERSION=$DEPLOY_VERSION"
+
+  ensure_ai_lab_queue_dir
 
   dinfo "Running: docker compose -f $COMPOSE_FILE up -d --build"
 
