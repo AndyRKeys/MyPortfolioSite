@@ -67,6 +67,8 @@ exec "$@"
 EOF
 chmod +x "$STUBS"/*
 export STATE PATH="$STUBS:$PATH"
+# CI runners run under systemd and export INVOCATION_ID; the launcher skips logger then
+unset INVOCATION_ID
 
 reset() {
     rm -rf "$STATE/sessions" "$STATE/calls" "$STATE/windows" "$WORK/home"
