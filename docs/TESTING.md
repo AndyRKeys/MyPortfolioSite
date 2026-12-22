@@ -104,6 +104,8 @@ bash scripts/tests/test-deploy-seed.sh   # expect: Passed: 11  Failed: 0
 bash scripts/tests/test-deploy-daemon.sh   # expect: Passed: 61  Failed: 0
 ```
 
+`scripts/tests/Test-PR627.ps1` checks the deployed backend from Windows: `POST /api/deploy` needs a login, and with `-Token` a bad or unknown branch gets 400. Refused requests queue nothing, so it never starts a deploy.
+
 `scripts/tests/test-dev-cert.sh` (#626) covers the dev site's Let's Encrypt certificate:
 - `scripts/infra/acme-dns-auth.py`, the certbot hook, against a local stand-in for the acme-dns API. It checks the TXT value is set and stored, that failures (HTTP 401, unreachable, wrong value stored, missing credentials) exit non-zero with the reason, and that the password is never printed.
 - `scripts/infra/dev-cert.sh`, with docker, dig and crontab stubbed and real certificates. It checks that certbot runs as the user and never mounts prod's `/etc/letsencrypt`, that setup stops and prints the CNAME when it is missing, and that install refuses a mismatched key, keeps `.prev` and reloads nginx only on change. It also covers the cron line, renew failures and the expiry warning.
