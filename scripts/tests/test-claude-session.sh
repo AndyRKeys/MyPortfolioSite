@@ -28,10 +28,15 @@ echo "tmux $*" >> "$STATE/calls"
 case "$1" in
   has-session) [ -e "$STATE/sessions/${3#=}" ] ;;
   new-session)
-    name=""; while [ $# -gt 0 ]; do [ "$1" = -s ] && name="$2"; shift; done
+    name=""; win=""; while [ $# -gt 0 ]; do [ "$1" = -s ] && name="$2"; [ "$1" = -n ] && win="$2"; shift; done
     if [ -n "${TMUX_STUB_RACE:-}" ]; then touch "$STATE/sessions/$name"; exit 1; fi
     [ -n "${TMUX_STUB_FAIL:-}" ] && exit 1
-    touch "$STATE/sessions/$name" ;;
+    touch "$STATE/sessions/$name"; echo "${win:-bash}" >> "$STATE/windows" ;;
+  list-windows) cat "$STATE/windows" 2>/dev/null ;;
+  new-window)
+    win=""; while [ $# -gt 0 ]; do [ "$1" = -n ] && win="$2"; shift; done
+    [ -n "${TMUX_STUB_FAIL:-}" ] && exit 1
+    echo "$win" >> "$STATE/windows" ;;
 esac
 EOF
 cat > "$STUBS/claude" <<'EOF'
@@ -64,7 +69,7 @@ chmod +x "$STUBS"/*
 export STATE PATH="$STUBS:$PATH"
 
 reset() {
-    rm -rf "$STATE/sessions" "$STATE/calls" "$WORK/home"
+    rm -rf "$STATE/sessions" "$STATE/calls" "$STATE/windows" "$WORK/home"
     mkdir -p "$STATE/sessions" "$WORK/home/MyPortfolioSite-dev"
     touch "$STATE/calls"
 }
@@ -146,6 +151,52 @@ reset
 mkdir -p "$WORK/notmux"; ln -sf "$(command -v sed)" "$WORK/notmux/sed"; cp "$STUBS/claude" "$WORK/notmux/"
 HOME="$WORK/home" PATH="$WORK/notmux" "$BASH" "$LAUNCH" 2>"$WORK/err"; rc=$?
 assert "tmux missing: exit 2, says so" '[ "$rc" -eq 2 ] && grep -q "tmux not found" "$WORK/err"'
+
+echo "── launcher: resume"
+
+RID=0a1b2c3d-1111-4222-8333-444455556666
+new_window_line() { grep '^tmux new-window' "$STATE/calls"; }
+
+reset
+launch --resume "$RID"; rc=$?
+assert "resume, no session: new-session with window r-<id8> and the remote resume command" '[ "$rc" -eq 0 ] && new_session_line | grep -q -- "-n r-0a1b2c3d " && new_session_line | grep -q "claude --resume $RID --remote-control --permission-mode auto"'
+assert "resume logs only the first 8 chars" 'grep -q "started resume of 0a1b2c3d in session .claude. window .r-0a1b2c3d. dir=.*mode=remote" "$WORK/err" && ! grep -q "$RID" "$WORK/err"'
+assert "resume keeps the logging wrapper and shell fallback" 'new_session_line | grep -q "logger -t claude-session" && new_session_line | grep -q "exec bash -l"'
+
+reset
+touch "$STATE/sessions/claude"; echo claude > "$STATE/windows"
+launch --resume "$RID"; rc=$?
+assert "resume, session exists: new-window, never new-session or kill" '[ "$rc" -eq 0 ] && new_window_line | grep -q -- "-t =claude: -n r-0a1b2c3d " && ! grep -q "^tmux new-session" "$STATE/calls" && ! grep -q kill "$STATE/calls"'
+assert "resume new-window is detached and uses the dir" 'new_window_line | grep -q -- "new-window -d " && new_window_line | grep -q -- "-c $WORK/home/MyPortfolioSite-dev "'
+
+reset
+touch "$STATE/sessions/claude"; printf 'claude\nr-0a1b2c3d\n' > "$STATE/windows"
+launch --resume "$RID"; rc=$?
+assert "resume, window exists: exit 0, left alone, no new-window" '[ "$rc" -eq 0 ] && grep -q "resume 0a1b2c3d already open in window r-0a1b2c3d — left alone" "$WORK/err" && ! grep -q "^tmux new-window" "$STATE/calls"'
+assert "window lookup is exact-session (=claude)" 'grep -q "list-windows -t =claude" "$STATE/calls"'
+
+reset
+launch --resume "$RID" --mode terminal
+assert "terminal-mode resume: claude --resume <id> only" 'new_session_line | grep -q "bash -lc claude --resume $RID;" && ! new_session_line | grep -q "remote-control"'
+
+reset
+touch "$STATE/sessions/claude"
+TMUX_STUB_FAIL=1 launch --resume "$RID"; rc=$?
+assert "resume new-window fails: exit 4" '[ "$rc" -eq 4 ] && grep -q "could not open window" "$WORK/err"'
+
+for bad in "nope" "0A1B2C3D-1111-4222-8333-444455556666" "$RID;rm" "0a1b2c3d-1111-4222-8333-44445555666"; do
+    reset; launch --resume "$bad"; rc=$?
+    assert "bad resume id '$bad': exit 2, nothing started" '[ "$rc" -eq 2 ] && grep -q "needs a session id" "$WORK/err" && ! grep -q "^tmux" "$STATE/calls"'
+done
+reset; launch --resume; rc=$?
+assert "--resume without a value: exit 2" '[ "$rc" -eq 2 ]'
+
+reset
+launch --resume "$RID" --validate-only; rc=$?
+assert "resume + --validate-only: exit 0, tmux untouched" '[ "$rc" -eq 0 ] && grep -q "settings ok" "$WORK/err" && ! grep -q "^tmux" "$STATE/calls"'
+reset
+launch --resume bad --validate-only; rc=$?
+assert "bad resume id + --validate-only: exit 2" '[ "$rc" -eq 2 ]'
 
 echo "── launcher: never replaces a session"
 

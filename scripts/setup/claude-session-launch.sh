@@ -6,8 +6,13 @@
 # times: an existing session is left alone, never killed or replaced.
 #
 # Usage: claude-session-launch.sh [--session NAME] [--dir DIR] [--mode remote|terminal]
-#                                 [--permission-mode MODE] [--spawn MODE] [--validate-only]
+#                                 [--permission-mode MODE] [--spawn MODE] [--resume ID] [--validate-only]
 #   --validate-only  check the settings and exit; starts nothing (used by the installer)
+#   --resume ID      open conversation ID (a session UUID) in its own tmux window 'r-<first 8
+#                    chars of ID>' of the session, creating the session if it is not running.
+#                    Remote mode: claude --resume ID --remote-control --permission-mode MODE;
+#                    terminal mode: claude --resume ID. A window with that name that already
+#                    exists is left alone. Used by the AI Lab daemon (#642).
 #
 # Modes:
 #   remote    claude remote-control --permission-mode MODE --spawn MODE: use the
@@ -24,8 +29,9 @@
 #   Defaults: session claude · dir ~/MyPortfolioSite-dev · mode remote
 #             permission-mode auto · spawn same-dir (same-dir, worktree or session)
 #
-# Exit codes: 0 started or already running · 2 bad usage or setting, or tmux/claude missing
-#             3 DIR missing · 4 tmux could not start the session
+# Exit codes: 0 started or already running/open · 2 bad usage or setting (including a bad
+#             --resume id), or tmux/claude missing · 3 DIR missing
+#             4 tmux could not start the session or window
 #
 # Logs: "[claude-session] ..." on stderr and in the journal (journalctl -t claude-session)
 
@@ -48,6 +54,7 @@ MODE=remote
 PERMISSION_MODE=auto
 SPAWN=same-dir
 VALIDATE_ONLY=0
+RESUME=
 
 # KEY=VALUE lines for known keys only; the file is read, never sourced
 if [ -f "$CONFIG_FILE" ]; then
@@ -72,7 +79,7 @@ SPAWN="${CLAUDE_SESSION_SPAWN:-$SPAWN}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --session|--dir|--mode|--permission-mode|--spawn)
+        --session|--dir|--mode|--permission-mode|--spawn|--resume)
             if [ $# -lt 2 ]; then log "ERROR: $1 needs a value"; exit 2; fi
             case "$1" in
                 --session) SESSION="$2" ;;
@@ -80,6 +87,7 @@ while [ $# -gt 0 ]; do
                 --mode) MODE="$2" ;;
                 --permission-mode) PERMISSION_MODE="$2" ;;
                 --spawn) SPAWN="$2" ;;
+                --resume) RESUME="$2" ;;
             esac
             shift 2 ;;
         --validate-only) VALIDATE_ONLY=1; shift ;;
@@ -114,6 +122,13 @@ case "$SPAWN" in
     *) log "ERROR: spawn mode '$SPAWN' must be same-dir, worktree or session"; exit 2 ;;
 esac
 
+# Never logged in full; only the first 8 characters appear in logs and the window name
+RESUME_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+if [ -n "$RESUME" ] && ! [[ "$RESUME" =~ $RESUME_RE ]]; then
+    log "ERROR: --resume needs a session id (lowercase UUID)"
+    exit 2
+fi
+
 for bin in tmux claude; do
     if ! command -v "$bin" >/dev/null 2>&1; then
         log "ERROR: $bin not found in PATH=$PATH"
@@ -132,13 +147,22 @@ if [ "$VALIDATE_ONLY" -eq 1 ]; then
     exit 0
 fi
 
-if tmux has-session -t "=$SESSION" 2>/dev/null; then
+if [ -z "$RESUME" ] && tmux has-session -t "=$SESSION" 2>/dev/null; then
     log "session '$SESSION' already running — left alone"
     exit 0
 fi
 
 # ── Pick the command
-if [ "$MODE" = remote ]; then
+if [ -n "$RESUME" ]; then
+    id8="${RESUME:0:8}"
+    window="r-$id8"
+    if [ "$MODE" = remote ]; then
+        claude_cmd="claude --resume $RESUME --remote-control --permission-mode $PERMISSION_MODE"
+    else
+        claude_cmd="claude --resume $RESUME"
+    fi
+    detail="resume=$id8"
+elif [ "$MODE" = remote ]; then
     claude_cmd="claude remote-control --permission-mode $PERMISSION_MODE --spawn $SPAWN"
     detail="permission-mode=$PERMISSION_MODE spawn=$SPAWN"
 else
@@ -155,6 +179,34 @@ fi
 # The exit is logged to the journal too, so a Remote Control that dies (signed
 # out, network) shows up in journalctl -t claude-session, not only in tmux
 inner="$claude_cmd; rc=\$?; msg=\"claude exited in session $SESSION (rc=\$rc, mode=$MODE)\"; logger -t claude-session -- \"\$msg\" 2>/dev/null; echo; echo \"[claude-session] \$msg. This window is a plain shell now; rerun: $claude_cmd\"; exec bash -l"
+
+window_open() { tmux list-windows -t "=$SESSION" -F '#{window_name}' 2>/dev/null | grep -qxF "$window"; }
+
+if [ -n "$RESUME" ]; then
+    if tmux has-session -t "=$SESSION" 2>/dev/null; then
+        if window_open; then
+            log "resume $id8 already open in window $window — left alone"
+            exit 0
+        fi
+        if ! tmux new-window -d -t "=$SESSION:" -n "$window" -c "$DIR" bash -lc "$inner"; then
+            if window_open; then
+                log "resume $id8 was opened by someone else meanwhile — left alone"
+                exit 0
+            fi
+            log "ERROR: tmux could not open window '$window' in session '$SESSION' (dir=$DIR)"
+            exit 4
+        fi
+    elif ! tmux new-session -d -s "$SESSION" -n "$window" -c "$DIR" bash -lc "$inner"; then
+        if tmux has-session -t "=$SESSION" 2>/dev/null && window_open; then
+            log "resume $id8 was opened by someone else meanwhile — left alone"
+            exit 0
+        fi
+        log "ERROR: tmux could not start session '$SESSION' for resume $id8 in $DIR"
+        exit 4
+    fi
+    log "started resume of $id8 in session '$SESSION' window '$window' dir=$DIR mode=$MODE"
+    exit 0
+fi
 
 if ! tmux new-session -d -s "$SESSION" -c "$DIR" bash -lc "$inner"; then
     # Lost a race with another start (boot service vs claude-session.ps1)?
