@@ -1,0 +1,135 @@
+/**
+ * AI lab queue (#642): file IO between the backend container and the host
+ * daemon (scripts/setup/ai-lab-daemon.sh) through the shared queue folder.
+ *
+ *   backend → daemon : <epoch-ms>-<action>.json trigger files
+ *   daemon → backend : status.json (refreshed every ~15 s), results/<run_id>.json
+ *
+ * The daemon only reads *.json names that start with a digit, so the dotfile
+ * temp name used for the atomic write, status.json and results/ never match.
+ */
+import fsPromises from 'fs/promises';
+import path       from 'path';
+import crypto     from 'crypto';
+
+import { AI_LAB_STATUS_MAX_AGE_MS } from './constants.js';
+
+export const STATUS_FILE = 'status.json';
+export const RESULTS_DIR = 'results';
+export const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const RUN_ID_RE     = /^[A-Za-z0-9-]{8,64}$/;
+
+// Read at call time so tests (and a changed compose file) take effect without a reload
+export function queueDir() {
+  return process.env.AI_LAB_QUEUE_DIR || '/ai-lab-queue';
+}
+
+// ── Status ────────────────────────────────────────────────────────────────────
+
+// Keep only the known fields of a recent conversation; drop entries without a valid id
+function cleanRecent(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((r) => r && typeof r === 'object' && typeof r.id === 'string' && SESSION_ID_RE.test(r.id))
+    .map((r) => ({
+      id:         r.id,
+      title:      typeof r.title === 'string' ? r.title : '',
+      folder:     typeof r.folder === 'string' ? r.folder : '',
+      branch:     typeof r.branch === 'string' ? r.branch : '',
+      updated_at: typeof r.updated_at === 'string' ? r.updated_at : '',
+      open:       r.open === true,
+    }));
+}
+
+function cleanStatus(raw) {
+  const session = raw.session && typeof raw.session === 'object' ? raw.session : {};
+  return {
+    mode: raw.mode === 'remote' || raw.mode === 'terminal' ? raw.mode : null,
+    session: {
+      name:    typeof session.name === 'string' ? session.name : 'claude',
+      running: session.running === true,
+      windows: Array.isArray(session.windows) ? session.windows.filter((w) => typeof w === 'string') : [],
+    },
+    remote_control: raw.remote_control === true,
+    recent: cleanRecent(raw.recent),
+  };
+}
+
+// { configured, online, reason, ageSeconds, status } — reason is ok |
+// not-configured (folder missing) | missing (no status file) | stale (daemon
+// stopped beating) | invalid (unreadable JSON). A stale status is still returned
+// so the page can show the last list; only `online` says whether to trust it.
+// Read through a file handle, like the deploy daemon's features file.
+export async function readStatus({ now = Date.now() } = {}) {
+  const dir = queueDir();
+  try {
+    await fsPromises.access(dir);
+  } catch {
+    return { configured: false, online: false, reason: 'not-configured', status: null };
+  }
+  let fh;
+  try {
+    fh = await fsPromises.open(path.join(dir, STATUS_FILE), 'r');
+  } catch {
+    return { configured: true, online: false, reason: 'missing', status: null };
+  }
+  try {
+    const st   = await fh.stat();
+    const text = await fh.readFile('utf8');
+    const raw  = JSON.parse(text);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { configured: true, online: false, reason: 'invalid', status: null };
+    }
+    const ageMs = now - st.mtimeMs;
+    const ageSeconds = Math.round(ageMs / 1000);
+    // A future mtime beyond the limit is as suspect as an old one
+    const fresh = Number.isFinite(ageMs) && Math.abs(ageMs) <= AI_LAB_STATUS_MAX_AGE_MS;
+    return {
+      configured: true,
+      online: fresh,
+      reason: fresh ? 'ok' : 'stale',
+      ageSeconds,
+      status: cleanStatus(raw),
+    };
+  } catch {
+    return { configured: true, online: false, reason: 'invalid', status: null };
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
+
+// ── Triggers ──────────────────────────────────────────────────────────────────
+
+// Write <epoch-ms>-<action>.json atomically (dot-named temp, then rename).
+// fields: { env, session_id? }. Throws on a write failure: nothing was queued.
+export async function writeTrigger(action, fields = {}) {
+  const dir     = queueDir();
+  const run_id  = crypto.randomUUID();
+  const payload = { action, run_id, requested_at: new Date().toISOString(), env: fields.env || 'unknown' };
+  if (fields.session_id) payload.session_id = fields.session_id;
+  const file = `${Date.now()}-${action}.json`;
+  const tmp  = path.join(dir, `.${file}.tmp`);
+  try {
+    await fsPromises.writeFile(tmp, JSON.stringify(payload));
+    await fsPromises.rename(tmp, path.join(dir, file));
+  } catch (err) {
+    await fsPromises.rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
+  return { run_id, file };
+}
+
+// ── Results ───────────────────────────────────────────────────────────────────
+
+// The daemon's result for a run, or null while it has not written one (or the
+// file is half-written / unreadable — the next poll will see it).
+export async function readResult(runId) {
+  if (!RUN_ID_RE.test(runId)) return null;
+  try {
+    const text = await fsPromises.readFile(path.join(queueDir(), RESULTS_DIR, `${runId}.json`), 'utf8');
+    const raw  = JSON.parse(text);
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}

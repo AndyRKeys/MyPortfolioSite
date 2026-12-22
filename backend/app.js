@@ -31,6 +31,7 @@ import githubRoutes  from './routes/github.js';
 import aiBlogRoutes  from './routes/ai-blog.js';
 import workspaceRoutes from './routes/workspace/index.js';
 import devSeedRoutes from './routes/dev-seed.js';
+import aiLabRoutes   from './routes/ai-lab.js';
 import { healthHandler } from './routes/health.js';
 import { errorHandler }     from './middleware/errorHandler.js';
 import { metricsCollector } from './middleware/metricsCollector.js';
@@ -101,6 +102,7 @@ export function createApp() {
   app.use('/search',  searchRoutes);
   app.use('/github',  githubRoutes);
   app.use('/ai-blog', aiBlogRoutes);
+  app.use('/ai-lab',  aiLabRoutes);
   app.use('/workspace', workspaceRoutes);
   app.use('/dev/seed', devSeedRoutes);   // dev only (#616): 404 elsewhere
 

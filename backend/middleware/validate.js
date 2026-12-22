@@ -189,3 +189,13 @@ export const OlderCopiesDeleteSchema = z.object({
     id:   z.guid('Must be an item id'),
   }).strict()).min(1, 'Nothing to remove').max(2000, 'Too many items'),
 }).strict();
+
+// ── AI lab (#642) ─────────────────────────────────────────────────────────────
+
+// POST /ai-lab/resume: only the session id; it is checked again against the daemon's own list
+export const AiLabResumeSchema = z.object({
+  session_id: z.string().regex(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    'Must be a session id',
+  ),
+}).strict();
