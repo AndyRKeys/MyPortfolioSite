@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# test-claude-session.sh — tests for the Claude Code session launcher and its installer (#641)
+#
+# Usage:  bash scripts/tests/test-claude-session.sh
+# Needs:  bash, coreutils, sed. tmux, claude, systemctl, loginctl, sudo and
+#         logger are stubs; HOME is a temp dir, so nothing real is touched.
+
+set -uo pipefail
+
+SETUP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../setup" && pwd)"
+LAUNCH="$SETUP_DIR/claude-session-launch.sh"
+INSTALL="$SETUP_DIR/install-claude-session.sh"
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+PASS=0; FAIL=0
+pass() { PASS=$((PASS+1)); echo "  ✅ $1"; }
+fail() { FAIL=$((FAIL+1)); echo "  ❌ $1"; }
+assert() { if eval "$2"; then pass "$1"; else fail "$1  [$2]"; fi; }
+
+# ── Stubs
+STUBS="$WORK/stubs"; STATE="$WORK/state"
+mkdir -p "$STUBS" "$STATE/sessions"
+
+cat > "$STUBS/tmux" <<'EOF'
+#!/usr/bin/env bash
+echo "tmux $*" >> "$STATE/calls"
+case "$1" in
+  has-session) [ -e "$STATE/sessions/${3#=}" ] ;;
+  new-session)
+    name=""; while [ $# -gt 0 ]; do [ "$1" = -s ] && name="$2"; shift; done
+    if [ -n "${TMUX_STUB_RACE:-}" ]; then touch "$STATE/sessions/$name"; exit 1; fi
+    [ -n "${TMUX_STUB_FAIL:-}" ] && exit 1
+    touch "$STATE/sessions/$name" ;;
+esac
+EOF
+cat > "$STUBS/claude" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+cat > "$STUBS/logger" <<'EOF'
+#!/usr/bin/env bash
+echo "logger $*" >> "$STATE/calls"
+EOF
+cat > "$STUBS/systemctl" <<'EOF'
+#!/usr/bin/env bash
+echo "systemctl $*" >> "$STATE/calls"
+[ -n "${SYSTEMCTL_STUB_FAIL:-}" ] && [ "$2" = "$SYSTEMCTL_STUB_FAIL" ] && exit 1
+exit 0
+EOF
+cat > "$STUBS/loginctl" <<'EOF'
+#!/usr/bin/env bash
+echo "loginctl $*" >> "$STATE/calls"
+[ "$1" = show-user ] && echo "${LINGER_STUB:-no}"
+exit 0
+EOF
+cat > "$STUBS/sudo" <<'EOF'
+#!/usr/bin/env bash
+echo "sudo $*" >> "$STATE/calls"
+[ -n "${SUDO_STUB_FAIL:-}" ] && exit 1
+exec "$@"
+EOF
+chmod +x "$STUBS"/*
+export STATE PATH="$STUBS:$PATH"
+
+reset() {
+    rm -rf "$STATE/sessions" "$STATE/calls" "$WORK/home"
+    mkdir -p "$STATE/sessions" "$WORK/home/MyPortfolioSite-dev"
+    touch "$STATE/calls"
+}
+launch() { HOME="$WORK/home" bash "$LAUNCH" "$@" 2>"$WORK/err"; }
+calls() { cat "$STATE/calls"; }
+new_session_line() { grep '^tmux new-session' "$STATE/calls"; }
+
+echo "── launcher: modes"
+
+reset
+launch; rc=$?
+assert "default: starts session 'claude', exit 0" '[ "$rc" -eq 0 ] && [ -e "$STATE/sessions/claude" ]'
+assert "default mode is remote, permission mode auto, spawn same-dir" 'new_session_line | grep -q "claude remote-control --permission-mode auto --spawn same-dir"'
+assert "runs in ~/MyPortfolioSite-dev" 'new_session_line | grep -q -- "-c $WORK/home/MyPortfolioSite-dev "'
+assert "logs what it started" 'grep -q "started session .claude. .*mode=remote permission-mode=auto" "$WORK/err"'
+assert "window falls back to a login shell when claude exits" 'new_session_line | grep -q "exec bash -l"'
+assert "claude exit is logged to the journal" 'new_session_line | grep -q "logger -t claude-session"'
+
+reset
+launch --mode terminal; rc=$?
+assert "terminal, no conversation yet: plain claude" '[ "$rc" -eq 0 ] && new_session_line | grep -q "bash -lc claude;" && grep -q "history=none" "$WORK/err"'
+
+reset
+proj="$WORK/home/.claude/projects/$(printf '%s' "$(cd "$WORK/home/MyPortfolioSite-dev" && pwd -P)" | sed 's/[^A-Za-z0-9]/-/g')"
+mkdir -p "$proj" && touch "$proj/abc.jsonl"
+launch --mode terminal
+assert "terminal with a conversation: claude --continue (dots in path become '-')" 'new_session_line | grep -q "claude --continue" && grep -q "history=yes" "$WORK/err"'
+
+echo "── launcher: settings"
+
+reset
+mkdir -p "$WORK/home/.config/claude-session" "$WORK/home/other"
+printf '# comment\nMODE=terminal\nDIR=%s\nPERMISSION_MODE=plan\nBOGUS=1\n' "$WORK/home/other" > "$WORK/home/.config/claude-session/config"
+launch
+assert "config file is read (mode, dir)" 'new_session_line | grep -q -- "-c $WORK/home/other " && grep -q "mode=terminal" "$WORK/err"'
+assert "unknown config key warns, doesn't fail" 'grep -q "ignoring unknown key .BOGUS." "$WORK/err" && [ -e "$STATE/sessions/claude" ]'
+
+reset
+mkdir -p "$WORK/home/.config/claude-session"
+echo "MODE=terminal" > "$WORK/home/.config/claude-session/config"
+CLAUDE_SESSION_MODE=remote launch --permission-mode plan
+assert "env beats config, flag beats default" 'new_session_line | grep -q "remote-control --permission-mode plan"'
+
+reset
+mkdir -p "$WORK/home/.config/claude-session"
+echo "SPAWN=worktree" > "$WORK/home/.config/claude-session/config"
+launch
+assert "spawn mode from config" 'new_session_line | grep -q -- "--spawn worktree"'
+reset; launch --spawn everywhere; rc=$?
+assert "unknown spawn mode: exit 2" '[ "$rc" -eq 2 ] && grep -q "spawn mode .everywhere." "$WORK/err"'
+
+reset
+printf 'MODE=terminal\n$(touch %s/pwned)\n' "$WORK" > "$WORK/cfg"
+CLAUDE_SESSION_CONFIG="$WORK/cfg" launch
+assert "config is parsed, never sourced" '[ ! -e "$WORK/pwned" ]'
+
+echo "── launcher: refusals"
+
+reset
+launch --permission-mode bypassPermissions; rc=$?
+assert "bypassPermissions refused, exit 2, nothing started" '[ "$rc" -eq 2 ] && grep -q "bypassPermissions is refused" "$WORK/err" && ! grep -q new-session "$STATE/calls"'
+
+reset; launch --permission-mode yolo; rc=$?
+assert "unknown permission mode: exit 2" '[ "$rc" -eq 2 ]'
+reset; launch --mode web; rc=$?
+assert "unknown mode: exit 2" '[ "$rc" -eq 2 ]'
+reset; launch --session 'a.b'; rc=$?
+assert "session name with '.': exit 2" '[ "$rc" -eq 2 ]'
+reset; launch --session 'x;rm'; rc=$?
+assert "session name with shell characters: exit 2" '[ "$rc" -eq 2 ]'
+reset; launch --frobnicate; rc=$?
+assert "unknown argument: exit 2" '[ "$rc" -eq 2 ]'
+reset; launch --dir; rc=$?
+assert "flag without value: exit 2" '[ "$rc" -eq 2 ]'
+reset; launch --dir "$WORK/nope"; rc=$?
+assert "missing dir: exit 3, says which" '[ "$rc" -eq 3 ] && grep -q "$WORK/nope does not exist" "$WORK/err"'
+
+reset
+mkdir -p "$WORK/notmux"; ln -sf "$(command -v sed)" "$WORK/notmux/sed"; cp "$STUBS/claude" "$WORK/notmux/"
+HOME="$WORK/home" PATH="$WORK/notmux" "$BASH" "$LAUNCH" 2>"$WORK/err"; rc=$?
+assert "tmux missing: exit 2, says so" '[ "$rc" -eq 2 ] && grep -q "tmux not found" "$WORK/err"'
+
+echo "── launcher: never replaces a session"
+
+reset
+touch "$STATE/sessions/claude"
+launch; rc=$?
+assert "existing session left alone, exit 0, no new-session" '[ "$rc" -eq 0 ] && grep -q "already running" "$WORK/err" && ! grep -q new-session "$STATE/calls"'
+assert "never kills a session" '! grep -q kill "$STATE/calls"'
+assert "exact-name match (=claude), not a prefix" 'grep -q "has-session -t =claude" "$STATE/calls"'
+
+reset
+TMUX_STUB_RACE=1 launch; rc=$?
+assert "lost a start race: exit 0, says so" '[ "$rc" -eq 0 ] && grep -q "started by someone else" "$WORK/err"'
+
+reset
+TMUX_STUB_FAIL=1 launch; rc=$?
+assert "tmux fails: exit 4" '[ "$rc" -eq 4 ] && grep -q "could not start" "$WORK/err"'
+
+reset
+launch --validate-only; rc=$?
+assert "--validate-only: exit 0, tmux untouched" '[ "$rc" -eq 0 ] && grep -q "settings ok" "$WORK/err" && ! grep -q "^tmux" "$STATE/calls"'
+
+reset
+launch
+assert "outside systemd: also logs via logger" 'grep -q "^logger -t claude-session" "$STATE/calls"'
+reset
+INVOCATION_ID=x launch
+assert "under systemd: no logger (stderr reaches the journal)" '! grep -q "^logger -t claude-session -- started" "$STATE/calls"'
+
+echo "── installer"
+
+H="$WORK/home"
+install_run() { HOME="$H" USER=tester bash "$INSTALL" "$@" >"$WORK/out" 2>&1; }
+
+reset
+install_run; rc=$?
+assert "default install: exit 0" '[ "$rc" -eq 0 ]'
+assert "launcher copied outside the checkout, executable, identical" '[ -x "$H/.local/lib/claude-session/claude-session-launch.sh" ] && cmp -s "$LAUNCH" "$H/.local/lib/claude-session/claude-session-launch.sh"'
+assert "config: remote, auto, same-dir, dev repo" 'grep -qx "MODE=remote" "$H/.config/claude-session/config" && grep -qx "PERMISSION_MODE=auto" "$H/.config/claude-session/config" && grep -qx "SPAWN=same-dir" "$H/.config/claude-session/config" && grep -qx "DIR=$H/MyPortfolioSite-dev" "$H/.config/claude-session/config"'
+assert "installed config is accepted by the installed launcher" 'HOME="$H" bash "$H/.local/lib/claude-session/claude-session-launch.sh" --validate-only 2>/dev/null'
+U="$H/.config/systemd/user/claude-session.service"
+assert "unit runs the installed copy" 'grep -qx "ExecStart=%h/.local/lib/claude-session/claude-session-launch.sh" "$U"'
+assert "unit never kills the session on stop (KillMode=process)" 'grep -qx "KillMode=process" "$U"'
+assert "unit logs as claude-session, starts at login/boot" 'grep -qx "SyslogIdentifier=claude-session" "$U" && grep -qx "WantedBy=default.target" "$U"'
+assert "daemon-reload, enable, start in order" '[ "$(grep -o "^systemctl --user [a-z-]*" "$STATE/calls" | tr "\n" ,)" = "systemctl --user daemon-reload,systemctl --user enable,systemctl --user start," ]'
+assert "linger off → sudo loginctl enable-linger" 'grep -q "^sudo loginctl enable-linger tester" "$STATE/calls"'
+assert "installer doesn't touch tmux itself" '! grep -q "^tmux" "$STATE/calls"'
+
+reset
+LINGER_STUB=yes install_run --mode terminal --no-start; rc=$?
+assert "--mode terminal --no-start: exit 0, terminal in config, not started" '[ "$rc" -eq 0 ] && grep -qx "MODE=terminal" "$H/.config/claude-session/config" && ! grep -q "systemctl --user start" "$STATE/calls"'
+assert "linger already on → no sudo" '! grep -q "^sudo" "$STATE/calls"'
+
+LINGER_STUB=yes install_run --mode terminal --no-start; rc=$?
+assert "re-run is fine" '[ "$rc" -eq 0 ]'
+
+reset
+install_run --permission-mode bypassPermissions; rc=$?
+assert "bypassPermissions: exit 4, nothing written" '[ "$rc" -eq 4 ] && [ ! -e "$H/.config/systemd/user/claude-session.service" ] && [ ! -e "$H/.local/lib/claude-session" ]'
+reset
+install_run --spawn nowhere; rc=$?
+assert "bad spawn mode: exit 4, nothing written" '[ "$rc" -eq 4 ] && [ ! -e "$H/.config/claude-session/config" ]'
+reset
+install_run --dir "$WORK/nope"; rc=$?
+assert "missing dir: exit 4, nothing written" '[ "$rc" -eq 4 ] && [ ! -e "$H/.config/claude-session/config" ]'
+
+reset
+SUDO_STUB_FAIL=1 install_run; rc=$?
+assert "linger can't be turned on: exit 5, says how, rest installed" '[ "$rc" -eq 5 ] && grep -q "sudo loginctl enable-linger tester" "$WORK/out" && [ -e "$U" ]'
+
+reset
+SYSTEMCTL_STUB_FAIL=start install_run; rc=$?
+assert "start fails: exit 6, points at the journal" '[ "$rc" -eq 6 ] && grep -q "journalctl --user -u claude-session.service" "$WORK/out"'
+
+reset
+LINGER_STUB=yes install_run >/dev/null; : > "$STATE/calls"
+install_run --uninstall; rc=$?
+assert "uninstall: exit 0, files gone, unit disabled" '[ "$rc" -eq 0 ] && [ ! -e "$U" ] && [ ! -e "$H/.local/lib/claude-session" ] && [ ! -e "$H/.config/claude-session" ] && grep -q "systemctl --user disable claude-session.service" "$STATE/calls"'
+assert "uninstall never stops the unit or kills tmux" '! grep -qE "systemctl --user stop|--now|^tmux kill" "$STATE/calls"'
+
+reset
+install_run --bogus; rc=$?
+assert "unknown argument: exit 2" '[ "$rc" -eq 2 ]'
+
+echo
+echo "Passed: $PASS  Failed: $FAIL"
+[ "$FAIL" -eq 0 ]

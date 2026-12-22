@@ -410,7 +410,7 @@ docker compose logs -f backend | grep -i "auth/email"
 Runs `apt-get update` then `apt-get upgrade --with-new-pkgs` over SSH (`sudo` may ask for your server password). By default it installs without asking and removes unused packages (`-Autoremove:$false` keeps them). It keeps existing config files and lists anything held back so it isn't silently missed. Snap packages (including certbot) aren't covered, because `snapd` refreshes them automatically.
 
 - **Docker engine updates** (`docker-ce`, `containerd.io`) restart the daemon, so prod and dev drop for a few seconds. The script warns first, and containers come back on their own (`restart: always`).
-- **Reboot required?** The script reboots the server straight away unless you pass `-Reboot:$false`. This includes a reboot still pending from an earlier update, even if nothing new was installed. Prod is down for a minute or two; check it is back with `ssh ak-home-server uptime`, then step 1 above.
+- **Reboot required?** The script reboots the server straight away unless you pass `-Reboot:$false`. This includes a reboot still pending from an earlier update, even if nothing new was installed. Prod is down for a minute or two; check it is back with `ssh ak-home-server uptime`, then step 1 above. The server then waits at the disk-unlock prompt, so SSH on port 22 refuses connections and the site stays down until you unlock it through Dropbear (`docs/INFRASTRUCTURE.md`). The Claude Code session comes back on its own after the unlock (§9).
 - **Log:** `~/logs/server-update.log` on the server.
 
 ### 8. Rotate secrets
@@ -463,6 +463,64 @@ docker compose logs backend --tail=40   # no "password authentication failed" / 
 ```
 
 **5. Verify:** `/api/health` returns 200 (it queries the DB); log in again (the new `JWT_SECRET` ends every session); request a magic link (Outlook); send a contact-form test. Any service tokens made with `scripts/ops/generate-service-token.js` must be regenerated after `SERVICE_JWT_SECRET` changes. The regression runner reads `SERVICE_KEY` from the container and needs nothing.
+
+### 9. Claude Code session on the server (#641)
+
+Claude Code runs on the server in a tmux session named `claude`. A user-level systemd service recreates it at every boot. That happens once the disk has been unlocked through Dropbear (`docs/INFRASTRUCTURE.md`): nothing on the server starts before then.
+
+| Mode | What runs | How you use it |
+|---|---|---|
+| `remote` (default) | `claude remote-control --permission-mode auto --spawn same-dir` | From **claude.ai/code** or the **Claude app**, no SSH needed. Sessions run in `~/MyPortfolioSite-dev` |
+| `terminal` | `claude --continue` (plain `claude` if that folder has no conversation yet) | Over SSH: `tmux attach -t claude`, or `.\scripts\ops\claude-session.ps1` from Windows |
+
+Either way the session lives in tmux, so a dropped SSH connection only detaches you. Detach on purpose with **Ctrl+B, then D**. When Claude exits, the tmux window stays open as a plain shell and shows the command to run it again.
+
+**Install (one-time; also to change settings):** run it as your user, not with sudo. It asks for your sudo password only to turn on linger, which lets user services start at boot without a login.
+
+```bash
+bash ~/MyPortfolioSite-dev/scripts/setup/install-claude-session.sh                  # remote, auto
+bash ~/MyPortfolioSite-dev/scripts/setup/install-claude-session.sh --mode terminal  # SSH use only
+# other options: --permission-mode default|acceptEdits|plan|dontAsk, --spawn worktree|session, --dir DIR, --no-start
+# expect, last line: [claude-session-install] done. ...
+```
+
+It installs a copy of the launcher in `~/.local/lib/claude-session/` (outside every checkout, so a branch switch in the dev repo can't change what runs at boot), the settings in `~/.config/claude-session/config`, and `~/.config/systemd/user/claude-session.service`. Re-running it is safe. **New settings apply the next time the session starts:** after a reboot, or once you exit the running session and start it again. The installer never kills a running session, and neither does stopping or restarting the unit (`KillMode=process`).
+
+- **`bypassPermissions` is refused** by the installer and the launcher. With Remote Control, anyone signed in to the Claude account gets an agent on this server; `auto` still blocks risky actions.
+- **`--spawn` is always passed.** Without it, Remote Control asks which spawn mode to use the first time it runs in a folder, and at boot nobody is there to answer. With `same-dir`, sessions work in the dev checkout itself. A dashboard deploy of another branch runs `switch-branch.sh`, which hard-resets that checkout, so commit or push work from a Claude session before deploying. `--spawn worktree` gives each session its own git worktree instead.
+- Remote Control needs the server's Claude Code to be signed in to your claude.ai account (`claude` → `/login`).
+
+**Check it:**
+
+```bash
+tmux ls                                                    # expect: claude: 1 windows ...
+systemctl --user status claude-session --no-pager          # expect: active (exited) — normal for this unit
+journalctl -t claude-session -n 20 --no-pager              # every start, skip and exit, with mode and reason
+# expect e.g.: [claude-session] started session 'claude' in /home/modnar3/MyPortfolioSite-dev mode=remote ...
+loginctl show-user "$USER" -p Linger                       # expect: Linger=yes
+```
+
+**Start it by hand** (after you've exited it, or if Remote Control dropped):
+
+```bash
+~/.local/lib/claude-session/claude-session-launch.sh       # starts it, or says "already running — left alone"
+```
+
+```powershell
+.\scripts\ops\claude-session.ps1              # from Windows: start if needed, then attach
+.\scripts\ops\claude-session.ps1 -StartOnly   # start if needed, don't attach
+```
+
+**If it isn't running after a reboot:** read `journalctl -t claude-session -b --no-pager`.
+
+| Log line | Meaning |
+|---|---|
+| No `[claude-session]` lines at all | The unit didn't run. Check `Linger=yes` and `systemctl --user is-enabled claude-session` |
+| `ERROR: … not found in PATH` (exit 2) | tmux or claude isn't installed where the user manager looks (`/usr/bin`) |
+| `ERROR: working directory … does not exist` (exit 3) | `DIR` in the config is wrong. Re-run the installer with `--dir` |
+| `claude exited in session claude (rc=…)` | Claude started and then stopped, often because Remote Control is signed out or the network was down. `tmux attach -t claude` shows its last output |
+
+**Uninstall:** `bash ~/MyPortfolioSite-dev/scripts/setup/install-claude-session.sh --uninstall`. A running session stays until you exit it. Linger is left on (`sudo loginctl disable-linger $USER` turns it off).
 
 ---
 

@@ -199,6 +199,17 @@ All response security headers come from one snippet, `scripts/config/nginx-secur
 
 ---
 
+## Claude Code session on the server (#641)
+
+`scripts/setup/install-claude-session.sh` starts Claude Code on `ak-home-server` at boot. In `remote` mode (the default) it runs `claude remote-control`, so **anyone signed in to the Claude account can drive an agent that runs as `modnar3` on the server**. That user can read the prod checkout and its `.env`, run Docker without sudo, and use any git credentials stored on the server. Your Claude account login is now effectively a server login, so protect it like the SSH key.
+
+- **Permission mode:** `auto` by default. An automated check approves routine actions and blocks risky ones. `bypassPermissions` is refused by both the installer and the launcher. `default` asks before every action, if you want that instead.
+- **Prompts arrive from claude.ai and the app only.** Nothing on the website or the backend can send text to this session. The planned Wake/Resume buttons (#642) are meant to start or resume a session only, never to pass prompts.
+- **Turning it off:** in `terminal` mode (`--mode terminal`) nothing listens remotely. `--uninstall` removes the service, and any running session stays until you exit it (`tmux kill-session -t claude` ends it now).
+- Its logs (`journalctl -t claude-session`) record mode, folder, start, skip and exit only, never prompts.
+
+---
+
 ## Known Trade-offs / Out of Scope
 
 | Area | Trade-off |

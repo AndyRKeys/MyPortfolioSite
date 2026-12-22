@@ -92,6 +92,12 @@ bash scripts/tests/test-prune-client-errors.sh   # expect: Passed: 8  Failed: 0
 bash scripts/tests/test-deploy-messages.sh   # expect: Passed: 8  Failed: 0
 ```
 
+`scripts/tests/test-claude-session.sh` (#641) covers `scripts/setup/claude-session-launch.sh` and `install-claude-session.sh`. It checks the command each mode builds, that settings are read from the config file without being sourced, the refusals (`bypassPermissions`, unknown modes, unsafe session names, missing folder or tmux), and that an existing session is never replaced or killed. For the installer: the files and unit it writes, linger, the exit codes, and that uninstall never stops a running session. tmux, claude, systemctl, loginctl and sudo are stubs and HOME is a temp folder. Same workflow; it needs only bash.
+
+```bash
+bash scripts/tests/test-claude-session.sh    # expect: Passed: 52  Failed: 0
+```
+
 `scripts/tests/test-deploy-seed.sh` (#548, #616) checks that `deploy.sh --seed` is refused on prod, that seeding runs only after a clean deploy and never rolls one back, and that `seed-dev-data.sh` runs `node scripts/seed-dev.js` in the backend container (compose file and service from `.env` or the environment), passes its lines through to `run_dev_seed` and fails when it fails. What adding does (skipping what's there, the read-back, `is_sample`) is tested on real PostgreSQL in `backend/tests/db/devSeed.db.test.js`. Same workflow; it needs only bash.
 
 ```bash

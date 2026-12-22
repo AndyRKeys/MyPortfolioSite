@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# claude-session-launch.sh — start Claude Code in a detached tmux session (#641)
+#
+# Run at boot by the claude-session user service, and by
+# scripts/ops/claude-session.ps1 before it attaches. Safe to run any number of
+# times: an existing session is left alone, never killed or replaced.
+#
+# Usage: claude-session-launch.sh [--session NAME] [--dir DIR] [--mode remote|terminal]
+#                                 [--permission-mode MODE] [--spawn MODE] [--validate-only]
+#   --validate-only  check the settings and exit; starts nothing (used by the installer)
+#
+# Modes:
+#   remote    claude remote-control --permission-mode MODE --spawn MODE: use the
+#             session from claude.ai/code or the Claude app, no SSH needed (default).
+#             --spawn is always passed: without it Remote Control asks for a spawn
+#             mode on first use in a folder, and at boot nobody is there to answer.
+#   terminal  claude --continue (or plain claude if DIR has no conversation yet),
+#             for use over SSH: tmux attach -t NAME
+# When Claude exits, the window drops to a login shell instead of closing.
+#
+# Settings, later ones win: built-in defaults, the config file written by
+# install-claude-session.sh (~/.config/claude-session/config), CLAUDE_SESSION_*
+# environment variables, then the flags above.
+#   Defaults: session claude · dir ~/MyPortfolioSite-dev · mode remote
+#             permission-mode auto · spawn same-dir (same-dir, worktree or session)
+#
+# Exit codes: 0 started or already running · 2 bad usage or setting, or tmux/claude missing
+#             3 DIR missing · 4 tmux could not start the session
+#
+# Logs: "[claude-session] ..." on stderr and in the journal (journalctl -t claude-session)
+
+set -euo pipefail
+
+CONFIG_FILE="${CLAUDE_SESSION_CONFIG:-$HOME/.config/claude-session/config}"
+
+log() {
+    echo "[claude-session] $*" >&2
+    # Under systemd stderr already reaches the journal (SyslogIdentifier=claude-session)
+    if [ -z "${INVOCATION_ID:-}" ] && command -v logger >/dev/null 2>&1; then
+        logger -t claude-session -- "$*" 2>/dev/null || true
+    fi
+}
+
+# ── Settings
+SESSION=claude
+DIR="$HOME/MyPortfolioSite-dev"
+MODE=remote
+PERMISSION_MODE=auto
+SPAWN=same-dir
+VALIDATE_ONLY=0
+
+# KEY=VALUE lines for known keys only; the file is read, never sourced
+if [ -f "$CONFIG_FILE" ]; then
+    while IFS='=' read -r key value; do
+        case "$key" in
+            SESSION) SESSION="$value" ;;
+            DIR) DIR="$value" ;;
+            MODE) MODE="$value" ;;
+            PERMISSION_MODE) PERMISSION_MODE="$value" ;;
+            SPAWN) SPAWN="$value" ;;
+            ''|'#'*) ;;
+            *) log "WARN: ignoring unknown key '$key' in $CONFIG_FILE" ;;
+        esac
+    done < "$CONFIG_FILE"
+fi
+
+SESSION="${CLAUDE_SESSION_NAME:-$SESSION}"
+DIR="${CLAUDE_SESSION_DIR:-$DIR}"
+MODE="${CLAUDE_SESSION_MODE:-$MODE}"
+PERMISSION_MODE="${CLAUDE_SESSION_PERMISSION_MODE:-$PERMISSION_MODE}"
+SPAWN="${CLAUDE_SESSION_SPAWN:-$SPAWN}"
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --session|--dir|--mode|--permission-mode|--spawn)
+            if [ $# -lt 2 ]; then log "ERROR: $1 needs a value"; exit 2; fi
+            case "$1" in
+                --session) SESSION="$2" ;;
+                --dir) DIR="$2" ;;
+                --mode) MODE="$2" ;;
+                --permission-mode) PERMISSION_MODE="$2" ;;
+                --spawn) SPAWN="$2" ;;
+            esac
+            shift 2 ;;
+        --validate-only) VALIDATE_ONLY=1; shift ;;
+        -h|--help) sed -n '2,/^$/{s/^# \{0,1\}//;p}' "$0"; exit 0 ;;
+        *) log "ERROR: unknown argument '$1' (see --help)"; exit 2 ;;
+    esac
+done
+
+# ── Validate
+# tmux treats '.' and ':' in a target as window/pane separators
+if ! [[ "$SESSION" =~ ^[A-Za-z0-9_-]+$ ]]; then
+    log "ERROR: session name '$SESSION' may only use letters, digits, '_' and '-'"
+    exit 2
+fi
+
+case "$MODE" in
+    remote|terminal) ;;
+    *) log "ERROR: mode '$MODE' must be remote or terminal"; exit 2 ;;
+esac
+
+# bypassPermissions is refused: a remote session must never skip every check
+case "$PERMISSION_MODE" in
+    default|auto|acceptEdits|plan|dontAsk) ;;
+    bypassPermissions)
+        log "ERROR: permission mode bypassPermissions is refused — anyone signed in to the Claude account could run anything on this server"
+        exit 2 ;;
+    *) log "ERROR: permission mode '$PERMISSION_MODE' must be one of default, auto, acceptEdits, plan, dontAsk"; exit 2 ;;
+esac
+
+case "$SPAWN" in
+    same-dir|worktree|session) ;;
+    *) log "ERROR: spawn mode '$SPAWN' must be same-dir, worktree or session"; exit 2 ;;
+esac
+
+for bin in tmux claude; do
+    if ! command -v "$bin" >/dev/null 2>&1; then
+        log "ERROR: $bin not found in PATH=$PATH"
+        exit 2
+    fi
+done
+
+if [ ! -d "$DIR" ]; then
+    log "ERROR: working directory $DIR does not exist — set DIR in $CONFIG_FILE, CLAUDE_SESSION_DIR or --dir"
+    exit 3
+fi
+DIR="$(cd "$DIR" && pwd -P)"
+
+if [ "$VALIDATE_ONLY" -eq 1 ]; then
+    echo "[claude-session] settings ok: session=$SESSION dir=$DIR mode=$MODE permission-mode=$PERMISSION_MODE spawn=$SPAWN" >&2
+    exit 0
+fi
+
+if tmux has-session -t "=$SESSION" 2>/dev/null; then
+    log "session '$SESSION' already running — left alone"
+    exit 0
+fi
+
+# ── Pick the command
+if [ "$MODE" = remote ]; then
+    claude_cmd="claude remote-control --permission-mode $PERMISSION_MODE --spawn $SPAWN"
+    detail="permission-mode=$PERMISSION_MODE spawn=$SPAWN"
+else
+    # Claude Code keeps each folder's conversations in ~/.claude/projects/<folder
+    # path with every character other than letters and digits replaced by '-'>/*.jsonl
+    project_dir="$HOME/.claude/projects/$(printf '%s' "$DIR" | sed 's/[^A-Za-z0-9]/-/g')"
+    if compgen -G "$project_dir/*.jsonl" >/dev/null; then
+        claude_cmd='claude --continue'; detail='history=yes'
+    else
+        claude_cmd='claude'; detail='history=none'
+    fi
+fi
+
+# The exit is logged to the journal too, so a Remote Control that dies (signed
+# out, network) shows up in journalctl -t claude-session, not only in tmux
+inner="$claude_cmd; rc=\$?; msg=\"claude exited in session $SESSION (rc=\$rc, mode=$MODE)\"; logger -t claude-session -- \"\$msg\" 2>/dev/null; echo; echo \"[claude-session] \$msg. This window is a plain shell now; rerun: $claude_cmd\"; exec bash -l"
+
+if ! tmux new-session -d -s "$SESSION" -c "$DIR" bash -lc "$inner"; then
+    # Lost a race with another start (boot service vs claude-session.ps1)?
+    if tmux has-session -t "=$SESSION" 2>/dev/null; then
+        log "session '$SESSION' was started by someone else meanwhile — left alone"
+        exit 0
+    fi
+    log "ERROR: tmux could not start session '$SESSION' in $DIR"
+    exit 4
+fi
+
+log "started session '$SESSION' in $DIR mode=$MODE $detail ($claude_cmd) — attach with: tmux attach -t $SESSION"
