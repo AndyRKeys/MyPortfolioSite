@@ -9,7 +9,7 @@
          and logged no "Invalid cron expression" error
       3. npm audit --omit=dev no longer reports the uuid advisory
 
-    .\scripts\tests\Test-PR622.ps1 [-Hostname ak-home-server]
+    .\scripts\tests\Test-PR623.ps1 [-Hostname ak-home-server]
 #>
 
 param(
@@ -56,7 +56,7 @@ if ($audit -match 'GHSA-w5hq-g745-h8pq|node_modules/node-cron/node_modules/uuid'
 } else {
     Pass "no uuid advisory through node-cron"
 }
-if ($audit -match 'cron-parser') { Info "cron-parser advisory (via pg-boss) is expected and tracked separately" }
+if ($audit -match 'cron-parser') { Info "cron-parser advisory (via pg-boss) is expected, tracked in #622" }
 
 Write-Host ""
 Write-Host "Passed: $pass  Failed: $fail"
