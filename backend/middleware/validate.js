@@ -179,3 +179,13 @@ export const ListNotesSchema = z.object({
   q:   text.trim().max(200, 'Must be 200 characters or fewer').optional(),
   tag: z.guid('Must be a tag id').optional(),
 });
+
+// ── Dev sample data (#616) ────────────────────────────────────────────────────
+
+// DELETE /dev/seed/older-copies: the older copies the owner was shown and confirmed
+export const OlderCopiesDeleteSchema = z.object({
+  items: z.array(z.object({
+    type: z.enum(['blog', 'travel', 'task', 'note']),
+    id:   z.guid('Must be an item id'),
+  }).strict()).min(1, 'Nothing to remove').max(2000, 'Too many items'),
+}).strict();

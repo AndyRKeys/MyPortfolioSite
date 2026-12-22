@@ -121,6 +121,10 @@ export const DEPLOY_READ_RATE_LIMIT       = 60;
 export const DEPLOY_WRITE_RATE_WINDOW_MS = 60 * 1000; // 1 minute
 export const DEPLOY_WRITE_RATE_LIMIT      = 10;
 
+// Dev sample data (#616): Add / Remove on the dev Deploy page
+export const DEV_SEED_RATE_WINDOW_MS     = 60 * 1000; // 1 minute
+export const DEV_SEED_RATE_LIMIT          = 20;
+
 export const DEBUG_RATE_WINDOW_MS        = 60 * 1000; // 1 minute
 export const DEBUG_RATE_LIMIT             = 50;
 
