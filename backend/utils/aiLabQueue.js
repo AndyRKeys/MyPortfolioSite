@@ -125,8 +125,14 @@ export async function writeTrigger(action, fields = {}) {
 // file is half-written / unreadable — the next poll will see it).
 export async function readResult(runId) {
   if (!RUN_ID_RE.test(runId)) return null;
+  // CodeQL (js/path-injection) doesn't count the regex above as a guard, so
+  // also check containment, as travel.js does: the resolved file must sit
+  // directly inside results/.
+  const resultsDir = path.resolve(queueDir(), RESULTS_DIR);
+  const file       = path.resolve(resultsDir, `${runId}.json`);
+  if (path.dirname(file) !== resultsDir || !file.startsWith(resultsDir + path.sep)) return null;
   try {
-    const text = await fsPromises.readFile(path.join(queueDir(), RESULTS_DIR, `${runId}.json`), 'utf8');
+    const text = await fsPromises.readFile(file, 'utf8');
     const raw  = JSON.parse(text);
     return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
   } catch {
