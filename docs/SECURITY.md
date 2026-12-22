@@ -106,6 +106,8 @@ Two independent methods are supported. Either can be used to obtain a JWT.
 | `GET /api/debug/errors` | Yes | Stored client errors. Admin JWT in **every** environment; it never depends on `NODE_ENV` (#567) |
 | `GET /health` | No | **Internal only** — direct backend port; nginx does not proxy this path (#279). The public health check is `GET /api/health` |
 
+**Deploy branch input (#627).** `POST /api/deploy` takes a `branch` that ends up as an argument to `switch-branch.sh` and `deploy.sh` on the host. It is checked twice: the backend requires `^[A-Za-z0-9._/-]+$`, no `..`, no leading `-`, and that the branch is in `git branch -r`; the deploy daemon re-checks the same rule before running anything. It is only ever passed quoted, never through `eval`. Prod ignores it and deploys `main`. The backend runs all git commands as the repo folder's owner (not root) with a minimal environment, so a Fetch can't leave root-owned files in the host repo's `.git`.
+
 ---
 
 ## Input Validation & Sanitization

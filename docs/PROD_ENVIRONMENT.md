@@ -73,6 +73,7 @@ The prod deploy script validates required variables (including length and obviou
 
 - Connects to the server via SSH.
 - Switches to `main` via `switch-branch.sh`, then runs `deploy.sh --env prod`.
+- After a clean deploy, refreshes the deploy daemon's installed copy in `~/.local/lib/deploy-daemon/` from `main` (`[deploy:daemon-install] status=installed restart=needed | up-to-date`). If the daemon code changed, restart it: `sudo systemctl restart deploy-daemon`. See [RUNBOOK.md §0](RUNBOOK.md#0-deploy-daemon-first-time-setup-and-management).
 - Optional rollback:
 
   ```powershell

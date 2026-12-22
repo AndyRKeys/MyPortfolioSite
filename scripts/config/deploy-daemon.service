@@ -6,7 +6,10 @@ Requires=docker.service
 [Service]
 Type=simple
 User=modnar3
-ExecStart=/bin/bash /home/modnar3/MyPortfolioSite-dev/scripts/deploy/deploy-daemon.sh
+# Runs the INSTALLED copy (scripts/deploy/install-deploy-daemon.sh), never the
+# script in ~/MyPortfolioSite-dev: the daemon switches that checkout to any
+# branch the dashboard deploys (#629 review). Install it before starting.
+ExecStart=/bin/bash /home/modnar3/.local/lib/deploy-daemon/current/deploy-daemon.sh
 Restart=always
 RestartSec=5
 StandardOutput=journal

@@ -487,3 +487,40 @@ check_ssl_cert_health() {
     dwarn "SSL health: one or more checks failed — see PROD_ENVIRONMENT.md §SSL renewal"
   fi
 }
+
+# ── Deploy daemon refresh (#629 review) ───────────────────────────────────────
+# systemd runs an installed copy of the deploy daemon (~/.local/lib/deploy-daemon/
+# current), not the one in a checkout the daemon itself switches between
+# branches. It is refreshed only from released code: here, after a clean prod
+# deploy, from the prod repo on main. Never fatal — the deploy has already
+# succeeded; a failure is a WARN with the installer's reason. The running
+# daemon keeps its old code until it is restarted (the installer says so).
+refresh_deploy_daemon() {
+  [ "$DEPLOY_ENV" = "prod" ] || return 0
+  dsection "Deploy daemon install"
+  local installer="$REPO_DIR/scripts/deploy/install-deploy-daemon.sh"
+  local on
+  on=$(git -C "$REPO_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+  if [ "$on" != "main" ]; then
+    dwarn "Deploy daemon not refreshed: $REPO_DIR is on '${on:-detached HEAD}', not main"
+    dstatus daemon-install status=skipped reason=not-on-main branch="${on:-detached}"
+    return 0
+  fi
+  if [ ! -f "$installer" ]; then
+    dstatus daemon-install status=skipped reason=no-installer
+    return 0
+  fi
+  local out rc=0
+  out=$(bash "$installer" --source "$REPO_DIR" 2>&1) || rc=$?
+  printf '%s\n' "$out" | _log_cmd
+  if [ "$rc" -ne 0 ]; then
+    dwarn "Deploy daemon not refreshed (installer exit $rc) — see the [deploy-daemon-install] lines above"
+    dstatus daemon-install status=failed rc="$rc"
+  elif grep -q '\] installed release=' <<<"$out"; then
+    dwarn "Deploy daemon code changed — restart it to load the new copy: sudo systemctl restart deploy-daemon"
+    dstatus daemon-install status=installed restart=needed
+  else
+    dstatus daemon-install status=up-to-date
+  fi
+  return 0
+}

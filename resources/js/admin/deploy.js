@@ -4,8 +4,33 @@ import { createMessenger } from '../utils/messenger.js';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-const MAX_POLL_ATTEMPTS = 30;
-const POLL_INTERVAL_MS  = 2000;
+// After a self-deploy restarts the backend, keep polling for as long as the
+// backend's own tail limit (MAX_WAIT_MS in backend/utils/deployQueue.js): a
+// deploy that rebuilds the image and runs tests often takes minutes (#633).
+const RECOVERY_WAIT_MS = 15 * 60 * 1000;
+const POLL_INTERVAL_MS = 2000;
+
+// The branch each environment deploys from. POST /deploy/rollback accepts
+// only commits on it (#633).
+const deployBranchFor = env => (env === 'prod' ? 'main' : 'dev');
+
+// What the end of a deploy or rollback stream means for the message line.
+// status: ok | failed | rolled_back from the run's end banner (#632), or
+// pending when the page stopped following a deploy that may still be running.
+function outcomeMessage(kind, status) {
+    if (status === 'pending') {
+        return { text: `Still ${kind === 'rollback' ? 'rolling back' : 'deploying'} — refresh the page in a few minutes to see the result in Deploy history.`, isError: false, isHint: true };
+    }
+    if (kind === 'rollback') {
+        // A manual rollback's verdict banner is "ROLLED BACK" — that is success
+        return status === 'failed'
+            ? { text: 'Rollback failed — see the output above.', isError: true }
+            : { text: 'Rollback complete.', isError: false };
+    }
+    if (status === 'failed')      return { text: 'Deploy failed — see the output above.', isError: true };
+    if (status === 'rolled_back') return { text: 'Deploy failed and was rolled back — see the output above.', isError: true };
+    return { text: 'Deploy complete.', isError: false };
+}
 
 export function initDeploy() {
     let deployEnv  = 'prod';
@@ -22,6 +47,7 @@ export function initDeploy() {
     const logList          = document.getElementById('deploy-log-list');
     const branchSelect     = document.getElementById('deploy-branch-select');
     const branchInput      = document.getElementById('deploy-branch-input');
+    const branchGroup      = document.getElementById('branch-selector-group');
 
     const setMessage = createMessenger('deploy-message');
 
@@ -56,7 +82,14 @@ export function initDeploy() {
             commitList.innerHTML = '<li class="commit-row"><span class="hint">No commits found.</span></li>';
             return;
         }
-        commitList.innerHTML = commits.map(c => {
+        // Rollback only accepts commits on the deploy branch (#633). The
+        // browser shows the most recently committed branch by default (#627),
+        // so for any other branch say why there are no Roll back buttons.
+        const deployBranch = deployBranchFor(deployEnv);
+        const canRollback  = !branch || branch === deployBranch;
+        const note = canRollback ? '' :
+            `<li class="commit-row" id="rollback-note"><span class="hint">Roll back works only for commits on <strong>${escapeHtml(deployBranch)}</strong>, the branch ${escapeHtml(deployEnv)} deploys from. Choose ${escapeHtml(deployBranch)} in Branch to roll back.</span></li>`;
+        commitList.innerHTML = note + commits.map(c => {
             const isCurrent = currentSha && currentSha.startsWith(c.short_sha);
             const date      = c.date ? c.date.slice(0, 10) : '';
             return `<li class="commit-row">
@@ -64,10 +97,10 @@ export function initDeploy() {
                 <span class="commit-message">${escapeHtml(c.message)}</span>
                 <span class="commit-date">${escapeHtml(date)}</span>
                 ${isCurrent ? '<span class="commit-current">(current)</span>' : ''}
-                <button type="button" class="btn-small btn-danger rollback-btn"
+                ${canRollback ? `<button type="button" class="btn-small btn-danger rollback-btn"
                     data-sha="${escapeHtml(c.sha)}"
                     data-msg="${escapeHtml(c.message)}"
-                    ${isCurrent ? 'disabled' : ''}>Roll back</button>
+                    ${isCurrent ? 'disabled' : ''}>Roll back</button>` : ''}
             </li>`;
         }).join('');
 
@@ -78,8 +111,9 @@ export function initDeploy() {
                 if (!confirm(`Roll back to ${sha.slice(0, 7)} — ${msg}?\n\nThe backend will restart briefly.`)) return;
                 setMessage('');
                 try {
-                    await runStream('POST', '/deploy/rollback', { sha });
-                    setMessage('Rollback complete.');
+                    const { status } = await runStream('POST', '/deploy/rollback', { sha });
+                    const m = outcomeMessage('rollback', status);
+                    setMessage(m.text, m.isError, m.isHint);
                     setBusy(false);
                     await loadStatus();
                     await loadHistory();
@@ -137,6 +171,68 @@ export function initDeploy() {
         try { return JSON.parse(line.slice(6)); } catch { return null; }
     }
 
+    // Reads one SSE response. Returns { sawStarted, fromByte, runId, linesSeen,
+    // finished, status, error, codedError, disconnected }.
+    //  - error/codedError: a {type:'error'} event. One with a `code` (e.g.
+    //    'timeout', #632) is the server's verdict and is never resumed; one
+    //    without is treated as a dropped stream, as before.
+    async function readEventStream(res, { skipLines = 0 } = {}) {
+        const reader  = res.body.getReader();
+        const decoder = new TextDecoder();
+        const st = {
+            sawStarted: false, fromByte: 0, runId: null, linesSeen: 0,
+            finished: false, status: null, error: null, codedError: false, disconnected: false,
+        };
+        let buf = '';
+        let skipped = 0;
+        try {
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                buf += decoder.decode(value, { stream: true });
+                const lines = buf.split('\n');
+                buf = lines.pop();
+                for (const line of lines) {
+                    const data = parseLine(line);
+                    if (!data) continue;
+                    if (data.type === 'started') {
+                        st.sawStarted = true;
+                        st.fromByte   = data.fromByte;
+                        st.runId      = data.runId || null;
+                        continue;
+                    }
+                    if (data.type === 'done') {
+                        st.finished = true;
+                        st.status   = data.status || 'ok';   // older backend: no status
+                        continue;
+                    }
+                    if (data.type === 'line' || data.type === 'info') {
+                        if (data.type === 'line') {
+                            // 'info' is synthetic — not in the log, never skipped or counted
+                            if (skipped < skipLines) { skipped++; continue; }
+                            st.linesSeen++;
+                        }
+                        output.textContent += data.text + '\n';
+                        if (autoscrollToggle.checked) output.scrollTop = output.scrollHeight;
+                    }
+                    if (data.type === 'error') {
+                        // Show it in the output (it may carry a fix-it command)
+                        // and report it once the stream ends.
+                        st.error      = data.text;
+                        st.codedError = Boolean(data.code);
+                        output.textContent += `[error] ${data.text}\n`;
+                    }
+                }
+            }
+        } catch {
+            st.disconnected = true;
+        }
+        return st;
+    }
+
+    // Runs a Fetch, deploy or rollback stream. Throws on a refused request or a
+    // server error; otherwise returns { status }: ok | failed | rolled_back
+    // from the run's end banner, or pending if the run may still be going.
     async function runStream(method, path, body) {
         output.textContent       = '';
         autoscrollToggle.checked = true;
@@ -152,117 +248,105 @@ export function initDeploy() {
         });
 
         if (!res.ok) {
+            // e.g. 400 bad branch, 500 "Could not queue the deploy" (#632)
             const err = await res.json().catch(() => ({ error: res.statusText }));
             throw new Error(err.error || res.statusText);
         }
 
-        const reader  = res.body.getReader();
-        const decoder = new TextDecoder();
-        let   buf     = '';
-        let   deployFromByte = 0;
-        let   sawStarted = false; // only deploy/rollback streams send 'started'
-        let   linesSeen  = 0;   // 'line' events rendered — resume skips this many
-        let   finished   = false; // saw a {type:'done'} event → deploy really ended
-
-        let disconnected = false;
+        const st = await readEventStream(res);
         try {
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                buf += decoder.decode(value, { stream: true });
-                const lines = buf.split('\n');
-                buf = lines.pop();
-                for (const line of lines) {
-                    const data = parseLine(line);
-                    if (!data) continue;
-                    if (data.type === 'started') { sawStarted = true; deployFromByte = data.fromByte; continue; }
-                    if (data.type === 'done')    { finished = true; continue; }
-                    if (data.type === 'line' || data.type === 'info') {
-                        if (data.type === 'line') linesSeen++; // 'info' is synthetic — not in the log
-                        output.textContent += data.text + '\n';
-                        if (autoscrollToggle.checked) output.scrollTop = output.scrollHeight;
-                    }
-                    if (data.type === 'error') throw new Error(data.text);
-                }
-            }
-        } catch {
-            disconnected = true;
-        }
+            // Fetch (no 'started'): any error is a failure.
+            if (st.error && !st.sawStarted) throw new Error(st.error);
+            // Deploy/rollback: the server's verdict (e.g. timed out waiting
+            // for the daemon) is final — resuming would wait all over again.
+            if (st.error && st.codedError) throw new Error(st.error);
+            if (st.finished || !st.sawStarted) return { status: st.status || 'ok' };
 
-        // A container restart can surface either as a read error (caught above)
-        // or as a clean stream end without a 'done' event — resume in both cases.
-        // Only deploy/rollback streams (which send 'started') can be resumed;
-        // a dropped /fetch stream must not tail the deploy log from byte 0.
-        if (sawStarted && (disconnected || !finished)) {
+            // A container restart can surface as a read error, a clean end
+            // without 'done', or an uncoded error event — resume in all cases.
+            // Only deploy/rollback streams (which send 'started') can be resumed;
+            // a dropped /fetch stream must not tail the deploy log from byte 0.
             output.textContent += '\n[Backend restarting…]\n';
-            await pollUntilBack();
-            output.textContent += '[Backend recovered ✓]\n';
-            await streamDeployResume(deployFromByte, linesSeen);
-        }
-
-        if (output.textContent.trim()) copyOutputBtn.disabled = false;
-    }
-
-    // Resume tails the log from the deploy's starting byte offset, which replays
-    // everything already shown — skipLines drops the lines rendered pre-restart
-    // so output continues seamlessly instead of duplicating.
-    async function streamDeployResume(fromByte = 0, skipLines = 0) {
-        const res = await authFetch(`/deploy/stream?fromByte=${fromByte}`).catch(() => null);
-        if (!res?.ok) return;
-        const reader  = res.body.getReader();
-        const decoder = new TextDecoder();
-        let   buf     = '';
-        let   skipped = 0;
-        try {
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                buf += decoder.decode(value, { stream: true });
-                const lines = buf.split('\n');
-                buf = lines.pop();
-                for (const line of lines) {
-                    const data = parseLine(line);
-                    if (!data) continue;
-                    if (data.type === 'line') {
-                        if (skipped < skipLines) { skipped++; continue; }
-                        output.textContent += data.text + '\n';
-                        if (autoscrollToggle.checked) output.scrollTop = output.scrollHeight;
-                    }
-                }
+            if (!await pollUntilBack()) {
+                output.textContent += `[Backend not back after ${RECOVERY_WAIT_MS / 60000} min — the deploy may still be running]\n`;
+                return { status: 'pending' };
             }
-        } catch { /* stream ended or backend restarted again — leave output as-is */ }
+            output.textContent += '[Backend recovered ✓]\n';
+            return await streamDeployResume(st.fromByte, st.linesSeen, st.runId);
+        } finally {
+            if (output.textContent.trim()) copyOutputBtn.disabled = false;
+        }
     }
 
-    async function pollUntilBack(attempts = 0) {
-        if (attempts > MAX_POLL_ATTEMPTS) throw new Error('Backend did not recover within 60s');
-        try {
-            const r = await authFetch('/deploy/status');
-            if (!r.ok) throw new Error();
-            renderStatus(await r.json());
-        } catch {
+    // Resume follows the same run after a restart. With a runId (#632) the
+    // backend replays the run from its marker; without one it tails from the
+    // run's starting byte offset. Either way it replays what was already shown,
+    // so skipLines drops the lines rendered before the restart.
+    async function streamDeployResume(fromByte = 0, skipLines = 0, runId = null) {
+        const qs  = runId ? `runId=${encodeURIComponent(runId)}` : `fromByte=${fromByte}`;
+        const res = await authFetch(`/deploy/stream?${qs}`).catch(() => null);
+        if (!res?.ok) return { status: 'pending' };
+        const st = await readEventStream(res, { skipLines });
+        if (st.error && st.codedError) throw new Error(st.error);
+        // Dropped again, or ended without a verdict: don't claim an outcome
+        return st.finished ? { status: st.status } : { status: 'pending' };
+    }
+
+    // Polls /deploy/status until the backend answers. Returns false (not an
+    // error) if it isn't back within RECOVERY_WAIT_MS (#633).
+    async function pollUntilBack() {
+        const deadline = Date.now() + RECOVERY_WAIT_MS;
+        while (Date.now() < deadline) {
+            try {
+                const r = await authFetch('/deploy/status');
+                if (r.ok) {
+                    renderStatus(await r.json());
+                    return true;
+                }
+            } catch { /* still restarting */ }
             await new Promise(r => setTimeout(r, POLL_INTERVAL_MS));
-            return pollUntilBack(attempts + 1);
         }
+        return false;
     }
 
     // ── Branch selector ────────────────────────────────────────────────────────
+    // Dev only (#627): the selected branch is what Deploy deploys. Prod always
+    // deploys main, so it has no selector.
 
+    function selectedBranch() {
+        return branchSelect.value === '__other__'
+            ? branchInput.value.trim()
+            : (branchInput.value.trim() || branchSelect.value);
+    }
+
+    // On success the page opens on the most recently committed branch (the
+    // owner's choice for #627). If the list can't be loaded (429, git error)
+    // or is empty, fall back to the deploy branch, so the commit browser and
+    // Deploy history still load (#629 review).
     async function loadBranches() {
+        let branches = [];
+        let failure  = null;
         try {
             const r = await authFetch('/deploy/branches');
-            if (!r.ok) throw new Error(await r.text());
-            const { branches } = await r.json();
-
-            branchSelect.innerHTML = branches.map(b =>
-                `<option value="${escapeHtml(b)}">${escapeHtml(b)}</option>`
-            ).join('') + '<option value="__other__">Other (type below)</option>';
-
-            branchSelect.value = branches[0];
-            branchInput.value  = branches[0];
-            loadHistory(branches[0]);
-        } catch {
-            branchSelect.innerHTML = '<option value="__other__">Other (type below)</option>';
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            ({ branches = [] } = await r.json());
+        } catch (e) {
+            failure = e.message || 'request failed';
         }
+
+        const fallback = deployBranchFor(deployEnv);
+        const list     = branches.length ? branches : [fallback];
+        branchSelect.innerHTML = list.map(b =>
+            `<option value="${escapeHtml(b)}">${escapeHtml(b)}</option>`
+        ).join('') + '<option value="__other__">Other (type below)</option>';
+
+        branchSelect.value = list[0];
+        branchInput.value  = list[0];
+        if (!branches.length) {
+            console.warn(`[deploy] branch list unavailable (${failure || 'empty'}) — showing ${fallback}`);
+            setMessage(`Could not load the branch list (${failure || 'no branches'}) — showing ${fallback}. Type another branch under Other.`, false, true);
+        }
+        loadHistory(list[0]);
     }
 
     branchSelect.addEventListener('change', () => {
@@ -321,14 +405,21 @@ export function initDeploy() {
     });
 
     deployBtn.addEventListener('click', async () => {
-        if (!confirm(`Deploy latest to ${deployEnv}?\n\nThe backend will restart briefly.`)) return;
+        const branch = deployEnv === 'prod' ? 'main' : selectedBranch();
+        if (!branch) {
+            setMessage('Choose a branch to deploy.', true);
+            return;
+        }
+        if (!confirm(`Deploy ${branch} (latest commit on GitHub) to ${deployEnv}?\n\nThe backend will restart briefly.`)) return;
         setMessage('');
         try {
-            await runStream('POST', '/deploy/');
-            setMessage('Deploy complete.');
+            // Prod ignores any branch server-side too; only dev sends one
+            const { status } = await runStream('POST', '/deploy/', deployEnv === 'prod' ? undefined : { branch });
+            const m = outcomeMessage('deploy', status);
+            setMessage(m.text, m.isError, m.isHint);
             setBusy(false);
             await loadStatus();
-            await loadHistory();
+            await loadHistory(deployEnv === 'prod' ? undefined : branch);
         } catch (e) {
             setBusy(false);
             setMessage(e.message, true);
@@ -346,6 +437,12 @@ export function initDeploy() {
         }
     });
 
-    loadStatus().then(() => loadHistory());
-    loadBranches();
+    loadStatus().then(() => {
+        if (deployEnv === 'prod') {
+            branchGroup.classList.add('hidden');
+            loadHistory();
+        } else {
+            loadBranches();
+        }
+    });
 }
