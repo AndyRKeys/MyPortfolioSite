@@ -187,10 +187,19 @@ try {
   const page = await browser.newPage();
 
   // Suppress debug/errors POSTs so test runs don't pollute the client_errors table.
+  // POST /api/deploy is ALWAYS answered here, never sent (#627): this suite runs
+  // during a deploy, and a real request would queue another deploy. I5b only
+  // checks what the Deploy button would send.
+  const deployRequests = [];
   await page.setRequestInterception(true);
   page.on('request', (req) => {
     if (req.method() === 'POST' && req.url().includes('/api/debug/errors')) {
       req.respond({ status: 200, contentType: 'application/json', body: '{"received":true}' });
+      return;
+    }
+    if (req.method() === 'POST' && new URL(req.url()).pathname.replace(/\/+$/, '') === '/api/deploy') {
+      deployRequests.push(req.postData() || '');
+      req.respond({ status: 200, contentType: 'text/event-stream', body: 'data: {"type":"done"}\n\n' });
       return;
     }
     req.continue();
@@ -427,6 +436,39 @@ try {
     interact('Deploy fetch — output appeared', true);
   } catch (e) {
     interact('Deploy fetch — output appeared', false, e.message);
+  }
+
+  // ── I5b: Deploy sends the selected branch (dev) / nothing (prod) (#627) ──
+  // The POST is intercepted above — no deploy is queued.
+  console.log('\n🚀 I5b — deploy sends the selected branch (request intercepted)');
+  try {
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
+    const isProd = await page.$eval('#branch-selector-group', el => el.classList.contains('hidden'));
+    let expected;
+    if (!isProd) {
+      await page.waitForFunction(
+        () => document.querySelectorAll('#deploy-branch-select option').length > 1,
+        { timeout: 8000 },
+      );
+      expected = await page.$eval('#deploy-branch-select', el => el.options[0].value);
+      await page.select('#deploy-branch-select', expected);
+    }
+    deployRequests.length = 0;
+    await page.click('#deploy-btn');
+    await page.waitForFunction(
+      () => document.getElementById('deploy-message')?.textContent.includes('Deploy'),
+      { timeout: 10000 },
+    );
+    const sent = deployRequests[0] ?? null;
+    if (isProd) {
+      interact('Deploy (prod) — sends no branch, no selector shown', sent === '', `sent: ${sent}`);
+    } else {
+      const body = sent ? JSON.parse(sent) : {};
+      interact(`Deploy (dev) — sends the selected branch (${expected})`, body.branch === expected, `sent: ${sent}`);
+    }
+  } catch (e) {
+    interact('Deploy — sends the selected branch', false, e.message);
   }
 
   // ── I6: full-text search returns results (#157) ──────────────────────────

@@ -22,6 +22,7 @@ export function initDeploy() {
     const logList          = document.getElementById('deploy-log-list');
     const branchSelect     = document.getElementById('deploy-branch-select');
     const branchInput      = document.getElementById('deploy-branch-input');
+    const branchGroup      = document.getElementById('branch-selector-group');
 
     const setMessage = createMessenger('deploy-message');
 
@@ -163,6 +164,7 @@ export function initDeploy() {
         let   sawStarted = false; // only deploy/rollback streams send 'started'
         let   linesSeen  = 0;   // 'line' events rendered — resume skips this many
         let   finished   = false; // saw a {type:'done'} event → deploy really ended
+        let   streamError = null; // {type:'error'} from the server — e.g. Fetch refused (#627)
 
         let disconnected = false;
         try {
@@ -182,11 +184,22 @@ export function initDeploy() {
                         output.textContent += data.text + '\n';
                         if (autoscrollToggle.checked) output.scrollTop = output.scrollHeight;
                     }
-                    if (data.type === 'error') throw new Error(data.text);
+                    if (data.type === 'error') {
+                        // Show it in the output (it may carry a fix-it command)
+                        // and report it once the stream ends — it used to be
+                        // swallowed by the catch below and reported as success.
+                        streamError = data.text;
+                        output.textContent += `[error] ${data.text}\n`;
+                    }
                 }
             }
         } catch {
             disconnected = true;
+        }
+
+        if (streamError) {
+            copyOutputBtn.disabled = false;
+            throw new Error(streamError);
         }
 
         // A container restart can surface either as a read error (caught above)
@@ -246,6 +259,14 @@ export function initDeploy() {
     }
 
     // ── Branch selector ────────────────────────────────────────────────────────
+    // Dev only (#627): the selected branch is what Deploy deploys. Prod always
+    // deploys main, so it has no selector.
+
+    function selectedBranch() {
+        return branchSelect.value === '__other__'
+            ? branchInput.value.trim()
+            : (branchInput.value.trim() || branchSelect.value);
+    }
 
     async function loadBranches() {
         try {
@@ -321,14 +342,20 @@ export function initDeploy() {
     });
 
     deployBtn.addEventListener('click', async () => {
-        if (!confirm(`Deploy latest to ${deployEnv}?\n\nThe backend will restart briefly.`)) return;
+        const branch = deployEnv === 'prod' ? 'main' : selectedBranch();
+        if (!branch) {
+            setMessage('Choose a branch to deploy.', true);
+            return;
+        }
+        if (!confirm(`Deploy ${branch} (latest commit on GitHub) to ${deployEnv}?\n\nThe backend will restart briefly.`)) return;
         setMessage('');
         try {
-            await runStream('POST', '/deploy/');
+            // Prod ignores any branch server-side too; only dev sends one
+            await runStream('POST', '/deploy/', deployEnv === 'prod' ? undefined : { branch });
             setMessage('Deploy complete.');
             setBusy(false);
             await loadStatus();
-            await loadHistory();
+            await loadHistory(deployEnv === 'prod' ? undefined : branch);
         } catch (e) {
             setBusy(false);
             setMessage(e.message, true);
@@ -346,6 +373,12 @@ export function initDeploy() {
         }
     });
 
-    loadStatus().then(() => loadHistory());
-    loadBranches();
+    loadStatus().then(() => {
+        if (deployEnv === 'prod') {
+            branchGroup.classList.add('hidden');
+            loadHistory();
+        } else {
+            loadBranches();
+        }
+    });
 }

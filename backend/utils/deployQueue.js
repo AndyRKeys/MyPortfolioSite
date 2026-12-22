@@ -14,13 +14,18 @@ const POLL_MS = 150;
 const MAX_WAIT_MS = 15 * 60 * 1000; // 15 minutes
 
 // Write a JSON trigger file to the queue directory.
-// The host daemon picks it up within ~2s and calls deploy.sh.
-export async function writeQueueTrigger(env, rollbackSha = null) {
+// The host daemon picks it up within ~2s, switches to `branch` with
+// switch-branch.sh (#627) and calls deploy.sh. A rollback carries
+// rollback_sha and no branch: the daemon resets to that commit instead.
+// Returns the payload written, so callers can log exactly what was queued.
+export async function writeQueueTrigger(env, { rollbackSha = null, branch = null } = {}) {
   const queueDir = process.env.DEPLOY_QUEUE_DIR || '/deploy-queue';
   const filename = `${Date.now()}-${env}.json`;
   const payload = { env, requested_at: new Date().toISOString() };
   if (rollbackSha) payload.rollback_sha = rollbackSha;
+  else if (branch) payload.branch = branch;
   await fsPromises.writeFile(path.join(queueDir, filename), JSON.stringify(payload));
+  return payload;
 }
 
 // Async generator: tails logPath from fromByte, yielding new lines as they arrive.

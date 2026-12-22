@@ -3,7 +3,10 @@ import fs                from 'fs/promises';
 import { rateLimit }     from 'express-rate-limit';
 import { rateLimiterOptions } from '../middleware/rateLimiter.js';
 import { authenticateDeploy } from '../middleware/authenticateDeploy.js';
-import { spawnStream, spawnPromise } from '../utils/shell.js';
+import { spawnStream } from '../utils/shell.js';
+import {
+  gitSpawnOptions, runRepoGit, checkGitOwnership, isSafeBranchName,
+} from '../utils/repoGit.js';
 import { parseDeployRuns, readRecentDeployLog } from '../utils/deployLogParser.js';
 import { logger }        from '../utils/logger.js';
 import { logAudit }      from '../utils/audit.js';
@@ -40,7 +43,6 @@ const DEPLOY_BRANCH   = DEPLOY_ENV === 'prod' ? 'main' : 'dev';
 
 // 7–40 hex chars — covers both short and full SHAs
 const SHA_RE    = /^[0-9a-f]{7,40}$/i;
-const BRANCH_RE = /^[\w./-]+$/;
 
 // Byte offset at which the current (or most recent) deploy started in DEPLOY_LOG.
 // Used by GET /stream so the frontend can resume after a container restart.
@@ -52,9 +54,22 @@ async function queueDirExists() {
   return fs.access(dir).then(() => true).catch(() => false);
 }
 
+// All git commands run as the repo owner, never root (#627) — see repoGit.js.
+const git = (args) => runRepoGit(REPO_DIR, args);
+
 async function recentSHAs() {
-  const out = await spawnPromise('git', ['log', '--format=%H', '-20', `origin/${DEPLOY_BRANCH}`], { cwd: REPO_DIR });
+  const out = await git(['log', '--format=%H', '-20', `origin/${DEPLOY_BRANCH}`]);
   return out.trim().split('\n').filter(Boolean);
+}
+
+// Every branch on origin, newest first, without the "origin/" prefix or HEAD.
+// Shared by GET /branches (dropdown) and POST / (deploy validation) so a
+// branch can be deployed only if the dropdown could have listed it.
+async function remoteBranches() {
+  const out = await git(['branch', '-r', '--sort=-committerdate']);
+  return out.trim().split('\n')
+    .map(b => b.trim().replace(/^origin\//, ''))
+    .filter(b => b && !/^HEAD( |$)/.test(b));
 }
 
 // Generic SSE streamer for async iterables (used by /fetch)
@@ -82,7 +97,7 @@ async function streamToSSE(res, iter) {
 
 // Writes a queue trigger and streams the deploy log file as SSE.
 // The host daemon picks up the trigger within ~2s and writes to DEPLOY_LOG.
-async function streamQueuedDeploy(res, env, rollbackSha = null) {
+async function streamQueuedDeploy(res, env, { rollbackSha = null, branch = null } = {}) {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection',    'keep-alive');
@@ -97,12 +112,13 @@ async function streamQueuedDeploy(res, env, rollbackSha = null) {
   } catch { /* log may not exist yet — tail from 0 */ }
   currentDeployFromByte = fromByte;
 
-  await writeQueueTrigger(env, rollbackSha);
+  await writeQueueTrigger(env, { rollbackSha, branch });
   send({ type: 'started', fromByte });
   // 'info' (not 'line'): this message is synthetic — not in the log file — so
   // the frontend must not count it when computing how many lines to skip on
   // resume after a container restart.
-  send({ type: 'info', text: '[admin] Deploy queued — daemon will pick it up within ~2s…' });
+  const what = rollbackSha ? `rollback to ${rollbackSha.slice(0, 7)}` : `branch ${branch}`;
+  send({ type: 'info', text: `[admin] Deploy queued (${env}, ${what}) — daemon will pick it up within ~2s…` });
 
   const ac = new AbortController();
   res.on('close', () => ac.abort());
@@ -137,13 +153,8 @@ router.get('/branches', deployReadLimit, authenticateDeploy, async (req, res) =>
 
   logger.info('[deploy-branches] fetching remote branch list');
   try {
-    const out = await spawnPromise(
-      'git', ['branch', '-r', '--sort=-committerdate'],
-      { cwd: REPO_DIR }
-    );
-    const branches = out.trim().split('\n')
-      .map(b => b.trim().replace(/^origin\//, ''))
-      .filter(b => b && b !== 'HEAD' && b !== 'main')
+    const branches = (await remoteBranches())
+      .filter(b => b !== 'main')
       .slice(0, 20);
 
     const data = { branches };
@@ -158,14 +169,16 @@ router.get('/branches', deployReadLimit, authenticateDeploy, async (req, res) =>
 
 router.get('/status', deployReadLimit, authenticateDeploy, async (req, res) => {
   try {
-    await spawnPromise('git', ['fetch', 'origin', DEPLOY_BRANCH], { cwd: REPO_DIR }).catch(() => {});
+    await git(['fetch', 'origin', DEPLOY_BRANCH]).catch((err) => {
+      logger.warn({ err: err.message }, '[deploy-status] git fetch failed — behind count may be stale');
+    });
 
     const [branch, fullSha, message, date, behindRaw] = await Promise.all([
-      spawnPromise('git', ['rev-parse', '--abbrev-ref', 'HEAD'],                { cwd: REPO_DIR }),
-      spawnPromise('git', ['rev-parse', 'HEAD'],                                { cwd: REPO_DIR }),
-      spawnPromise('git', ['log', '-1', '--format=%s', 'HEAD'],                 { cwd: REPO_DIR }),
-      spawnPromise('git', ['log', '-1', '--format=%ci', 'HEAD'],                { cwd: REPO_DIR }),
-      spawnPromise('git', ['rev-list', '--count', `HEAD..origin/${DEPLOY_BRANCH}`], { cwd: REPO_DIR }).catch(() => '0'),
+      git(['rev-parse', '--abbrev-ref', 'HEAD']),
+      git(['rev-parse', 'HEAD']),
+      git(['log', '-1', '--format=%s', 'HEAD']),
+      git(['log', '-1', '--format=%ci', 'HEAD']),
+      git(['rev-list', '--count', `HEAD..origin/${DEPLOY_BRANCH}`]).catch(() => '0'),
     ]);
 
     const behind = parseInt(behindRaw.trim(), 10) || 0;
@@ -179,6 +192,7 @@ router.get('/status', deployReadLimit, authenticateDeploy, async (req, res) => {
     });
   } catch (err) {
     res.status(200).json({
+      env:       DEPLOY_ENV,
       branch:    'unknown',
       head:      { sha: '?', full_sha: '?', message: 'Git unavailable', date: '' },
       behind:    0,
@@ -226,16 +240,14 @@ router.get('/history', deployReadLimit, authenticateDeploy, async (req, res) => 
   try {
     const branchParam = typeof req.query.branch === 'string' ? req.query.branch : undefined;
 
-    if (branchParam !== undefined && (!BRANCH_RE.test(branchParam) || branchParam.includes('..'))) {
+    if (branchParam !== undefined && !isSafeBranchName(branchParam)) {
       return res.status(400).json({ error: 'Invalid branch name' });
     }
 
     const resolvedBranch = branchParam || DEPLOY_BRANCH;
 
-    const gitOut = await spawnPromise(
-      'git', ['log', '--format=%H|%h|%s|%ci', '-20', `origin/${resolvedBranch}`],
-      { cwd: REPO_DIR }
-    ).catch(() => '');
+    const gitOut = await git(['log', '--format=%H|%h|%s|%ci', '-20', `origin/${resolvedBranch}`])
+      .catch(() => '');
 
     const commits = gitOut.trim().split('\n').filter(Boolean).map(line => {
       const [sha, short_sha, message, date] = line.split('|');
@@ -257,9 +269,24 @@ router.get('/history', deployReadLimit, authenticateDeploy, async (req, res) => 
 
 // ── POST /api/deploy/fetch ────────────────────────────────────────────────────
 
+// Runs git as the repo owner (#627): a root fetch here once left 79 root-owned
+// files in .git that broke the host's deploy scripts. If such files are
+// already there, refuse and name the chown fix instead of making it worse.
+
+async function* failWith(message) {
+  throw new Error(message);
+}
+
 router.post('/fetch', deployWriteLimit, authenticateDeploy, async (req, res) => {
   await logAudit(req, 'deploy.fetch', 'deploy', null, { env: DEPLOY_ENV });
-  const ok = await streamToSSE(res, spawnStream('git', ['fetch', 'origin'], { cwd: REPO_DIR }));
+  const ownershipProblem = await checkGitOwnership(REPO_DIR, DEPLOY_ENV);
+  if (ownershipProblem) {
+    await streamToSSE(res, failWith(ownershipProblem));
+    return;
+  }
+  const opts = await gitSpawnOptions(REPO_DIR);
+  logger.info({ uid: opts.uid ?? process.getuid?.() }, '[deploy-fetch] running git fetch origin');
+  const ok = await streamToSSE(res, spawnStream('git', ['fetch', 'origin'], opts));
   if (ok) {
     // Invalidate the branch list cache so a just-fetched branch shows up
     // immediately in the admin branch selector (#522 M17).
@@ -272,12 +299,56 @@ router.post('/fetch', deployWriteLimit, authenticateDeploy, async (req, res) => 
 
 // ── POST /api/deploy ──────────────────────────────────────────────────────────
 
+// Body: { branch? } (#627). Dev deploys the given branch (default dev) at its
+// latest commit on origin; prod always deploys main and ignores any branch.
+// The branch must look safe AND be on origin's branch list — it reaches a
+// shell script on the host, which re-checks it (deploy-daemon.sh).
+
+// Resolves the branch to deploy, or { status, error } to refuse with.
+async function resolveDeployBranch(requested) {
+  if (requested !== undefined && requested !== null && typeof requested !== 'string') {
+    return { status: 400, error: 'Invalid branch name' };
+  }
+  const wanted = (requested || '').trim();
+
+  if (DEPLOY_ENV === 'prod') {
+    if (wanted && wanted !== 'main') {
+      logger.warn({ requested: wanted }, `[deploy] prod ignores requested branch=${wanted} — deploying main`);
+    }
+    return { branch: 'main' };
+  }
+  if (!wanted) return { branch: DEPLOY_BRANCH };
+
+  if (!isSafeBranchName(wanted)) {
+    logger.warn({ requested: wanted }, '[deploy] refused — invalid branch name');
+    return { status: 400, error: 'Invalid branch name' };
+  }
+  let known;
+  try {
+    known = await remoteBranches();
+  } catch (err) {
+    logger.error({ err: err.message }, '[deploy] refused — could not list remote branches');
+    return { status: 500, error: 'Could not list remote branches' };
+  }
+  if (!known.includes(wanted)) {
+    logger.warn({ requested: wanted, known: known.length }, '[deploy] refused — branch not on origin');
+    return { status: 400, error: `Branch '${wanted}' not found on origin — press Fetch if it was just pushed` };
+  }
+  return { branch: wanted };
+}
+
 router.post('/', deployWriteLimit, authenticateDeploy, async (req, res) => {
+  const resolved = await resolveDeployBranch(req.body?.branch);
+  if (resolved.error) {
+    return res.status(resolved.status).json({ error: resolved.error });
+  }
+  const { branch } = resolved;
   if (!await queueDirExists()) {
     return res.status(400).json({ error: 'Deploy queue not mounted — check DEPLOY_QUEUE_DIR and docker-compose.yml' });
   }
-  await logAudit(req, 'deploy.start', 'deploy', null, { env: DEPLOY_ENV });
-  await streamQueuedDeploy(res, DEPLOY_ENV);
+  await logAudit(req, 'deploy.start', 'deploy', null, { env: DEPLOY_ENV, branch });
+  logger.info({ env: DEPLOY_ENV, branch }, `[deploy] queued env=${DEPLOY_ENV} branch=${branch}`);
+  await streamQueuedDeploy(res, DEPLOY_ENV, { branch });
 });
 
 // ── POST /api/deploy/rollback ─────────────────────────────────────────────────
@@ -300,7 +371,8 @@ router.post('/rollback', deployWriteLimit, authenticateDeploy, async (req, res) 
   }
 
   await logAudit(req, 'deploy.rollback', 'deploy', null, { env: DEPLOY_ENV, sha });
-  await streamQueuedDeploy(res, DEPLOY_ENV, sha);
+  logger.info({ env: DEPLOY_ENV, sha }, `[deploy] queued rollback env=${DEPLOY_ENV} sha=${sha}`);
+  await streamQueuedDeploy(res, DEPLOY_ENV, { rollbackSha: sha });
 });
 
 export default router;
