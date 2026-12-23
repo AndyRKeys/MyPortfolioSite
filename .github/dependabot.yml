@@ -18,6 +18,12 @@ updates:
       interval: weekly
     open-pull-requests-limit: 0
     groups:
+      # sharp and its Linux x64 packages are pinned to exact, matching versions
+      # (#640); a fix to one must move all three, or the drift test fails.
+      # Listed first: Dependabot puts a package in the first group it matches.
+      backend-sharp:
+        applies-to: security-updates
+        patterns: ["sharp", "@img/sharp-*"]
       backend-security-minor-patch:
         applies-to: security-updates
         update-types: [minor, patch]
