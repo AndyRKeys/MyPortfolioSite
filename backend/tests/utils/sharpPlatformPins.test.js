@@ -1,15 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 
 // sharp's compiled parts ship as optional packages, and npm skips an optional
 // package whose download fails without a word: the first dev deploy of #640
 // built an image without libvips-cpp and the backend died at boot. We list
 // the Linux x64 packages as normal dependencies so `npm ci` fails instead.
 // They must stay at exactly the versions the installed sharp asks for.
-const require = createRequire(import.meta.url);
-const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
-const sharpPkg = require('sharp/package.json');
+// Read from disk: sharp's "exports" map does not expose ./package.json.
+const readJson = (rel) => JSON.parse(readFileSync(new URL(rel, import.meta.url), 'utf8'));
+const pkg = readJson('../../package.json');
+const sharpPkg = readJson('../../node_modules/sharp/package.json');
 const PLATFORM_PACKAGES = ['@img/sharp-linux-x64', '@img/sharp-libvips-linux-x64'];
 
 describe('sharp platform packages (#640)', () => {
