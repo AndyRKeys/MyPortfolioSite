@@ -48,7 +48,12 @@ ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 WORKDIR /app
 
 COPY package*.json ./
-RUN npm install --silent
+# npm ci installs exactly what package-lock.json lists. Not --silent: a failed
+# optional download (sharp's prebuilt libvips is an optional dependency) is
+# otherwise skipped without a word. The require() check then fails the build,
+# not the backend's startup, if sharp's native binary is missing (#640).
+RUN npm ci --no-audit --no-fund \
+    && node -e "require('sharp'); console.log('[build] sharp ok — libvips', require('sharp').versions.vips)"
 
 # Install Playwright's managed Chromium + Firefox (patched builds) with all
 # required system libraries. --with-deps runs apt to satisfy browser deps.
