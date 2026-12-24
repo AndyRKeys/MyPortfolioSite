@@ -810,12 +810,14 @@ try {
       title:   document.querySelector('#ai-lab-tbody td')?.textContent,
       folder:  document.querySelectorAll('#ai-lab-tbody td')[1]?.textContent,
       wake:    document.getElementById('ai-lab-wake-btn').disabled,
+      kill:    document.getElementById('ai-lab-kill-btn').disabled,
       resume:  document.querySelector('#ai-lab-tbody button')?.textContent,
       daemon:  document.getElementById('ai-lab-daemon').textContent,
     }));
     interact('AI Lab — recent title is escaped (no element created)', lab.imgs === 0 && lab.title === '<img src=x onerror=alert(1)>', JSON.stringify(lab));
     interact('AI Lab — folder shows only its last segment', lab.folder === 'MyPortfolioSite-dev', JSON.stringify(lab));
     interact('AI Lab — daemon online, Wake enabled, Resume offered', lab.daemon === 'Online' && lab.wake === false && lab.resume === 'Resume', JSON.stringify(lab));
+    interact('AI Lab — session running, Stop Claude enabled', lab.kill === false, JSON.stringify(lab));
     const labErrors = consoleErrors.filter(e => !e.includes('zlib'));
     interact('AI Lab — no console errors on load', labErrors.length === 0, labErrors.join('; '));
     await page.click('#ai-lab-wake-btn');
@@ -828,6 +830,32 @@ try {
       wake: document.getElementById('ai-lab-wake-btn').disabled,
     }));
     interact('AI Lab — says Queued and Wake is disabled while the run is pending', busy.msg === 'Queued…' && busy.wake === true, JSON.stringify(busy));
+    // Reload so Wake's pending run isn't still in flight when Stop is clicked below
+    aiLabStatusReply.session.running = true;
+    await page.reload({ waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#ai-lab-tbody tr', { timeout: 8000 });
+
+    // ── Kill switch (#642 follow-up): confirms, then POSTs /api/ai-lab/kill
+    aiLabRequests.length = 0;
+    await page.click('#ai-lab-kill-btn');
+    const killWaitUntil = Date.now() + 5000;
+    while (aiLabRequests.length === 0 && Date.now() < killWaitUntil) await new Promise(r => setTimeout(r, 100));
+    interact('AI Lab — Stop Claude asks for confirmation first', lastDialog.toLowerCase().includes('stop the claude session'), lastDialog);
+    interact('AI Lab — Stop Claude POSTs /api/ai-lab/kill with an empty body', aiLabRequests[0]?.path === '/api/ai-lab/kill' && aiLabRequests[0]?.body === '{}', JSON.stringify(aiLabRequests));
+    const killBusy = await page.evaluate(() => ({
+      msg:  document.getElementById('ai-lab-message').textContent,
+      kill: document.getElementById('ai-lab-kill-btn').disabled,
+    }));
+    interact('AI Lab — says Queued and Stop Claude is disabled while the run is pending', killBusy.msg === 'Queued…' && killBusy.kill === true, JSON.stringify(killBusy));
+
+    // Not running: Stop Claude is disabled, nothing to confirm or send
+    aiLabStatusReply.session.running = false;
+    aiLabRequests.length = 0;
+    await page.reload({ waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#ai-lab-tbody tr', { timeout: 8000 });
+    const notRunning = await page.evaluate(() => document.getElementById('ai-lab-kill-btn').disabled);
+    interact('AI Lab — session not running: Stop Claude is disabled', notRunning === true, String(notRunning));
+
     // Intercepted run is always pending; leave the page so its 60 s wait is dropped
     await page.goto(`${baseUrl}/admin/`, { waitUntil: 'domcontentloaded', timeout: 20000 });
   } catch (e) {

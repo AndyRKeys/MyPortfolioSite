@@ -45,7 +45,7 @@ const age = (seconds) => {
   const t = (Date.now() - seconds * 1000) / 1000;
   utimesSync(join(dir, 'status.json'), t, t);
 };
-const triggers = () => readdirSync(dir).filter((f) => /^\d+-(wake|resume)\.json$/.test(f));
+const triggers = () => readdirSync(dir).filter((f) => /^\d+-(wake|resume|kill)\.json$/.test(f));
 
 beforeEach(() => {
   process.env.JWT_SECRET = SECRET;
@@ -66,6 +66,7 @@ describe('authentication', () => {
     ['get', '/ai-lab/status'],
     ['post', '/ai-lab/wake'],
     ['post', '/ai-lab/resume'],
+    ['post', '/ai-lab/kill'],
     ['get', '/ai-lab/runs/abcdefgh-1234'],
   ])('%s %s returns 401 without a token', async (method, url) => {
     const res = await request(app)[method](url);
@@ -171,6 +172,53 @@ describe('POST /ai-lab/wake', () => {
     const { default: fsp } = await import('fs/promises');
     vi.spyOn(fsp, 'writeFile').mockRejectedValueOnce(Object.assign(new Error('disk full'), { code: 'ENOSPC' }));
     const res = await post('/ai-lab/wake', {});
+    expect(res.status).toBe(500);
+    expect(logAudit).not.toHaveBeenCalled();
+    expect(triggers()).toHaveLength(0);
+  });
+});
+
+describe('POST /ai-lab/kill', () => {
+  it('queues one atomic trigger with no session id, audits and returns 202', async () => {
+    writeStatus(status());
+    const res = await post('/ai-lab/kill', {});
+    expect(res.status).toBe(202);
+    expect(res.body.run_id).toMatch(/^[A-Za-z0-9-]{8,64}$/);
+    expect(res.headers['cache-control']).toBe('no-store');
+
+    const files = readdirSync(dir).filter((f) => f !== 'status.json');
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatch(/^\d+-kill\.json$/);
+    const body = JSON.parse(readFileSync(join(dir, files[0]), 'utf8'));
+    expect(body).toEqual({
+      action: 'kill', run_id: res.body.run_id, requested_at: expect.any(String), env: expect.any(String),
+    });
+    expect(logAudit).toHaveBeenCalledTimes(1);
+    expect(logAudit).toHaveBeenCalledWith(expect.anything(), 'ai_lab.kill', 'ai_lab', null, { run_id: res.body.run_id });
+  });
+
+  it('returns 409 when the daemon status is stale', async () => {
+    writeStatus(status()); age(120);
+    const res = await post('/ai-lab/kill', {});
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatch(/daemon is not running/);
+    expect(triggers()).toHaveLength(0);
+    expect(logAudit).not.toHaveBeenCalled();
+  });
+
+  it('returns 503 when the queue is not configured', async () => {
+    process.env.AI_LAB_QUEUE_DIR = join(dir, 'nope');
+    const res = await post('/ai-lab/kill', {});
+    expect(res.status).toBe(503);
+    expect(res.body.error).toMatch(/^Queue not configured/);
+    expect(logAudit).not.toHaveBeenCalled();
+  });
+
+  it('returns 500 and audits nothing when the write fails', async () => {
+    writeStatus(status());
+    const { default: fsp } = await import('fs/promises');
+    vi.spyOn(fsp, 'writeFile').mockRejectedValueOnce(Object.assign(new Error('disk full'), { code: 'ENOSPC' }));
+    const res = await post('/ai-lab/kill', {});
     expect(res.status).toBe(500);
     expect(logAudit).not.toHaveBeenCalled();
     expect(triggers()).toHaveLength(0);
@@ -284,6 +332,15 @@ describe('rate limits apply to the admin JWT (#642 review)', () => {
     writeStatus(status());
     hits(11);
     expect((await post('/ai-lab/resume', { session_id: ID_A })).status).toBe(429);
+  });
+
+  it('answers 429 to the 11th kill too', async () => {
+    writeStatus(status());
+    hits(11);
+    const res = await post('/ai-lab/kill', {});
+    expect(res.status).toBe(429);
+    expect(triggers()).toHaveLength(0);
+    expect(logAudit).not.toHaveBeenCalled();
   });
 
   it('keeps the read limiter owner-exempt: status still answers with a valid JWT', async () => {

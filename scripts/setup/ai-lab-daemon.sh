@@ -8,7 +8,7 @@
 #                         delete it, validate it, run claude-session-launch.sh and
 #                         write $QUEUE_DIR/results/<run_id>.json
 #
-# Trigger JSON: {"action":"wake"|"resume","run_id":"…","requested_at":"…",
+# Trigger JSON: {"action":"wake"|"resume"|"kill","run_id":"…","requested_at":"…",
 #                "env":"…","session_id":"…" (resume only)}
 #   wake    claude-session-launch.sh (starts the session if absent; never replaces one)
 #   resume  claude-session-launch.sh --resume ID --dir FOLDER. ID must be in this
@@ -17,6 +17,10 @@
 #           is already open (open:true) is refused. open means: an r-<id8> tmux window,
 #           a process running --resume <id>, or a transcript written in the last
 #           AI_LAB_OPEN_WINDOW_SECONDS (a live conversation in any other window).
+#   kill    claude-session-launch.sh --kill (stops the tmux session and every window in
+#           it; already stopped is not an error). The daemon itself, under claude-lab.service,
+#           is unaffected — only the session it controls stops. Nothing restarts the session:
+#           Wake on the AI Lab page, or the next boot.
 # Triggers older than TRIGGER_MAX_AGE seconds (from the file name's epoch-ms) are
 # refused. Trigger values reach the launcher only as separate argv entries, after
 # validation. Titles are written to status.json (admin page only) and never logged.
@@ -237,7 +241,7 @@ process_trigger() {
     return 0
   fi
   case "$action" in
-    wake|resume) ;;
+    wake|resume|kill) ;;
     *) refuse "$run_id" "" "unknown action"; return 0 ;;
   esac
 
@@ -273,6 +277,8 @@ process_trigger() {
       refuse "$run_id" "$action" "that conversation is already open"; return 0
     fi
     args=(--resume "$session_id" --dir "$folder")
+  elif [ "$action" = kill ]; then
+    args=(--kill)
   fi
 
   log "running run_id=$run_id action=$action"

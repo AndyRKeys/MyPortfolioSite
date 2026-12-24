@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Smoke tests for #641/#642: the admin AI Lab page API (Wake and Resume Claude).
+    Smoke tests for #641/#642: the admin AI Lab page API (Wake, Resume and Stop Claude).
 
 .DESCRIPTION
     Without a token: every /api/ai-lab route refuses with 401.
@@ -12,10 +12,15 @@
     With -Wake (needs -Token): really queues a wake, then polls the run result.
     A wake starts the Claude session on the server if it isn't running, and
     leaves it alone if it is. It never passes text to Claude.
+    With -Kill (needs -Token): really queues a kill, then polls the run result.
+    This STOPS the server's live Claude session (and every window in it) if one
+    is running — do not pass -Kill against a session anyone is using. Nothing
+    restarts it; wake it again from the AI Lab page afterward.
 
         .\scripts\tests\Test-PR643.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure
         .\scripts\tests\Test-PR643.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure -Token $token
         .\scripts\tests\Test-PR643.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure -Token $token -Wake
+        .\scripts\tests\Test-PR643.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure -Token $token -Kill
 
 .PARAMETER BaseUrl
     Base URL of the site (no trailing slash).
@@ -29,13 +34,18 @@
 
 .PARAMETER Wake
     Also queue a real wake and wait up to 60 s for its result. Needs -Token.
+
+.PARAMETER Kill
+    Also queue a real kill and wait up to 60 s for its result. Needs -Token.
+    STOPS the server's live Claude session if one is running.
 #>
 
 param(
     [string]$BaseUrl = "https://dev.andykeys.me:3001",
     [switch]$Insecure,
     [string]$Token = "",
-    [switch]$Wake
+    [switch]$Wake,
+    [switch]$Kill
 )
 
 $ErrorActionPreference = "Stop"
@@ -67,6 +77,7 @@ $cases = @(
     @{ method = 'GET';  path = '/status';         body = $null },
     @{ method = 'POST'; path = '/wake';           body = @{} },
     @{ method = 'POST'; path = '/resume';         body = @{ session_id = [guid]::NewGuid().ToString() } },
+    @{ method = 'POST'; path = '/kill';           body = @{} },
     @{ method = 'GET';  path = "/runs/$runId";    body = $null }
 )
 foreach ($c in $cases) {
@@ -75,7 +86,7 @@ foreach ($c in $cases) {
 }
 
 if (-not $Token) {
-    Write-Host "--- 2-4. Skipped: pass -Token to check status, resume refusal and -Wake ---" -ForegroundColor Yellow
+    Write-Host "--- 2-5. Skipped: pass -Token to check status, resume refusal, -Wake and -Kill ---" -ForegroundColor Yellow
 } else {
     # ── 2. Status shape and caching
     Write-Host "--- 2. GET /api/ai-lab/status (200, configured + daemon keys, no-store) ---"
@@ -136,6 +147,33 @@ if (-not $Token) {
             if ($null -eq $result) { Fail "no result for run $id within 60 s (journalctl -t claude-lab on the server)" }
             elseif ($result.ok) { Pass "wake finished ok: $($result.message)" }
             else { Fail "wake failed: $($result.message)" }
+        }
+    }
+
+    # ── 5. Optional: really queue a kill
+    if (-not $Kill) {
+        Write-Host "--- 5. Skipped: pass -Kill to queue a real kill and poll its result ---" -ForegroundColor Yellow
+    } elseif (-not $daemonOnline) {
+        Write-Host "--- 5. Kill skipped: the daemon is not online ---" -ForegroundColor Yellow
+    } else {
+        Write-Host "--- 5. POST /api/ai-lab/kill, then poll the run result (up to 60 s) ---" -ForegroundColor Yellow
+        Write-Host "  This stops the server's live Claude session, if one is running." -ForegroundColor Yellow
+        $r = Invoke-Lab 'POST' '/kill' @{} -Auth
+        if ($r.StatusCode -ne 202) {
+            Fail "kill -> $($r.StatusCode) $($r.Content) (expected 202)"
+        } else {
+            $id = ($r.Content | ConvertFrom-Json).run_id
+            Pass "kill queued, run_id $id"
+            $result = $null
+            $deadline = (Get-Date).AddSeconds(60)
+            while ((Get-Date) -lt $deadline) {
+                Start-Sleep -Seconds 2
+                $p = Invoke-Lab 'GET' "/runs/$id" $null -Auth
+                if ($p.StatusCode -eq 200) { $result = $p.Content | ConvertFrom-Json; break }
+            }
+            if ($null -eq $result) { Fail "no result for run $id within 60 s (journalctl -t claude-lab on the server)" }
+            elseif ($result.ok) { Pass "kill finished ok: $($result.message)" }
+            else { Fail "kill failed: $($result.message)" }
         }
     }
 }

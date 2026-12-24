@@ -37,6 +37,10 @@ case "$1" in
     win=""; while [ $# -gt 0 ]; do [ "$1" = -n ] && win="$2"; shift; done
     [ -n "${TMUX_STUB_FAIL:-}" ] && exit 1
     echo "$win" >> "$STATE/windows" ;;
+  kill-session)
+    name=""; while [ $# -gt 0 ]; do [ "$1" = -t ] && name="${2#=}"; shift; done
+    [ -n "${TMUX_STUB_FAIL:-}" ] && exit 1
+    rm -f "$STATE/sessions/$name"; : > "$STATE/windows" ;;
 esac
 EOF
 cat > "$STUBS/claude" <<'EOF'
@@ -78,6 +82,7 @@ reset() {
 launch() { HOME="$WORK/home" bash "$LAUNCH" "$@" 2>"$WORK/err"; }
 calls() { cat "$STATE/calls"; }
 new_session_line() { grep '^tmux new-session' "$STATE/calls"; }
+kill_session_line() { grep '^tmux kill-session' "$STATE/calls"; }
 
 echo "── launcher: modes"
 
@@ -201,6 +206,32 @@ assert "resume + --validate-only: exit 0, tmux untouched" '[ "$rc" -eq 0 ] && gr
 reset
 launch --resume bad --validate-only; rc=$?
 assert "bad resume id + --validate-only: exit 2" '[ "$rc" -eq 2 ]'
+
+echo "── launcher: kill"
+
+reset; launch --kill; rc=$?
+assert "kill, no session running: exit 0, already stopped, nothing started" '[ "$rc" -eq 0 ] && grep -q "already stopped" "$WORK/err" && ! grep -q new-session "$STATE/calls" && ! grep -q kill-session "$STATE/calls"'
+
+reset
+touch "$STATE/sessions/claude"; echo bash >> "$STATE/windows"
+launch --kill; rc=$?
+assert "kill, session running: exit 0, session removed" '[ "$rc" -eq 0 ] && kill_session_line | grep -q -- "-t =claude" && [ ! -e "$STATE/sessions/claude" ]'
+assert "kill logs what it stopped" 'grep -q "stopped session .claude." "$WORK/err"'
+assert "kill never starts a new session" '! grep -q new-session "$STATE/calls"'
+
+reset
+touch "$STATE/sessions/claude"
+TMUX_STUB_FAIL=1 launch --kill; rc=$?
+assert "kill, tmux fails to stop: exit 4" '[ "$rc" -eq 4 ] && grep -q "could not stop" "$WORK/err" && [ -e "$STATE/sessions/claude" ]'
+
+reset
+launch --kill --resume "$RID"; rc=$?
+assert "kill combined with --resume: exit 2, nothing started or stopped" '[ "$rc" -eq 2 ] && grep -q "cannot be combined with --resume" "$WORK/err" && ! grep -q "^tmux" "$STATE/calls"'
+
+reset
+touch "$STATE/sessions/claude"
+launch --kill --validate-only; rc=$?
+assert "kill + --validate-only: exit 0, tmux untouched" '[ "$rc" -eq 0 ] && grep -q "settings ok" "$WORK/err" && ! grep -q "^tmux" "$STATE/calls" && [ -e "$STATE/sessions/claude" ]'
 
 echo "── launcher: never replaces a session"
 

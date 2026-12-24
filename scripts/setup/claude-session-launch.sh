@@ -3,16 +3,21 @@
 #
 # Run at boot by the claude-session user service, and by
 # scripts/ops/claude-session.ps1 before it attaches. Safe to run any number of
-# times: an existing session is left alone, never killed or replaced.
+# times: starting or resuming leaves an existing session alone, never killing or
+# replacing it. --kill stops it instead, on request only (#642).
 #
 # Usage: claude-session-launch.sh [--session NAME] [--dir DIR] [--mode remote|terminal]
-#                                 [--permission-mode MODE] [--spawn MODE] [--resume ID] [--validate-only]
+#                                 [--permission-mode MODE] [--spawn MODE] [--resume ID] [--kill] [--validate-only]
 #   --validate-only  check the settings and exit; starts nothing (used by the installer)
 #   --resume ID      open conversation ID (a session UUID) in its own tmux window 'r-<first 8
 #                    chars of ID>' of the session, creating the session if it is not running.
 #                    Remote mode: claude --resume ID --remote-control --permission-mode MODE;
 #                    terminal mode: claude --resume ID. A window with that name that already
 #                    exists is left alone. Used by the AI Lab daemon (#642).
+#   --kill           stop the tmux session (and every window in it, ending any running Claude
+#                    process). Already stopped is not an error. Refused together with --resume.
+#                    Nothing restarts it: the next boot, or Wake on the AI Lab page. Used by the
+#                    AI Lab page's kill switch (#642).
 #
 # Modes:
 #   remote    claude remote-control --permission-mode MODE --spawn MODE: use the
@@ -29,9 +34,9 @@
 #   Defaults: session claude · dir ~/MyPortfolioSite-dev · mode remote
 #             permission-mode auto · spawn same-dir (same-dir, worktree or session)
 #
-# Exit codes: 0 started or already running/open · 2 bad usage or setting (including a bad
-#             --resume id), or tmux/claude missing · 3 DIR missing
-#             4 tmux could not start the session or window
+# Exit codes: 0 started/already running/open, or stopped/already stopped · 2 bad usage or
+#             setting (including a bad --resume id, or --kill with --resume), or tmux/claude
+#             missing · 3 DIR missing · 4 tmux could not start or stop the session/window
 #
 # Logs: "[claude-session] ..." on stderr and in the journal (journalctl -t claude-session)
 
@@ -56,6 +61,7 @@ SPAWN=same-dir
 VALIDATE_ONLY=0
 RESUME=
 RESUME_SET=0
+KILL=0
 
 # KEY=VALUE lines for known keys only; the file is read, never sourced
 if [ -f "$CONFIG_FILE" ]; then
@@ -92,6 +98,7 @@ while [ $# -gt 0 ]; do
             esac
             shift 2 ;;
         --validate-only) VALIDATE_ONLY=1; shift ;;
+        --kill) KILL=1; shift ;;
         -h|--help) sed -n '2,/^$/{s/^# \{0,1\}//;p}' "$0"; exit 0 ;;
         *) log "ERROR: unknown argument '$1' (see --help)"; exit 2 ;;
     esac
@@ -130,12 +137,35 @@ if [ "$RESUME_SET" -eq 1 ] && ! [[ "$RESUME" =~ $RESUME_RE ]]; then
     exit 2
 fi
 
+if [ "$KILL" -eq 1 ] && [ "$RESUME_SET" -eq 1 ]; then
+    log "ERROR: --kill cannot be combined with --resume"
+    exit 2
+fi
+
 for bin in tmux claude; do
     if ! command -v "$bin" >/dev/null 2>&1; then
         log "ERROR: $bin not found in PATH=$PATH"
         exit 2
     fi
 done
+
+# ── Kill: stop the session. No DIR, claude command or history lookup needed.
+if [ "$KILL" -eq 1 ]; then
+    if [ "$VALIDATE_ONLY" -eq 1 ]; then
+        echo "[claude-session] settings ok: session=$SESSION kill=1" >&2
+        exit 0
+    fi
+    if ! tmux has-session -t "=$SESSION" 2>/dev/null; then
+        log "session '$SESSION' already stopped"
+        exit 0
+    fi
+    if tmux kill-session -t "=$SESSION" 2>/dev/null; then
+        log "stopped session '$SESSION' — nothing restarts it; wake it again from the AI Lab page or at next boot"
+        exit 0
+    fi
+    log "ERROR: tmux could not stop session '$SESSION'"
+    exit 4
+fi
 
 if [ ! -d "$DIR" ]; then
     log "ERROR: working directory $DIR does not exist — set DIR in $CONFIG_FILE, CLAUDE_SESSION_DIR or --dir"

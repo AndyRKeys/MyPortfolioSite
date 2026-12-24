@@ -166,6 +166,16 @@ assert "resume: launcher gets --resume ID --dir <listed folder>" '[ "$(tr "\n" "
 assert "resume: result ok" '[ "$(result "$RID" | jq -r .ok)" = true ]'
 assert "resume: titles never logged" '! grep -q "Second" "$WORK/err"'
 
+reset_state
+RID=$(run_id k1); F="$(nowms)-kill.json"
+trig "$F" "{\"action\":\"kill\",\"run_id\":\"$RID\",\"requested_at\":\"x\",\"env\":\"dev\"}"
+process_trigger "$Q/$F" 2>"$WORK/err"
+assert "kill: launcher called with only --kill" '[ "$(tr "\n" " " < "$STUB/launcher.log")" = "CALL arg:--kill " ]'
+assert "kill: trigger deleted" '[ ! -e "$Q/$F" ]'
+assert "kill: result ok" '[ "$(result "$RID" | jq -r .ok)" = true ]'
+assert "kill: status refreshed" '[ -f "$Q/status.json" ]'
+assert "kill: logs run_id and outcome" 'grep -q "run_id=$RID" "$WORK/err" && grep -q "action=kill outcome=ok" "$WORK/err"'
+
 # refuse_case label json expected-substring file-name [window-name]
 refuse_case() {
   reset_state; mkconv "$PD2/$ID3.jsonl" $((NOW-50)) "Second"
