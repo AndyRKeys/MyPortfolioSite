@@ -507,6 +507,7 @@ mark_deploy_good
 
 if [ "$REGRESSION_RC" -eq 0 ] && [ "${DEPLOY_ROLLED_BACK:-0}" != "1" ]; then
   refresh_deploy_daemon
+  refresh_claude_session   # AI Lab launcher + daemon copies (#642)
 fi
 
 # ── Sample data (dev, --seed) ─────────────────────────────────────────────────

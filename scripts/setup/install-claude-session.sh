@@ -19,6 +19,7 @@
 #   bash scripts/setup/install-claude-session.sh [--mode remote|terminal]
 #        [--permission-mode MODE] [--spawn MODE] [--dir DIR] [--no-start] [--no-lab]
 #   bash scripts/setup/install-claude-session.sh --uninstall
+#   bash scripts/setup/install-claude-session.sh --refresh
 #
 #   --mode             remote (default): claude remote-control, used from claude.ai/code
 #                      or the Claude app · terminal: claude --continue, used over SSH
@@ -27,6 +28,16 @@
 #   --dir              working directory; default ~/MyPortfolioSite-dev
 #   --no-start         install and enable, but don't start it now
 #   --no-lab           skip the AI Lab daemon, its unit and ~/ai-lab-queue (terminal-only use)
+#   --refresh          update an existing install's launcher and daemon copies from this
+#                      checkout, and nothing else: the config, the units and linger are left
+#                      as they are, the Claude session is never started or stopped, and sudo is
+#                      never used. Files are swapped by rename, so a running script never reads
+#                      a half-written file. claude-lab is restarted only if the daemon changed
+#                      (KillMode=process: a running session survives). Not installed → exit 0,
+#                      nothing done. Run by prod deploys of main (refresh_claude_session).
+#                      Prints one summary line: [claude-session-install] refresh
+#                      launcher=updated|same daemon=updated|same|not-installed
+#                      restart=done|not-needed
 #
 # Safe to re-run: files are rewritten, and a running tmux session is never
 # killed (the unit uses KillMode=process). New settings apply the next time the
@@ -65,6 +76,7 @@ DIR="$HOME/MyPortfolioSite-dev"
 START=1
 LAB=1
 UNINSTALL=0
+REFRESH=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -80,6 +92,7 @@ while [ $# -gt 0 ]; do
         --no-start) START=0; shift ;;
         --no-lab) LAB=0; shift ;;
         --uninstall) UNINSTALL=1; shift ;;
+        --refresh) REFRESH=1; shift ;;
         -h|--help) sed -n '2,/^$/{s/^# \{0,1\}//;p}' "$0"; exit 0 ;;
         *) die 2 "unknown argument '$1' (see --help)" ;;
     esac
@@ -103,6 +116,49 @@ if [ "$UNINSTALL" -eq 1 ]; then
     log "AI Lab queue dir left in place: $QUEUE_DIR (remove it yourself if unwanted)"
     log "uninstalled. Linger is left on; turn it off with: sudo loginctl disable-linger $USER"
     log "a session that is still running stays until you exit it: tmux ls"
+    exit 0
+fi
+
+# ── Refresh: swap changed script copies in place, nothing else
+# cp to a dot-named temp beside the target, then rename: a new inode, so bash in a running
+# copy keeps reading the old file
+swap_in() { # src dst — echoes updated|same
+    if cmp -s "$1" "$2"; then echo same; return 0; fi
+    local tmp
+    tmp="$(dirname "$2")/.$(basename "$2").new"
+    install -m 755 "$1" "$tmp" && mv -f "$tmp" "$2" || { rm -f "$tmp"; return 1; }
+    echo updated
+}
+
+if [ "$REFRESH" -eq 1 ]; then
+    if [ ! -f "$LAUNCHER" ]; then
+        log "refresh skipped: not installed ($LAUNCHER missing) — run this installer without --refresh once"
+        exit 0
+    fi
+    [ -f "$SRC" ] || die 3 "launcher not found at $SRC"
+    bash -n "$SRC" || die 3 "$SRC fails bash -n — installed copy left as it was"
+    launcher_state="$(swap_in "$SRC" "$LAUNCHER")" || die 6 "could not replace $LAUNCHER"
+    daemon_state=not-installed
+    restart=not-needed
+    if [ -f "$DAEMON" ]; then
+        [ -f "$DAEMON_SRC" ] || die 3 "AI Lab daemon not found at $DAEMON_SRC"
+        bash -n "$DAEMON_SRC" || die 3 "$DAEMON_SRC fails bash -n — installed copy left as it was"
+        daemon_state="$(swap_in "$DAEMON_SRC" "$DAEMON")" || die 6 "could not replace $DAEMON"
+        if [ "$daemon_state" = updated ]; then
+            # Deploys run from a system service with no user session: point systemctl --user
+            # at the lingering user manager
+            if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$(id -u)" ]; then
+                export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+            fi
+            if systemctl --user restart "$LAB_UNIT_NAME"; then
+                restart=done
+            else
+                log "refresh launcher=$launcher_state daemon=$daemon_state restart=failed"
+                die 6 "the new daemon copy is in place but $LAB_UNIT_NAME did not restart — run: systemctl --user restart $LAB_UNIT_NAME"
+            fi
+        fi
+    fi
+    log "refresh launcher=$launcher_state daemon=$daemon_state restart=$restart"
     exit 0
 fi
 

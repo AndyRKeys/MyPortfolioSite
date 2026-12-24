@@ -532,3 +532,42 @@ refresh_deploy_daemon() {
   fi
   return 0
 }
+
+# ── Claude session / AI Lab refresh (#642) ────────────────────────────────────
+# The launcher and the AI Lab daemon run as installed copies in
+# ~/.local/lib/claude-session (outside every checkout, so a branch switch in the
+# dev repo can't change what runs at boot). Same rule as the deploy daemon:
+# refreshed only after a clean prod deploy, from the prod repo on main. Uses
+# install-claude-session.sh --refresh: copies changed scripts, restarts
+# claude-lab only if the daemon changed (never the Claude session), never
+# rewrites the settings, never uses sudo. Not installed → skipped. Never fatal.
+refresh_claude_session() {
+  [ "$DEPLOY_ENV" = "prod" ] || return 0
+  dsection "Claude session (AI Lab) refresh"
+  local installer="$REPO_DIR/scripts/setup/install-claude-session.sh"
+  local on
+  on=$(git -C "$REPO_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+  if [ "$on" != "main" ]; then
+    dstatus claude-session status=skipped reason=not-on-main branch="${on:-detached}"
+    return 0
+  fi
+  if [ ! -f "$installer" ]; then
+    dstatus claude-session status=skipped reason=no-installer
+    return 0
+  fi
+  local out rc=0 summary
+  out=$(bash "$installer" --refresh 2>&1) || rc=$?
+  printf '%s\n' "$out" | _log_cmd
+  summary=$(grep -o 'refresh launcher=.*' <<<"$out" | tail -1 || true)
+  if [ "$rc" -ne 0 ]; then
+    dwarn "Claude session scripts not refreshed (installer exit $rc) — see the [claude-session-install] lines above"
+    dstatus claude-session status=failed rc="$rc"
+  elif grep -q 'refresh skipped: not installed' <<<"$out"; then
+    dstatus claude-session status=skipped reason=not-installed
+  elif grep -q 'updated' <<<"$summary"; then
+    dstatus claude-session status=installed "${summary#refresh }"
+  else
+    dstatus claude-session status=up-to-date
+  fi
+  return 0
+}

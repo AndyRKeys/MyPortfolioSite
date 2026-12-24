@@ -367,6 +367,80 @@ assert "uninstall never stops claude-session or kills tmux" '! grep -qE "systemc
 assert "uninstall stops and disables claude-lab, removes its unit and daemon" 'grep -q "^systemctl --user stop claude-lab.service" "$STATE/calls" && grep -q "^systemctl --user disable claude-lab.service" "$STATE/calls" && [ ! -e "$LU" ] && [ ! -e "$H/.local/lib/claude-session" ]'
 assert "uninstall leaves the queue dir and says so" '[ -d "$H/ai-lab-queue" ] && grep -q "queue dir left in place" "$WORK/out"'
 
+echo "── installer: --refresh (#642, run by prod deploys of main)"
+LIB="$H/.local/lib/claude-session"
+CFG="$H/.config/claude-session/config"
+
+reset
+install_run --refresh; rc=$?
+assert "refresh, not installed: exit 0, says so, nothing written, no systemctl" '[ "$rc" -eq 0 ] && grep -q "refresh skipped: not installed" "$WORK/out" && [ ! -e "$LIB" ] && ! grep -q "^systemctl" "$STATE/calls"'
+
+reset
+LINGER_STUB=yes install_run --mode terminal --permission-mode plan --no-start >/dev/null
+printf '# hand-edited\nMODE=terminal\n' >> "$CFG"; cfg_before="$(cat "$CFG")"; units_before="$(cat "$U" "$LU" | md5sum)"
+: > "$STATE/calls"
+install_run --refresh; rc=$?
+assert "refresh, nothing changed: exit 0, same/same, no restart" '[ "$rc" -eq 0 ] && grep -q "refresh launcher=same daemon=same restart=not-needed" "$WORK/out" && ! grep -q "^systemctl" "$STATE/calls"'
+assert "refresh never rewrites the settings or the units, never uses sudo" '[ "$(cat "$CFG")" = "$cfg_before" ] && [ "$(cat "$U" "$LU" | md5sum)" = "$units_before" ] && ! grep -q "^sudo" "$STATE/calls"'
+
+echo "# old copy" >> "$LIB/ai-lab-daemon.sh"; ino_before="$(stat -c %i "$LIB/ai-lab-daemon.sh")"
+: > "$STATE/calls"
+install_run --refresh; rc=$?
+assert "refresh, daemon changed: copy updated, claude-lab restarted" '[ "$rc" -eq 0 ] && grep -q "refresh launcher=same daemon=updated restart=done" "$WORK/out" && cmp -s "$SETUP_DIR/ai-lab-daemon.sh" "$LIB/ai-lab-daemon.sh" && grep -q "^systemctl --user restart claude-lab.service" "$STATE/calls"'
+assert "  swapped by rename (new inode), executable, no temp left" '[ "$(stat -c %i "$LIB/ai-lab-daemon.sh")" != "$ino_before" ] && [ -x "$LIB/ai-lab-daemon.sh" ] && [ -z "$(ls -A "$LIB" | grep "^\.")" ]'
+assert "  never starts, stops or restarts claude-session" '! grep -qE "systemctl --user (start|stop|restart) claude-session" "$STATE/calls" && ! grep -q "^tmux" "$STATE/calls"'
+
+echo "# old copy" >> "$LIB/claude-session-launch.sh"; : > "$STATE/calls"
+install_run --refresh; rc=$?
+assert "refresh, launcher changed only: updated, no restart" '[ "$rc" -eq 0 ] && grep -q "refresh launcher=updated daemon=same restart=not-needed" "$WORK/out" && cmp -s "$LAUNCH" "$LIB/claude-session-launch.sh" && ! grep -q "^systemctl" "$STATE/calls"'
+
+echo "# old copy" >> "$LIB/ai-lab-daemon.sh"
+SYSTEMCTL_STUB_FAIL=restart install_run --refresh; rc=$?
+assert "refresh, restart fails: exit 6, says what to run" '[ "$rc" -eq 6 ] && grep -q "restart=failed" "$WORK/out" && grep -q "systemctl --user restart claude-lab.service" "$WORK/out"'
+
+# A broken source must leave the installed copies alone
+BROKEN="$WORK/broken-setup"; rm -rf "$BROKEN"; mkdir -p "$BROKEN"; cp "$SETUP_DIR"/*.sh "$BROKEN/"
+printf 'if then\n' >> "$BROKEN/ai-lab-daemon.sh"; cp "$LIB/ai-lab-daemon.sh" "$WORK/daemon.before"
+HOME="$H" USER=tester bash "$BROKEN/install-claude-session.sh" --refresh >"$WORK/out" 2>&1; rc=$?
+assert "refresh, daemon source fails bash -n: exit 3, installed daemon untouched" '[ "$rc" -eq 3 ] && cmp -s "$WORK/daemon.before" "$LIB/ai-lab-daemon.sh"'
+
+reset
+LINGER_STUB=yes install_run --no-lab --no-start >/dev/null; : > "$STATE/calls"
+install_run --refresh; rc=$?
+assert "refresh, installed with --no-lab: daemon not-installed, nothing restarted" '[ "$rc" -eq 0 ] && grep -q "daemon=not-installed restart=not-needed" "$WORK/out" && [ ! -e "$LIB/ai-lab-daemon.sh" ] && ! grep -q "^systemctl" "$STATE/calls"'
+
+echo "── deploy hook: refresh_claude_session (prod deploys of main only)"
+HR="$WORK/hookrepo"; HOOK_LOG="$WORK/hook.log"
+rm -rf "$HR"; mkdir -p "$HR/scripts/setup"; cp "$SETUP_DIR"/*.sh "$HR/scripts/setup/"
+git -C "$HR" init -q -b dev && git -C "$HR" -c user.email=t@t -c user.name=t add -A && git -C "$HR" -c user.email=t@t -c user.name=t commit -qm init
+CHECKS="$(cd "$SETUP_DIR/../deploy" && pwd)/deploy-lib-checks.sh"
+hook() { # hook <env>
+  : > "$HOOK_LOG"
+  env HOME="$H" USER=tester DEPLOY_ENV="$1" REPO_DIR="$HR" LOG_FILE="$HOOK_LOG" bash -c '
+    set -euo pipefail
+    dsection() { :; }; dwarn() { echo "WARN $*" >> "$LOG_FILE"; }
+    dstatus() { echo "STATUS $*" >> "$LOG_FILE"; }; _log_cmd() { cat >> "$LOG_FILE"; }
+    . "$1"; refresh_claude_session' _ "$CHECKS"
+}
+reset
+LINGER_STUB=yes install_run --no-start >/dev/null; echo "# old" >> "$LIB/ai-lab-daemon.sh"; : > "$STATE/calls"
+hook dev
+assert "dev deploy: never refreshes" '[ ! -s "$HOOK_LOG" ] && ! grep -q "^systemctl" "$STATE/calls"'
+hook prod
+assert "prod deploy, repo not on main: skipped, says why" 'grep -q "STATUS claude-session status=skipped reason=not-on-main branch=dev" "$HOOK_LOG"'
+git -C "$HR" checkout -q -b main
+hook prod; rc=$?
+assert "prod deploy of main: daemon refreshed, claude-lab restarted, status line" '[ "$rc" -eq 0 ] && grep -q "STATUS claude-session status=installed launcher=same daemon=updated restart=done" "$HOOK_LOG" && grep -q "^systemctl --user restart claude-lab.service" "$STATE/calls"'
+assert "  installer lines are in the deploy log" 'grep -q "\[claude-session-install\] refresh launcher=" "$HOOK_LOG"'
+hook prod
+assert "  again: up to date" 'grep -q "STATUS claude-session status=up-to-date" "$HOOK_LOG"'
+echo "# old" >> "$LIB/ai-lab-daemon.sh"
+SYSTEMCTL_STUB_FAIL=restart hook prod; rc=$?
+assert "installer fails: deploy carries on (returns 0), WARN with exit code" '[ "$rc" -eq 0 ] && grep -q "STATUS claude-session status=failed rc=6" "$HOOK_LOG" && grep -q "^WARN Claude session scripts not refreshed" "$HOOK_LOG"'
+reset
+hook prod
+assert "not installed on this host: skipped, not a failure" 'grep -q "STATUS claude-session status=skipped reason=not-installed" "$HOOK_LOG"'
+
 reset
 install_run --bogus; rc=$?
 assert "unknown argument: exit 2" '[ "$rc" -eq 2 ]'
