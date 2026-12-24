@@ -308,6 +308,16 @@ try {
   const cardCount = await page.$$eval('.admin-dashboard-card', els => els.length).catch(() => 0);
   smoke('Dashboard has 9 navigation cards', cardCount === 9, `found ${cardCount}`);
 
+  // S4b: mobile hamburger menu opens on the admin page. nav.js used to bail out
+  // of all its init (including the toggle click listener) on every /admin/
+  // path, leaving the hamburger visible but inert on mobile — caught live,
+  // not by this suite, because it never ran at a mobile viewport.
+  await page.setViewport({ width: 390, height: 844, isMobile: true });
+  await page.click('.nav-toggle');
+  const mobileMenuOpen = await page.$eval('ul.nav', el => el.classList.contains('nav-open'));
+  smoke('Admin page — mobile hamburger menu opens', mobileMenuOpen, 'ul.nav did not get .nav-open after tapping .nav-toggle');
+  await page.setViewport({ width: 800, height: 600 });
+
   // S5: Search link present in rendered nav on blog and travel pages (#157)
   // Nav is JS-rendered so check DOM after navigation, not raw HTML
   await page.goto(`${baseUrl}/blog/`, { waitUntil: 'networkidle0', timeout: 20000 });

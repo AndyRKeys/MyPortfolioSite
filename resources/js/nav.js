@@ -49,13 +49,17 @@
     }
 
     // ── Init
-    if (window.location.pathname.startsWith('/admin/')) return;
-
     var toggle = document.querySelector('.nav-toggle');
     var menu = document.querySelector('ul.nav');
     if (!toggle || !menu) return;
 
-    buildNav();
+    // Admin pages render their own static nav items in the markup; only
+    // public pages need the dynamic item list built here. The toggle/close
+    // wiring below still applies to admin pages — they share the same
+    // hamburger markup and CSS.
+    if (!window.location.pathname.startsWith('/admin/')) {
+        buildNav();
+    }
 
     toggle.addEventListener('click', function () {
         var isOpen = menu.classList.toggle('nav-open');
