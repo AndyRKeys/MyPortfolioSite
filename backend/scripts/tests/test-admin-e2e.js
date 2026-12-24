@@ -308,14 +308,24 @@ try {
   const cardCount = await page.$$eval('.admin-dashboard-card', els => els.length).catch(() => 0);
   smoke('Dashboard has 9 navigation cards', cardCount === 9, `found ${cardCount}`);
 
-  // S4b: mobile hamburger menu opens on the admin page. nav.js used to bail out
-  // of all its init (including the toggle click listener) on every /admin/
-  // path, leaving the hamburger visible but inert on mobile — caught live,
-  // not by this suite, because it never ran at a mobile viewport.
+  // S4b: mobile hamburger menu opens on the admin page and contains the full
+  // menu. nav.js used to bail out of all its init (including the toggle click
+  // listener) on every /admin/ path, leaving the hamburger visible but inert
+  // on mobile. Once that was fixed, the admin section bar below it (Dashboard/
+  // Workspace/Posts/...) still only fit ~4 of its 10 items on a phone screen
+  // with no hint it scrolled — none of this was caught by this suite because
+  // it never ran at a mobile viewport. Those sections now fold into the
+  // hamburger menu itself on mobile instead of staying in the separate bar.
   await page.setViewport({ width: 390, height: 844, isMobile: true });
   await page.click('.nav-toggle');
   const mobileMenuOpen = await page.$eval('ul.nav', el => el.classList.contains('nav-open'));
   smoke('Admin page — mobile hamburger menu opens', mobileMenuOpen, 'ul.nav did not get .nav-open after tapping .nav-toggle');
+  const subnavHiddenOnMobile = await page.$eval('.admin-subnav', el => getComputedStyle(el).display === 'none');
+  smoke('Admin page — section bar hidden on mobile', subnavHiddenOnMobile, '.admin-subnav is still visible at a mobile viewport');
+  const mobileMenuLabels = await page.$$eval('ul.nav li', els => els.map(el => el.textContent.trim()));
+  const hasAllSections = ['Dashboard', 'Workspace', 'Posts', 'AI Blog', 'Deploy', 'Media', 'Activity', 'Stats', 'Settings']
+    .every(label => mobileMenuLabels.some(text => text.includes(label)));
+  smoke('Admin page — mobile menu includes every admin section', hasAllSections, `menu items: ${mobileMenuLabels.join(', ')}`);
   await page.setViewport({ width: 800, height: 600 });
 
   // S5: Search link present in rendered nav on blog and travel pages (#157)

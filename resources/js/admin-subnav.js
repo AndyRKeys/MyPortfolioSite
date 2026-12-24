@@ -16,6 +16,14 @@
 
     var pathname = window.location.pathname;
 
+    // Workspace covers every page below it; the others match one page.
+    function isActive(item) {
+        var active = pathname === item.href;
+        if (item.href === '/admin/') active = active || pathname === '/admin/index.html';
+        if (item.href === '/admin/workspace/') active = pathname.indexOf(item.href) === 0;
+        return active;
+    }
+
     var nav = document.createElement('nav');
     nav.className = 'admin-subnav';
     nav.setAttribute('aria-label', 'Admin sections');
@@ -25,12 +33,7 @@
         a.href = item.href;
         a.className = 'admin-subnav-item';
 
-        // Workspace covers every page below it; the others match one page.
-        var isActive = pathname === item.href;
-        if (item.href === '/admin/') isActive = isActive || pathname === '/admin/index.html';
-        if (item.href === '/admin/workspace/') isActive = pathname.indexOf(item.href) === 0;
-
-        if (isActive) {
+        if (isActive(item)) {
             a.classList.add('active');
             a.setAttribute('aria-current', 'page');
         }
@@ -46,5 +49,38 @@
         mainNav.insertAdjacentElement('afterend', nav);
     } else {
         document.body.insertAdjacentElement('afterbegin', nav);
+    }
+
+    // The admin-subnav bar above is hidden on mobile (it only fits ~4 of its
+    // 10 items and scrolling it was easy to miss, #645) — fold the same
+    // sections into the hamburger menu instead, so the full menu is visible
+    // there the same way it is on public pages.
+    var menu = document.querySelector('ul.nav');
+    if (menu) {
+        var blogLink = menu.querySelector('a[href="/blog/"]');
+        var anchorLi = blogLink ? blogLink.closest('li') : null;
+        var fragment = document.createDocumentFragment();
+
+        var divider = document.createElement('li');
+        divider.className = 'admin-section-divider';
+        divider.innerHTML = '<span class="nav-section-label">Admin</span>';
+        fragment.appendChild(divider);
+
+        NAV_ITEMS.forEach(function (item) {
+            var li = document.createElement('li');
+            li.className = 'admin-section-nav-item';
+            var a = document.createElement('a');
+            a.href = item.href;
+            a.textContent = item.icon + ' ' + item.label;
+            if (isActive(item)) a.setAttribute('aria-current', 'page');
+            li.appendChild(a);
+            fragment.appendChild(li);
+        });
+
+        if (anchorLi) {
+            menu.insertBefore(fragment, anchorLi);
+        } else {
+            menu.appendChild(fragment);
+        }
     }
 }());

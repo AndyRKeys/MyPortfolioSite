@@ -276,6 +276,24 @@ ul.nav {
     padding: 0;
 }
 
+/* Admin sections only appear in the hamburger menu on mobile (#645) — the
+   always-visible desktop top nav already has the admin-subnav bar for them. */
+.nav li.admin-section-nav-item,
+.nav li.admin-section-divider {
+    display: none;
+}
+
+.nav-section-label {
+    display: block;
+    padding: 10px 1.5rem 4px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--color-nav-text);
+    opacity: 0.6;
+}
+
 .nav a {
     text-align: center;
     padding: 14px 1.25rem;
@@ -356,18 +374,6 @@ ul.nav {
     color: var(--color-accent);
     border-bottom-color: var(--color-accent);
     font-weight: 600;
-}
-
-@media (max-width: 600px) {
-    .admin-subnav {
-        padding: 0 0.75rem;
-        justify-content: flex-start;
-        /* Fade the trailing edge so a horizontally-scrollable bar that only
-           shows ~4 of 10 sections doesn't look like it just stops (#645). */
-        -webkit-mask-image: linear-gradient(to right, black calc(100% - 28px), transparent 100%);
-        mask-image: linear-gradient(to right, black calc(100% - 28px), transparent 100%);
-    }
-    .admin-subnav-item { padding: 0.65rem 0.65rem; font-size: 0.8rem; }
 }
 
 /* ── Admin dashboard (#378) ─────────────────────────────────────────────── */
@@ -1561,6 +1567,14 @@ details.deploy-run + details.deploy-run {
         border-top: none;
         border-left: none;
         border-right: none;
+    }
+
+    /* Admin sections fold into this menu instead (#645) — the separate bar
+       only fit ~4 of its 10 items on a phone screen with no scroll hint. */
+    .admin-subnav { display: none; }
+    .nav li.admin-section-nav-item,
+    .nav li.admin-section-divider {
+        display: flex;
     }
 
     /* ── General mobile layout ──────────────────────────────────────────── */

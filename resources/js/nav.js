@@ -67,12 +67,14 @@
         toggle.querySelector('.nav-toggle-icon').textContent = isOpen ? '✕' : '☰';
     });
 
-    menu.querySelectorAll('a').forEach(function (link) {
-        link.addEventListener('click', function () {
-            menu.classList.remove('nav-open');
-            toggle.setAttribute('aria-expanded', 'false');
-            var icon = toggle.querySelector('.nav-toggle-icon');
-            if (icon) icon.textContent = '☰';
-        });
+    // Delegated so it also covers links admin-subnav.js appends into this
+    // menu after this script has already run (#645).
+    menu.addEventListener('click', function (event) {
+        var link = event.target.closest('a');
+        if (!link || !menu.contains(link)) return;
+        menu.classList.remove('nav-open');
+        toggle.setAttribute('aria-expanded', 'false');
+        var icon = toggle.querySelector('.nav-toggle-icon');
+        if (icon) icon.textContent = '☰';
     });
 })();
