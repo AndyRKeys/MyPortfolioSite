@@ -19,16 +19,23 @@ async function loadActivity() {
 
 // ── Stats cards ──────────────────────────────────────────────────────────────
 
+// The backend sends null when GitHub couldn't give a count (#636); show a dash
+function setStat(id, value) {
+    var el = document.getElementById(id);
+    if (el) el.textContent = typeof value === 'number' ? value.toLocaleString('en-GB') : '—';
+}
+
 function renderStats(data) {
     var loading = document.getElementById('gh-stats-loading');
     var grid    = document.getElementById('gh-stats-grid');
     if (!loading || !grid) return;
 
-    document.getElementById('gh-stat-commits').textContent    = data.commits.length;
-    document.getElementById('gh-stat-prs-merged').textContent = data.pullRequestStats.merged;
-    document.getElementById('gh-stat-prs-open').textContent   = data.pullRequestStats.open;
-    document.getElementById('gh-stat-issues-open').textContent   = data.issues.open;
-    document.getElementById('gh-stat-issues-closed').textContent = data.issues.closed;
+    var commitStats = data.commitStats || {};
+    setStat('gh-stat-commits',       commitStats.total);
+    setStat('gh-stat-prs-merged',    data.pullRequestStats.merged);
+    setStat('gh-stat-prs-open',      data.pullRequestStats.open);
+    setStat('gh-stat-issues-open',   data.issues.open);
+    setStat('gh-stat-issues-closed', data.issues.closed);
 
     loading.hidden = true;
     grid.hidden    = false;
