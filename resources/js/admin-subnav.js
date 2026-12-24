@@ -53,34 +53,26 @@
 
     // The admin-subnav bar above is hidden on mobile (it only fits ~4 of its
     // 10 items and scrolling it was easy to miss, #645) — fold the same
-    // sections into the hamburger menu instead, so the full menu is visible
-    // there the same way it is on public pages.
+    // sections into the hamburger menu instead, the same way nav.js builds
+    // its own items, so the full menu is visible there like on public pages.
     var menu = document.querySelector('ul.nav');
-    if (menu) {
+    if (menu && window.appendNavItem) {
         var blogLink = menu.querySelector('a[href="/blog/"]');
         var anchorLi = blogLink ? blogLink.closest('li') : null;
-        var fragment = document.createDocumentFragment();
 
         var divider = document.createElement('li');
         divider.className = 'admin-section-divider';
         divider.innerHTML = '<span class="nav-section-label">Admin</span>';
-        fragment.appendChild(divider);
+        menu.insertBefore(divider, anchorLi);
 
         NAV_ITEMS.forEach(function (item) {
-            var li = document.createElement('li');
-            li.className = 'admin-section-nav-item';
-            var a = document.createElement('a');
-            a.href = item.href;
-            a.textContent = item.icon + ' ' + item.label;
-            if (isActive(item)) a.setAttribute('aria-current', 'page');
-            li.appendChild(a);
-            fragment.appendChild(li);
+            window.appendNavItem(
+                menu,
+                item.icon + ' ' + item.label,
+                item.href,
+                { className: 'admin-section-nav-item', active: isActive(item) },
+                anchorLi
+            );
         });
-
-        if (anchorLi) {
-            menu.insertBefore(fragment, anchorLi);
-        } else {
-            menu.appendChild(fragment);
-        }
     }
 }());

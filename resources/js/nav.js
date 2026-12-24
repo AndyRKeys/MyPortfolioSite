@@ -15,6 +15,23 @@
         { href: '/login/',     label: '🔒 Admin' },
     ];
 
+    // ── Append one <li><a> into a nav menu, in the same way for every caller.
+    // Exposed on window so admin-subnav.js builds its menu entries with this
+    // instead of re-implementing it (#645) — insert before `beforeEl`, or at
+    // the end if omitted.
+    window.appendNavItem = function (menu, text, href, opts, beforeEl) {
+        opts = opts || {};
+        var li = document.createElement('li');
+        if (opts.className) li.className = opts.className;
+        var a = document.createElement('a');
+        a.href = href;
+        a.textContent = text;
+        if (opts.active) a.setAttribute('aria-current', 'page');
+        li.appendChild(a);
+        menu.insertBefore(li, beforeEl || null);
+        return li;
+    };
+
     // ── Build nav
     function buildNav() {
         var menu = document.querySelector('ul.nav');
@@ -25,16 +42,10 @@
         var path = window.location.pathname;
 
         NAV_ITEMS.forEach(function (item) {
-            var li = document.createElement('li');
-            var a = document.createElement('a');
-            a.href = item.href;
-            a.textContent = item.label;
             var active = item.href === '/'
                 ? path === '/'
                 : (path === item.href || path.startsWith(item.href));
-            if (active) a.setAttribute('aria-current', 'page');
-            li.appendChild(a);
-            menu.appendChild(li);
+            window.appendNavItem(menu, item.label, item.href, { active: active });
         });
 
         var toggleLi = document.createElement('li');
