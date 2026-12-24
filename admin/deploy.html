@@ -39,6 +39,7 @@
                 <div id="deploy-status-row" class="deploy-status-row">
                     <span class="hint">Loading…</span>
                 </div>
+                <p id="host-scripts-status" class="host-scripts-status hidden" role="status"></p>
                 <div class="form-group" id="branch-selector-group">
                     <label for="deploy-branch-select">Branch</label>
                     <select id="deploy-branch-select">
@@ -59,6 +60,10 @@
                     <label class="deploy-option hidden" data-option="skip_regression">
                         <input type="checkbox" id="deploy-opt-skip-regression" name="skip_regression">
                         <span>Skip regression tests</span>
+                    </label>
+                    <label class="deploy-option hidden" data-option="install_host_scripts">
+                        <input type="checkbox" id="deploy-opt-install-host-scripts" name="install_host_scripts">
+                        <span>Install host scripts from this branch (AI Lab launcher and daemon; they keep running after a reboot until main is reinstalled)</span>
                     </label>
                     <p id="deploy-options-hint" class="hint hidden"></p>
                 </fieldset>

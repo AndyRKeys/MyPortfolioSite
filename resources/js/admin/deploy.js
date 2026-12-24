@@ -52,6 +52,7 @@ export function initDeploy() {
     const branchGroup      = document.getElementById('branch-selector-group');
     const optionsBox       = document.getElementById('deploy-options');
     const optionsHint      = document.getElementById('deploy-options-hint');
+    const hostScriptsLine  = document.getElementById('host-scripts-status');
 
     const setMessage = createMessenger('deploy-message');
 
@@ -66,23 +67,58 @@ export function initDeploy() {
     // and whether the daemon on the server applies them right now (features
     // file present and refreshed by its heartbeat). An older or stopped daemon
     // would not apply them, so they are shown but disabled, with the reason.
+    // daemon_options (#652) lists the ones the running daemon knows: a daemon
+    // older than an option greys out just that one.
+
+    const OPTION_LABELS = {
+        seed: 'add sample data', dry_run: 'dry run', skip_regression: 'skip regression tests',
+        install_host_scripts: 'install host scripts',
+    };
 
     let optionsUsable = false;
 
     function renderOptions(s) {
         const offered = Array.isArray(s.deploy_options) ? s.deploy_options : [];
+        const known   = Array.isArray(s.daemon_options) ? s.daemon_options : offered;
         optionsUsable = offered.length > 0 && s.options_supported === true;
+        const tooNew = [];
         optionsBox.querySelectorAll('.deploy-option').forEach(label => {
             const input = label.querySelector('input');
-            const shown = offered.includes(label.dataset.option);
+            const name  = label.dataset.option;
+            const shown = offered.includes(name);
             label.classList.toggle('hidden', !shown);
-            input.disabled = !shown || !optionsUsable;
+            if (shown && optionsUsable && !known.includes(name)) tooNew.push(name);
+            input.disabled = !shown || !optionsUsable || !known.includes(name);
             if (input.disabled) input.checked = false;
         });
         optionsBox.classList.toggle('hidden', offered.length === 0);
         const needsDaemon = offered.length > 0 && !optionsUsable;
-        optionsHint.textContent = needsDaemon ? optionsUnavailableText(s.options_reason) : '';
-        optionsHint.classList.toggle('hidden', !needsDaemon);
+        const hint = needsDaemon ? optionsUnavailableText(s.options_reason)
+            : tooNew.length ? `The deploy daemon on the server is too old for: ${tooNew.map(n => OPTION_LABELS[n] || n).join(', ')}. Install the newer daemon to use it (docs/RUNBOOK.md, Deploy daemon).`
+            : '';
+        optionsHint.textContent = hint;
+        optionsHint.classList.toggle('hidden', !hint);
+    }
+
+    // ── Host scripts install record (#652) ─────────────────────────────────────
+    // Where the installed AI Lab scripts on the host came from. One host, so
+    // both sites show the same record; anything but main is a warning, because
+    // those copies keep running after a reboot until main is reinstalled.
+    function renderHostScripts(record) {
+        if (!record || !record.branch) {
+            hostScriptsLine.textContent = '';
+            hostScriptsLine.classList.add('hidden');
+            return;
+        }
+        const sha = record.commit && record.commit !== 'unknown' ? record.commit.slice(0, 7) : 'unknown commit';
+        let text = `Host scripts: installed from ${record.branch} @ ${sha}`;
+        if (!record.released) {
+            const what = record.branch === 'dev' ? 'merged but not released' : 'not reviewed or released';
+            text += ` — ⚠ ${what} code. It keeps running, even after a reboot, until main is reinstalled by the next prod deploy of main. To swap it for dev's code sooner, deploy dev to dev with "Install host scripts".`;
+        }
+        hostScriptsLine.textContent = text;
+        hostScriptsLine.classList.toggle('host-scripts-unreleased', !record.released);
+        hostScriptsLine.classList.remove('hidden');
     }
 
     // Why the options are disabled, from options_reason in GET /deploy/status
@@ -104,12 +140,11 @@ export function initDeploy() {
         return picked;
     }
 
-    const OPTION_LABELS = { seed: 'add sample data', dry_run: 'dry run', skip_regression: 'skip regression tests' };
-
     function renderStatus(s) {
         if (s.env)            deployEnv  = s.env;
         if (s.head?.full_sha) currentSha = s.head.full_sha;
         renderOptions(s);
+        renderHostScripts(s.host_scripts);
         const badge = s.up_to_date
             ? '<span style="color:var(--color-success)">✓ Up to date</span>'
             : `<span style="color:var(--color-error)">↓ ${escapeHtml(String(s.behind))} commit${s.behind !== 1 ? 's' : ''} behind</span>`;
@@ -466,7 +501,12 @@ export function initDeploy() {
         const restart  = options.dry_run
             ? '\n\nDry run: fetches the branch and runs the pre-flight checks on the current checkout. Nothing is switched, rebuilt or restarted, and .env and the database are not changed.'
             : '\n\nThe backend will restart briefly.';
-        if (!confirm(`${options.dry_run ? 'Dry run of deploying' : 'Deploy'} ${branch} (latest commit on GitHub) to ${deployEnv}?${withText}${restart}`)) return;
+        // #652: installed host scripts outlive the deploy, so name the branch
+        const hostScripts = !options.install_host_scripts ? ''
+            : options.dry_run
+                ? `\n\nHost scripts: the dry run only reports what it would install from ${branch}; nothing is installed.`
+                : `\n\nHost scripts will be installed from ${branch} and keep running after a reboot until main is reinstalled.`;
+        if (!confirm(`${options.dry_run ? 'Dry run of deploying' : 'Deploy'} ${branch} (latest commit on GitHub) to ${deployEnv}?${withText}${restart}${hostScripts}`)) return;
         setMessage('');
         try {
             // Prod ignores any branch server-side too; only dev sends one.
