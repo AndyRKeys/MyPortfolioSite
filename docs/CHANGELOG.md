@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ## Unreleased (dev)
 
+### Added
+
+- **#652:** **Install host scripts** deploy option on the dev Deploy page (`--install-host-scripts`, dev only). After a clean deploy it refreshes the AI Lab launcher and daemon copies from the deployed branch (`install-claude-session.sh --refresh`, sudo-free, from the allowlist `HOST_SCRIPT_INSTALLERS` in `deploy-lib-checks.sh`), so an unmerged host-side change can be tried without SSH. A failure is a WARN, never a rollback, and a dry run only reports what it would run. The deploy log shows `[deploy:host-scripts] installer=… branch=… sha=… status=…`. The installer now records where its copies came from (`~/.local/lib/claude-session/INSTALLED`, copied to `~/deploy-queue/.host-scripts`), and both Deploy pages show "Host scripts: installed from `<branch>` @ `<sha>`", as a warning while that isn't `main`. The deploy daemon lists the options it applies in its features file (`options=`): an older daemon greys out only this toggle, and the backend answers 409.
+
 ---
 
 ## Release 2026-12-24
