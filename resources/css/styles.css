@@ -359,7 +359,14 @@ ul.nav {
 }
 
 @media (max-width: 600px) {
-    .admin-subnav { padding: 0 0.75rem; justify-content: flex-start; }
+    .admin-subnav {
+        padding: 0 0.75rem;
+        justify-content: flex-start;
+        /* Fade the trailing edge so a horizontally-scrollable bar that only
+           shows ~4 of 10 sections doesn't look like it just stops (#645). */
+        -webkit-mask-image: linear-gradient(to right, black calc(100% - 28px), transparent 100%);
+        mask-image: linear-gradient(to right, black calc(100% - 28px), transparent 100%);
+    }
     .admin-subnav-item { padding: 0.65rem 0.65rem; font-size: 0.8rem; }
 }
 
