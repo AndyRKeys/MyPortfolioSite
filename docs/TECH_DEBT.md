@@ -259,7 +259,7 @@ These are the highest-impact fixes. Address these before any cosmetic debt.
 - `[HARDCODE]` `docker-compose.yml:53,68-69` — `DB_PORT: 5432`, `SMTP_HOST: smtp.gmail.com`, `SMTP_PORT: 587` inline defaults; SMTP defaults don't match the Microsoft Graph path the codebase actually uses
 - `[HARDCODE]` `docker-compose.yml:21` and `docker-compose.local.yml:3` — `postgres:16-alpine` version string in two places
 - `[HARDCODE]` `docker-compose.yml:95` and `docker-compose.local.yml:73` — `nginx:alpine` image string duplicated
-- `[HARDCODE]` `backend/Dockerfile:4` — `node:20-alpine` baked image version with no `ARG` declaration
+- `[HARDCODE]` `backend/Dockerfile:7` — `node:26-bookworm-slim` baked image version with no `ARG` declaration
 - `[HARDCODE]` `backend/Dockerfile:36` — health check inline script hardcodes port `8080`; conflicts with `EXPOSE ${PORT:-8080}` (substitution doesn't apply at runtime)
 - `[HARDCODE]` `docker-compose.yml:49,51` — `REPO_DIR: /repo` and `DEPLOY_REPO_DIR: /repo` repeated; same path in `backend/routes/deploy.js:11` and `Dockerfile:24`
 - `[HARDCODE]` `docker-compose.local.yml:75` — `ports: "80:80"` hardcoded host port; can collide with other dev laptop apps

@@ -19,7 +19,7 @@ Schema changes are managed by a lightweight migration runner (`backend/db/migrat
 
 1. Create `backend/db/migrations/<NNN>_short_description.sql` (e.g. `002_add_notes_table.sql`).
 2. Write idempotent SQL (`IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`, etc.).
-3. Make the same change in `backend/db/schema.sql`, so new databases match.
+3. Make the same change in `backend/db/schema.sql`, so new databases match. `backend/tests/db/schemaParity.db.test.js` builds a database from each and fails if their columns differ (#638; migration `002` was once missing from `schema.sql`).
 4. Deploy — the runner picks it up automatically on the next boot.
 
 **Reference files:**
@@ -134,7 +134,7 @@ Unified table for blog posts, travel memories and AI blog posts. Discriminated b
 | `search_vector` | `TSVECTOR` (generated) | Full-text search index source (#157) |
 | `full_url` | `TEXT` | Processed full-size version (#174) |
 | `thumb_url` | `TEXT` | Processed thumbnail (#174) |
-| `media_status` | `TEXT` | Background processing state (#174) |
+| `media_status` | `TEXT` | Background processing state (#174): `NULL` (not an upload), `pending`, `ready` or `error` |
 | `is_sample` | `BOOLEAN NOT NULL DEFAULT false` | Dev sample data (#616) — see [Sample data flag](#sample-data-flag-is_sample) |
 
 **Slug generation:** `slugify(title)` → lowercase, strip non-alphanumeric, collapse spaces to `-`, truncate at 90 chars. On UNIQUE conflict, retry with `-1`, `-2` … `-100`.
@@ -371,7 +371,7 @@ Migrations already applied. Managed by `migrate.js`; do not edit by hand.
 | `filename` | `TEXT UNIQUE NOT NULL` | |
 | `applied_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
 
-The `pg-boss` job queue keeps its own tables in a separate `pgboss` schema.
+The `pg-boss` job queue keeps its own tables in a separate schema, which pg-boss creates and migrates itself on start: `pgboss_v12` since the pg-boss 12 upgrade (#640). The old `pgboss` schema is pg-boss 10's. It is left untouched so a rollback to a pre-#640 build still works, and the backend copies its unfinished jobs into `pgboss_v12` on boot. It can be dropped later (RUNBOOK §10). Both are in the nightly `pg_dump`.
 
 ---
 

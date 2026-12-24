@@ -466,6 +466,86 @@ docker compose logs backend --tail=40   # no "password authentication failed" / 
 
 ---
 
+### 9. Re-process media stuck at "pending" (#634)
+
+Before #634, a photo or video added in the travel editor could finish processing before the memory was saved. Its `post_media` row then stayed `pending` for good, with no thumbnail (public cards fall back to the original), and portrait photos were written sideways. Saves now pick up finished uploads, but rows left behind need one run of `scripts/reprocess-stuck-media.js`. It only looks at rows still `pending` (by default for more than 15 minutes, so uploads the worker is busy with are left alone), and for each upload it:
+
+- marks it `ready` if its WebP (or video `.jpg`) derivatives are already on disk,
+- processes it again with the worker's code if only the original is there (needed for photos written sideways before #634: a re-run writes them upright),
+- marks it `error` if the original file is gone (the admin **Retry** can't help those either).
+
+Safe to run again. Run it on dev first, after the #634 release is deployed there; then on prod.
+
+```bash
+# Dev: list what it would do, changing nothing
+cd ~/MyPortfolioSite-dev
+docker compose exec backend node scripts/reprocess-stuck-media.js --dry-run
+# expect: one line per stuck upload, then
+#   [media-reprocess] done — found=N ready_from_disk=N reprocessed=N failed=0 missing_original=N skipped=0 dry_run=yes
+
+# Dev: fix them (exit code 1 if any failed or had no original; those are listed as [FAIL])
+docker compose exec backend node scripts/reprocess-stuck-media.js
+# expect: [media-reprocess] done — found=N … dry_run=no
+
+# Check nothing old is left pending
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT media_status, count(*) FROM post_media
+WHERE media_url LIKE '/uploads/original/%' AND created_at < NOW() - interval '15 minutes' GROUP BY 1;
+SQL
+# expect: no "pending" line (ready / error only); a second dry run says found=0
+
+# Prod: the same from the prod checkout and database
+cd ~/MyPortfolioSite
+docker compose exec backend node scripts/reprocess-stuck-media.js --dry-run
+docker compose exec backend node scripts/reprocess-stuck-media.js
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT media_status, count(*) FROM post_media
+WHERE media_url LIKE '/uploads/original/%' AND created_at < NOW() - interval '15 minutes' GROUP BY 1;
+SQL
+```
+
+Use `--older-than <minutes>` to change the 15-minute age. The script leaves `ready` rows alone, so a photo that was processed before #634 and came out sideways stays sideways: remove it and add it again in the travel editor.
+
+**Logs to grep** (`docker compose logs backend`): `[media] update matched 0 rows — media_url=…` (a job finished before its row existed; the editor save then logs `[media] pending upload already processed — marked ready from disk`), `[media] reconcile — post=… pending=N marked_ready=N`, `[mediaProcessor] job failed` (with `killed: true` when ffmpeg hit its timeout).
+
+### 10. pg-boss 12 and Node 26: first deploy, rollback, old schema (#640)
+
+#640 moved the backend image to Node 26 LTS and pg-boss from 10 to 12. pg-boss can't migrate its v10 schema (`pgboss`, version 24), and the v10 backend can't use a newer one. So pg-boss 12 creates its own schema, `pgboss_v12`, on the first boot after the deploy, and leaves `pgboss` exactly as it was. On every boot the backend copies any v10 jobs that never finished (queued, waiting to retry, or cut off by the deploy's restart) into the new queue, keeping their ids, and marks them `cancelled` in `pgboss`. No manual step is needed: uploads queued just before the deploy are processed after it.
+
+**Logs to grep** (`docker compose logs backend | grep '\[boss\]'`), first boot on dev or prod:
+
+```text
+[boss] starting pg-boss 12.43.0 — schema pgboss_v12 vnone, v10 schema pgboss v24 found (left as is; its unfinished jobs are copied over)
+[boss] pg-boss started — schema pgboss_v12 created at v49
+[boss] legacy job carried over                  ← one per copied job, with jobId (only if any were unfinished)
+[boss] carried N unfinished job(s) over from the v10 schema pgboss (0 already present)
+```
+
+Later boots say `schema pgboss_v12 up to date at v49` (or `migrated vX → vY` after a pg-boss minor that changes its schema). Trouble shows as `[boss] pg-boss start failed — schema create/migration did not complete` (boot aborts and the deploy rolls back) or `[boss] carrying v10 jobs over failed` (the site runs; the jobs stay in `pgboss` and are tried again at the next boot).
+
+```bash
+# Dev: which pg-boss schemas exist, and their versions
+cd ~/MyPortfolioSite-dev
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT 'pgboss_v12' AS schema, version FROM pgboss_v12.version
+UNION ALL SELECT 'pgboss (v10)', version FROM pgboss.version;
+SELECT state, count(*) FROM pgboss.job GROUP BY 1;   -- v10: no created/retry/active left
+SQL
+# expect: pgboss_v12 | 49   and   pgboss (v10) | 24; the v10 jobs are completed / cancelled / failed only
+```
+
+**Rollback.** An automatic or manual rollback to a pre-#640 build works: that build runs pg-boss 10 on the untouched `pgboss` schema. Jobs it queues there are copied over when you deploy #640 again. Jobs already copied into `pgboss_v12` and not yet processed are not copied back: if a rollback happens mid-upload, run §9 (`reprocess-stuck-media.js`) afterwards for anything left `pending`.
+
+**Dropping the old schema (optional, later).** Once you no longer want to roll back past #640, and the v10 query above shows no `created` / `retry` / `active` jobs:
+
+```bash
+cd ~/MyPortfolioSite   # or ~/MyPortfolioSite-dev
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "DROP SCHEMA pgboss CASCADE"'
+# expect: DROP SCHEMA (the next boot logs no "v10 schema pgboss … found")
+```
+
+---
+
 ## When Something Is Broken
 
 ### 1. Narrow it down
@@ -559,7 +639,7 @@ If a prod deploy introduces a serious regression and you need to roll back quick
 3. Check the banner reads `DEPLOY ROLLED BACK` and `/api/health` returns 200.
 4. Fix `main` with a hotfix (see docs/AI.md); otherwise the next deploy brings the problem back.
 
-A rollback restores code, not data. Database migrations are not reversed.
+A rollback restores code, not data. Database migrations are not reversed. Rolling back past #640 (pg-boss 12) needs nothing extra: the old build uses its untouched `pgboss` schema (§10).
 
 ---
 

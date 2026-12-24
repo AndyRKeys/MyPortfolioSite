@@ -4,75 +4,80 @@ import { promisify } from 'util';
 import sharp      from 'sharp';
 import { pool }   from '../db/pool.js';
 import { logger } from '../utils/logger.js';
-import {
-  UPLOADS_FULL_DIR,
-  UPLOADS_THUMB_DIR,
-} from '../utils/paths.js';
+import { derivativesFor, setMediaResult } from '../utils/mediaDerivatives.js';
 import {
   MEDIA_JOB_NAME,
   SHARP_FULL_SIZE,
   SHARP_THUMB_SIZE,
   SHARP_QUALITY,
+  FFMPEG_TIMEOUT_MS,
 } from '../utils/constants.js';
 
 const execFileAsync = promisify(execFile);
 
 // ── Image processing ──────────────────────────────────────────────────────────
 
-async function processImage(filePath, basename) {
-  const fullPath  = path.join(UPLOADS_FULL_DIR,  basename + '.webp');
-  const thumbPath = path.join(UPLOADS_THUMB_DIR, basename + '.webp');
+async function processImage(filePath, mimeType) {
+  const { fullPath, thumbPath, fullUrl, thumbUrl } = derivativesFor(path.basename(filePath), mimeType);
 
+  // .rotate() with no angle applies the EXIF Orientation tag and then drops
+  // it; without it, portrait phone photos (Orientation 6/8) come out
+  // sideways, because the WebP output carries no orientation (#634).
   await sharp(filePath)
+    .rotate()
     .resize(SHARP_FULL_SIZE, SHARP_FULL_SIZE, { fit: 'inside', withoutEnlargement: true })
     .webp({ quality: SHARP_QUALITY })
     .toFile(fullPath);
 
   await sharp(filePath)
+    .rotate()
     .resize(SHARP_THUMB_SIZE, SHARP_THUMB_SIZE, { fit: 'cover' })
     .webp({ quality: SHARP_QUALITY })
     .toFile(thumbPath);
 
-  return {
-    fullUrl:  '/uploads/full/'  + basename + '.webp',
-    thumbUrl: '/uploads/thumb/' + basename + '.webp',
-  };
+  return { fullUrl, thumbUrl };
 }
 
 // ── Video processing ──────────────────────────────────────────────────────────
 
-async function extractVideoThumb(filePath, basename) {
-  const thumbPath = path.join(UPLOADS_THUMB_DIR, basename + '.jpg');
+async function extractVideoThumb(filePath, mimeType) {
+  const { thumbPath, thumbUrl } = derivativesFor(path.basename(filePath), mimeType);
 
+  // -y: overwrite a thumb left by an earlier attempt. Without it a retry
+  // waits at "Overwrite? [y/N]" until pg-boss expires the job (#634).
+  // -nostdin: never read stdin, so no other prompt can hang it either.
+  // timeout: kill a stuck ffmpeg so the job fails (and retries) instead.
   await execFileAsync('ffmpeg', [
+    '-nostdin',
+    '-y',
     '-i', filePath,
     '-ss', '1',
     '-vframes', '1',
     '-q:v', '2',
     thumbPath,
-  ]);
+  ], { timeout: FFMPEG_TIMEOUT_MS, killSignal: 'SIGKILL' });
 
-  return { thumbUrl: '/uploads/thumb/' + basename + '.jpg' };
+  return { thumbUrl };
 }
 
 // ── DB update ─────────────────────────────────────────────────────────────────
 
 async function updateMediaRows(mediaUrl, fullUrl, thumbUrl, status) {
-  await pool.query(
-    'UPDATE posts SET full_url = $1, thumb_url = $2, media_status = $3 WHERE media_url = $4',
-    [fullUrl, thumbUrl, status, mediaUrl],
-  );
-  await pool.query(
-    'UPDATE post_media SET full_url = $1, thumb_url = $2, media_status = $3 WHERE media_url = $4',
-    [fullUrl, thumbUrl, status, mediaUrl],
-  );
+  const counts = await setMediaResult(pool, mediaUrl, { fullUrl, thumbUrl, status });
+  if (counts.posts + counts.postMedia === 0) {
+    // Normal for a travel-editor upload whose memory isn't saved yet: the save
+    // marks it ready from disk (utils/mediaDerivatives.js reconcilePendingMedia).
+    // An upload that's never saved stays an orphan file.
+    logger.warn({ mediaUrl, status },
+      `[media] update matched 0 rows — media_url=${mediaUrl} status=${status} (no posts/post_media row yet; the editor save picks it up from disk)`);
+  }
+  return counts;
 }
 
 // ── Job handler (exported for testing) ───────────────────────────────────────
 
 export async function processJob(job) {
   const { filePath, mimeType } = job.data;
-  const basename  = path.basename(filePath, path.extname(filePath));
   const mediaUrl  = '/uploads/original/' + path.basename(filePath);
   const startedAt = Date.now();
 
@@ -82,8 +87,8 @@ export async function processJob(job) {
   try {
     const isImage = mimeType.startsWith('image/');
     const { fullUrl = null, thumbUrl } = isImage
-      ? await processImage(filePath, basename)
-      : await extractVideoThumb(filePath, basename);
+      ? await processImage(filePath, mimeType)
+      : await extractVideoThumb(filePath, mimeType);
 
     await updateMediaRows(mediaUrl, fullUrl, thumbUrl, 'ready');
 
@@ -94,7 +99,7 @@ export async function processJob(job) {
   } catch (err) {
     await updateMediaRows(mediaUrl, null, null, 'error').catch(() => {});
     logger.error(
-      { file: path.basename(filePath), err: err.message },
+      { file: path.basename(filePath), mime: mimeType, err: err.message, killed: err.killed || undefined },
       '[mediaProcessor] job failed',
     );
     throw err;
@@ -105,8 +110,8 @@ export async function processJob(job) {
 
 export async function registerMediaWorker(boss) {
   await boss.createQueue(MEDIA_JOB_NAME);
-  // pg-boss v10 delivers a batch (array) of jobs to the handler, and dropped
-  // the v9 teamSize/teamConcurrency options in favour of batchSize. Iterate the
+  // pg-boss (v10 onwards, still so in v12) delivers a batch (array) of jobs to
+  // the handler, sized by batchSize (v9's teamSize/teamConcurrency are gone). Iterate the
   // batch and process each job individually so a single bad job doesn't fail the
   // whole batch's siblings silently. Passing the array straight to processJob
   // (which expects one job) is what caused "Cannot destructure property
