@@ -40,7 +40,14 @@
 #                      nothing done. Run by prod deploys of main (refresh_claude_session).
 #                      Prints one summary line: [claude-session-install] refresh
 #                      launcher=updated|same daemon=updated|same|not-installed
-#                      restart=done|not-needed
+#                      restart=done|not-needed branch=<branch> sha=<sha7>
+#                      Also run by a dev deploy with "Install host scripts" (#652,
+#                      install_host_scripts in deploy-lib-checks.sh), from the deployed branch.
+#
+# Install record (#652): every install and refresh writes ~/.local/lib/claude-session/INSTALLED
+# (installer, branch, commit, installed_at, source) for the checkout the copies came from, and
+# a copy to ~/deploy-queue/.host-scripts when that folder exists, so the admin Deploy page can
+# say "Host scripts: installed from <branch> @ <sha>" and warn while that isn't main.
 #
 # Safe to re-run: files are rewritten, and a running tmux session is never
 # killed (the unit uses KillMode=process). New settings apply the next time the
@@ -71,6 +78,9 @@ CONFIG="$CONFIG_DIR/config"
 UNIT_DIR="$HOME/.config/systemd/user"
 UNIT_NAME=claude-session.service
 UNIT="$UNIT_DIR/$UNIT_NAME"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+RECORD="$LIB_DIR/INSTALLED"
+PUBLISHED_RECORD="$HOME/deploy-queue/.host-scripts"
 
 MODE=remote
 PERMISSION_MODE=auto
@@ -115,7 +125,10 @@ if [ "$UNINSTALL" -eq 1 ]; then
     # Stopping claude-lab.service is safe: KillMode=process leaves any session it started running
     systemctl --user stop "$LAB_UNIT_NAME" 2>/dev/null || log "$LAB_UNIT_NAME was not running"
     systemctl --user disable "$LAB_UNIT_NAME" 2>/dev/null || log "$LAB_UNIT_NAME was not enabled"
-    rm -f "$UNIT" "$LAUNCHER" "$CONFIG" "$LAB_UNIT" "$DAEMON"
+    rm -f "$UNIT" "$LAUNCHER" "$CONFIG" "$LAB_UNIT" "$DAEMON" "$RECORD"
+    if [ -f "$PUBLISHED_RECORD" ] && grep -qx 'installer=claude-session' "$PUBLISHED_RECORD" 2>/dev/null; then
+        rm -f "$PUBLISHED_RECORD" || log "WARN: could not remove $PUBLISHED_RECORD — the Deploy page keeps showing the old install"
+    fi
     rmdir "$LIB_DIR" "$CONFIG_DIR" 2>/dev/null || true
     systemctl --user daemon-reload || die 6 "systemctl --user daemon-reload failed"
     log "AI Lab queue dir left in place: $QUEUE_DIR (remove it yourself if unwanted)"
@@ -123,6 +136,40 @@ if [ "$UNINSTALL" -eq 1 ]; then
     log "a session that is still running stays until you exit it: tmux ls"
     exit 0
 fi
+
+# ── Install record (#652): which checkout and commit the installed copies came from
+# Branch and commit come from git in this script's own checkout; anything that doesn't look
+# like a branch name or a full sha is written as unknown, never passed on as it is.
+RECORD_BRANCH=unknown
+RECORD_SHA=unknown
+write_install_record() {
+    local branch commit body tmp
+    branch="$(git -C "$REPO_ROOT" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)"
+    commit="$(git -C "$REPO_ROOT" rev-parse --verify --quiet HEAD 2>/dev/null || echo unknown)"
+    [[ "$branch" =~ ^[A-Za-z0-9._/-]{1,100}$ ]] || branch=unknown
+    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || commit=unknown
+    RECORD_BRANCH="$branch"; RECORD_SHA="${commit:0:7}"
+    body="$(printf 'installer=claude-session\nbranch=%s\ncommit=%s\ninstalled_at=%s\nsource=%s\n' \
+        "$branch" "$commit" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$REPO_ROOT")"
+    tmp="$LIB_DIR/.INSTALLED.new"
+    if printf '%s\n' "$body" > "$tmp" && mv -f "$tmp" "$RECORD"; then
+        log "install record: $RECORD branch=$branch sha=${commit:0:7}"
+    else
+        rm -f "$tmp"
+        log "WARN: could not write $RECORD — the copies are installed, but where they came from is not recorded"
+    fi
+    # Shared with both sites' backends through the deploy queue mount; a dotfile, so the
+    # deploy daemon never reads it as a trigger
+    [ -d "$(dirname "$PUBLISHED_RECORD")" ] || return 0
+    tmp="$PUBLISHED_RECORD.new"
+    if printf '%s\n' "$body" > "$tmp" 2>/dev/null && mv -f "$tmp" "$PUBLISHED_RECORD" 2>/dev/null; then
+        log "install record published: $PUBLISHED_RECORD"
+    else
+        rm -f "$tmp" 2>/dev/null
+        log "WARN: could not write $PUBLISHED_RECORD — the Deploy page will show an out-of-date install"
+    fi
+    return 0
+}
 
 # ── Refresh: swap changed script copies in place, nothing else
 # cp to a dot-named temp beside the target, then rename: a new inode, so bash in a running
@@ -163,7 +210,8 @@ if [ "$REFRESH" -eq 1 ]; then
             fi
         fi
     fi
-    log "refresh launcher=$launcher_state daemon=$daemon_state restart=$restart"
+    write_install_record
+    log "refresh launcher=$launcher_state daemon=$daemon_state restart=$restart branch=$RECORD_BRANCH sha=$RECORD_SHA"
     if [ -f "$DAEMON" ] && ! grep -q '^ALLOW_ENVS=' "$CONFIG" 2>/dev/null; then
         log "note: $CONFIG has no ALLOW_ENVS, so the AI Lab daemon obeys only prod's page; to use it from dev, run this installer once with --allow-envs prod,dev (plus any non-default flags)"
     fi
@@ -256,6 +304,8 @@ WantedBy=default.target
 EOF
     log "unit written: $LAB_UNIT"
 fi
+
+write_install_record
 
 systemctl --user daemon-reload || die 6 "systemctl --user daemon-reload failed"
 systemctl --user enable "$UNIT_NAME" || die 6 "systemctl --user enable $UNIT_NAME failed"

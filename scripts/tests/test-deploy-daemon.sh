@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # test-deploy-daemon.sh — deploy daemon branch deploys and .git ownership check
 # (#627), run IDs and refusal banners for the dashboard stream (#632), the
-# crash-safe flock lock (#631), and deploy options and the features file (#616).
+# crash-safe flock lock (#631), and deploy options and the features file (#616),
+# including Install host scripts and the features file's options= list (#652).
 #
 # Sources the real deploy-daemon.sh (which defines its functions without
 # starting the poll loop) against throwaway repos whose switch-branch.sh and
@@ -201,7 +202,24 @@ run_trigger '{"env":"prod","options":{"dry_run":true}}'
 assert_eq "prod dry run: --dry-run, no switch" "$(calls)" "deploy --env prod main --dry-run"
 REPO_DIR_PROD="$WORK/prod"
 
-for opt in seed skip_regression; do
+reset_case
+run_trigger '{"env":"dev","branch":"feature/x","options":{"install_host_scripts":true}}' opts
+assert_eq "#652 dev install_host_scripts: deploy.sh gets --install-host-scripts (after the switch)" "$(calls)" \
+  "switch feature/x $WORK/dev|deploy --env dev feature/x --install-host-scripts"
+assert_grep "  deploy log names the option and the flag" "\[deploy-daemon\] deploy env=dev branch=feature/x options=install_host_scripts flags=--install-host-scripts" "$DEV_LOG"
+
+REPO_DIR_DEV="$WORK/drydev"
+reset_case
+run_trigger '{"env":"dev","branch":"feature/x","options":{"install_host_scripts":true,"skip_regression":true,"dry_run":true,"seed":true}}' opts
+assert_eq "#652 all four: fixed flags in a fixed order (a dry run, so no switch)" "$(calls)" \
+  "deploy --env dev feature/x --seed --dry-run --skip-regression --install-host-scripts"
+REPO_DIR_DEV="$WORK/dev"
+
+reset_case
+run_trigger '{"env":"dev","branch":"dev","options":{"install_host_scripts":false}}'
+assert_eq "#652 install_host_scripts false: no flag" "$(calls)" "switch dev $WORK/dev|deploy --env dev dev"
+
+for opt in seed skip_regression install_host_scripts; do
   reset_case
   run_trigger "{\"env\":\"prod\",\"options\":{\"$opt\":true}}"
   assert_eq "prod $opt: refused, nothing run (not even the switch)" "$(calls)" ""
@@ -209,7 +227,7 @@ for opt in seed skip_regression; do
   assert_grep "  prod $opt: FAILED banner ends the stream" "DEPLOY FAILED — prod —" "$WORK/logs/prod-deploy.log"
 done
 
-for bad in '{"seed":"true"}' '{"seed":1}' '{"seed":"--rollback abc"}' '{"dry_run":null}' '"--seed"' '["seed"]' 'true' \
+for bad in '{"install_host_scripts":"true"}' '{"install_host_scripts":"feature/x"}' '{"install_hostscripts":true}' '{"seed":"true"}' '{"seed":1}' '{"seed":"--rollback abc"}' '{"dry_run":null}' '"--seed"' '["seed"]' 'true' \
            '{"quiet":true}' '{"rollback":true}' '{"seed; touch PWNED":true}' '{"$(touch PWNED)":true}'; do
   reset_case
   json=$(jq -cn --argjson o "${bad//PWNED/$WORK/pwned}" '{env:"dev",branch:"dev",options:$o}')
@@ -296,10 +314,11 @@ assert_grep "a leftover file is removed at start, and the journal says whose it 
 assert_no_grep "  the leftover's pid is gone from the new file" "^pid=4242$" "$FEATURES_FILE"
 assert_grep "features file says deploy_options=1" "^deploy_options=1$" "$FEATURES_FILE"
 assert_grep "  names the option queue the backend checks for" "^options_queue=opts$" "$FEATURES_FILE"
+assert_grep "  #652: lists the options it applies, in flag order" "^options=seed,dry_run,skip_regression,install_host_scripts$" "$FEATURES_FILE"
 assert_grep "  carries a per-start instance id" "^instance=[0-9]+-[0-9a-f]{16}$" "$FEATURES_FILE"
 assert_grep "  and pid, start time, commit and heartbeat interval" "^pid=$$$" "$FEATURES_FILE"
 assert_grep "  commit (checkout when not installed)" "^commit=[A-Za-z0-9]+$" "$FEATURES_FILE"
-assert_grep "  journal says it was written, with the instance" "features file written .*deploy_options=1 options_queue=opts instance=$DAEMON_INSTANCE" "$WORK/features.log"
+assert_grep "  journal says it was written, with the instance" "features file written .*deploy_options=1 options_queue=opts options=seed,dry_run,skip_regression,install_host_scripts instance=$DAEMON_INSTANCE" "$WORK/features.log"
 assert_eq "  no temp file left" "$(ls -A "$QUEUE_DIR" | tr '\n' ' ')" ".daemon-features "
 first_instance="$DAEMON_INSTANCE"
 write_daemon_features > "$WORK/features.log" 2>&1

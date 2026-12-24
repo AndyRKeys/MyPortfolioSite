@@ -541,6 +541,27 @@ refresh_deploy_daemon() {
 # install-claude-session.sh --refresh: copies changed scripts, restarts
 # claude-lab only if the daemon changed (never the Claude session), never
 # rewrites the settings, never uses sudo. Not installed → skipped. Never fatal.
+# A dev deploy can also run it from the deployed branch: install_host_scripts.
+
+# Reads a `install-claude-session.sh --refresh` run: _claude_session_result
+# <output> <exit code> sets REFRESH_STATUS (installed | up-to-date | skipped |
+# failed) and REFRESH_DETAIL (key=value words for the status line). Shared by
+# refresh_claude_session (prod, main) and install_host_scripts (dev, #652).
+_claude_session_result() {
+  local out="$1" rc="$2" summary
+  REFRESH_DETAIL=""
+  summary=$(grep -o 'refresh launcher=.*' <<<"$out" | tail -1 || true)
+  if [ "$rc" -ne 0 ]; then
+    REFRESH_STATUS=failed; REFRESH_DETAIL="rc=$rc"
+  elif grep -q 'refresh skipped: not installed' <<<"$out"; then
+    REFRESH_STATUS=skipped; REFRESH_DETAIL="reason=not-installed"
+  elif grep -qE '(^| )(launcher|daemon)=updated( |$)' <<<"${summary#refresh }"; then
+    REFRESH_STATUS=installed; REFRESH_DETAIL="${summary#refresh }"
+  else
+    REFRESH_STATUS=up-to-date
+  fi
+}
+
 refresh_claude_session() {
   [ "$DEPLOY_ENV" = "prod" ] || return 0
   dsection "Claude session (AI Lab) refresh"
@@ -555,19 +576,112 @@ refresh_claude_session() {
     dstatus claude-session status=skipped reason=no-installer
     return 0
   fi
-  local out rc=0 summary
+  local out rc=0
   out=$(bash "$installer" --refresh 2>&1) || rc=$?
   printf '%s\n' "$out" | _log_cmd
-  summary=$(grep -o 'refresh launcher=.*' <<<"$out" | tail -1 || true)
-  if [ "$rc" -ne 0 ]; then
-    dwarn "Claude session scripts not refreshed (installer exit $rc) — see the [claude-session-install] lines above"
-    dstatus claude-session status=failed rc="$rc"
-  elif grep -q 'refresh skipped: not installed' <<<"$out"; then
-    dstatus claude-session status=skipped reason=not-installed
-  elif grep -q 'updated' <<<"$summary"; then
-    dstatus claude-session status=installed "${summary#refresh }"
-  else
-    dstatus claude-session status=up-to-date
+  _claude_session_result "$out" "$rc"
+  [ "$REFRESH_STATUS" = failed ] \
+    && dwarn "Claude session scripts not refreshed (installer exit $rc) — see the [claude-session-install] lines above"
+  # shellcheck disable=SC2086 # REFRESH_DETAIL is key=value words
+  dstatus claude-session status="$REFRESH_STATUS" $REFRESH_DETAIL
+  return 0
+}
+
+# ── Install host scripts from a dev deploy (#652) ─────────────────────────────
+# deploy.sh --install-host-scripts (dev only; the Deploy page's "Install host
+# scripts" option). After a clean deploy it runs the installers below from the
+# dev checkout at the commit just deployed, so an unmerged change to host-side
+# scripts can be tried without SSH. The installed copies keep running after a
+# reboot and later deploys until main is reinstalled (the next prod deploy of
+# main, refresh_claude_session, or a dev deploy of dev with this option).
+#
+# The allowlist. Each entry is name|installer path in the repo|refresh flag,
+# and must be an installer that needs no sudo and whose refresh mode only
+# swaps script copies (test-deploy-host-scripts.sh runs each one with a sudo
+# that fails). Never install-deploy-daemon.sh: it installs only from dev or
+# main (#629 review), a deploy can't restart its own daemon, and that needs
+# sudo. Nothing from the trigger or the browser chooses what runs here.
+HOST_SCRIPT_INSTALLERS=(
+  "claude-session|scripts/setup/install-claude-session.sh|--refresh"
+)
+
+# Reads one installer's run into REFRESH_STATUS / REFRESH_DETAIL
+_host_script_result() { # name output rc
+  case "$1" in
+    claude-session) _claude_session_result "$2" "$3" ;;
+    *) REFRESH_STATUS=failed; REFRESH_DETAIL="reason=no-result-reader" ;;
+  esac
+}
+
+# Dry run: says what would run, from which commit; installs nothing
+describe_host_scripts_install() {
+  local entry name path flag
+  for entry in "${HOST_SCRIPT_INSTALLERS[@]}"; do
+    IFS='|' read -r name path flag <<<"$entry"
+    if git -C "$REPO_DIR" cat-file -e "${NEW_SHA:-HEAD}:$path" 2>/dev/null; then
+      dstatus host-scripts installer="$name" branch="$BRANCH" sha="${NEW_SHA:0:7}" status=dry-run
+      dinfo "  host scripts:  would run $path $flag from $BRANCH @ ${NEW_SHA:0:7} once every check has passed (nothing installed now)"
+    else
+      dstatus host-scripts installer="$name" branch="$BRANCH" sha="${NEW_SHA:0:7}" status=dry-run reason=no-installer
+      dinfo "  host scripts:  $path is not in $BRANCH @ ${NEW_SHA:0:7}; a real deploy would skip it"
+    fi
+  done
+}
+
+install_host_scripts() {
+  HOST_SCRIPTS_RC=0
+  local entry name path flag branch sha skip="" out rc
+  if [ "$DEPLOY_ENV" != "dev" ]; then
+    # deploy.sh refuses the flag on prod before anything runs; this is the backstop
+    dstatus host-scripts status=refused reason=not-dev env="$DEPLOY_ENV"
+    dwarn "Host scripts not installed: --install-host-scripts is for dev only"
+    return 0
   fi
+  branch=$(git -C "$REPO_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)
+  sha=$(git -C "$REPO_DIR" rev-parse --verify --quiet HEAD 2>/dev/null || echo unknown)
+  if [ "${DEPLOY_ROLLED_BACK:-0}" = "1" ]; then
+    skip=rolled-back
+  elif [ "${REGRESSION_RC:-0}" -ne 0 ]; then
+    skip=regression-failed
+  elif [ -z "${NEW_SHA:-}" ] || [ "$sha" != "$NEW_SHA" ]; then
+    # Only ever the commit that was just deployed and checked
+    skip=not-deployed-commit
+  fi
+  if [ -n "$skip" ]; then
+    for entry in "${HOST_SCRIPT_INSTALLERS[@]}"; do
+      IFS='|' read -r name path flag <<<"$entry"
+      dstatus host-scripts installer="$name" branch="$branch" sha="${sha:0:7}" status=skipped reason="$skip"
+    done
+    dwarn "Host scripts not installed: $skip (installed copies left as they were)"
+    return 0
+  fi
+  dsection "Host scripts (install from ${branch})"
+  for entry in "${HOST_SCRIPT_INSTALLERS[@]}"; do
+    IFS='|' read -r name path flag <<<"$entry"
+    if [ ! -f "$REPO_DIR/$path" ]; then
+      dstatus host-scripts installer="$name" branch="$branch" sha="${sha:0:7}" status=skipped reason=no-installer
+      dwarn "Host scripts: $path is not in this branch — skipped"
+      continue
+    fi
+    rc=0
+    out=$(cd "$REPO_DIR" && bash "$path" "$flag" 2>&1) || rc=$?
+    printf '%s\n' "$out" | _log_cmd
+    _host_script_result "$name" "$out" "$rc"
+    # shellcheck disable=SC2086 # REFRESH_DETAIL is key=value words
+    dstatus host-scripts installer="$name" branch="$branch" sha="${sha:0:7}" status="$REFRESH_STATUS" $REFRESH_DETAIL
+    case "$REFRESH_STATUS" in
+      failed)
+        HOST_SCRIPTS_RC=1
+        dwarn "Host scripts: $name not installed (exit $rc). The deploy itself passed and stays — see the installer lines above" ;;
+      installed|up-to-date)
+        if [ "$branch" != "main" ]; then
+          dwarn "Host scripts: $name now runs $branch @ ${sha:0:7}, and keeps running after a reboot until main is reinstalled (next prod deploy of main, or deploy dev's dev branch with this option)"
+        else
+          dok "Host scripts: $name installed from $branch @ ${sha:0:7}"
+        fi ;;
+      skipped)
+        dinfo "Host scripts: $name is not installed on this host — nothing to refresh" ;;
+    esac
+  done
   return 0
 }

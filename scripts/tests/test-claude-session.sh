@@ -485,6 +485,32 @@ LINGER_STUB=yes install_run --no-lab --no-start >/dev/null; : > "$STATE/calls"
 install_run --refresh; rc=$?
 assert "refresh, installed with --no-lab: daemon not-installed, nothing restarted" '[ "$rc" -eq 0 ] && grep -q "daemon=not-installed restart=not-needed" "$WORK/out" && [ ! -e "$LIB/ai-lab-daemon.sh" ] && ! grep -q "^systemctl" "$STATE/calls"'
 
+echo "── installer: install record (#652) — branch and sha beside the copies, published for the Deploy page"
+REPO_ROOT="$(cd "$SETUP_DIR/../.." && pwd)"
+WANT_BRANCH="$(git -C "$REPO_ROOT" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)"
+WANT_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+reset
+mkdir -p "$H/deploy-queue"
+LINGER_STUB=yes install_run --no-start; rc=$?
+assert "full install writes INSTALLED with installer, branch, commit, time and source" '[ "$rc" -eq 0 ] && grep -qx "installer=claude-session" "$LIB/INSTALLED" && grep -qx "branch=$WANT_BRANCH" "$LIB/INSTALLED" && grep -qx "commit=$WANT_SHA" "$LIB/INSTALLED" && grep -qE "^installed_at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$" "$LIB/INSTALLED" && grep -qx "source=$REPO_ROOT" "$LIB/INSTALLED"'
+assert "  and the same record in ~/deploy-queue/.host-scripts, no temp file left" 'cmp -s "$LIB/INSTALLED" "$H/deploy-queue/.host-scripts" && [ -z "$(ls -A "$H/deploy-queue" | grep -v "^.host-scripts$")" ]'
+rm -f "$LIB/INSTALLED" "$H/deploy-queue/.host-scripts"; : > "$STATE/calls"
+install_run --refresh; rc=$?
+assert "refresh records branch and sha too, even when nothing changed" '[ "$rc" -eq 0 ] && grep -qx "branch=$WANT_BRANCH" "$LIB/INSTALLED" && grep -qx "commit=$WANT_SHA" "$H/deploy-queue/.host-scripts"'
+assert "  summary line ends with branch= and sha=" 'grep -q "refresh launcher=same daemon=same restart=not-needed branch=$WANT_BRANCH sha=${WANT_SHA:0:7}$" "$WORK/out"'
+assert "  log names the record and where it was published" 'grep -q "install record: $LIB/INSTALLED branch=$WANT_BRANCH sha=${WANT_SHA:0:7}" "$WORK/out" && grep -q "install record published: $H/deploy-queue/.host-scripts" "$WORK/out"'
+assert "  still never uses sudo" '! grep -q "^sudo" "$STATE/calls"'
+rm -f "$H/deploy-queue/.host-scripts"; chmod a-w "$H/deploy-queue"
+install_run --refresh; rc=$?
+chmod u+w "$H/deploy-queue"
+assert "deploy queue not writable: refresh still succeeds, WARN says the page is out of date" '[ "$rc" -eq 0 ] && grep -q "WARN: could not write $H/deploy-queue/.host-scripts" "$WORK/out" && [ -f "$LIB/INSTALLED" ]'
+rmdir "$H/deploy-queue" 2>/dev/null || rm -rf "$H/deploy-queue"
+install_run --refresh; rc=$?
+assert "no ~/deploy-queue: record beside the copies only, no folder created" '[ "$rc" -eq 0 ] && [ -f "$LIB/INSTALLED" ] && [ ! -e "$H/deploy-queue" ]'
+mkdir -p "$H/deploy-queue"; install_run --refresh >/dev/null
+install_run --uninstall; rc=$?
+assert "uninstall removes both records" '[ "$rc" -eq 0 ] && [ ! -e "$LIB/INSTALLED" ] && [ ! -e "$H/deploy-queue/.host-scripts" ]'
+
 echo "── deploy hook: refresh_claude_session (prod deploys of main only)"
 HR="$WORK/hookrepo"; HOOK_LOG="$WORK/hook.log"
 rm -rf "$HR"; mkdir -p "$HR/scripts/setup"; cp "$SETUP_DIR"/*.sh "$HR/scripts/setup/"

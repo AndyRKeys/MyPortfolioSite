@@ -17,12 +17,13 @@
 #                 before anything else of this run, so the admin console's
 #                 stream follows only its own run, never an earlier one's banner.
 #   options       (#616, deploys only) {"seed":true,"dry_run":true,
-#                 "skip_regression":true}. Checked again here (the backend
-#                 already did): only these names, only true/false, seed and
-#                 skip_regression dev only. Each maps to a FIXED flag string
-#                 (--seed, --dry-run, --skip-regression); nothing from the
-#                 trigger is ever put on the deploy.sh command line. Anything
-#                 else refuses the whole run. No field: no flags, as before.
+#                 "skip_regression":true,"install_host_scripts":true}. Checked
+#                 again here (the backend already did): only these names, only
+#                 true/false, all but dry_run dev only. Each maps to a FIXED
+#                 flag string (--seed, --dry-run, --skip-regression,
+#                 --install-host-scripts, #652); nothing from the trigger is
+#                 ever put on the deploy.sh command line. Anything else refuses
+#                 the whole run. No field: no flags, as before.
 #                 Ignored (and logged) on a rollback.
 #
 # Trigger files: <ts>-<env>.json (plain deploys and rollbacks, as every daemon
@@ -41,8 +42,8 @@
 #
 # Features file (#616): after taking the lock the daemon deletes any
 # $QUEUE_DIR/.daemon-features left by an earlier daemon, writes its own
-# (deploy_options=1, options_queue=opts, a per-start instance id, pid, start
-# time, installed commit), and a heartbeat process refreshes its mtime every
+# (deploy_options=1, options_queue=opts, options=<the names it applies> (#652),
+# a per-start instance id, pid, start time, installed commit), and a heartbeat process refreshes its mtime every
 # HEARTBEAT_SECONDS for as long as the daemon lives. On exit the file is
 # removed. The backend queues options only while the file names the option
 # queue and is under a minute old, so an older daemon installed later (e.g.
@@ -201,6 +202,10 @@ is_safe_run_id() {
 # fills OPTION_FLAGS with fixed strings and OPTION_NAMES with the names, or
 # returns 1 with OPTION_ERROR set. The JSON is only ever read by jq; no value
 # from it reaches the command line or is echoed unquoted.
+# The names this daemon applies, in flag order; written to the features file
+# as options=… so the backend offers only these (#652: a #616 daemon writes no
+# options= line and knows only the first three).
+DAEMON_OPTIONS=(seed dry_run skip_regression install_host_scripts)
 OPTION_FLAGS=()
 OPTION_NAMES=""
 OPTION_ERROR=""
@@ -212,7 +217,7 @@ deploy_option_flags() {
     OPTION_ERROR="options is not an object"
     return 1
   fi
-  bad=$(jq -r 'keys[] | select(. != "seed" and . != "dry_run" and . != "skip_regression")' <<< "$json" | head -n1)
+  bad=$(jq -r --arg known "${DAEMON_OPTIONS[*]}" 'keys[] | select(. as $k | ($known | split(" ") | index($k)) == null)' <<< "$json" | head -n1)
   if [ -n "$bad" ]; then
     OPTION_ERROR="unknown option $(printf '%q' "${bad:0:40}")"
     return 1
@@ -222,7 +227,7 @@ deploy_option_flags() {
     OPTION_ERROR="option $bad is not true/false"
     return 1
   fi
-  for name in seed dry_run skip_regression; do
+  for name in "${DAEMON_OPTIONS[@]}"; do
     [ "$(jq -r --arg n "$name" '.[$n] == true' <<< "$json")" = "true" ] || continue
     if [ "$env_val" != "dev" ] && [ "$name" != "dry_run" ]; then
       OPTION_ERROR="option $name is for dev only"
@@ -232,6 +237,8 @@ deploy_option_flags() {
       seed)            OPTION_FLAGS+=(--seed) ;;
       dry_run)         OPTION_FLAGS+=(--dry-run) ;;
       skip_regression) OPTION_FLAGS+=(--skip-regression) ;;
+      install_host_scripts) OPTION_FLAGS+=(--install-host-scripts) ;;
+      *) OPTION_ERROR="option $name has no flag"; return 1 ;;
     esac
     OPTION_NAMES="${OPTION_NAMES:+$OPTION_NAMES,}$name"
   done
@@ -267,10 +274,11 @@ write_daemon_features() {
     fi
   fi
   DAEMON_INSTANCE=$(new_instance_id)
-  if printf 'deploy_options=1\noptions_queue=opts\ninstance=%s\npid=%s\nstarted=%s\ncommit=%s\nheartbeat_seconds=%s\n' \
-       "$DAEMON_INSTANCE" "$$" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$(daemon_commit)" "$HEARTBEAT_SECONDS" > "$f.tmp" 2>/dev/null \
+  local names; names=$(IFS=,; echo "${DAEMON_OPTIONS[*]}")
+  if printf 'deploy_options=1\noptions_queue=opts\noptions=%s\ninstance=%s\npid=%s\nstarted=%s\ncommit=%s\nheartbeat_seconds=%s\n' \
+       "$names" "$DAEMON_INSTANCE" "$$" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$(daemon_commit)" "$HEARTBEAT_SECONDS" > "$f.tmp" 2>/dev/null \
      && mv -f "$f.tmp" "$f" 2>/dev/null; then
-    echo "[deploy-daemon] features file written file=$f deploy_options=1 options_queue=opts instance=$DAEMON_INSTANCE heartbeat=${HEARTBEAT_SECONDS}s"
+    echo "[deploy-daemon] features file written file=$f deploy_options=1 options_queue=opts options=$names instance=$DAEMON_INSTANCE heartbeat=${HEARTBEAT_SECONDS}s"
   else
     rm -f "$f.tmp" 2>/dev/null
     DAEMON_INSTANCE=""
