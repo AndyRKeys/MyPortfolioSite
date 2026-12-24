@@ -872,6 +872,9 @@ try {
     interact('AI Lab — Close POSTs /api/ai-lab/close with only the window id', aiLabRequests[0]?.path === '/api/ai-lab/close' && aiLabRequests[0]?.body === '{"window_id":"@5"}', JSON.stringify(aiLabRequests));
     await page.reload({ waitUntil: 'networkidle0', timeout: 20000 });
     await page.waitForSelector('#ai-lab-tbody tr', { timeout: 8000 });
+    // Clicking Close scrolled down and reload keeps the scroll: Stop Claude would then be
+    // scrolled in under the fixed nav, and the click would land on its Home link
+    await page.evaluate(() => window.scrollTo(0, 0));
 
     // ── Kill switch (#642 follow-up): confirms, then POSTs /api/ai-lab/kill
     aiLabRequests.length = 0;
