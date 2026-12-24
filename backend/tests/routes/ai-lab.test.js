@@ -30,7 +30,7 @@ const SECRET_TITLE = 'Top secret refactor plan';
 
 const status = (over = {}) => ({
   version: 1, written_at: new Date().toISOString(), instance: 'x', mode: 'remote',
-  session: { name: 'claude', running: true, windows: ['main'] },
+  session: { name: 'claude', running: true, windows: ['main', 'r-aaaaaaaa'], window_list: [{ id: '@0', name: 'main' }, { id: '@3', name: 'r-aaaaaaaa' }] },
   remote_control: true,
   recent: [
     { id: ID_A, title: SECRET_TITLE, folder: '/home/u/proj', branch: 'dev', updated_at: '2026-12-22T10:00:00Z', open: false },
@@ -45,7 +45,7 @@ const age = (seconds) => {
   const t = (Date.now() - seconds * 1000) / 1000;
   utimesSync(join(dir, 'status.json'), t, t);
 };
-const triggers = () => readdirSync(dir).filter((f) => /^\d+-(wake|new|resume|kill)\.json$/.test(f));
+const triggers = () => readdirSync(dir).filter((f) => /^\d+-(wake|new|resume|close|kill)\.json$/.test(f));
 
 beforeEach(() => {
   process.env.JWT_SECRET = SECRET;
@@ -66,6 +66,7 @@ describe('authentication', () => {
     ['get', '/ai-lab/status'],
     ['post', '/ai-lab/wake'],
     ['post', '/ai-lab/new'],
+    ['post', '/ai-lab/close'],
     ['post', '/ai-lab/resume'],
     ['post', '/ai-lab/kill'],
     ['get', '/ai-lab/runs/abcdefgh-1234'],
@@ -109,7 +110,7 @@ describe('GET /ai-lab/status', () => {
     expect(res.status).toBe(200);
     expect(res.body.daemon).toMatchObject({ online: true, reason: 'ok' });
     expect(res.body).toMatchObject({ configured: true, mode: 'remote', remote_control: true });
-    expect(res.body.session).toEqual({ name: 'claude', running: true, windows: ['main'] });
+    expect(res.body.session).toEqual({ name: 'claude', running: true, windows: ['main', 'r-aaaaaaaa'], window_list: [{ id: '@0', name: 'main' }, { id: '@3', name: 'r-aaaaaaaa' }] });
     expect(res.body.recent[0]).toEqual({
       id: ID_A, title: SECRET_TITLE, folder: '/home/u/proj', branch: 'dev', updated_at: '2026-12-22T10:00:00Z', open: false,
     });
@@ -220,6 +221,47 @@ describe('POST /ai-lab/new', () => {
     const res = await post('/ai-lab/new', {});
     expect(res.status).toBe(503);
     expect(logAudit).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /ai-lab/close', () => {
+  it('400s on a missing or malformed window id, or an extra key', async () => {
+    writeStatus(status());
+    for (const body of [{}, { window_id: '3' }, { window_id: '@3;rm' }, { window_id: 'main' }, { window_id: '@3', name: 'x' }]) {
+      expect((await post('/ai-lab/close', body)).status).toBe(400);
+    }
+    expect(triggers()).toHaveLength(0);
+  });
+
+  it('404s for a window id that is not in the fresh list', async () => {
+    writeStatus(status());
+    const res = await post('/ai-lab/close', { window_id: '@9' });
+    expect(res.status).toBe(404);
+    expect(triggers()).toHaveLength(0);
+    expect(logAudit).not.toHaveBeenCalled();
+  });
+
+  it('404s when the session is not running, even if a stale list names the window', async () => {
+    writeStatus(status({ session: { name: 'claude', running: false, windows: [], window_list: [{ id: '@3', name: 'r-aaaaaaaa' }] } }));
+    expect((await post('/ai-lab/close', { window_id: '@3' })).status).toBe(404);
+  });
+
+  it('409s and 503s like wake when the daemon is stale or the queue missing', async () => {
+    writeStatus(status()); age(120);
+    expect((await post('/ai-lab/close', { window_id: '@3' })).status).toBe(409);
+    process.env.AI_LAB_QUEUE_DIR = join(dir, 'nope');
+    expect((await post('/ai-lab/close', { window_id: '@3' })).status).toBe(503);
+  });
+
+  it('queues a listed window with its id, audits the id, name and run id', async () => {
+    writeStatus(status());
+    const res = await post('/ai-lab/close', { window_id: '@3' });
+    expect(res.status).toBe(202);
+    const [file] = triggers();
+    expect(file).toMatch(/^\d+-close\.json$/);
+    const body = JSON.parse(readFileSync(join(dir, file), 'utf8'));
+    expect(body).toEqual({ action: 'close', run_id: res.body.run_id, requested_at: expect.any(String), env: expect.any(String), window_id: '@3' });
+    expect(logAudit).toHaveBeenCalledWith(expect.anything(), 'ai_lab.close', 'ai_lab', '@3', { run_id: res.body.run_id, window: 'r-aaaaaaaa' });
   });
 });
 
@@ -386,6 +428,13 @@ describe('rate limits apply to the admin JWT (#642 review)', () => {
     expect(res.status).toBe(429);
     expect(triggers()).toHaveLength(0);
     expect(logAudit).not.toHaveBeenCalled();
+  });
+
+  it('answers 429 to the 11th close too', async () => {
+    writeStatus(status());
+    hits(11);
+    expect((await post('/ai-lab/close', { window_id: '@3' })).status).toBe(429);
+    expect(triggers()).toHaveLength(0);
   });
 
   it('answers 429 to the 11th kill too', async () => {

@@ -40,9 +40,17 @@ describe('readStatus', () => {
     put({ mode: 'weird', session: 'x', remote_control: 'yes', recent: [{ id: ID, title: 5, extra: 1, open: 'true' }] });
     const { status } = await readStatus();
     expect(status.mode).toBeNull();
-    expect(status.session).toEqual({ name: 'claude', running: false, windows: [] });
+    expect(status.session).toEqual({ name: 'claude', running: false, windows: [], window_list: [] });
     expect(status.remote_control).toBe(false);
     expect(status.recent).toEqual([{ id: ID, title: '', folder: '', branch: '', updated_at: '', open: false }]);
+  });
+
+  it('keeps window ids and names, dropping entries with a bad id', async () => {
+    put({ session: { name: 'claude', running: true, windows: ['a', 'b'], window_list: [
+      { id: '@0', name: 'a', extra: 1 }, { id: '@1' }, { id: '1', name: 'bad' }, { id: '@1;rm', name: 'x' }, 'str', null,
+    ] } });
+    const { status } = await readStatus();
+    expect(status.session.window_list).toEqual([{ id: '@0', name: 'a' }, { id: '@1', name: '' }]);
   });
 
   it('is invalid for a JSON array', async () => {

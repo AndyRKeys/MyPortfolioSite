@@ -5,7 +5,7 @@ import { rateLimiterOptions } from '../middleware/rateLimiter.js';
 import { exemptIfServiceAccount } from '../utils/serviceKey.js';
 import { authenticate }       from '../middleware/authenticate.js';
 import { noStore }            from '../middleware/cacheHeaders.js';
-import { validate, AiLabResumeSchema } from '../middleware/validate.js';
+import { validate, AiLabResumeSchema, AiLabCloseSchema } from '../middleware/validate.js';
 import { logger }             from '../utils/logger.js';
 import { logAudit }           from '../utils/audit.js';
 import { readStatus, writeTrigger, readResult, RUN_ID_RE } from '../utils/aiLabQueue.js';
@@ -14,7 +14,7 @@ import {
   AI_LAB_WRITE_RATE_WINDOW_MS, AI_LAB_WRITE_RATE_LIMIT,
 } from '../utils/constants.js';
 
-// AI lab (#642): wake / new / resume / kill the host's Claude session through the daemon's
+// AI lab (#642): wake / new / resume / close / kill the host's Claude session through the daemon's
 // queue folder. No prompt text, folder or command ever comes from the browser,
 // and session titles are shown to the admin only: never logged, never audited.
 const router = Router();
@@ -72,7 +72,7 @@ router.get('/status', aiLabReadLimit, authenticate, async (_req, res, next) => {
       configured: info.configured,
       daemon: { online: info.online, reason: info.reason, age_seconds: info.ageSeconds ?? null },
       mode:           status?.mode ?? null,
-      session:        info.online && status ? status.session : { name: 'claude', running: false, windows: [] },
+      session:        info.online && status ? status.session : { name: 'claude', running: false, windows: [], window_list: [] },
       remote_control: info.online && status ? status.remote_control : false,
       // A stale daemon still shows its last list (marked offline); a missing one has none
       recent:         status ? status.recent : [],
@@ -139,6 +139,37 @@ router.post('/resume', aiLabWriteLimit, authenticate, validate(AiLabResumeSchema
     await logAudit(req, 'ai_lab.resume', 'ai_lab', sessionId, { run_id: queued.run_id });
     logger.info({ run_id: queued.run_id, session_id: sessionId },
       `[ai-lab] queued resume run=${queued.run_id} session=${sessionId} env=${process.env.DEPLOY_ENV || 'unknown'}`);
+    res.status(202).json({ run_id: queued.run_id });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── POST /ai-lab/close ────────────────────────────────────────────────────────
+
+// Close one window of the session (#642 follow-up), leaving the others running. The
+// window id must be in the daemon's own fresh list; the daemon checks tmux again.
+router.post('/close', aiLabWriteLimit, authenticate, validate(AiLabCloseSchema), async (req, res, next) => {
+  try {
+    const info = await requireOnlineDaemon(res, 'close');
+    if (!info) return;
+    const { window_id: windowId } = req.body;
+
+    const entry = (info.status.session.window_list || []).find((w) => w.id === windowId);
+    if (!info.status.session.running || !entry) {
+      logger.warn({ window_id: windowId }, '[ai-lab] refused close: window not in the session');
+      return res.status(404).json({ error: 'That window is not open in the Claude session' });
+    }
+
+    let queued;
+    try {
+      queued = await writeTrigger('close', { env: process.env.DEPLOY_ENV, window_id: windowId });
+    } catch (err) {
+      return queueFailed(res, err, 'close');
+    }
+    await logAudit(req, 'ai_lab.close', 'ai_lab', windowId, { run_id: queued.run_id, window: entry.name });
+    logger.info({ run_id: queued.run_id, window_id: windowId, window: entry.name },
+      `[ai-lab] queued close run=${queued.run_id} window=${windowId} (${entry.name}) env=${process.env.DEPLOY_ENV || 'unknown'}`);
     res.status(202).json({ run_id: queued.run_id });
   } catch (err) {
     next(err);

@@ -790,7 +790,8 @@ try {
       configured: true,
       daemon: { online: true, reason: 'ok', age_seconds: 3 },
       mode: 'remote',
-      session: { name: 'claude', running: true, windows: ['main'] },
+      session: { name: 'claude', running: true, windows: ['main', 'r-11111111', 'n-1224-151226'],
+        window_list: [{ id: '@0', name: 'main' }, { id: '@4', name: 'r-11111111' }, { id: '@5', name: 'n-1224-151226' }] },
       remote_control: true,
       recent: [{
         id: '11111111-2222-4333-8444-555555555555',
@@ -849,6 +850,26 @@ try {
       wake:   document.getElementById('ai-lab-wake-btn').disabled,
     }));
     interact('AI Lab — says Queued and New session/Wake are disabled while the run is pending', newBusy.msg === 'Queued…' && newBusy.newBtn === true && newBusy.wake === true, JSON.stringify(newBusy));
+    await page.reload({ waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#ai-lab-tbody tr', { timeout: 8000 });
+
+    // ── Close one window (#642 follow-up): listed with what it holds, confirms, POSTs its id
+    const wins = await page.evaluate(() => ({
+      rows:  [...document.querySelectorAll('#ai-lab-windows-tbody tr')].map(tr => [...tr.cells].slice(0, 2).map(td => td.textContent)),
+      imgs:  document.querySelectorAll('#ai-lab-windows-tbody img').length,
+    }));
+    interact('AI Lab — open windows listed with what they hold (resumed title escaped, new, main)',
+      wins.imgs === 0 && JSON.stringify(wins.rows) === JSON.stringify([
+        ['main', 'Main window'], ['r-11111111', 'Resumed: <img src=x onerror=alert(1)>'], ['n-1224-151226', 'New conversation (started 24/12 15:12)'],
+      ]), JSON.stringify(wins));
+    aiLabRequests.length = 0;
+    lastDialog = '';
+    await page.click('#ai-lab-windows-tbody button[data-window-id="@5"]');
+    const closeWaitUntil = Date.now() + 5000;
+    while (aiLabRequests.length === 0 && Date.now() < closeWaitUntil) await new Promise(r => setTimeout(r, 100));
+    interact('AI Lab — Close asks first, naming the window, and says the others keep running',
+      lastDialog.includes('Close window n-1224-151226?') && lastDialog.includes('other windows keep running'), lastDialog);
+    interact('AI Lab — Close POSTs /api/ai-lab/close with only the window id', aiLabRequests[0]?.path === '/api/ai-lab/close' && aiLabRequests[0]?.body === '{"window_id":"@5"}', JSON.stringify(aiLabRequests));
     await page.reload({ waitUntil: 'networkidle0', timeout: 20000 });
     await page.waitForSelector('#ai-lab-tbody tr', { timeout: 8000 });
 

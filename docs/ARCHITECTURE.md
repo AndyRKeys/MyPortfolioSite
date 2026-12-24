@@ -124,7 +124,7 @@ backend/
 │   ├── search.js           ← Full-text search
 │   ├── github.js           ← GitHub activity proxy
 │   ├── audit.js            ← Admin activity log
-│   ├── ai-lab.js           ← AI Lab: wake/new/resume/kill Claude on the host via the queue folder (#642)
+│   ├── ai-lab.js           ← AI Lab: wake/new/resume/close/kill Claude on the host via the queue folder (#642)
 │   ├── debug.js            ← Client error and CSP reports
 │   ├── workspace/          ← Admin Workspace: tasks, notes, shared tags, counts
 │   └── health.js           ← Health check

@@ -18,6 +18,7 @@ export const STATUS_FILE = 'status.json';
 export const RESULTS_DIR = 'results';
 export const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const RUN_ID_RE     = /^[A-Za-z0-9-]{8,64}$/;
+export const WINDOW_ID_RE  = /^@[0-9]{1,6}$/;
 
 // Read at call time so tests (and a changed compose file) take effect without a reload
 export function queueDir() {
@@ -49,6 +50,12 @@ function cleanStatus(raw) {
       name:    typeof session.name === 'string' ? session.name : 'claude',
       running: session.running === true,
       windows: Array.isArray(session.windows) ? session.windows.filter((w) => typeof w === 'string') : [],
+      // id + name per window (#642 follow-up: close one window); entries with a bad id are dropped
+      window_list: Array.isArray(session.window_list)
+        ? session.window_list
+          .filter((w) => w && typeof w === 'object' && typeof w.id === 'string' && WINDOW_ID_RE.test(w.id))
+          .map((w) => ({ id: w.id, name: typeof w.name === 'string' ? w.name : '' }))
+        : [],
     },
     remote_control: raw.remote_control === true,
     recent: cleanRecent(raw.recent),
@@ -101,12 +108,13 @@ export async function readStatus({ now = Date.now() } = {}) {
 // ── Triggers ──────────────────────────────────────────────────────────────────
 
 // Write <epoch-ms>-<action>.json atomically (dot-named temp, then rename).
-// fields: { env, session_id? }. Throws on a write failure: nothing was queued.
+// fields: { env, session_id?, window_id? }. Throws on a write failure: nothing was queued.
 export async function writeTrigger(action, fields = {}) {
   const dir     = queueDir();
   const run_id  = crypto.randomUUID();
   const payload = { action, run_id, requested_at: new Date().toISOString(), env: fields.env || 'unknown' };
   if (fields.session_id) payload.session_id = fields.session_id;
+  if (fields.window_id)  payload.window_id  = fields.window_id;
   const file = `${Date.now()}-${action}.json`;
   const tmp  = path.join(dir, `.${file}.tmp`);
   try {

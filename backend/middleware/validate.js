@@ -199,3 +199,8 @@ export const AiLabResumeSchema = z.object({
     'Must be a session id',
   ),
 }).strict();
+
+// POST /ai-lab/close: only a tmux window id; it is checked again against the daemon's own list
+export const AiLabCloseSchema = z.object({
+  window_id: z.string().regex(/^@[0-9]{1,6}$/, 'Must be a tmux window id like @3'),
+}).strict();

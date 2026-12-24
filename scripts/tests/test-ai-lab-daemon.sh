@@ -27,7 +27,12 @@ cat > "$WORK/bin/tmux" <<'STUBEOF'
 #!/usr/bin/env bash
 case "$1" in
   has-session) [ -f "$STUB_DIR/session" ] ;;
-  list-windows) [ -f "$STUB_DIR/session" ] && cat "$STUB_DIR/windows" 2>/dev/null; exit 0 ;;
+  list-windows)
+    [ -f "$STUB_DIR/session" ] || exit 0
+    # a -F format with #{window_id} gets "@<line-1><TAB>name", like tmux's id + name rows
+    if [[ "$*" == *window_id* ]]; then awk '{ printf "@%d\t%s\n", NR-1, $0 }' "$STUB_DIR/windows" 2>/dev/null
+    else cat "$STUB_DIR/windows" 2>/dev/null; fi
+    exit 0 ;;
   *) exit 1 ;;
 esac
 STUBEOF
@@ -154,9 +159,11 @@ write_status
 S="$Q/status.json"
 assert "status.json written, tmp gone" '[ -f "$S" ] && [ ! -e "$S.tmp" ]'
 assert "shape: version, instance, mode, session, remote_control, recent" 'jq -e ".version==1 and .instance==\"20260101T000000Z-abcd\" and .mode==\"remote\" and .session.name==\"claude\" and .session.running==true and .session.windows==[\"claude\",\"r-aaaaaaaa\"] and .remote_control==true and (.recent|length)==1 and (.written_at|test(\"Z$\"))" "$S" >/dev/null'
+cp "$S" "$S.keep"
 assert "recent entry keys" 'jq -e ".recent[0]|keys==[\"branch\",\"folder\",\"id\",\"open\",\"title\",\"updated_at\"]" "$S" >/dev/null'
 find "$STUB" -maxdepth 1 \( -name session -o -name procs \) -delete
 write_status
+assert "window_list: id and name per window, in tmux order" 'jq -e ".session.window_list==[{\"id\":\"@0\",\"name\":\"claude\"},{\"id\":\"@1\",\"name\":\"r-aaaaaaaa\"}]" "$S.keep" >/dev/null'
 assert "no session / no remote control: running=false, windows=[], remote_control=false" 'jq -e ".session.running==false and .session.windows==[] and .remote_control==false" "$S" >/dev/null'
 
 echo "── process_trigger"
@@ -192,6 +199,26 @@ assert "new: launcher called with only --new (no folder or id from the trigger)"
 assert "new: trigger deleted" '[ ! -e "$Q/$F" ]'
 assert "new: result ok" '[ "$(result "$RID" | jq -r .ok)" = true ]'
 assert "new: logs run_id and outcome" 'grep -q "run_id=$RID" "$WORK/err" && grep -q "action=new outcome=ok" "$WORK/err"'
+
+reset_state
+printf 'claude\nr-aaaaaaaa\nn-1224-151226\n' > "$STUB/windows"
+RID=$(run_id c1); F="$(nowms)-close.json"
+trig "$F" "{\"action\":\"close\",\"run_id\":\"$RID\",\"window_id\":\"@2\",\"session_id\":\"$ID3\"}"
+process_trigger "$Q/$F" 2>"$WORK/err"
+assert "close: launcher gets only --close-window <id>" '[ "$(tr "\n" " " < "$STUB/launcher.log")" = "CALL arg:--close-window arg:@2 " ]'
+assert "close: result ok, logged" '[ "$(result "$RID" | jq -r .ok)" = true ] && grep -q "action=close outcome=ok" "$WORK/err"'
+for bad in "@9" "2" "@1;rm" "@" ""; do
+  reset_state; printf 'claude\nr-aaaaaaaa\n' > "$STUB/windows"
+  RID=$(run_id cb); F="$(nowms)-close.json"
+  trig "$F" "{\"action\":\"close\",\"run_id\":\"$RID\",\"window_id\":\"$bad\"}"
+  process_trigger "$Q/$F" 2>"$WORK/err"
+  assert "close '$bad' (bad or not in the live list): refused, launcher not called" '[ ! -s "$STUB/launcher.log" ] && [ "$(result "$RID" | jq -r .ok)" = false ]'
+done
+reset_state; rm -f "$STUB/session"
+RID=$(run_id cn); F="$(nowms)-close.json"
+trig "$F" "{\"action\":\"close\",\"run_id\":\"$RID\",\"window_id\":\"@0\"}"
+process_trigger "$Q/$F" 2>"$WORK/err"
+assert "close with no session running: refused (window not open), launcher not called" '[ ! -s "$STUB/launcher.log" ] && [[ "$(result "$RID" | jq -r .message)" == *"not open"* ]]'
 
 reset_state
 RID=$(run_id k1); F="$(nowms)-kill.json"

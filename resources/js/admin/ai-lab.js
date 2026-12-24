@@ -17,6 +17,19 @@ function folderName(folder) {
     return parts.length ? parts[parts.length - 1] : '';
 }
 
+// What a tmux window holds, from its name: r-<id8> is a resumed conversation (titled from
+// the recent list when it is there), n-<MMDD-HHMMSS> a new one, anything else the main window
+function describeWindow(name, recent) {
+    const resumed = /^r-([0-9a-f]{8})$/.exec(name);
+    if (resumed) {
+        const match = recent.find(r => r.id.startsWith(resumed[1]));
+        return match ? `Resumed: ${match.title || '(untitled)'}` : 'Resumed conversation';
+    }
+    const fresh = /^n-(\d{2})(\d{2})-(\d{2})(\d{2})\d{2}$/.exec(name);
+    if (fresh) return `New conversation (started ${fresh[2]}/${fresh[1]} ${fresh[3]}:${fresh[4]})`;
+    return 'Main window';
+}
+
 // An expired session sends the admin back to the login page
 async function authFetch(path, opts) {
     const res = await rawAuthFetch(path, opts);
@@ -41,6 +54,9 @@ export function initAiLab() {
     const sessionEl   = document.getElementById('ai-lab-session');
     const remoteEl    = document.getElementById('ai-lab-remote');
     const modeEl      = document.getElementById('ai-lab-mode');
+    const winTable    = document.getElementById('ai-lab-windows-table');
+    const winTbody    = document.getElementById('ai-lab-windows-tbody');
+    const winEmpty    = document.getElementById('ai-lab-windows-empty');
 
     let online         = false;
     let busy           = false;
@@ -55,6 +71,9 @@ export function initAiLab() {
         killBtn.disabled = !online || busy || !sessionRunning;
         tbody.querySelectorAll('button[data-session-id]').forEach(btn => {
             btn.disabled = !online || busy || btn.dataset.open === 'true';
+        });
+        winTbody.querySelectorAll('button[data-window-id]').forEach(btn => {
+            btn.disabled = !online || busy;
         });
     }
 
@@ -81,8 +100,21 @@ export function initAiLab() {
             modeEl.textContent   = data.mode || '—';
         }
 
+        const session = data.session || {};
+        renderWindows(session.running ? (session.window_list || []) : [], data.recent || []);
         renderRecent(data.recent || [], configured);
         updateButtons();
+    }
+
+    function renderWindows(windows, recent) {
+        winTable.classList.toggle('hidden', windows.length === 0);
+        winEmpty.classList.toggle('hidden', windows.length !== 0);
+        winTbody.innerHTML = windows.map(w => `
+            <tr>
+                <td>${escapeHtml(w.name)}</td>
+                <td>${escapeHtml(describeWindow(w.name, recent))}</td>
+                <td><button type="button" class="btn-small btn-danger" data-window-id="${escapeHtml(w.id)}" data-window-name="${escapeHtml(w.name)}" data-last="${windows.length === 1 ? 'true' : 'false'}">Close</button></td>
+            </tr>`).join('');
     }
 
     function renderRecent(recent, configured) {
@@ -172,6 +204,17 @@ export function initAiLab() {
     killBtn.addEventListener('click', () => {
         if (!confirm('Stop the Claude session? Any open conversation windows end immediately — wake it again afterward when you need it.')) return;
         runAction('/ai-lab/kill');
+    });
+
+    winTbody.addEventListener('click', event => {
+        const btn = event.target.closest('button[data-window-id]');
+        if (!btn || btn.disabled) return;
+        const last = btn.dataset.last === 'true';
+        const question = last
+            ? `Close window ${btn.dataset.windowName}? It is the last one, so the whole Claude session stops — wake it again afterward when you need it.`
+            : `Close window ${btn.dataset.windowName}? The Claude conversation in it ends now; the other windows keep running.`;
+        if (!confirm(question)) return;
+        runAction('/ai-lab/close', { window_id: btn.dataset.windowId });
     });
 
     tbody.addEventListener('click', event => {

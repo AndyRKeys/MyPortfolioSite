@@ -32,7 +32,14 @@ case "$1" in
     if [ -n "${TMUX_STUB_RACE:-}" ]; then touch "$STATE/sessions/$name"; exit 1; fi
     [ -n "${TMUX_STUB_FAIL:-}" ] && exit 1
     touch "$STATE/sessions/$name"; echo "${win:-bash}" >> "$STATE/windows" ;;
-  list-windows) cat "$STATE/windows" 2>/dev/null ;;
+  list-windows)
+    if [[ "$*" == *window_id* ]]; then awk '{ printf "@%d\t%s\n", NR-1, $0 }' "$STATE/windows" 2>/dev/null
+    else cat "$STATE/windows" 2>/dev/null; fi ;;
+  kill-window)
+    id=""; while [ $# -gt 0 ]; do [ "$1" = -t ] && id="${2#@}"; shift; done
+    [ -n "${TMUX_STUB_FAIL:-}" ] && exit 1
+    awk -v n="$id" 'NR-1 != n' "$STATE/windows" > "$STATE/windows.tmp"; mv "$STATE/windows.tmp" "$STATE/windows"
+    [ -s "$STATE/windows" ] || rm -f "$STATE/sessions/"* ;;
   new-window)
     win=""; while [ $# -gt 0 ]; do [ "$1" = -n ] && win="$2"; shift; done
     [ -n "${TMUX_STUB_FAIL:-}" ] && exit 1
@@ -237,6 +244,45 @@ assert "new combined with --kill: exit 2, tmux untouched" '[ "$rc" -eq 2 ] && ! 
 reset
 launch --new --validate-only; rc=$?
 assert "new + --validate-only: exit 0, tmux untouched" '[ "$rc" -eq 0 ] && grep -q "settings ok" "$WORK/err" && ! grep -q "^tmux" "$STATE/calls"'
+
+echo "── launcher: close one window"
+
+reset
+touch "$STATE/sessions/claude"; printf 'claude\nr-0a1b2c3d\nn-1224-151226\n' > "$STATE/windows"
+launch --close-window @1; rc=$?
+assert "close @1: exit 0, that window killed by id, others left" '[ "$rc" -eq 0 ] && grep -q "^tmux kill-window -t @1" "$STATE/calls" && [ "$(tr "\n" , < "$STATE/windows")" = "claude,n-1224-151226," ] && [ -e "$STATE/sessions/claude" ]'
+assert "close logs id, name and how many are left" 'grep -q "closed window @1 (.r-0a1b2c3d.) in session .claude. — 2 still open" "$WORK/err"'
+assert "close never kills the session or starts anything" '! grep -qE "kill-session|new-session|new-window" "$STATE/calls"'
+
+reset
+touch "$STATE/sessions/claude"; printf 'claude\n' > "$STATE/windows"
+launch --close-window @0; rc=$?
+assert "close the last window: exit 0, says the session ended" '[ "$rc" -eq 0 ] && grep -q "the last one — session .claude. has ended" "$WORK/err"'
+
+reset
+touch "$STATE/sessions/claude"; printf 'claude\n' > "$STATE/windows"
+launch --close-window @7; rc=$?
+assert "close an id not in the session: exit 0, already gone, nothing killed" '[ "$rc" -eq 0 ] && grep -q "already gone" "$WORK/err" && ! grep -q kill-window "$STATE/calls"'
+
+reset
+launch --close-window @0; rc=$?
+assert "close with no session: exit 0, already gone" '[ "$rc" -eq 0 ] && grep -q "is not running" "$WORK/err" && ! grep -q kill-window "$STATE/calls"'
+
+reset
+touch "$STATE/sessions/claude"; printf 'claude\nx\n' > "$STATE/windows"
+TMUX_STUB_FAIL=1 launch --close-window @1; rc=$?
+assert "close, tmux fails: exit 4" '[ "$rc" -eq 4 ] && grep -q "could not close window @1" "$WORK/err"'
+
+for bad in "1" "@x" "@1;rm" "claude" "@1234567"; do
+    reset; launch --close-window "$bad"; rc=$?
+    assert "bad window id '$bad': exit 2, tmux untouched" '[ "$rc" -eq 2 ] && grep -q "needs a tmux window id" "$WORK/err" && ! grep -q "^tmux" "$STATE/calls"'
+done
+reset; launch --close-window @1 --kill; rc=$?
+assert "close combined with --kill: exit 2" '[ "$rc" -eq 2 ] && grep -q "cannot be combined" "$WORK/err" && ! grep -q "^tmux" "$STATE/calls"'
+reset; launch --close-window @1 --new; rc=$?
+assert "close combined with --new: exit 2" '[ "$rc" -eq 2 ]'
+reset; launch --close-window; rc=$?
+assert "--close-window without a value: exit 2" '[ "$rc" -eq 2 ]'
 
 echo "── launcher: kill"
 

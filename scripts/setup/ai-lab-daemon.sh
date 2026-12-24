@@ -8,8 +8,8 @@
 #                         delete it, validate it, run claude-session-launch.sh and
 #                         write $QUEUE_DIR/results/<run_id>.json
 #
-# Trigger JSON: {"action":"wake"|"new"|"resume"|"kill","run_id":"…","requested_at":"…",
-#                "env":"…","session_id":"…" (resume only)}
+# Trigger JSON: {"action":"wake"|"new"|"resume"|"close"|"kill","run_id":"…","requested_at":"…",
+#                "env":"…","session_id":"…" (resume only), "window_id":"@<n>" (close only)}
 #   wake    claude-session-launch.sh (starts the session if absent; never replaces one)
 #   new     claude-session-launch.sh --new (a fresh conversation in the configured DIR, in its
 #           own n-<MMDD-HHMMSS> window; the trigger carries no folder, prompt or command)
@@ -21,6 +21,9 @@
 #           ~/.claude/sessions/<pid>.json names the conversation (pid alive, same start time,
 #           so a recycled pid doesn't count; covers sessions started in a plain terminal),
 #           or a transcript written in the last AI_LAB_OPEN_WINDOW_SECONDS.
+#   close   claude-session-launch.sh --close-window @<n>. The id must be a window of the session
+#           in this daemon's own live tmux list at the time it runs; the name is never used to
+#           find it (two windows can share a name). Other windows keep running.
 #   kill    claude-session-launch.sh --kill (stops the tmux session and every window in
 #           it; already stopped is not an error). The daemon itself, under claude-lab.service,
 #           is unaffected — only the session it controls stops. Nothing restarts the session:
@@ -57,6 +60,7 @@ MAX_RECENT=10
 RESULT_MAX_AGE_MINUTES=$((24 * 60))
 INSTANCE=""
 
+WINDOW_ID_RE='^@[0-9]{1,6}$'
 SESSION_ID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 RUN_ID_RE='^[A-Za-z0-9-]{8,64}$'
 
@@ -142,6 +146,11 @@ live_session_ids() {
   done
 }
 
+# id<TAB>name per window of the session, nothing if it isn't running
+window_rows() {
+  tmux list-windows -t "=$SESSION" -F '#{window_id}'$'\t''#{window_name}' 2>/dev/null || true
+}
+
 open_window_names() {
   tmux list-windows -t "=$SESSION" -F '#{window_name}' 2>/dev/null || true
 }
@@ -213,10 +222,11 @@ list_recent() {
 
 # ── Status
 write_status() {
-  local running=false windows_json="[]" rc=false recent tmp
+  local running=false windows_json="[]" window_list="[]" rc=false recent tmp
   if tmux has-session -t "=$SESSION" 2>/dev/null; then
     running=true
     windows_json="$(open_window_names | jq -R . | jq -s -c .)"
+    window_list="$(window_rows | jq -R -c 'split("\t") | select(length == 2) | {id: .[0], name: .[1]}' | jq -s -c .)"
   fi
   pgrep -u "$(id -u)" -f -- 'remote-control' >/dev/null 2>&1 && rc=true
   if ! recent="$(list_recent)"; then
@@ -226,9 +236,9 @@ write_status() {
   tmp="$QUEUE_DIR/status.json.tmp"
   jq -n --arg written "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg instance "$INSTANCE" \
     --arg mode "$MODE" --arg session "$SESSION" --argjson running "$running" \
-    --argjson windows "$windows_json" --argjson rc "$rc" --argjson recent "$recent" \
+    --argjson windows "$windows_json" --argjson window_list "$window_list" --argjson rc "$rc" --argjson recent "$recent" \
     '{version:1, written_at:$written, instance:$instance, mode:$mode,
-      session:{name:$session, running:$running, windows:$windows},
+      session:{name:$session, running:$running, windows:$windows, window_list:$window_list},
       remote_control:$rc, recent:$recent}' > "$tmp" || {
     log "ERROR: write_status could not build status.json — left as it was"
     rm -f "$tmp"
@@ -258,12 +268,13 @@ refuse() { # run_id action reason
 }
 
 process_trigger() {
-  local file="$1" name ts action run_id session_id now_ms age_ms
+  local file="$1" name ts action run_id session_id window_id now_ms age_ms
   local recent folder args out rc msg
   name="$(basename "$file")"
   action="$(jq -r '.action // empty' "$file" 2>/dev/null || true)"
   run_id="$(jq -r '.run_id // empty' "$file" 2>/dev/null || true)"
   session_id="$(jq -r '.session_id // empty' "$file" 2>/dev/null || true)"
+  window_id="$(jq -r '.window_id // empty' "$file" 2>/dev/null || true)"
 
   if ! rm -f -- "$file" 2>/dev/null || [ -e "$file" ]; then
     log "ERROR: cannot delete trigger $name — not acting on it (check ownership of $QUEUE_DIR)"
@@ -275,7 +286,7 @@ process_trigger() {
     return 0
   fi
   case "$action" in
-    wake|new|resume|kill) ;;
+    wake|new|resume|close|kill) ;;
     *) refuse "$run_id" "" "unknown action"; return 0 ;;
   esac
 
@@ -313,6 +324,14 @@ process_trigger() {
     args=(--resume "$session_id" --dir "$folder")
   elif [ "$action" = new ]; then
     args=(--new)
+  elif [ "$action" = close ]; then
+    if ! [[ "$window_id" =~ $WINDOW_ID_RE ]]; then
+      refuse "$run_id" "$action" "invalid window id"; return 0
+    fi
+    if ! cut -f1 <<<"$(window_rows)" | grep -qxF -- "$window_id"; then
+      refuse "$run_id" "$action" "window not open in the session"; return 0
+    fi
+    args=(--close-window "$window_id")
   elif [ "$action" = kill ]; then
     args=(--kill)
   fi

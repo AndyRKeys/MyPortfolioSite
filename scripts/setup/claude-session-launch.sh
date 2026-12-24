@@ -7,7 +7,7 @@
 # replacing it. --kill stops it instead, on request only (#642).
 #
 # Usage: claude-session-launch.sh [--session NAME] [--dir DIR] [--mode remote|terminal]
-#                                 [--permission-mode MODE] [--spawn MODE] [--resume ID] [--new] [--kill] [--validate-only]
+#                                 [--permission-mode MODE] [--spawn MODE] [--resume ID] [--new] [--kill] [--close-window ID] [--validate-only]
 #   --validate-only  check the settings and exit; starts nothing (used by the installer)
 #   --resume ID      open conversation ID (a session UUID) in its own tmux window 'r-<first 8
 #                    chars of ID>' of the session, creating the session if it is not running.
@@ -19,6 +19,12 @@
 #                    claude --remote-control --permission-mode MODE; terminal mode: claude.
 #                    Takes no other input. Refused together with --resume or --kill. Used by the
 #                    AI Lab page's New session button (#642).
+#   --close-window ID  close one window of the session by its tmux window id (@<n>), ending
+#                    the Claude process in it; the other windows keep running. The id must
+#                    belong to this session. Closing the last window ends the session (tmux),
+#                    which is then the same as --kill. Already gone is not an error. Refused
+#                    together with any other action. Used by the AI Lab page's per-window
+#                    Close button (#642).
 #   --kill           stop the tmux session (and every window in it, ending any running Claude
 #                    process). Already stopped is not an error. Refused together with --resume.
 #                    Nothing restarts it: the next boot, or Wake on the AI Lab page. Used by the
@@ -69,6 +75,8 @@ RESUME=
 RESUME_SET=0
 KILL=0
 NEW=0
+CLOSE_WINDOW=
+CLOSE_SET=0
 
 # KEY=VALUE lines for known keys only; the file is read, never sourced
 if [ -f "$CONFIG_FILE" ]; then
@@ -93,7 +101,7 @@ SPAWN="${CLAUDE_SESSION_SPAWN:-$SPAWN}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --session|--dir|--mode|--permission-mode|--spawn|--resume)
+        --session|--dir|--mode|--permission-mode|--spawn|--resume|--close-window)
             if [ $# -lt 2 ]; then log "ERROR: $1 needs a value"; exit 2; fi
             case "$1" in
                 --session) SESSION="$2" ;;
@@ -102,6 +110,7 @@ while [ $# -gt 0 ]; do
                 --permission-mode) PERMISSION_MODE="$2" ;;
                 --spawn) SPAWN="$2" ;;
                 --resume) RESUME="$2"; RESUME_SET=1 ;;
+                --close-window) CLOSE_WINDOW="$2"; CLOSE_SET=1 ;;
             esac
             shift 2 ;;
         --validate-only) VALIDATE_ONLY=1; shift ;;
@@ -155,6 +164,17 @@ if [ "$NEW" -eq 1 ] && { [ "$RESUME_SET" -eq 1 ] || [ "$KILL" -eq 1 ]; }; then
     exit 2
 fi
 
+if [ "$CLOSE_SET" -eq 1 ]; then
+    if [ "$NEW" -eq 1 ] || [ "$RESUME_SET" -eq 1 ] || [ "$KILL" -eq 1 ]; then
+        log "ERROR: --close-window cannot be combined with --new, --resume or --kill"
+        exit 2
+    fi
+    if ! [[ "$CLOSE_WINDOW" =~ ^@[0-9]{1,6}$ ]]; then
+        log "ERROR: --close-window needs a tmux window id like @3"
+        exit 2
+    fi
+fi
+
 for bin in tmux claude; do
     if ! command -v "$bin" >/dev/null 2>&1; then
         log "ERROR: $bin not found in PATH=$PATH"
@@ -177,6 +197,36 @@ if [ "$KILL" -eq 1 ]; then
         exit 0
     fi
     log "ERROR: tmux could not stop session '$SESSION'"
+    exit 4
+fi
+
+# ── Close one window: by id, only if it belongs to this session
+if [ "$CLOSE_SET" -eq 1 ]; then
+    if [ "$VALIDATE_ONLY" -eq 1 ]; then
+        echo "[claude-session] settings ok: session=$SESSION close-window=$CLOSE_WINDOW" >&2
+        exit 0
+    fi
+    if ! tmux has-session -t "=$SESSION" 2>/dev/null; then
+        log "window $CLOSE_WINDOW already gone: session '$SESSION' is not running"
+        exit 0
+    fi
+    win_list=$(tmux list-windows -t "=$SESSION" -F '#{window_id}'$'\t''#{window_name}' 2>/dev/null || true)
+    win_found=$(awk -F'\t' -v id="$CLOSE_WINDOW" '$1 == id { print "yes"; exit }' <<<"$win_list")
+    win_name=$(awk -F'\t' -v id="$CLOSE_WINDOW" '$1 == id { print $2; exit }' <<<"$win_list")
+    if [ "$win_found" != yes ]; then
+        log "window $CLOSE_WINDOW already gone from session '$SESSION'"
+        exit 0
+    fi
+    win_count=$(grep -c . <<<"$win_list" || true)
+    if tmux kill-window -t "$CLOSE_WINDOW" 2>/dev/null; then
+        if [ "$win_count" -le 1 ]; then
+            log "closed window $CLOSE_WINDOW ('$win_name'), the last one — session '$SESSION' has ended; Wake starts it again"
+        else
+            log "closed window $CLOSE_WINDOW ('$win_name') in session '$SESSION' — $((win_count - 1)) still open"
+        fi
+        exit 0
+    fi
+    log "ERROR: tmux could not close window $CLOSE_WINDOW in session '$SESSION'"
     exit 4
 fi
 
