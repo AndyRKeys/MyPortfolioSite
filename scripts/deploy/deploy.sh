@@ -14,13 +14,25 @@
 #   deploy.sh --env dev  [branch] [--skip-regression] [--quiet] [--dry-run] [--seed]
 #   deploy.sh --env prod [--rollback <sha>] [--skip-regression] [--quiet] [--dry-run]
 #
-# --seed:    dev only. After a deploy that passed every check, adds sample
-#            posts, travel memories and Workspace tasks (scripts/dev/seed-dev-data.sh).
-#            Skips what's already there. A seeding failure doesn't roll back.
+# --seed:    dev only. After a deploy that passed every check, adds the sample
+#            posts, travel memories, Workspace tasks and notes (scripts/dev/seed-dev-data.sh,
+#            list in backend/scripts/seed-data.js). Skips what's already there.
+#            A seeding failure doesn't roll back.
 #
-# --dry-run: runs all pre-flight checks (env validation, certs, nginx config,
-#            disk space) then prints what would be deployed and exits without
-#            rebuilding containers or running tests.
+# The dev Deploy page can also send --seed, --dry-run and --skip-regression
+# (prod: --dry-run only) through the queued trigger; deploy-daemon.sh checks
+# them and passes these fixed flags (#616).
+#
+# --dry-run: read-only (#616 review). Never switches or resets the checkout
+#            (the caller only fetches origin/<branch>); compares the checkout
+#            with origin/<branch>, runs the pre-flight checks (env validation,
+#            certs, nginx config, disk, ports) on the CURRENT checkout, prints
+#            what a real deploy would do, and exits. Writes nothing but the
+#            deploy log: .env is not rebuilt or migrated (no backup either),
+#            LAN_IP is not written, certs are not generated, stale stacks are
+#            not torn down, no rollback, no last-good marker. The nginx check
+#            starts and removes one throwaway container (`compose run --rm
+#            nginx nginx -t`); the running containers are not touched.
 
 set -euo pipefail
 
@@ -222,10 +234,20 @@ extra_env_checks() {
 # deploy started from the admin console is already being streamed, by path,
 # from the old file. tailLogFile notices the swap and follows the new file.
 
-# shellcheck source=/dev/null
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../ops" && pwd)/rotate-log.sh"
-_rotate_msg=$(rotate_log "$LOG_FILE")
-dstatus log-rotate "${_rotate_msg#\[log-rotate\] }"
+# When the deploy daemon runs this script it has already rotated the log and
+# then written the run's "[deploy-daemon] run=<id>" marker, which the admin
+# console's stream looks for. Rotating again here could move that marker into
+# <log>.1 (#629 review), so the daemon passes DEPLOY_LOG_ROTATED=1 and this
+# step is skipped. Manual runs (SSH, dev-deploy.ps1, prod-deploy.ps1) don't
+# set it and rotate as before.
+if [ "${DEPLOY_LOG_ROTATED:-0}" = "1" ]; then
+  dstatus log-rotate "skip file=$LOG_FILE reason=rotated-by-daemon"
+else
+  # shellcheck source=/dev/null
+  . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../ops" && pwd)/rotate-log.sh"
+  _rotate_msg=$(rotate_log "$LOG_FILE")
+  dstatus log-rotate "${_rotate_msg#\[log-rotate\] }"
+fi
 
 # ── Exit trap — always print deploy report ────────────────────────────────────
 # ddie() calls exit 1 directly, bypassing the report block at the bottom.
@@ -364,7 +386,11 @@ fi
 # ── Record deploy SHA ────────────────────────────────────────────────────────
 # Branch update is always handled by switch-branch.sh before this script runs.
 
-record_deploy_sha
+if [ "$DRY_RUN" = "1" ]; then
+  describe_dry_run_target
+else
+  record_deploy_sha
+fi
 
 show_deployment_info
 
@@ -377,6 +403,13 @@ if [ "$RUN_DEV_CERTS" = "1" ]; then
 fi
 
 if ! check_nginx_config "$NGINX_SERVICE"; then
+  if [ "$DRY_RUN" = "1" ]; then
+    # Nothing was changed, so there is nothing to roll back
+    dstatus dry-run status=failed reason=nginx-config
+    _DEPLOY_REPORT_PRINTED=1
+    print_deploy_status "FAILED" "$DEPLOY_ENV"
+    exit 1
+  fi
   compose_up_with_rollback "$BACKEND_SERVICE" "nginx config test failed"
   print_deploy_status "FAILED" "$DEPLOY_ENV"
   exit 1
@@ -402,7 +435,7 @@ if [ "$DRY_RUN" = "1" ]; then
   dok "All pre-flight checks passed. Would deploy:"
   dinfo "  env:          $DEPLOY_ENV"
   dinfo "  branch:       $BRANCH"
-  dinfo "  commit:       ${NEW_SHA:0:7}"
+  dinfo "  commit:       ${NEW_SHA:0:7} (checkout now at ${PRE_SHA:0:7})"
   dinfo "  compose file: $COMPOSE_FILE"
   dinfo "  service:      $BACKEND_SERVICE"
   dinfo "  health URL:   $HEALTH_URL"
@@ -413,7 +446,10 @@ if [ "$DRY_RUN" = "1" ]; then
   [ "$RUN_BACKUP_CHECK"  = "1" ] && dinfo "  backup check:  would warn if backups absent/stale"
   [ "$SEED"              = "1" ] && dinfo "  seed:          would add sample data once every check has passed"
   dinfo ""
+  dinfo "Nothing was changed: no switch, rebuild, restart, .env edit, backup or rollback."
   dinfo "Re-run without --dry-run to perform the actual deploy."
+  # Without this the EXIT trap would print a FAILED banner after DRY RUN
+  _DEPLOY_REPORT_PRINTED=1
   print_deploy_status "DRY RUN" "$DEPLOY_ENV"
   exit 0
 fi
@@ -465,6 +501,14 @@ run_regression_tests
 # safe rollback target. mark_deploy_good skips it if anything rolled back/failed.
 
 mark_deploy_good
+
+# ── Deploy daemon install (prod, #629 review) ─────────────────────────────────
+# Refresh the installed deploy daemon from main, only after a clean deploy.
+
+if [ "$REGRESSION_RC" -eq 0 ] && [ "${DEPLOY_ROLLED_BACK:-0}" != "1" ]; then
+  refresh_deploy_daemon
+  refresh_claude_session   # AI Lab launcher + daemon copies (#642)
+fi
 
 # ── Sample data (dev, --seed) ─────────────────────────────────────────────────
 # Only after a clean deploy. A failure is reported below but never rolls back.

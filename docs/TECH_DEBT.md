@@ -167,7 +167,6 @@ These are the highest-impact fixes. Address these before any cosmetic debt.
 ### Poor naming
 
 - `[NAMING]` `resources/js/config.js:11-12` — `export const API = API_BASE` comment says "Deprecated alias remains"; verify no callers then delete
-- `[NAMING]` `resources/js/admin/notes.js:1-14` — `initNotes`, DOM ids `private-notes`/`private-project-notes`/`privateProjectNotes` mix three naming styles for the same concept
 - `[NAMING]` `resources/js/script.js:7-9,20-21` — `leftPaddle`, `rightPaddle`, `hsWrap`, `hs`, `portConts` are module-level globals with no comments
 - `[NAMING]` `resources/js/utils/dom.js:14` — `el(tag, attrs)` is too generic; `createEl` would read better in context
 - `[NAMING]` `resources/js/admin/travel.js:5-11` — module-level mutable state (`pendingFiles`, `existingMedia`, `removedMediaIds`, `geoconfirmMap`, `geoconfirmMarker`) without a namespacing object; tech-debt magnets
@@ -260,7 +259,7 @@ These are the highest-impact fixes. Address these before any cosmetic debt.
 - `[HARDCODE]` `docker-compose.yml:53,68-69` — `DB_PORT: 5432`, `SMTP_HOST: smtp.gmail.com`, `SMTP_PORT: 587` inline defaults; SMTP defaults don't match the Microsoft Graph path the codebase actually uses
 - `[HARDCODE]` `docker-compose.yml:21` and `docker-compose.local.yml:3` — `postgres:16-alpine` version string in two places
 - `[HARDCODE]` `docker-compose.yml:95` and `docker-compose.local.yml:73` — `nginx:alpine` image string duplicated
-- `[HARDCODE]` `backend/Dockerfile:4` — `node:20-alpine` baked image version with no `ARG` declaration
+- `[HARDCODE]` `backend/Dockerfile:7` — `node:26-bookworm-slim` baked image version with no `ARG` declaration
 - `[HARDCODE]` `backend/Dockerfile:36` — health check inline script hardcodes port `8080`; conflicts with `EXPOSE ${PORT:-8080}` (substitution doesn't apply at runtime)
 - `[HARDCODE]` `docker-compose.yml:49,51` — `REPO_DIR: /repo` and `DEPLOY_REPO_DIR: /repo` repeated; same path in `backend/routes/deploy.js:11` and `Dockerfile:24`
 - `[HARDCODE]` `docker-compose.local.yml:75` — `ports: "80:80"` hardcoded host port; can collide with other dev laptop apps

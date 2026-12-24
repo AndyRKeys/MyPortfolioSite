@@ -230,7 +230,9 @@ cleanup_stale_compose_projects() {
   fi
 
   local interactive=0
-  if [ "${AUTO_YES:-0}" = "1" ]; then
+  if _dry_run; then
+    interactive=3  # dry run: report only
+  elif [ "${AUTO_YES:-0}" = "1" ]; then
     interactive=2
   elif [ -t 0 ]; then
     interactive=1
@@ -270,6 +272,7 @@ cleanup_stale_compose_projects() {
          case "$reply" in
            ''|y|Y|yes|YES) do_remove=1 ;;
          esac ;;
+      3) dinfo "  dry run — not torn down; a real deploy with --auto-yes would run: docker compose -p $proj down --remove-orphans" ;;
       *) dwarn "  non-interactive run — manually run: docker compose -p $proj down --remove-orphans" ;;
     esac
 
@@ -283,7 +286,11 @@ cleanup_stale_compose_projects() {
     fi
   done
 
-  dstatus stalecleanup status=cleaned stale="${#stale_found[@]}" removed="$removed"
+  if _dry_run; then
+    dstatus stalecleanup status=dry-run stale="${#stale_found[@]}" removed=0
+  else
+    dstatus stalecleanup status=cleaned stale="${#stale_found[@]}" removed="$removed"
+  fi
 }
 
 # ── Dev certificates (HTTPS with self-signed) ──────────────────────────────────
@@ -321,6 +328,13 @@ ensure_dev_certs() {
     should_regenerate=true
   fi
 
+  # Dry run: never write certs — report and stop checking here
+  if [ "$should_regenerate" = true ] && _dry_run; then
+    dstatus certs status=dry-run reason=would-regenerate host="$cert_match"
+    dwarn "Dry run: certificates not generated — a real deploy would (re)generate them for $cert_match"
+    return 0
+  fi
+
   # Generate certificates if needed
   if [ "$should_regenerate" = true ]; then
     if bash "$cert_script" "$lan_ip" "$webauthn_host" 2>&1 | _log_cmd; then
@@ -348,12 +362,22 @@ ensure_dev_certs() {
   fi
 
   # Verify certificate hasn't expired
-  local expiry_date
+  local expiry_date issuer subject cert_kind=self-signed days_left=""
   expiry_date=$(openssl x509 -enddate -noout -in "$cert_file" 2>/dev/null | cut -d= -f2)
+  issuer=$(openssl x509 -issuer -noout -in "$cert_file" 2>/dev/null | sed 's/^issuer=//')
+  subject=$(openssl x509 -subject -noout -in "$cert_file" 2>/dev/null | sed 's/^subject=//')
+  [ -n "$issuer" ] && [ "$issuer" != "$subject" ] && cert_kind=ca-issued
   if [ -z "$expiry_date" ]; then
     dwarn "Could not verify certificate expiry date"
   else
-    dinfo "Certificate expires: $expiry_date"
+    days_left=$(( ( $(date -d "$expiry_date" +%s) - $(date +%s) ) / 86400 ))
+    dinfo "Certificate ($cert_kind) expires: $expiry_date ($days_left days)"
+    # A Let's Encrypt cert (scripts/infra/dev-cert.sh, #626) renews at 30 days
+    # left. Under 21 means the daily renewal is failing. Warn only: an expired
+    # dev cert gives a browser warning, which is no reason to block a deploy.
+    if [ "$cert_kind" = ca-issued ] && [ "$days_left" -lt 21 ]; then
+      dwarn "Dev TLS cert expires in $days_left days. Renewal is failing: check ~/logs/dev-cert-renew.log and run: bash scripts/infra/dev-cert.sh status"
+    fi
   fi
 
   # Verify certificate covers the WebAuthn host (or IP when no host configured)
@@ -367,7 +391,7 @@ ensure_dev_certs() {
     ddie "Certificate files exist but are not readable (permissions issue)"
   fi
 
-  dstatus certs status=ok host="$cert_match"
+  dstatus certs status=ok host="$cert_match" kind="$cert_kind" days_left="${days_left:-unknown}"
   dok "SSL certificates verified and ready for $cert_match"
 }
 
@@ -451,6 +475,25 @@ apply_schema() {
   fi
 }
 
+# ── AI lab queue dir
+
+# Create ~/ai-lab-queue as the deploying user before compose up (#642). The
+# backend bind-mounts it; if it is missing Docker creates it root-owned and the
+# claude-lab daemon (runs as this user) can no longer write status.json.
+ensure_ai_lab_queue_dir() {
+  local dir="${HOME}/ai-lab-queue" owner
+  if [ -d "$dir" ]; then
+    dstatus ai-lab-queue exists dir="$dir"
+  else
+    mkdir -p "$dir"
+    dstatus ai-lab-queue created dir="$dir"
+  fi
+  owner=$(stat -c %u "$dir" 2>/dev/null || echo "")
+  if [ -n "$owner" ] && [ "$owner" != "$(id -u)" ]; then
+    dwarn "[deploy:ai-lab-queue] $dir is owned by uid $owner, not $(id -un) — the claude-lab daemon cannot write to it. Fix: sudo chown -R $(id -un): $dir"
+  fi
+}
+
 # ── Compose and rollback ───────────────────────────────────────────────────────
 
 compose_up_with_rollback() {
@@ -480,6 +523,8 @@ compose_up_with_rollback() {
   DEPLOY_VERSION=$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo "dev")
   export DEPLOY_VERSION
   dinfo "DEPLOY_VERSION=$DEPLOY_VERSION"
+
+  ensure_ai_lab_queue_dir
 
   dinfo "Running: docker compose -f $COMPOSE_FILE up -d --build"
 

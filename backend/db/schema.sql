@@ -146,6 +146,19 @@ WHERE post_type = 'travel'
     SELECT 1 FROM post_media pm WHERE pm.post_id = posts.id
   );
 
+-- Background media processing (#174, migration 002; mirrored here in #638).
+-- full_url / thumb_url: the worker's WebP (or video .jpg thumb) derivatives.
+-- media_status: NULL (not processed) | 'pending' | 'ready' | 'error'.
+ALTER TABLE posts
+  ADD COLUMN IF NOT EXISTS full_url    TEXT,
+  ADD COLUMN IF NOT EXISTS thumb_url   TEXT,
+  ADD COLUMN IF NOT EXISTS media_status TEXT;
+
+ALTER TABLE post_media
+  ADD COLUMN IF NOT EXISTS full_url    TEXT,
+  ADD COLUMN IF NOT EXISTS thumb_url   TEXT,
+  ADD COLUMN IF NOT EXISTS media_status TEXT;
+
 -- DB-backed rate limiting for contact form (#79)
 -- One row per IP; window_start resets when the window expires.
 CREATE TABLE IF NOT EXISTS rate_limits (
@@ -310,3 +323,21 @@ CREATE TABLE IF NOT EXISTS workspace_item_tags (
   PRIMARY KEY (tag_id, item_type, item_id)
 );
 CREATE INDEX IF NOT EXISTS workspace_item_tags_item ON workspace_item_tags (item_type, item_id);
+
+-- Workspace notes: Markdown, tagged with the shared tags (#550)
+CREATE TABLE IF NOT EXISTS workspace_notes (
+  id         UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  title      TEXT        NOT NULL,
+  body_md    TEXT        NOT NULL DEFAULT '',
+  pinned     BOOLEAN     NOT NULL DEFAULT false,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS workspace_notes_order ON workspace_notes (pinned DESC, updated_at DESC);
+
+-- Dev sample data flag (#616): set only by the dev seeding code, never by the
+-- create/update APIs. The Deploy page's Remove deletes WHERE is_sample.
+ALTER TABLE posts           ADD COLUMN IF NOT EXISTS is_sample BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE workspace_tasks ADD COLUMN IF NOT EXISTS is_sample BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE workspace_notes ADD COLUMN IF NOT EXISTS is_sample BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE workspace_tags  ADD COLUMN IF NOT EXISTS is_sample BOOLEAN NOT NULL DEFAULT false;

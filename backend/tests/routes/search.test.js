@@ -92,4 +92,15 @@ describe('GET /search', () => {
     const call = findSearchCall();
     expect(call[1][2]).toBe(50);
   });
+
+  // Workspace items (tasks, notes, tags) are admin-only, and this endpoint is
+  // public and cached, so it must never read them (#550)
+  it.each(['all', 'blog', 'travel'])('never queries Workspace tables (type=%s)', async (type) => {
+    pool.query.mockResolvedValue({ rows: [] });
+    const res = await request(app).get(`/search?q=note&type=${type}`);
+    expect(res.status).toBe(200);
+    expect(findSearchCall()).toBeDefined();
+    const sql = pool.query.mock.calls.map(c => (typeof c[0] === 'string' ? c[0] : c[0]?.text ?? ''));
+    expect(sql.filter(q => /workspace_/i.test(q))).toEqual([]);
+  });
 });

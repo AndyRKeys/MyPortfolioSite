@@ -36,7 +36,7 @@ if (!baseUrl) {
 
 // Pages to test — all routes served by nginx.
 // Admin/setup/login pages load static resources without requiring auth.
-const PAGES = ['/', '/blog/', '/travel/', '/login/', '/admin/', '/admin/workspace/', '/admin/workspace/tasks.html', '/setup/'];
+const PAGES = ['/', '/blog/', '/travel/', '/login/', '/admin/', '/admin/workspace/', '/admin/workspace/tasks.html', '/admin/ai-lab.html', '/setup/'];
 
 // ISP-injected inline scripts arrive as blockedURI='inline' but there is no
 // reliable way to tell them from our own inline scripts beyond noting that our

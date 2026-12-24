@@ -7,6 +7,9 @@
 #   cryptroot-unlock
 #   (enter disk encryption passphrase, wait for system to boot)
 #
+# -DryRun $true: fetch main and run deploy.sh --dry-run — no reset of the
+# checkout, rebuild, restart or .env change (#616 review).
+#
 # Usage: .\scripts\deploy\prod-deploy.ps1 [-Hostname <name>] [-Rollback <sha>] [-SkipRegression $true] [-Quiet $true]
 param(
     [string]$Hostname = 'ak-home-server',
@@ -37,6 +40,17 @@ $RemoteHome = (ssh $Hostname 'echo $HOME').Trim()
 $RepoUrl    = 'https://github.com/AndyRKeys/MyPortfolioSite.git'
 $ProdRepo   = "$RemoteHome/MyPortfolioSite"
 
+# A dry run never switches or resets the checkout (#616 review): nginx serves
+# admin/ and resources/ straight from it, so a switch would put the target's
+# frontend live. It only fetches origin/<branch>; deploy.sh --dry-run compares.
+if ($DryRun) {
+    $switchName = 'git fetch'
+    $switchCmd  = "git -C `"$ProdRepo`" fetch --quiet origin `"+refs/heads/main:refs/remotes/origin/main`""
+} else {
+    $switchName = 'switch-branch.sh'
+    $switchCmd  = "bash `"$ProdRepo/scripts/deploy/switch-branch.sh`" `"main`" `"$ProdRepo`""
+}
+
 $remoteCommand = @"
 if [ ! -d "$ProdRepo/.git" ]; then
     git clone "$RepoUrl" "$ProdRepo"
@@ -47,11 +61,11 @@ mkdir -p "$RemoteHome/logs"
 if [ -f "$ProdRepo/scripts/ops/rotate-log.sh" ]; then
     bash "$ProdRepo/scripts/ops/rotate-log.sh" "$RemoteHome/logs/prod-deploy.log" >> "$RemoteHome/logs/prod-deploy.log" 2>&1
 fi
-bash "$ProdRepo/scripts/deploy/switch-branch.sh" "main" "$ProdRepo" >> "$RemoteHome/logs/prod-deploy.log" 2>&1
+$switchCmd >> "$RemoteHome/logs/prod-deploy.log" 2>&1
 SWITCH_RC=`$?
 tail -n 30 "$RemoteHome/logs/prod-deploy.log"
 if [ "`$SWITCH_RC" -ne 0 ]; then
-    echo "[ERROR] switch-branch.sh failed (exit `$SWITCH_RC) — aborting deploy without building. See $RemoteHome/logs/prod-deploy.log"
+    echo "[ERROR] $switchName failed (exit `$SWITCH_RC) — aborting without building. See $RemoteHome/logs/prod-deploy.log"
     exit `$SWITCH_RC
 fi
 bash "$ProdRepo/scripts/deploy/deploy.sh" --env prod $flagStr

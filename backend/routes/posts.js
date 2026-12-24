@@ -27,13 +27,15 @@ const postsRateLimit = rateLimit(rateLimiterOptions({
 
 // ── Helpers
 
-async function insertPost(post_type, title, body_markdown, post_date, published_at) {
+// isSample (#616) is for the dev seeding code only (utils/devSeed.js): no
+// request schema has an is_sample field, so the API can't set it.
+export async function insertPost(post_type, title, body_markdown, post_date, published_at, { isSample = false } = {}) {
   const slug   = await findUniqueSlug(pool, slugify(title));
   const result = await pool.query(
-    `INSERT INTO posts (post_type, title, slug, body_markdown, post_date, published_at)
-     VALUES ($1, $2, $3, $4, $5, $6)
+    `INSERT INTO posts (post_type, title, slug, body_markdown, post_date, published_at, is_sample)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
      RETURNING *`,
-    [post_type, title.trim(), slug, body_markdown || '', post_date, published_at]
+    [post_type, title.trim(), slug, body_markdown || '', post_date, published_at, isSample]
   );
   return result.rows[0];
 }

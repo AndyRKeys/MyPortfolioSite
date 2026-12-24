@@ -92,7 +92,13 @@ process.on('SIGTERM', () => {
   logger.info('[shutdown] SIGTERM received, closing connections');
   server.close(async () => {
     logger.info('[shutdown] Server closed, exiting');
-    if (boss) await boss.stop().catch(() => {});
+    // Under the 10s forced exit below: a job still running after 8s is left
+    // active and pg-boss retries it once it expires.
+    if (boss) {
+      await boss.stop({ graceful: true, timeout: 8000 })
+        .then(() => logger.info('[boss] pg-boss stopped'))
+        .catch((err) => logger.warn({ err: err.message }, '[boss] pg-boss stop failed'));
+    }
     process.exit(0);
   });
   // Force exit after 10s if connections don't close

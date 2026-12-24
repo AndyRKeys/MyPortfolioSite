@@ -44,7 +44,7 @@ For a high-level view of where the project is heading and current priorities, se
 
 - Docker Desktop (recommended)
 - A passkey-capable browser (Chrome, Safari, Edge)
-- Node.js 20+ only needed if running without Docker
+- Node.js 26+ only needed if running without Docker (the backend image runs Node 26 LTS)
 
 ### Working against the dev server (preferred)
 
@@ -175,8 +175,10 @@ git commit -m "Description of change"
 git push -u origin feature/issue-N-short-description
 gh pr create --base dev --title "..." --body "Closes #N"
 
-# After testing on dev — cut a release branch and PR it to main to deploy
+# After testing on dev — cut a release branch and PR it to main to deploy.
+# release/* takes one push, so commit the release notes and changelog first.
 git checkout -b release/YYYY-MM-DD origin/dev
+git commit -am "docs: release notes for YYYY-MM-DD"
 git push -u origin release/YYYY-MM-DD
 gh pr create --base main --head release/YYYY-MM-DD --title "Release: ..."
 ```
@@ -253,14 +255,16 @@ scripts/
 ├── dev/
 │   ├── dev-local.ps1           Windows wrapper for all local dev commands
 │   ├── dev-local.sh            Bash equivalent (Linux/Mac/WSL)
-│   └── seed-dev-data.sh        Seed sample posts, travel and tasks (Seed-DevData.ps1 on Windows)
+│   └── seed-dev-data.sh        Seed sample posts, travel, tasks and notes via backend/scripts/seed-dev.js (Seed-DevData.ps1 on Windows; also the dev Deploy page, #616)
 ├── deploy/
 │   ├── deploy.sh               Unified deploy script — env-aware via --env dev|prod
 │   ├── deploy-lib.sh           Shared helpers; loads the deploy-lib-*.sh sub-libraries
 │   ├── switch-branch.sh        Updates repo to a branch before deploy runs
+│   ├── git-ownership-lib.sh    Stops with the chown fix if .git has files owned by another user
 │   ├── dev-deploy.ps1          Trigger dev deploy from Windows via SSH
 │   ├── prod-deploy.ps1         Trigger prod deploy from Windows via SSH
-│   ├── deploy-daemon.sh        Host service that runs deploys queued by the admin panel
+│   ├── deploy-daemon.sh        Host service that runs deploys queued by the admin panel (switches branch first)
+│   ├── install-deploy-daemon.sh  Installs the daemon to ~/.local/lib/deploy-daemon (systemd runs that copy)
 │   ├── check-server-ready.sh   Read-only prerequisite check for a new server
 │   └── server-setup.sh         First-time Ubuntu Server provisioning
 ├── config/                     Nginx templates, security headers, systemd unit
@@ -268,11 +272,12 @@ scripts/
 │   ├── db-backup.sh            Daily database and uploads backup (cron)
 │   ├── db-restore.sh           Restore a database dump
 │   └── offsite-sync.sh         Offsite copy via rclone (not configured)
-├── infra/                      Certbot hooks, DDNS setup, network diagnostics
+├── infra/                      Certbot hooks, DDNS setup, dev Let's Encrypt cert, network diagnostics
 ├── monitoring/                 monitor.sh, install-monitor.sh, watch-logs.sh
-├── setup/                      Dev certs, systemd autostart, nuclear-rebuild.sh
+├── setup/                      Dev certs, systemd autostart, Claude Code session at boot (install-claude-session.sh, #641) and the AI Lab daemon (ai-lab-daemon.sh, #642), nuclear-rebuild.sh
 ├── ops/
 │   ├── server-update.ps1       Install OS updates over SSH
+│   ├── claude-session.ps1      Attach to the server's Claude Code tmux session, starting it if needed (#641)
 │   ├── generate-service-token.js  Scoped JWTs for deploy automation
 │   ├── migration-*.sh          Capture, back up and restore for a host migration
 │   ├── rotate-log.sh           Size-based log rotation helper (>5 MB, keep 5) — #559
@@ -288,6 +293,8 @@ scripts/
 │   ├── test-prune-client-errors.sh  Client error clean-up tests on real PostgreSQL (CI)
 │   ├── test-deploy-messages.sh Deploy steps warn only when something is wrong (CI)
 │   ├── test-nginx-versions.sh  Pages link to versioned styles and scripts (CI)
+│   ├── test-claude-session.sh  Claude Code session launcher and installer (CI)
+│   ├── test-ai-lab-daemon.sh   AI Lab host daemon (CI)
 │   ├── test-workspace-db.sh    Workspace tables and API on real PostgreSQL (CI)
 │   ├── test-workspace-format.mjs  Workspace page text and grouping (CI)
 │   ├── lib-postgres.sh         Throwaway PostgreSQL server shared by the tests that need one

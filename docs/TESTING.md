@@ -38,7 +38,7 @@ Dev and prod deploy scripts now run automated checks as part of every deployment
 
 - **Backend startup env validation** (#357) — on boot the backend asserts every required env var (`PORT`, `DB_*`, `JWT_SECRET`, `WEBAUTHN_*`, `FRONTEND_URL`, `SITE_HOST`, `ADMIN_EMAIL`) is present and non-empty via `validateEnvOrExit()` in `backend/utils/validateEnv.js`. A var defined in `.env` but not bridged into the compose `environment:` block resolves to empty in the container; the backend then logs each missing var and exits 1, so the deploy fails fast (and rolls back) instead of serving traffic with broken config. This closes the gap that let `SITE_HOST` reach the container undefined.
 - **Backend Vitest suite** runs inside the already-deployed container (`backend` on both dev and prod). If `npm test` fails in the container, the deploy script rolls back to a known-good state and marks the deploy as failed.
-- **SSL certificate health** (prod only, warn-only, #554) — `check_ssl_cert_health` reads the cert nginx actually serves on `localhost:443` and logs days until expiry: `[WARN]` under 21 days (certbot should have renewed at 30), `[ERROR]` lines if already expired. It also warns if the certbot systemd timer or the nginx stop/start renewal hooks are missing. Never fails the deploy — a failed deploy can't renew a cert — but the lines appear in every deploy report. See `docs/PROD_ENVIRONMENT.md` §SSL renewal.
+- **SSL certificate health** (prod only, warn-only, #554) — `check_ssl_cert_health` reads the cert nginx actually serves on `localhost:443` and logs days until expiry: `[WARN]` under 21 days (certbot should have renewed at 30), `[ERROR]` lines if already expired. It warns, naming the missing one, if the certificate doesn't cover both `DOMAIN` and `www.DOMAIN` (#608). It also warns if the certbot systemd timer or the nginx stop/start renewal hooks are missing. Never fails the deploy — a failed deploy can't renew a cert — but the lines appear in every deploy report. See `docs/PROD_ENVIRONMENT.md` §SSL renewal.
 - **HTTP regression smoke tests** run via `scripts/tests/test-regression.sh` against the live site (dev: `https://<SITE_HOST>:3001`, prod: `https://<SITE_HOST>`). These tests hit core public and auth-protected endpoints and will also fail the deploy if they do not pass. This includes a **CORS origin check** (#357): a `GET /api/health` with `Origin: https://<SITE_HOST>` (port omitted, as browsers send it) must not be CORS-rejected — catching the case where `SITE_HOST` is missing/wrong in the container and every site-host origin returns 500. The health endpoint is used (not `POST /api/debug/errors`) so the smoke test does not write to the `client_errors` table and trigger false alert emails.
 - **Post-deploy email (prod only)** runs after the regression suite passes and nothing rolled back. `backend/scripts/send-deploy-email.js` runs inside the backend container and sends a **real email to `ADMIN_EMAIL`** (subject `✅ prod deploy OK — <branch>@<commit>`) through the live transport, Outlook Graph or SMTP. That proves magic-link and alert mail actually deliver. The log line is `[deploy:deploy-email] status=ok|skipped|warn`. It is **warn-only**: a mail failure is reported loudly but doesn't roll back a healthy deploy. No email means mail is broken, so check the deploy log for the reason. Tests themselves never send mail (see the isolation note below).
 
@@ -68,10 +68,10 @@ bash scripts/tests/test-deploy-rollback.sh   # expect: Passed: 23  Failed: 0
 bash scripts/tests/test-log-rotate.sh        # expect: Passed: 12  Failed: 0
 ```
 
-`scripts/tests/test-backup.sh` (#592) runs the real `db-backup.sh` and `offsite-sync.sh` in a throwaway home folder, with `docker` and `rclone` stubbed. It covers a good run with a checksum-verified restore, an empty volume, stopped containers, truncated or incomplete backups, rotation (including the latest-three rule), and what gets copied offsite. It runs in the same workflow, on PRs touching `scripts/backup/`.
+`scripts/tests/test-backup.sh` (#592) runs the real `db-backup.sh` and `offsite-sync.sh` in a throwaway home folder, with `docker` and `rclone` stubbed. It covers a good run with a checksum-verified restore, an empty volume, stopped containers, truncated or incomplete backups, rotation (including the latest-three rule), owner-only permissions (#587), and what gets copied offsite. It runs in the same workflow, on PRs touching `scripts/backup/`.
 
 ```bash
-bash scripts/tests/test-backup.sh            # expect: Passed: 35  Failed: 0
+bash scripts/tests/test-backup.sh            # expect: Passed: 41  Failed: 0
 ```
 
 `scripts/tests/test-restore.sh` (#597) runs the real `db-restore.sh` against a throwaway PostgreSQL server in a temp folder; only `docker` is stubbed. It covers good restores, damaged or incomplete backups, failures part way (the live database must be untouched), and a backend that won't restart. It runs in the same workflow. It needs PostgreSQL's server programs (`apt install postgresql`, or set `PG_BIN`) and can't run as root.
@@ -86,45 +86,137 @@ bash scripts/tests/test-restore.sh           # expect: Passed: 21  Failed: 0
 bash scripts/tests/test-prune-client-errors.sh   # expect: Passed: 8  Failed: 0
 ```
 
-`scripts/tests/test-deploy-messages.sh` (#610) checks that the health check and schema steps print warnings only when something is wrong. Same workflow and requirements.
+`scripts/tests/test-deploy-messages.sh` (#610, #642) checks that the health check and schema steps print warnings only when something is wrong, and that `ensure_ai_lab_queue_dir` creates `~/ai-lab-queue` (once, with no warning) and reports it as existing on a re-run. Same workflow and requirements.
 
 ```bash
-bash scripts/tests/test-deploy-messages.sh   # expect: Passed: 8  Failed: 0
+bash scripts/tests/test-deploy-messages.sh   # expect: Passed: 10  Failed: 0
 ```
 
-`scripts/tests/test-deploy-seed.sh` (#548) checks that `deploy.sh --seed` is refused on prod, that seeding runs only after a clean deploy and never rolls one back, and that the seed script adds nothing twice. Same workflow; it needs only bash.
+`scripts/tests/test-claude-session.sh` (#641) covers `scripts/setup/claude-session-launch.sh` and `install-claude-session.sh`. It checks the command each mode builds, that settings are read from the config file without being sourced, the refusals (`bypassPermissions`, unknown modes, unsafe session names, missing folder or tmux), and that an existing session is never replaced or killed. For the installer: the files and unit it writes, linger, the exit codes, and that uninstall never stops a running session. tmux, claude, systemctl, loginctl and sudo are stubs and HOME is a temp folder. Same workflow; it needs only bash.
 
 ```bash
-bash scripts/tests/test-deploy-seed.sh   # expect: Passed: 11  Failed: 0
+bash scripts/tests/test-claude-session.sh    # expect: Passed: 140  Failed: 0
 ```
 
-`scripts/tests/test-nginx-versions.sh` (#612) runs nginx with each of the three templates and checks that every page links to styles and scripts with a `?v=<commit>` version, so browsers fetch new ones after a deploy. Same workflow; it needs `nginx`, `envsubst`, `openssl` and `curl`.
+It also covers the #642 additions: Wake reopening a `main` window in a session left without one (left alone when any non-`r-`/`n-` window is open; a fresh session's window is named `main`), the installer's `--allow-envs` (default `prod`, written to the config, malformed lists refused, `--refresh` noting a config without it), `--resume ID` (the window name `r-<id8>`, the command per mode, an already-open conversation left alone, a malformed id refused), `--refresh` (not installed is skipped; only changed scripts are swapped, by rename; settings, units and sudo untouched; claude-lab restarted only when the daemon changed; a broken source leaves the copies alone) and the deploy hook `refresh_claude_session` (prod deploys of `main` only, never fatal), `--close-window @<n>` (closes that window by id and leaves the others, says when it was the last one, an id not in the session is already gone, bad ids and combinations refused), `--new` (an `n-<MMDD-HHMMSS>` window, the command per mode with no `--resume`, a new window in a running session, refused with `--resume` or `--kill`) and the installer's AI Lab part (the daemon copy, `claude-lab.service`, `~/ai-lab-queue`, `--no-lab`, exit 7 for an unwritable queue dir, and uninstall removing the lab unit).
+
+`scripts/tests/test-ai-lab-daemon.sh` (#642) covers `scripts/setup/ai-lab-daemon.sh` by sourcing it, with tmux, claude and the launcher stubbed and HOME a temp folder. It checks `ALLOW_ENVS` (a trigger from an unlisted env, or with none, is refused before anything runs; exact names only; config key, default `prod`, env override; `allow_envs` in status.json), `status.json` (shape, at most 10 conversations newest first, titles and branches read from the transcripts, titles cut at 120 characters without splitting a UTF-8 character, `open` for a running window, a `--resume` process, a live session file in `~/.claude/sessions` (and not for a dead pid, a reused pid with another start time, or a file named for another pid; `.key` files never read), or a transcript written in the last 2 minutes, `AI_LAB_OPEN_WINDOW_SECONDS`), and the triggers: a wake runs the launcher, a new passes only `--new` (even when the trigger carries a folder or id), a close passes only `--close-window <id>` and only for an id in the live tmux list (`window_list` in status.json gives id and name per window), a resume passes only the validated id and the folder from the daemon's own list, and refusals (unknown action, bad run or session id, id not in the list, conversation already open, trigger too old or dated in the future) write a result and never run the launcher. Triggers are deleted before they run, results older than 24 h are pruned, and nothing logged contains a title. Same workflow; it needs bash and jq.
 
 ```bash
-bash scripts/tests/test-nginx-versions.sh   # expect: Passed: 9  Failed: 0
+bash scripts/tests/test-ai-lab-daemon.sh    # expect: Passed: 97  Failed: 0
 ```
 
-### Workspace tests (#548)
+**AI Lab backend (#642)** (inside the backend container: `npm test -- tests/routes/ai-lab tests/utils/aiLabQueue`). `tests/routes/ai-lab.test.js` (54 cases) runs the routes against a real temp queue folder (`AI_LAB_QUEUE_DIR`): status as not-configured, missing, stale (last list kept), invalid and fresh, unknown fields and bad ids dropped, `no-store`; every action answers 403 and queues nothing when the daemon's `allow_envs` doesn't list this site (status says `env_allowed`); close accepts only a window id from the fresh list (400 malformed or extra key, 404 unknown or session not running) and audits the id and name; wake and new each write one atomic trigger, audit it and answer 202 (new ignores any body fields), and answers 409 (daemon stale), 503 (not mounted) or 500 (write failed, nothing audited); resume refuses a malformed id or an extra key (400), an id not in the fresh list (404) and an open conversation (409), queues a listed one with the session id audited, and never logs a title; `GET /ai-lab/runs/:runId` answers 400, 202 pending or the result; the 11th wake, new, resume, close or kill in the window is a 429 even with a valid admin JWT (the read limit stays owner-exempt). `tests/utils/aiLabQueue.test.js` (12 cases) covers the env var read at call time, freshness with an injected clock, field cleaning (including `allow_envs`), trigger shape and no temp file left, two triggers in the same millisecond getting different names, and result reads. The deploy side (`ensure_ai_lab_queue_dir` creating `~/ai-lab-queue`) is checked in `scripts/tests/test-deploy-messages.sh`. The admin E2E block **I5f** (backend/scripts/tests/test-admin-e2e.js) loads `/admin/ai-lab.html` with an intercepted status, checks that a hostile title is escaped, the folder shows its last segment only, the daemon shows Online with Wake enabled and no console errors, that the Open windows list shows what each window holds (escaped), Close confirms and posts only the window id, that Wake and New session each post an empty body and disable the buttons while the run is pending, that Stop Claude confirms first, and that a site not in ALLOW_ENVS gets every control disabled with the reason shown. **POSTs to `/api/ai-lab` are always answered by the test and never sent**, so a deploy never wakes the real session. The AI Lab page is also in the CSP and public-pages checks, and the E2E sub-nav and dashboard counts are now 11 and 10.
+
+The #642 smoke test is `scripts/tests/Test-PR643.ps1`; add `-Wake` to really queue a wake and poll its result.
+
+`scripts/tests/test-deploy-seed.sh` (#548, #616) checks that `deploy.sh --seed` is refused on prod, that seeding runs only after a clean deploy and never rolls one back, and that `seed-dev-data.sh` runs `node scripts/seed-dev.js` in the backend container (compose file and service from `.env` or the environment), passes its lines through to `run_dev_seed` and fails when it fails. What adding does (skipping what's there, the read-back, `is_sample`) is tested on real PostgreSQL in `backend/tests/db/devSeed.db.test.js`. Same workflow; it needs only bash.
+
+```bash
+bash scripts/tests/test-deploy-seed.sh   # expect: Passed: 13  Failed: 0
+```
+
+`scripts/tests/test-deploy-daemon.sh` (#627) sources the real `deploy-daemon.sh` against throwaway repos whose `switch-branch.sh` and `deploy.sh` are stubs that record their calls. It checks that a deploy switches to the requested branch before deploying it, that a failed switch skips the deploy and writes the reason plus the start and `DEPLOY FAILED` banners the dashboard needs, that unsafe branch names (`;`, `$(…)`, `..`, a leading `-`, spaces, newlines) are refused without running anything, that old triggers without `branch` deploy `dev` / `main`, that prod always deploys `main`, that a rollback switches to the deploy branch first only when the repo is on another branch (and isn't run if that switch fails), that `deploy.sh` is told `DEPLOY_LOG_ROTATED=1` when the daemon rotated the log (and the real `deploy.sh` then skips its own rotation, but still rotates when run by hand), that the daemon's start-up line says whether it runs from an installed copy, and that a `.git` with files owned by someone else stops the deploy and prints the `chown` fix. It then runs the real `switch-branch.sh` against a throwaway remote: exit 5 with the fix for a foreign-owned `.git`, and a clean switch that leaves no foreign-owned files. Same workflow; it needs bash, git and jq, and never touches `~/deploy-queue` or the real repos. Backend side: `tests/routes/deploy-branch.test.js` (branch validation, what dev queues, Fetch running git as the repo owner), `tests/routes/deploy-branch-prod.test.js` (prod always queues `main`) and `tests/utils/repoGit.test.js`. The admin E2E (`test-admin-e2e.js` I5b) checks that Deploy sends the selected branch on dev and none on prod. Its `POST /api/deploy` is answered by the test itself, so it never queues a deploy.
+
+**Deploy options (#616)**, in the same script: each option maps to its fixed flag (`--seed`, `--dry-run`, `--skip-regression`, in that order), all `false` / `null` / `{}` passes none, prod takes `dry_run` but refuses `seed` and `skip_regression` before the switch, and unknown names (`quiet`, `rollback`, names with `;` or `$(…)`), non-boolean values and non-object `options` refuse the run with the reason between the banners and execute nothing. A rollback ignores options. **Dry run (#616 review):** a dry run (dev feature branch, dev, prod) never calls `switch-branch.sh`; HEAD, branch, `git status` and tracked files of a throwaway clone are unchanged, `origin/<branch>` is fetched, the log has the `dry run — no switch; would deploy … commits_behind=1 files_changed=1` line, and a failed fetch refuses the run with nothing changed. **Option triggers:** a `.opts` trigger older than 30 minutes is refused (a `.json` one of the same age still runs), a fresh one runs, and the glob a pre-#616 daemon uses (`*.json`) never sees an `.opts`. **Features file:** a leftover file is removed at start, the new one has `options_queue=opts`, a new `instance=` per start, pid and commit; the heartbeat refreshes its mtime and stops when the file is another instance's; exit cleanup removes only this instance's file and stops the heartbeat; a queue folder it can't write to is only a WARN. A real daemon process runs an `.opts` and a `.json` trigger oldest first, removes its file on SIGTERM, and after SIGKILL leaves a file whose heartbeat has stopped. Old triggers without `options` are covered by the existing cases, unchanged. Backend side: `tests/routes/deploy-options.test.js` (dev: each option queued, refused ones are a 400 with nothing queued or audited, a 409 with `reason` `missing` / `old-daemon` (no `deploy_options=1`, no `options_queue=opts`, no `instance=`) / `stale` (mtime over a minute old, or far in the future) and the `[deploy] options refused — daemon features … age=` log line, a 30-second-old file still queues, a stale file doesn't block a plain deploy, all-false queues exactly what it did before, the `[deploy] … options=` log line and audit detail, `GET /deploy/status` lists the options and `options_reason`) and `tests/routes/deploy-options-prod.test.js` (prod: only `dry_run`). `tests/utils/deployQueueRun.test.js` checks that a dry run's `DEPLOY DRY RUN` banner ends the stream with status `dry_run`, how `options` is written to the trigger (options → `<ts>-<env>.opts`, plain and rollback → `.json`), and `daemonOptionsStatus` for a missing, fresh, just-stale and first-#616-format file. The admin E2E I5e ticks every option shown and checks the request (dev: three, prod: dry run only), the confirm (says the branch is fetched and nothing is switched, rebuilt or restarted), the "Dry run complete — the branch was fetched…" message and that the options are cleared, and with a stale daemon (`options_reason: stale`) that they are disabled with a note saying so and none are sent. Deploy POSTs are answered by the test.
+
+`scripts/tests/test-deploy-dry-run.sh` (#616 review) runs the real `deploy.sh --env dev feature/x --dry-run --auto-yes` in a temp `HOME` against a checkout cloned from a throwaway origin, with a made-up `.env` that a real deploy would change (outdated `NGINX_SERVICE`, placeholder `LAN_IP`, keys missing from the template, a stale compose stack, no dev certs). `docker`, `ip` and `sudo` are stubs that record their calls. It checks that the checkout's HEAD, branch, status, tracked files and `.env` are unchanged, that no file is created or removed (no `.env.bak-*`, no temp files, no certs), that it ends on `DEPLOY DRY RUN` with no `FAILED` banner after it, the `[deploy:dry-run-target]` line (1 behind, 1 file), that each change is reported instead of made, and that the only docker calls are read-only plus the throwaway `run --rm nginx nginx -t`. Also: a missing `origin/<branch>` and a missing `.env` stop the dry run without creating anything. Same workflow; it needs bash, git, openssl and curl.
+
+```bash
+bash scripts/tests/test-deploy-dry-run.sh   # expect: Passed: 25  Failed: 0
+```
+
+The same script also covers #631 and #632. **Run IDs:** every request's marker `[deploy-daemon] run=<id>` comes before its own output and banners, a malformed `run_id` is ignored, and a trigger without one is logged as `run=-`. **Refusals:** a trigger the daemon can't delete (read-only queue dir) returns 2 and writes its reason between a start and a `DEPLOY FAILED` banner, once, not on every retry. A refusal's reason sits between the banners, so Deploy history shows it. **Lock:** it starts the real daemon in the background. A daemon killed with `SIGKILL` leaves the lock file behind, and that doesn't stop the next daemon running a trigger. Neither does a leftover pre-#631 touch file. A lock held by a live process makes a second daemon log `lock held by another live daemon` and run nothing, and leaves the trigger queued. When the holder dies, the waiting daemon takes over and runs it. It needs `flock` (util-linux) as well.
+
+Backend side of #632: `tests/routes/deploy-stream.test.js` checks that `done` is sent only for the run's own end banner and carries its status (`ok` / `failed` / `rolled_back`). A tail timeout sends `{type:'error', code:'timeout'}`, never `done`, for deploys and rollbacks. Each request gets its own run ID, which goes into the trigger, the tail, the `started` event and the audit row. `GET /deploy/stream?runId=` resumes that run from byte 0, and a malformed `runId` gets 400. A trigger that can't be written (EACCES, ENOSPC) returns a JSON 500 with no SSE, no audit row and no tail. The audit row is written only after the trigger. `tests/utils/deployQueueRun.test.js` runs the real tail on temp files. An overlapping run's `DEPLOY COMPLETE` is ignored until this run's marker, a longer ID that starts the same isn't a match, and resuming from byte 0 finds the marker, including in `<log>.1` after a rotation. A live tail reads the end of the rotated file before following the new one, so a marker written just before a rotation isn't lost. The wait for the marker and the run have separate limits: a run queued behind a long deploy isn't timed out, and a timeout says which limit it hit (`limit: 'marker' | 'run'`). Timeout and abort are reported as such. `writeQueueTrigger` writes `run_id` and throws when the queue folder is missing. The admin E2E I5c (#632, #633), with every POST answered by the test, checks that a `failed` run, a timeout and a queue-write 500 show as red errors, and that an `ok` run shows "Deploy complete". On dev, the most recent non-`dev` branch shows no Roll back buttons and shows the note, and `dev` shows the buttons. On prod, `main` shows the buttons. I5d answers `GET /deploy/branches` with a 429 and checks that dev still shows `dev`'s commits and says the list couldn't be loaded.
+
+```bash
+bash scripts/tests/test-deploy-daemon.sh   # expect: Passed: 221  Failed: 0
+```
+
+`scripts/tests/test-install-deploy-daemon.sh` (#629 review) runs `install-deploy-daemon.sh` with a temp `HOME` and a throwaway repo. It checks that the installed file list matches what `deploy-daemon.sh` sources and covers a fresh install (files, `INSTALLED`, log line) and an idempotent re-install. It checks the refusals: a feature branch, a detached HEAD, uncommitted or broken daemon files, a target inside a checkout, a `current` that isn't a symlink. It also checks the atomic `current` swap with no leftovers, pruning to 3 releases, a failed install leaving the old one in place, the installed daemon sourcing its libraries from its own release, the WARN for an old unit, and the `deploy.sh` hook (prod on `main` only, never fails the deploy). Same workflow; it needs bash and git.
+
+```bash
+bash scripts/tests/test-install-deploy-daemon.sh   # expect: Passed: 50  Failed: 0
+```
+
+`scripts/tests/Test-PR627.ps1` checks the deployed backend from Windows: `POST /api/deploy` needs a login, and with `-Token` a bad or unknown branch gets 400. Refused requests queue nothing, so it never starts a deploy.
+
+`scripts/tests/Test-PR616.ps1` (#616) does the same for sample data and deploy options: `/api/dev/seed` is 404 on prod (even logged in) and 401 without a login on dev; with `-Token`, bad deploy options get 400 (and `seed` / `skip_regression` on prod), `GET /api/deploy/status` lists the env's options, the sample counts load on dev, and a malformed older-copies delete gets 400. It only reads and gets refusals, so it never seeds, removes or deploys. Add `-Env prod` against prod.
+
+`scripts/tests/test-dev-cert.sh` (#626) covers the dev site's Let's Encrypt certificate:
+- `scripts/infra/acme-dns-auth.py`, the certbot hook, against a local stand-in for the acme-dns API. It checks the TXT value is set and stored, that failures (HTTP 401, unreachable, wrong value stored, missing credentials) exit non-zero with the reason, and that the password is never printed.
+- `scripts/infra/dev-cert.sh`, with docker, dig and crontab stubbed and real certificates. It checks that certbot runs as the user and never mounts prod's `/etc/letsencrypt`, that setup stops and prints the CNAME when it is missing, and that install refuses a mismatched key, keeps `.prev` and reloads nginx only on change. It also covers the cron line, renew failures and the expiry warning.
+- That `generate-dev-certs.sh` keeps a CA-issued certificate.
+
+Same workflow; it needs `python3` and `openssl`.
+
+```bash
+bash scripts/tests/test-dev-cert.sh   # expect: Passed: 39  Failed: 0
+```
+
+`scripts/tests/test-ssl-cert-names.sh` (#608) runs the real `check_ssl_cert_health` against self-signed certificates served by `openssl s_server` on a local port: the bare domain only, both names, a wildcard, one name missing, and nothing served. It also checks the name matching directly (case, wildcards covering one label only, look-alike names). Same workflow; it needs only `openssl`.
+
+```bash
+bash scripts/tests/test-ssl-cert-names.sh    # expect: Passed: 15  Failed: 0
+```
+
+`scripts/tests/test-certbot-hooks.sh` (#608) runs the real `install-certbot-hooks.sh` against a throwaway certificate folder, with `sudo`, `snap`, `certbot`, `docker` and `systemctl` stubbed. It checks the hooks are written, that a certificate missing `www` (or the bare domain) is reissued with `--expand` between stopping and starting nginx, without saving hooks into the renewal config, that a certbot failure still starts nginx and leaves the old certificate, and that a second run does nothing. Same workflow; it needs only `openssl`.
+
+```bash
+bash scripts/tests/test-certbot-hooks.sh     # expect: Passed: 13  Failed: 0
+```
+
+`scripts/tests/test-nginx-versions.sh` (#612) runs nginx with each of the three templates and checks that every page links to styles and scripts with a `?v=<commit>` version, so browsers fetch new ones after a deploy. For the prod template it also checks the `www` → `andykeys.me` redirect (#608): HTTPS and HTTP, path and query kept, one hop, security headers sent, and requests by IP still served. Same workflow; it needs `nginx`, `envsubst`, `openssl` and `curl`. Without nginx locally, run it in the prod image: `docker run --rm -v "$PWD":/repo -w /repo nginx:alpine sh -c 'apk add -q bash curl git openssl; git config --global --add safe.directory /repo; bash scripts/tests/test-nginx-versions.sh'`.
+
+```bash
+bash scripts/tests/test-nginx-versions.sh   # expect: Passed: 14  Failed: 0
+```
+
+### Workspace tests (#548, #550)
 
 The main backend tests fake the database, so they can't check ordering, dates or transactions. Two extra suites run on GitHub for every PR that touches the backend or the Workspace pages (`.github/workflows/workspace.yml`):
 
 ```bash
 # Tables and API on a throwaway PostgreSQL. Needs its server programs, and `npm ci` in backend/.
 # Never uses a real site database.
-bash scripts/tests/test-workspace-db.sh            # expect: 3 test files passed, 0 failed
+bash scripts/tests/test-workspace-db.sh            # expect: 8 test files passed, 0 failed
 
 # Text and grouping used by the Workspace pages. Needs Node 22 or later.
 node --test scripts/tests/test-workspace-format.mjs   # expect: pass 6, fail 0
 ```
 
-Put new database tests in `backend/tests/db/*.db.test.js`. The admin browser tests also take one task from adding to deleting on every deploy.
+The database suite covers tasks, tags, notes (search, tag filter, pinned-first order, and a note's tags going when it's deleted) and the schema. The route tests in `tests/routes/workspace-notes.test.js` cover the notes API's validation, login and `Cache-Control: no-store`, and `tests/routes/search.test.js` checks that `/api/search` never queries a `workspace_` table, so notes stay out of public search.
 
-To try the pages with realistic data, seed the dev server, or deploy with `-Seed $true` to seed once the deploy's checks pass. It adds 14 tasks dated from today, so every group on the Tasks page has something and the dashboard shows six under "Due now". Then it reads them back and fails if any is missing, doubled or in the wrong group. Running it again skips anything already there, posts and travel memories included; delete the tasks on the Tasks page to get fresh dates.
+Put new database tests in `backend/tests/db/*.db.test.js`. The admin browser tests also take one task and one note from adding to deleting on every deploy (flows I8 and I9 in `test-admin-e2e.js`).
+
+**Dev sample data (#616).** `tests/db/devSeed.db.test.js` runs on the same throwaway PostgreSQL: migration `006` applies twice and marks no existing row; adding adds every sample flagged `is_sample` and passes its read-back, and adding again adds nothing; a title already there is skipped; only tags the seeding creates are flagged; add and remove refuse to run alongside each other (advisory lock); removing deletes only sample rows while one of your own items of each type with a sample's title stays, with a sample tag you still use; the older-copies step lists unflagged items with sample titles and deletes only confirmed ids that still match; the normal create and update APIs can't set or clear `is_sample`; and the `/dev/seed` routes add, count, remove and write `seed.add` / `seed.remove` on real data, and are 404 off dev. `tests/routes/dev-seed.test.js` covers the routes with the database faked: 404 for every route on prod, another env or none (even logged in, and checked per request), 401 without a login, validation of the older-copies confirm (400, nothing removed), 409 when another add/remove runs, the audit rows and the `[dev-seed]` log lines. `tests/scripts/seed-data.test.js` checks every sample passes the API's create schema and titles are unique. The admin E2E I5e checks the Sample data section is hidden on prod (and `/api/dev/seed` is 404 there) and shown on dev, then, with every change answered by the test so nothing is added or removed, that Add and Remove send the right requests and say what they did, that Remove's confirm gives the counts, and that older copies are listed as text and only the listed ids are sent.
+
+**Schema parity (#638).** `tests/db/schemaParity.db.test.js` builds one database from `schema.sql` and one from `db/migrations/` (through the real migration runner), side by side in two PostgreSQL schemas, and compares every table's columns in `information_schema` (type, length, default, nullability, generated). A migration whose columns aren't copied into `schema.sql`, as happened with `002`'s media columns, fails it. When you add a migration, add the same change to `schema.sql` or this test fails.
+
+**pg-boss 12 (#640).** `tests/db/boss.db.test.js` runs the real pg-boss 12 on the throwaway PostgreSQL. On a fresh database it creates `pgboss_v12`, sends and works a media job with the options the upload routes use (the handler gets an array), and is up to date on a second start. With a v10 schema built from pg-boss 10.4.2's own SQL (`tests/db/fixtures/pgboss-v10-schema.sql`), holding jobs in each state, it checks that pg-boss 12 by itself refuses that schema, and that `initBoss()` leaves the v10 tables as they were (and still insertable, as a rollback needs). It copies only the `created` / `retry` / `active` jobs, with their ids and retry settings, and marks those `cancelled` in `pgboss`; the v12 worker then processes them. A restart copies nothing twice, jobs a rolled-back v10 build queued are copied on the next start, and a job copied just before a crash isn't queued again. `tests/utils/boss.test.js` (main suite, pg-boss and database faked) covers the same decisions and the `[boss]` log lines: start with pg-boss and Node versions, schema created / migrated / up to date, a start failure (rethrown so boot aborts), and a failed copy that logs and leaves the jobs for the next boot.
+
+`scripts/tests/Test-PR640.ps1` (#640) checks a dev deploy of the Node 26 / pg-boss 12 image over SSH: Node 26, pg-boss 12 and cron-parser ≥ 5.11 in the container; the `[boss]` boot lines with no failure; `pgboss_v12` at schema ≥ 49 and no unfinished jobs left in the v10 `pgboss` schema; a send/work round trip on a throwaway queue (`smoke-pr640`, deleted afterwards); the real sharp and ffmpeg tests; and `npm audit --omit=dev` clean. With `-Token` it also uploads a small photo through `/api/upload`, waits for the full and thumb WebP and the `[mediaProcessor] job complete` line, then removes that upload's files.
 
 ```powershell
-# From Windows. Also seeds sample posts and travel memories.
+.\scripts\tests\Test-PR640.ps1 -Token <admin JWT> -Insecure   # expect: Passed: 14  Failed: 0 (12 without -Token)
+```
+
+**Media processing (#634).** `tests/db/travelMedia.db.test.js` runs the real worker (real sharp, throwaway uploads dir) against the throwaway PostgreSQL: an upload processed *before* the travel editor saves ends up `ready` after a create or an edit, an upload still processing stays `pending` until the worker finishes, and `reprocessStuckMedia` (behind `scripts/reprocess-stuck-media.js`) marks ready from disk, processes again, marks a missing original `error`, leaves recent rows alone, changes nothing in a dry run and finds nothing on a second run. In the main suite, which runs at every deploy:
+
+- `tests/workers/mediaProcessor.real.test.js` uses the real sharp and ffmpeg on fixtures it generates (no binary files in the repo): a JPEG tagged EXIF Orientation 6 comes out as an upright portrait in both the full image and the thumb, and a video whose thumb is already there from an earlier attempt is processed without hanging at ffmpeg's overwrite prompt. The ffmpeg test is skipped where ffmpeg isn't installed; the backend image has it.
+- `tests/workers/mediaProcessor.test.js` (sharp and ffmpeg faked) checks `.rotate()` runs before `.resize()`, the ffmpeg flags (`-y`, `-nostdin`) and timeout, that a timed-out ffmpeg marks the job `error`, and the `[media] update matched 0 rows` warning.
+- `tests/utils/mediaDerivatives.test.js` and `tests/utils/mediaReprocess.test.js` cover the derivative paths, the on-disk check and the re-processing decisions.
+
+**Travel CSV import (#635).** `tests/routes/travel-csv.test.js` covers `parseCSV`: a line break, CRLF and escaped quotes (`""`) inside a quoted field, a lone CR, empty fields, with and without a trailing newline, blank lines, a UTF-8 BOM, and the line of an unclosed quote. `tests/routes/travel.test.js` imports a multi-line note as one memory and rejects a file with an unclosed quote (400, nothing imported).
+
+To try the pages with realistic data, seed the dev server, or deploy with `-Seed $true` to seed once the deploy's checks pass, or use **Sample data** on the dev Deploy page. It adds 14 tasks dated from today, so every group on the Tasks page has something and the dashboard shows six under "Due now". It also adds six Markdown notes (headings, lists, a task list, links, code and tables, so the preview has something to show), two of them pinned, tagged `server`, `home`, `site` and `reference`. Then it reads them back and fails if any task is missing, doubled or in the wrong group, or any note is missing, doubled, or added with the wrong tags or pinned state. Running it again skips anything already there, posts, travel memories and notes included; remove the sample data on the Deploy page and add it again to get fresh dates.
+
+```powershell
+# From Windows. Seeds sample posts, travel memories, tasks and notes.
 .\scripts\dev\Seed-DevData.ps1 -Branch <branch deployed to dev>
-# expect: [seed:workspace] check=ok wrong=0 due_now=6 (more if you have tasks of your own)
+# expect: [dev-seed] add — added=46 skipped=0 removed=0 failed=0 check=ok (added=0 skipped=46 on a re-run)
+#         [seed:workspace] check=ok wrong=0 due_now=6 (more if you have tasks of your own)
 ```
 
 ---
@@ -285,8 +377,10 @@ Runs a full authenticated Puppeteer session against the admin panel and exercise
 | 3 | Travel memory create | Form submit → `POST /api/travel` → record appears in list |
 | 4 | Travel memory delete | Delete the test record → record removed from list |
 | 5 | Deploy panel smoke | Deploy section renders and shows environment label |
+| I8 | Workspace task (#548) | Add a tagged task due today → listed under Today and on the dashboard → tick, untick, edit, filter by tag, delete |
+| I9 | Workspace note (#550) | Write a note tagged `[E2E] tag` with hostile Markdown → preview shows the heading but no `<script>`, `onerror` or `javascript:` link, nothing ran, and the safe link has `rel="noopener noreferrer"` → pin (listed under Pinned) → found by search → filtered by tag → delete |
 
-Test records are prefixed `[E2E]` and cleaned up at the start and end of each run. Cleanup is also attempted on failure to avoid data pollution.
+Test records are prefixed `[E2E]` (tags included) and cleaned up through the API at the start and end of each run. Cleanup is also attempted on failure to avoid data pollution.
 
 **Failure policy: hard-fail.** An assertion failure rolls the deploy back (same as Vitest). If Puppeteer fails to launch (e.g. missing Chromium), the test is skipped with a warning and the deploy proceeds.
 
@@ -544,7 +638,8 @@ backend/
     ├── middleware/  ← Validation, error handler, user resolution
     ├── routes/      ← One or more files per route module
     ├── utils/       ← Helpers: email, metrics, migrations, deploy logs, scheduler…
-    ├── workers/     ← Media processor
+    ├── workers/     ← Media processor (faked and real sharp/ffmpeg)
+    ├── db/          ← Real PostgreSQL (`vitest.db.config.js`; see Workspace tests above)
     └── e2e/         ← Playwright specs (not part of `npm test`)
 ```
 

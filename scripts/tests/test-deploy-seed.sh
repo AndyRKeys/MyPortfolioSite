@@ -2,8 +2,7 @@
 # test-deploy-seed.sh — seeding dev from the deploy (--seed), and seeding without duplicates
 #
 # Runs the real deploy.sh argument checks, run_dev_seed and seed-dev-data.sh.
-# curl, `docker compose` and the seed script's backend are stubs: nothing is
-# deployed and no server is contacted.
+# `docker compose` is a stub: nothing is deployed and no server is contacted.
 #
 # Usage:  bash scripts/tests/test-deploy-seed.sh   (needs bash, sed, grep)
 
@@ -47,33 +46,35 @@ assert "after a rollback it doesn't seed, and says why" '[[ "$OUT" == *"STATUS s
 REGRESSION_RC=1 run run_dev_seed
 assert "after failed regression tests it doesn't seed" '[[ "$OUT" == *"STATUS seed status=skipped reason=regression-failed"* ]]'
 
-echo "── seed-dev-data.sh skips what's already there"
-POSTS="$WORK/posts"; : > "$POSTS"
-# curl: lists return the titles posted so far; posts are recorded; everything else is 200
-curl() {
-  local out="" method=GET url="" data=""
-  while [ $# -gt 0 ]; do
-    case "$1" in -o) out="$2"; shift 2 ;; -X) method="$2"; shift 2 ;; -d) data="$2"; shift 2 ;; -w|-H) shift 2 ;; -*) shift ;; *) url="$1"; shift ;; esac
-  done
-  if [ "$method" = POST ]; then
-    printf '%s\n' "$data" | sed -n 's/^ *"title": *"\(.*\)",$/\1/p' >> "$POSTS"; echo '{}' > "$out"
-  elif [[ "$url" == */all ]]; then
-    { printf '['; sed 's/.*/{"id":1,"title":"&","slug":"x"},/' "$POSTS" | tr -d '\n' | sed 's/,$//'; printf ']'; } > "$out"
-  fi
-  printf 200
+echo "── seed-dev-data.sh runs the shared seeder in the backend container (#616)"
+# What adding does (skip what's there, read back, is_sample) is tested on real
+# PostgreSQL in backend/tests/db/devSeed.db.test.js. Here: the wrapper calls
+# seed-dev.js in the right container, passes its lines through for
+# run_dev_seed, and fails when it fails.
+DOCKER_ARGS="$WORK/docker-args"
+docker() {
+  printf '%s\n' "$*" > "$DOCKER_ARGS"
+  echo "  [OK]   Blog: x"; echo "  Seeded : 1 items"; echo "  Skipped: 45 items (already there)"
+  echo "[seed:workspace] check=ok wrong=0 due_now=6"
+  return "${DOCKER_RC:-0}"
 }
-docker() { echo "[seed:workspace] check=ok wrong=0 due_now=6"; }
-export -f curl docker; export POSTS
-seed() { OUT=$(cd "$WORK" && TOKEN=x BASE_URL=https://dev.test bash "$ROOT/scripts/dev/seed-dev-data.sh" 2>&1); RC=$?; }
-seed; first=$(wc -l < "$POSTS")
-assert "first run adds all 26 posts and memories" '[ "$RC" -eq 0 ] && [ "$first" -eq 26 ] && [[ "$OUT" == *"Seeded : 26 items"* ]]'
-seed
-assert "second run adds none, and says they were skipped" '[ "$RC" -eq 0 ] && [ "$(wc -l < "$POSTS")" -eq 26 ] && [[ "$OUT" == *"Skipped: 26 items"* ]]'
-sed -i '/^London — Spring 2025$/d' "$POSTS"; seed
-assert "only what's missing is added again" '[ "$(grep -c "^London — Spring 2025$" "$POSTS")" -eq 1 ] && [[ "$OUT" == *"Seeded : 1 items"* ]]'
-curl() { [ "$*" != "${*%/all}" ] && { printf 500; return; }; printf 200; }; export -f curl
-seed
-assert "if the existing titles can't be read, nothing is added and it fails" '[ "$RC" -eq 1 ] && [[ "$OUT" == *"Couldn'"'"'t list existing"* ]] && [[ "$OUT" != *"[OK]"* ]]'
+export -f docker; export DOCKER_ARGS
+seed() { OUT=$(cd "$WORK" && bash "$ROOT/scripts/dev/seed-dev-data.sh" 2>&1); RC=$?; }
+rm -f "$WORK/.env"; seed
+assert "runs node scripts/seed-dev.js in the backend service of docker-compose.yml" '[ "$(cat "$DOCKER_ARGS")" = "compose -f docker-compose.yml exec -T backend node scripts/seed-dev.js" ]'
+assert "passes the seeder's lines through, exit 0" '[ "$RC" -eq 0 ] && [[ "$OUT" == *"Seeded : 1 items"* ]] && [[ "$OUT" == *"[seed:workspace] check=ok"* ]]'
+printf 'COMPOSE_FILE=docker-compose.dev.yml\nBACKEND_SERVICE=api\n' > "$WORK/.env"; seed
+assert "takes the compose file and service from .env" '[ "$(cat "$DOCKER_ARGS")" = "compose -f docker-compose.dev.yml exec -T api node scripts/seed-dev.js" ]'
+COMPOSE_FILE=x.yml BACKEND_SVC=y seed
+assert "explicit COMPOSE_FILE / BACKEND_SVC win over .env" '[ "$(cat "$DOCKER_ARGS")" = "compose -f x.yml exec -T y node scripts/seed-dev.js" ]'
+rm -f "$WORK/.env"
+DOCKER_RC=1 seed
+assert "a failed seeder fails the script, and says so" '[ "$RC" -eq 1 ] && [[ "$OUT" == *"Seeding FAILED (exit 1)"* ]]'
+cp "$ROOT/scripts/dev/seed-dev-data.sh" "$REPO_DIR/scripts/dev/seed-dev-data.sh"
+DOCKER_RC=0; export DOCKER_RC
+: > "$LOG_FILE"; run run_dev_seed
+assert "run_dev_seed reads the real script's counts" '[[ "$OUT" == *"STATUS seed status=ok added=1 skipped=45 workspace=ok"* ]]'
+unset DOCKER_RC
 
 echo
 echo "Passed: $PASS  Failed: $FAIL"

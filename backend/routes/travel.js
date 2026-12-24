@@ -19,6 +19,7 @@ import { wrapMulter } from '../utils/wrapMulter.js';
 import { getBoss } from '../utils/boss.js';
 import { mediaUpload } from '../utils/mediaUpload.js';
 import { UPLOADS_ORIGINAL_DIR } from '../utils/paths.js';
+import { reconcilePendingMedia } from '../utils/mediaDerivatives.js';
 
 const router = Router();
 
@@ -106,6 +107,50 @@ async function replaceMedia(client, postId, mediaItems) {
   );
 }
 
+// After a save commits, mark pending uploads the worker already finished as
+// ready (#634: the job can finish before the editor saves the row). Never
+// fails the save — a miss here only leaves the row pending, as before.
+async function reconcileAfterSave(postId) {
+  try {
+    await reconcilePendingMedia(pool, postId);
+  } catch (err) {
+    logger.warn({ err: err.message, postId }, `[media] reconcile after save failed — post=${postId}`);
+  }
+}
+
+// Inserts one travel memory (and its media) with the given client, inside the
+// caller's transaction; returns its id. body is CreateTravelSchema's output.
+// isSample (#616) is for the dev seeding code only (utils/devSeed.js): no
+// request schema has an is_sample field, so the API can't set it.
+export async function insertTravel(client, body, { isSample = false } = {}) {
+  const { title, location, notes, media_items, lat, lng, post_date, publish } = body;
+  const latVal      = lat  != null ? parseFloat(lat)  : null;
+  const lngVal      = lng  != null ? parseFloat(lng)  : null;
+  const postDateVal = post_date || null;
+  const publishedAt = publish ? new Date() : null;
+
+  const slug = await findUniqueSlug(client, slugify(title, 'travel'));
+
+  const firstMedia = media_items && media_items.length ? media_items[0] : null;
+  const insert = await client.query(
+    `INSERT INTO posts
+       (post_type, title, slug, body_markdown, post_date, published_at,
+        location, media_url, media_type, lat, lng, is_sample)
+     VALUES ('travel', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+     RETURNING id`,
+    [title.trim(), slug, notes?.trim() || '', postDateVal, publishedAt,
+     location?.trim() || null,
+     firstMedia?.url || null, firstMedia?.type || null,
+     latVal, lngVal, isSample]
+  );
+  const postId = insert.rows[0].id;
+
+  if (media_items && media_items.length) {
+    await replaceMedia(client, postId, media_items);
+  }
+  return postId;
+}
+
 // Public: published travel posts
 router.get('/', travelRateLimit, resolveUser, publicCache(60), async (req, res, next) => {
   try {
@@ -174,40 +219,16 @@ router.post('/', travelRateLimit, resolveUser, authenticate, validate(CreateTrav
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const { title, location, notes, media_items, lat, lng, post_date, publish } = req.body;
+    const { title, publish } = req.body;
     // title guaranteed present by validate()
-
-    const latVal     = lat  != null ? parseFloat(lat)  : null;
-    const lngVal     = lng  != null ? parseFloat(lng)  : null;
-    const postDateVal = post_date || null;
-    const publishedAt = publish ? new Date() : null;
-
-    const slug = await findUniqueSlug(client, slugify(title, 'travel'));
-
-    const firstMedia = media_items && media_items.length ? media_items[0] : null;
-    const insert = await client.query(
-      `INSERT INTO posts
-         (post_type, title, slug, body_markdown, post_date, published_at,
-          location, media_url, media_type, lat, lng)
-       VALUES ('travel', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-       RETURNING id`,
-      [title.trim(), slug, notes?.trim() || '', postDateVal, publishedAt,
-       location?.trim() || null,
-       firstMedia?.url || null, firstMedia?.type || null,
-       latVal, lngVal]
-    );
-    const postId = insert.rows[0].id;
-
-    if (media_items && media_items.length) {
-      await replaceMedia(client, postId, media_items);
-    }
-
+    const postId = await insertTravel(client, req.body);
     await client.query('COMMIT');
+    await reconcileAfterSave(postId);
 
     const result = await pool.query(
       `SELECT ${TRAVEL_COLS} FROM posts p WHERE p.id = $1`, [postId]
     );
-    await logAudit(req, 'travel.create', 'travel', postId, { title: title.trim(), published: !!publishedAt });
+    await logAudit(req, 'travel.create', 'travel', postId, { title: title.trim(), published: !!publish });
     res.status(201).json(result.rows[0]);
   } catch (err) {
     await client.query('ROLLBACK');
@@ -263,6 +284,7 @@ router.put('/:id', travelRateLimit, resolveUser, authenticate, validate(UpdateTr
     }
 
     await client.query('COMMIT');
+    if (media_items !== undefined) await reconcileAfterSave(req.params.id);
 
     const result = await pool.query(
       `SELECT ${TRAVEL_COLS} FROM posts p WHERE p.id = $1`, [req.params.id]
@@ -349,49 +371,71 @@ const importUpload = multer({
   },
 });
 
-// Parse a single CSV line, handling double-quoted fields and escaped quotes ("").
-function parseCSVLine(line) {
+// Parse CSV text into { headers: string[], rows: object[], unclosedQuoteLine }.
+// Each row is a plain object keyed by lowercase header name.
+//
+// One pass over the whole text (#635): a quoted field may contain commas,
+// escaped quotes ("") and line breaks, as Excel and Google Sheets write
+// multi-line notes. (Splitting into lines first cut such a note in two and
+// imported its second half as a separate memory.) CRLF, CR and LF all end a
+// record outside quotes, and are stored as LF inside them. Fields are trimmed;
+// blank lines and a UTF-8 byte-order mark (Excel's "CSV UTF-8") are ignored.
+// unclosedQuoteLine is the line a quote opened on and never closed, else null.
+export function parseCSV(text) {
   // Type guard (CodeQL js/loop-bound-injection): a non-string value with a
   // crafted .length property would make the loop below effectively unbounded.
-  if (typeof line !== 'string') return [];
-  const fields = [];
+  if (typeof text !== 'string') return { headers: [], rows: [], unclosedQuoteLine: null };
+  const src = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+
+  const records = [];
+  let fields   = [];
   let current  = '';
   let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
+  let line     = 1;
+  let quoteLine = null;
+  const endRecord = () => {
+    fields.push(current.trim());
+    // A blank (or whitespace-only) line is one empty field: skip it
+    if (fields.length > 1 || fields[0] !== '') records.push(fields);
+    fields  = [];
+    current = '';
+  };
+
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === '\n') line++;
+    if (inQuotes) {
+      if (ch === '"' && src[i + 1] === '"') {
         // Escaped quote inside a quoted field
         current += '"';
         i++;
+      } else if (ch === '"') {
+        inQuotes = false;
       } else {
-        inQuotes = !inQuotes;
+        current += ch;
       }
-    } else if (ch === ',' && !inQuotes) {
+    } else if (ch === '"') {
+      inQuotes  = true;
+      quoteLine = line;
+    } else if (ch === ',') {
       fields.push(current.trim());
       current = '';
+    } else if (ch === '\n') {
+      endRecord();
     } else {
       current += ch;
     }
   }
-  fields.push(current.trim());
-  return fields;
-}
+  if (current !== '' || fields.length) endRecord();
 
-// Parse CSV text into { headers: string[], rows: object[] }.
-// Each row is a plain object keyed by lowercase header name.
-// Empty lines and CRLF are handled; the header row is normalised to lowercase.
-function parseCSV(text) {
-  const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n').filter(l => l.trim());
-  if (!lines.length) return { headers: [], rows: [] };
-  const headers = parseCSVLine(lines[0]).map(h => h.toLowerCase().trim());
-  const rows    = lines.slice(1).map(line => {
-    const values = parseCSVLine(line);
-    const obj    = {};
+  if (!records.length) return { headers: [], rows: [], unclosedQuoteLine: inQuotes ? quoteLine : null };
+  const headers = records[0].map(h => h.toLowerCase());
+  const rows    = records.slice(1).map(values => {
+    const obj = {};
     headers.forEach((h, i) => { obj[h] = values[i] ?? ''; });
     return obj;
   });
-  return { headers, rows };
+  return { headers, rows, unclosedQuoteLine: inQuotes ? quoteLine : null };
 }
 
 const CSV_TEMPLATE_HEADERS = 'title,location,notes,post_date,lat,lng,publish,photos';
@@ -594,7 +638,19 @@ router.post('/import', travelRateLimit, resolveUser, authenticate,
 
   const csvText = fs.readFileSync(csvPath, 'utf8');
   fs.unlink(csvPath, () => {});
-  const { headers, rows } = parseCSV(csvText);
+  const { headers, rows, unclosedQuoteLine } = parseCSV(csvText);
+  logger.info({ bytes: csvFile.size, records: rows.length, headers, photos: photoFiles.length },
+    `[travel-import] parsed CSV — rows=${rows.length} photos=${photoFiles.length}`);
+
+  // An unclosed quote swallows the rest of the file into one field; importing
+  // that would save garbage, so reject the file and say where to look.
+  if (unclosedQuoteLine) {
+    logger.warn({ line: unclosedQuoteLine }, `[travel-import] rejected — unclosed quote opened on line ${unclosedQuoteLine}`);
+    removeUploadedFiles(photoFiles, 'CSV has an unclosed quote');
+    return res.status(400).json({
+      error: `Invalid CSV — a quote opened on line ${unclosedQuoteLine} is never closed`,
+    });
+  }
 
   if (!headers.includes('title')) {
     logger.warn({ headers }, '[travel/import] CSV missing required title column');

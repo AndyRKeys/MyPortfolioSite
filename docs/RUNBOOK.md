@@ -22,12 +22,65 @@ See **[docs/DEV_ENVIRONMENT.md](./DEV_ENVIRONMENT.md)** and **[docs/PROD_ENVIRON
 ### 0. Deploy daemon (first-time setup and management)
 
 The deploy daemon runs on the host as a systemd service. It polls `~/deploy-queue/`
-for trigger files written by the admin panel and calls `deploy.sh` natively.
+for trigger files written by the admin panel and runs the deploy natively, as your user.
+
+**What a trigger does (#627):**
+
+| Trigger | Daemon runs |
+|---|---|
+| `{"env":"dev","branch":"feature/x"}` | `switch-branch.sh feature/x ~/MyPortfolioSite-dev`, then `deploy.sh --env dev feature/x` |
+| `{"env":"dev"}` (no `branch`, e.g. from before #627) | as above with `dev` |
+| `{"env":"prod", …}` | always `main`: any `branch` is ignored |
+| `{"env":"…","rollback_sha":"abc1234"}` | `deploy.sh --env … --rollback abc1234`. If the repo isn't on the env's deploy branch (`dev` / `main`), `switch-branch.sh <deploy branch>` runs first |
+
+The backend also puts a `run_id` in every trigger (#632). Before anything else for that request, the daemon rotates the deploy log if needed and writes `[deploy-daemon] run=<id> env=… kind=deploy|rollback`. The dashboard's stream shows only the lines after its own marker. A trigger without `run_id` (manual, or from an older backend) is logged as `run=-` and runs normally. The daemon then runs `deploy.sh` with `DEPLOY_LOG_ROTATED=1`, so `deploy.sh` skips its own rotation (`[deploy:log-rotate] … reason=rotated-by-daemon`) and can't move the marker into `<log>.1`. Manual runs (SSH, `*-deploy.ps1`) don't set it and rotate as before. A resumed stream also looks in `<log>.1` for its marker.
+
+- **Rollback on the deploy branch only:** `deploy.sh --rollback` hard-resets whatever is checked out. Since the dashboard can leave the dev repo on any branch, the daemon first checks the branch. If it is already on `dev` (or `main` for prod), it logs `repo already on dev, no switch` and nothing is fetched. Otherwise it logs `repo is on feature/x, not dev; switching to dev first` and runs `switch-branch.sh`. If that fails, the rollback is **not** run and the dashboard shows `switch failed branch=dev … rc=… — rollback NOT run` and `DEPLOY FAILED`.
+
+- `switch-branch.sh` fetches, checks out and hard-resets to `origin/<branch>`, so a dashboard deploy always builds the latest commit on GitHub, whatever branch the folder was on before.
+- If the switch fails, `deploy.sh` is **not** run. The daemon writes the start banner, `[deploy-daemon] switch failed branch=… rc=…` and a `DEPLOY FAILED` banner to `~/logs/<env>-deploy.log`, so the dashboard's output and history show the reason (with the `switch-branch` lines just above it).
+- The same applies to every other refusal for a known env (#632): an unsafe branch name, a foreign-owned `.git`, and a trigger the daemon can't delete (`reason=trigger-not-removable`; written once, not on every retry). The dashboard shows **Deploy failed** instead of waiting. Triggers with no `env` or an unknown one are logged only in the journal (`invalid trigger` / `unknown env`). The backend never writes those, so no dashboard is waiting on them.
+- The daemon re-checks the branch name before it reaches a shell: only `A-Z a-z 0-9 . _ / -`, no `..`, no leading `-`. Anything else is refused with `[deploy-daemon] refused unsafe branch name`. The backend has already checked it against `git branch -r`.
+- Before switching (or rolling back), the daemon and `switch-branch.sh` check that nothing in the repo's `.git` is owned by another user. If something is, they stop and print the fix, for example `sudo chown -R modnar3:modnar3 /home/modnar3/MyPortfolioSite-dev/.git`. `switch-branch.sh` exits 5 in that case.
+
+**Fetch button:** the backend container runs as root, but since #627 it runs every git command (Fetch, the status check's fetch, logs, branch list) as the owner of the repo folder, so nothing in `.git` ends up owned by root. If root-owned files are already there (left by an older backend), Fetch refuses and prints the same `chown` fix in the dashboard output. Check with:
+
+```bash
+# Should print nothing, in both repos
+find ~/MyPortfolioSite-dev/.git ! -user "$USER" | head
+find ~/MyPortfolioSite/.git ! -user "$USER" | head
+```
 
 > **Note:** `jq` is required by the daemon to parse trigger files. Install it once with:
 > `sudo apt install jq`
 
-**Status (2026-12-21): not installed on `ak-home-server`.** Deploys queued from the admin panel will wait and never run until you install it. Deploys from Windows (`*-deploy.ps1`) do not need it.
+**Status (2026-12-22): installed on `ak-home-server`.** Without it, deploys queued from the admin panel wait and never run. Deploys from Windows (`*-deploy.ps1`) do not need it.
+
+**Where the daemon runs from (#629 review):** systemd runs an **installed copy** in `~/.local/lib/deploy-daemon/current/`, not the script in `~/MyPortfolioSite-dev`. The daemon switches that checkout to whatever branch the dashboard deploys. If systemd ran the script from there, a restart or reboot would start the daemon code of the last-deployed feature branch, and that daemon also runs prod deploys. Only the daemon's own files are installed (`deploy-daemon.sh` and the `output-lib.sh` and `git-ownership-lib.sh` it sources). The scripts it calls (`switch-branch.sh`, `deploy.sh`, `rotate-log.sh`) still come from the repo being deployed.
+
+```
+~/.local/lib/deploy-daemon/
+  current -> releases/20261222T180000Z-abc1234    swapped in one rename
+  releases/<UTC time>-<sha7>/                      newest 3 kept
+    deploy-daemon.sh  output-lib.sh  git-ownership-lib.sh
+    INSTALLED                                      source, branch, commit, time
+```
+
+`~/.local/lib` because it belongs to the daemon user, needs no sudo, and is outside every checkout. It isn't on `PATH`, since nobody runs the daemon by hand.
+
+**Installer:** `scripts/deploy/install-deploy-daemon.sh [--source <repo>] [--target <dir>]` (default source: the repo it is in). It installs only from a checkout on `dev` or `main` (exit 3 for any other branch or a detached HEAD). It refuses uncommitted changes in the daemon files (exit 4), a file that fails `bash -n` (5), running as root, a target inside a git checkout, or a `current` that isn't a symlink (6). Each release is staged in a temp dir and `current` is swapped with one `rename`, so a daemon that starts during an install gets either the old set or the new set, never a mix. If a step fails, the old install is left as it was (exit 7). If the files already match `current`, it prints `up to date … nothing changed` and exits 0. Every run logs `[deploy-daemon-install] installed release=… from … branch=… commit=…` or the refusal.
+
+**When it refreshes:** automatically only from released code. After a clean **prod deploy of `main`**, `deploy.sh` runs the installer from `~/MyPortfolioSite` (`[deploy:daemon-install] status=installed restart=needed | up-to-date | skipped | failed`). A failure is a WARN and never fails the deploy. Dev deploys never refresh it, so a feature branch can't replace the daemon, and dev and prod can't keep swapping it between two versions. To try a daemon change on dev before release, install it by hand from the dev checkout while it is on `dev`. The next prod deploy of `main` puts the released version back if they differ.
+
+**Restart to load a new copy:** the running daemon keeps its code until it restarts. Nothing restarts it automatically, so a broken daemon can't take itself down mid-deploy. After the installer (or a prod deploy) says `restart needed`:
+
+```bash
+sudo systemctl restart deploy-daemon
+journalctl -u deploy-daemon -n 5 --no-pager
+# expect: [deploy-daemon] code: installed copy dir=/home/modnar3/.local/lib/deploy-daemon/releases/<…> branch=… commit=…
+```
+
+If the journal shows `WARN: running from … not an installed copy`, the unit still points at a checkout. Do the migration below.
 
 **Install (one-time):**
 
@@ -37,10 +90,30 @@ for trigger files written by the admin panel and calls `deploy.sh` natively.
 # (running as your user) cannot delete trigger files.
 mkdir -p ~/deploy-queue
 
+# Install the daemon's code outside the checkout (repo on dev or main)
+bash ~/MyPortfolioSite-dev/scripts/deploy/install-deploy-daemon.sh
+
 sudo cp ~/MyPortfolioSite-dev/scripts/config/deploy-daemon.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now deploy-daemon
 ```
+
+**Migrating from the old unit (daemon run from `~/MyPortfolioSite-dev/scripts/deploy/`):** once, after the change that added the installer is on `dev`:
+
+```bash
+# 1. Put the dev checkout on dev (the installer refuses any other branch)
+bash ~/MyPortfolioSite-dev/scripts/deploy/switch-branch.sh dev ~/MyPortfolioSite-dev | tail -1
+# 2. Install the daemon's code
+bash ~/MyPortfolioSite-dev/scripts/deploy/install-deploy-daemon.sh
+# 3. Point systemd at it and restart
+sudo cp ~/MyPortfolioSite-dev/scripts/config/deploy-daemon.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl restart deploy-daemon
+# 4. Check
+systemctl show deploy-daemon -p ExecStart | grep -o '/home/[^ ;]*deploy-daemon.sh'
+journalctl -u deploy-daemon -n 5 --no-pager
+```
+
+Step 4 should print `/home/modnar3/.local/lib/deploy-daemon/current/deploy-daemon.sh`, and the journal should show `code: installed copy …` and `lock acquired`.
 
 **Check status:**
 
@@ -54,7 +127,7 @@ sudo systemctl status deploy-daemon
 journalctl -u deploy-daemon -f
 ```
 
-**Restart after updating the daemon script:**
+**Restart after updating the daemon script:** bash reads the installed copy once at start, so a newly installed `deploy-daemon.sh` does nothing until you restart it (see above). The journal then shows `[deploy-daemon] started pid=… (branch deploys #627, flock + run IDs #631/#632, deploy options #616)`, `[deploy-daemon] lock acquired …` and `[deploy-daemon] features file written …`. Until the restart, the old daemon ignores `run_id`. Dashboard deploys still run, but the dashboard can't find their output and reports a timeout after 15 minutes.
 
 ```bash
 sudo systemctl restart deploy-daemon
@@ -64,13 +137,46 @@ sudo systemctl status deploy-daemon
 **Manual trigger (bypass the admin panel):**
 
 ```bash
+# Deploys dev; add "branch":"feature/x" to deploy another branch
 echo '{"env":"dev","requested_at":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}' \
-  > ~/deploy-queue/$(date +%s)-dev.json
+  > ~/deploy-queue/$(date +%s%3N)-dev.json
+# With deploy options (#616) the file must end in .opts, not .json — e.g. a dry run of dev:
+echo '{"env":"dev","branch":"dev","requested_at":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","options":{"dry_run":true}}' \
+  > ~/deploy-queue/$(date +%s%3N)-dev.opts
 ```
 
-> **Troubleshooting — stale lock:** If the daemon appears stuck and won't pick up new triggers,
-> a previous run may have left behind a lock file. Clear it with:
-> `rm -f ~/.deploy-daemon.lock`
+**Deploy options (#616):** a trigger from the Deploy page may carry `"options": {"seed": true, "dry_run": true, "skip_regression": true}`. The daemon checks it again (the backend already did): only those three names, only `true`/`false`, and `seed` / `skip_regression` on dev only. It maps each to a fixed flag (`--seed`, `--dry-run`, `--skip-regression`); nothing from the trigger goes on the command line. Anything else refuses the whole run with `[deploy-daemon] refused deploy options env=… reason=…` between start and `DEPLOY FAILED` banners, before the branch switch. A good run logs `[deploy-daemon] deploy env=… branch=… options=… flags=…` in the deploy log and `triggering deploy … flags=…` in the journal. Rollbacks ignore options (and say so).
+
+**What a dry run does and doesn't touch (#616 review).** A dry run never runs `switch-branch.sh`: the checkout's branch, `HEAD` and working tree stay exactly as they are. That matters because nginx serves `admin/` and `resources/` straight from the checkout, so a switch would put the target's frontend live (and on prod, hard-reset to `origin/main`). The daemon only runs `git fetch origin <branch>` as your user (refs under `.git` change, nothing else) and logs `[deploy-daemon] dry run — no switch; would deploy env=… branch=… from=<branch>@<sha> to=origin/<branch>@<sha> commits_behind=N files_changed=N`. Then `deploy.sh --dry-run` compares the checkout with `origin/<branch>` (`[deploy:dry-run-target] … behind= ahead= files_changed= dirty=`), runs the pre-flight checks **on the current checkout's files** and ends with `🧪 DEPLOY DRY RUN`. It writes only the deploy log: `.env` is not rebuilt or migrated and no `.env.bak-*` is made (it reports `[deploy:envsync] status=dry-run would_add=… would_drop=…`), `LAN_IP` is not written, certs are not generated (`[deploy:certs] status=dry-run`), stale compose stacks are not torn down (even with `--auto-yes`), nothing is rebuilt, restarted or rolled back, and no last-good marker or backup is written. The one container it starts is the throwaway `docker compose run --rm nginx nginx -t`; the running ones are not touched. If the fetch fails the run is refused (`dry run fetch failed … nothing was changed`). `dev-deploy.ps1 -DryRun $true` / `prod-deploy.ps1 -DryRun $true` do the same (fetch, no `switch-branch.sh`).
+
+Quick check after a dashboard dry run: `git -C ~/MyPortfolioSite-dev rev-parse HEAD` and `git -C ~/MyPortfolioSite-dev status --short` show the same as before it.
+
+**Features file and heartbeat (#616).** At start, after taking the lock, the daemon deletes any `~/deploy-queue/.daemon-features` left by an earlier daemon (`features file removed at start — left by an earlier daemon (pid=… …)`), then writes its own: `deploy_options=1`, `options_queue=opts`, a per-start `instance=` id, `pid=`, `started=`, `commit=` (installed commit, or `checkout`) and `heartbeat_seconds=10`. It logs `features file written … instance=…` and `heartbeat started pid=… every=10s`. A background heartbeat touches the file every 10 s for as long as the daemon lives (during long deploys too) and stops by itself when the daemon dies, even by SIGKILL. On a normal stop (`systemctl stop/restart`) the daemon logs `stopping on SIGTERM` and `features file removed on exit`.
+
+The backend queues options only while that file has `deploy_options=1`, `options_queue=opts` and an `instance=`, **and** its mtime is under 60 s old. Otherwise the page greys the toggles out with the reason (`options_reason`: `missing`, `old-daemon` or `stale` in `GET /api/deploy/status`) and `POST /api/deploy` answers 409, logging `[deploy] options refused — daemon features <reason> age=…s`. This matters because since #629 every prod deploy of `main` re-installs the daemon from `main`: if `main` is behind, a daemon from before #616 comes back, and it would ignore options (a ticked Dry run would deploy for real).
+
+**Second line of defence: `.opts` triggers.** A trigger with options is written as `<ts>-<env>.opts`; plain deploys and rollbacks stay `<ts>-<env>.json`. A daemon from before #616 reads only `*.json`, so even if the backend were fooled it could never run an options trigger as a plain deploy; plain deploys keep working with any daemon. This daemon reads both kinds, oldest first. An `.opts` trigger left in the queue for more than 30 minutes (e.g. queued just before an older daemon took over) is refused, not run: `refused expired options trigger … deploy NOT run`. To see stranded ones: `ls ~/deploy-queue/*.opts`; delete them, or start the new daemon (it refuses the expired ones).
+
+So **the toggles work only after the new daemon is installed and restarted:**
+
+- dev, before the next prod release: put `~/MyPortfolioSite-dev` on `dev`, then `bash ~/MyPortfolioSite-dev/scripts/deploy/install-deploy-daemon.sh` and `sudo systemctl restart deploy-daemon`
+- otherwise: the prod deploy of `main` installs it (`[deploy:daemon-install] … restart=needed`); then `sudo systemctl restart deploy-daemon`
+
+Check with `journalctl -u deploy-daemon -n 20 --no-pager | grep -E "deploy options #616|features file written|heartbeat started"`, `cat ~/deploy-queue/.daemon-features` (expect `options_queue=opts` and an `instance=`) and `stat -c '%y' ~/deploy-queue/.daemon-features` (expect within the last 10 s or so).
+
+**Recovery:** toggles greyed out with "has not checked in for over a minute" → the daemon is stopped or was replaced: `systemctl status deploy-daemon`, then `sudo systemctl restart deploy-daemon` (and re-install from `dev` with `install-deploy-daemon.sh` if `journalctl` shows an older start line without `deploy options #616`). Going back to a pre-#616 daemon needs nothing by hand: a stop removes the file, a kill leaves it stale within a minute, and that daemon never reads `.opts` triggers.
+
+**Lock (#631):** the daemon holds an `flock` on `~/.deploy-daemon.lock` (needs `flock`, from util-linux, which Ubuntu installs by default) for as long as it runs. The kernel releases it when the process dies, so a crash, OOM kill or power cut can't leave a stale lock. The file stays there between runs, and that's normal: a leftover file isn't a held lock. At start the journal shows one of:
+
+| Journal line | Meaning |
+|---|---|
+| `lock acquired file=… pid=…` | normal start |
+| `lock file … was left by an earlier daemon that is no longer running … taking it over` | the previous daemon crashed or was the pre-#631 version; nothing to do |
+| `lock held by another live daemon (pid N) … waiting` | a second copy is running (e.g. someone ran the script by hand). This one runs no triggers until that process exits. Find it with `ps -fp N` and stop it. |
+
+The daemon never deletes the lock file, and you shouldn't either: deleting it while a daemon is waiting could let two daemons run at once. There is no stale-lock workaround to apply any more.
+
+**Overlapping deploys (#632):** triggers run one at a time, oldest first. A deploy or rollback requested while another is running is queued, not refused. Its dashboard shows `[admin] Waiting for the deploy daemon — another deploy may still be running…` after 30 s, then its own run once the first one ends. Each request's stream follows its own `run_id`, so it never reports the earlier run's result. The stream has two limits (#629 review): it waits up to **30 minutes** for the daemon to start the request, enough to sit behind another full deploy, and then allows the run **15 minutes from its own marker**. Hitting either shows an error that names the limit: `Wait limit reached: the deploy daemon did not start this request within 30 min` (check `journalctl -u deploy-daemon -n 50`), or `Run limit reached: no end banner 15 min after this deploy started` (check Deploy history later). The deploy itself carries on either way.
 
 > **Troubleshooting — crash loop / "Permission denied" on rm:** If
 > `journalctl -u deploy-daemon` shows `rm: cannot remove ... Permission denied`
@@ -304,7 +410,7 @@ docker compose logs -f backend | grep -i "auth/email"
 Runs `apt-get update` then `apt-get upgrade --with-new-pkgs` over SSH (`sudo` may ask for your server password). By default it installs without asking and removes unused packages (`-Autoremove:$false` keeps them). It keeps existing config files and lists anything held back so it isn't silently missed. Snap packages (including certbot) aren't covered, because `snapd` refreshes them automatically.
 
 - **Docker engine updates** (`docker-ce`, `containerd.io`) restart the daemon, so prod and dev drop for a few seconds. The script warns first, and containers come back on their own (`restart: always`).
-- **Reboot required?** The script reboots the server straight away unless you pass `-Reboot:$false`. This includes a reboot still pending from an earlier update, even if nothing new was installed. Prod is down for a minute or two; check it is back with `ssh ak-home-server uptime`, then step 1 above.
+- **Reboot required?** The script reboots the server straight away unless you pass `-Reboot:$false`. This includes a reboot still pending from an earlier update, even if nothing new was installed. Prod is down for a minute or two; check it is back with `ssh ak-home-server uptime`, then step 1 above. The server then waits at the disk-unlock prompt, so SSH on port 22 refuses connections and the site stays down until you unlock it through Dropbear (`docs/INFRASTRUCTURE.md`). The Claude Code session comes back on its own after the unlock (§9).
 - **Log:** `~/logs/server-update.log` on the server.
 
 ### 8. Rotate secrets
@@ -357,6 +463,177 @@ docker compose logs backend --tail=40   # no "password authentication failed" / 
 ```
 
 **5. Verify:** `/api/health` returns 200 (it queries the DB); log in again (the new `JWT_SECRET` ends every session); request a magic link (Outlook); send a contact-form test. Any service tokens made with `scripts/ops/generate-service-token.js` must be regenerated after `SERVICE_JWT_SECRET` changes. The regression runner reads `SERVICE_KEY` from the container and needs nothing.
+
+### 9. Claude Code session on the server (#641)
+
+Claude Code runs on the server in a tmux session named `claude`. A user-level systemd service recreates it at every boot. That happens once the disk has been unlocked through Dropbear (`docs/INFRASTRUCTURE.md`): nothing on the server starts before then.
+
+| Mode | What runs | How you use it |
+|---|---|---|
+| `remote` (default) | `claude remote-control --permission-mode auto --spawn same-dir` | From **claude.ai/code** or the **Claude app**, no SSH needed. Sessions run in `~/MyPortfolioSite-dev` |
+| `terminal` | `claude --continue` (plain `claude` if that folder has no conversation yet) | Over SSH: `tmux attach -t claude`, or `.\scripts\ops\claude-session.ps1` from Windows |
+
+Either way the session lives in tmux, so a dropped SSH connection only detaches you. Detach on purpose with **Ctrl+B, then D**. When Claude exits, the tmux window stays open as a plain shell and shows the command to run it again.
+
+**Install (one-time; also to change settings):** run it as your user, not with sudo. It asks for your sudo password only to turn on linger, which lets user services start at boot without a login.
+
+```bash
+bash ~/MyPortfolioSite-dev/scripts/setup/install-claude-session.sh                  # remote, auto
+bash ~/MyPortfolioSite-dev/scripts/setup/install-claude-session.sh --mode terminal  # SSH use only
+# other options: --permission-mode default|acceptEdits|plan|dontAsk, --spawn worktree|session, --dir DIR, --no-start
+# expect, last line: [claude-session-install] done. ...
+```
+
+It installs a copy of the launcher in `~/.local/lib/claude-session/` (outside every checkout, so a branch switch in the dev repo can't change what runs at boot), the settings in `~/.config/claude-session/config`, and `~/.config/systemd/user/claude-session.service`. Re-running it is safe. **New settings apply the next time the session starts:** after a reboot, or once you exit the running session and start it again. The installer never kills a running session, and neither does stopping or restarting the unit (`KillMode=process`).
+
+- **`bypassPermissions` is refused** by the installer and the launcher. With Remote Control, anyone signed in to the Claude account gets an agent on this server; `auto` still blocks risky actions.
+- **`--spawn` is always passed.** Without it, Remote Control asks which spawn mode to use the first time it runs in a folder, and at boot nobody is there to answer. With `same-dir`, sessions work in the dev checkout itself. A dashboard deploy of another branch runs `switch-branch.sh`, which hard-resets that checkout, so commit or push work from a Claude session before deploying. `--spawn worktree` gives each session its own git worktree instead.
+- Remote Control needs the server's Claude Code to be signed in to your claude.ai account (`claude` → `/login`).
+
+**Check it:**
+
+```bash
+tmux ls                                                    # expect: claude: 1 windows ...
+systemctl --user status claude-session --no-pager          # expect: active (exited) — normal for this unit
+journalctl -t claude-session -n 20 --no-pager              # every start, skip and exit, with mode and reason
+# expect e.g.: [claude-session] started session 'claude' in /home/modnar3/MyPortfolioSite-dev mode=remote ...
+loginctl show-user "$USER" -p Linger                       # expect: Linger=yes
+```
+
+**Start it by hand** (after you've exited it, or if Remote Control dropped):
+
+```bash
+~/.local/lib/claude-session/claude-session-launch.sh       # starts it, or says "already running — left alone"
+```
+
+```powershell
+.\scripts\ops\claude-session.ps1              # from Windows: start if needed, then attach
+.\scripts\ops\claude-session.ps1 -StartOnly   # start if needed, don't attach
+```
+
+**If it isn't running after a reboot:** read `journalctl -t claude-session -b --no-pager`.
+
+| Log line | Meaning |
+|---|---|
+| No `[claude-session]` lines at all | The unit didn't run. Check `Linger=yes` and `systemctl --user is-enabled claude-session` |
+| `ERROR: … not found in PATH` (exit 2) | tmux or claude isn't installed where the user manager looks (`/usr/bin`) |
+| `ERROR: working directory … does not exist` (exit 3) | `DIR` in the config is wrong. Re-run the installer with `--dir` |
+| `claude exited in session claude (rc=…)` | Claude started and then stopped, often because Remote Control is signed out or the network was down. `tmux attach -t claude` shows its last output |
+
+**Uninstall:** `bash ~/MyPortfolioSite-dev/scripts/setup/install-claude-session.sh --uninstall`. A running session stays until you exit it. It also stops and removes `claude-lab.service` (a session it started keeps running: `KillMode=process`); `~/ai-lab-queue` is left in place. Linger is left on (`sudo loginctl disable-linger $USER` turns it off).
+
+#### AI Lab page (#642)
+
+The admin page **AI Lab** (`/admin/ai-lab.html`, dashboard card and sub-nav) shows whether the Claude session is up, lists the 10 most recent conversations, and has these controls: **Wake** (start the session if it isn't running, or reopen its main Remote Control window, named `main`, if Close or Resume left it running without one), **New session** (open a fresh conversation in the configured folder in its own tmux window `n-<MMDD-HHMMSS>`, starting the session if needed; in `remote` mode with `--remote-control`, so it appears in claude.ai/code), **Resume** (open one listed conversation in its own tmux window `r-<first 8 of the id>`, running `claude --resume <id>`; in `remote` mode with `--remote-control`, so it also appears in claude.ai/code) an **Open windows** list with a **Close** button per window (asks to confirm, then closes just that tmux window and the Claude conversation in it, by window id; the others keep running; closing the last one ends the session) and **Stop Claude** (a kill switch — asks to confirm, then stops the whole tmux session and every window in it; enabled only while the session is running). It never takes text from the browser: the backend can only ask the host to wake, open a new conversation, stop, or resume a conversation from the daemon's own list, and a conversation that is already open is refused. Nothing restarts a stopped session on its own — Wake or the next boot does. Titles are shown on this page only.
+
+How it works: the backend writes a trigger file into `~/ai-lab-queue` (mounted in the backend container as `/ai-lab-queue`, env `AI_LAB_QUEUE_DIR`). The host daemon `ai-lab-daemon.sh`, run by the user unit `claude-lab.service`, takes the oldest trigger every 2 s, deletes it, checks it again and runs `claude-session-launch.sh`. It writes `status.json` every 15 s and one `results/<run_id>.json` per request (kept 24 h). The page treats the daemon as online while `status.json` is under 60 s old. Trigger files are named `<epoch-ms>-<action>-<run_id>.json`.
+
+**Which site may use it (`ALLOW_ENVS`):** dev and prod both mount `~/ai-lab-queue`, so the daemon obeys only the sites listed in `ALLOW_ENVS` in `~/.config/claude-session/config` (default `prod`). To test the AI Lab from dev, rerun `install-claude-session.sh --allow-envs prod,dev` (plus any non-default flags you used), then rerun it without `--allow-envs` when you're done. `--refresh` never changes it, but says so when the key is missing. A refused request shows as `outcome=refused reason=requests from env=dev are not allowed (ALLOW_ENVS=prod)` in `journalctl -t claude-lab`, and the page shows "Online, but this site may not control it".
+
+**Install:** `install-claude-session.sh` (above) now also installs `~/.local/lib/claude-session/ai-lab-daemon.sh`, the user unit `claude-lab.service` (enabled and restarted on every run; the unit has `KillMode=process`, so restarting or stopping the daemon, or a crash, never kills a tmux session it started) and creates `~/ai-lab-queue`. `--no-lab` skips all three. A deploy creates `~/ai-lab-queue` as the deploying user before `docker compose up` (`[deploy:ai-lab-queue]` line in the deploy log), so Docker never creates it root-owned; if it is owned by someone else the deploy warns with the `chown` to run. The installer exits 7 if the folder exists but isn't writable by you.
+
+**Updates after install (#642):** you run the installer by hand once. After that, every clean **prod deploy of `main`** refreshes the installed launcher and daemon from the prod repo: `install-claude-session.sh --refresh` copies only the scripts that changed (swapped by rename, so a running copy is never half-overwritten), restarts `claude-lab` only if the daemon changed (a running Claude session is never touched), and never rewrites your settings, the units or linger, and never uses sudo. The deploy log shows `[deploy:claude-session] status=installed launcher=… daemon=… restart=done`, `status=up-to-date`, `status=skipped reason=not-on-main|not-installed`, or `status=failed rc=N` (a WARN only: the deploy has already succeeded; rerun `bash ~/MyPortfolioSite/scripts/setup/install-claude-session.sh --refresh` to see why). Dev deploys never refresh it, so testing a feature branch can't change what runs at boot: to try an unmerged AI Lab change on the server, run the installer from the dev checkout by hand. Deploys run under a system service with no user session; the installer points `systemctl --user` at `/run/user/<uid>` itself (linger keeps that user manager running).
+
+```bash
+systemctl --user status claude-lab --no-pager        # expect: active (running)
+journalctl -t claude-lab -n 20 --no-pager            # started / running / finished / refused lines, with run_id and reason
+jq .session ~/ai-lab-queue/status.json               # expect: {"name":"claude","running":true,"windows":[...]}
+ls -l ~/ai-lab-queue ~/ai-lab-queue/results          # owned by your user; one result file per request
+```
+
+| Page or log shows | Meaning and fix |
+|---|---|
+| "Offline (missing)", or `409 The AI lab daemon is not running` | No `status.json`: `claude-lab` isn't running. `systemctl --user status claude-lab`, then `journalctl -t claude-lab -b`. Re-run the installer to reinstall and restart it |
+| "Offline (stale)" | `status.json` is over 60 s old: the daemon stopped or hangs. While it is stale, Wake, New session, Resume, Close and Stop Claude answer `409 The AI lab daemon is not running`. Restart: `systemctl --user restart claude-lab` (a running Claude session is not touched) |
+| "Offline (invalid)" | `status.json` exists but is unreadable or not valid JSON (half-written by a crash, or edited by hand). `jq . ~/ai-lab-queue/status.json` shows the error; check the file is owned by your user and the disk isn't full, then `systemctl --user restart claude-lab` (it rewrites the file within 15 s) |
+| "Not configured" / `503 Queue not configured` | `/ai-lab-queue` isn't mounted in the backend. Check `AI_LAB_QUEUE_DIR` and the volume in `docker-compose.yml`, then redeploy |
+| `FATAL: … missing or not writable` (exit 3, `[ai-lab-daemon]`) | The folder is missing or owned by root (Docker made it). `sudo chown -R $USER:$USER ~/ai-lab-queue`, then `systemctl --user restart claude-lab` |
+| Resume answers 404 "Session not in the recent list" | The id isn't in the daemon's fresh list (older than the newest 10, or the page is out of date). Reload the page |
+| Resume answers 409 "already open", or `refused … reason=that conversation is already open` | That conversation is running in an `r-<id8>` tmux window, in another `claude --resume` process, in any live Claude process that lists it in `~/.claude/sessions/<pid>.json` (a terminal session too), or its transcript was written in the last 2 minutes (`AI_LAB_OPEN_WINDOW_SECONDS`, default 120). Use the open copy instead (`tmux attach -t claude`, the terminal it runs in, or claude.ai/code); a session file only counts while its process is alive |
+| `refused … reason=request is too old` | The daemon was down when you clicked; triggers over 10 minutes old are refused. Click again |
+| No result within 60 s on the page | The request may still run. Check `journalctl -t claude-lab`, and `ls ~/ai-lab-queue/results` |
+
+Every request is logged by the backend as `[ai-lab] queued … run=… ` and audited (`ai_lab.wake`, `ai_lab.new`, `ai_lab.resume`, `ai_lab.close`, `ai_lab.kill`) with run and session ids only. Neither side logs titles.
+
+---
+
+### 9. Re-process media stuck at "pending" (#634)
+
+Before #634, a photo or video added in the travel editor could finish processing before the memory was saved. Its `post_media` row then stayed `pending` for good, with no thumbnail (public cards fall back to the original), and portrait photos were written sideways. Saves now pick up finished uploads, but rows left behind need one run of `scripts/reprocess-stuck-media.js`. It only looks at rows still `pending` (by default for more than 15 minutes, so uploads the worker is busy with are left alone), and for each upload it:
+
+- marks it `ready` if its WebP (or video `.jpg`) derivatives are already on disk,
+- processes it again with the worker's code if only the original is there (needed for photos written sideways before #634: a re-run writes them upright),
+- marks it `error` if the original file is gone (the admin **Retry** can't help those either).
+
+Safe to run again. Run it on dev first, after the #634 release is deployed there; then on prod.
+
+```bash
+# Dev: list what it would do, changing nothing
+cd ~/MyPortfolioSite-dev
+docker compose exec backend node scripts/reprocess-stuck-media.js --dry-run
+# expect: one line per stuck upload, then
+#   [media-reprocess] done — found=N ready_from_disk=N reprocessed=N failed=0 missing_original=N skipped=0 dry_run=yes
+
+# Dev: fix them (exit code 1 if any failed or had no original; those are listed as [FAIL])
+docker compose exec backend node scripts/reprocess-stuck-media.js
+# expect: [media-reprocess] done — found=N … dry_run=no
+
+# Check nothing old is left pending
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT media_status, count(*) FROM post_media
+WHERE media_url LIKE '/uploads/original/%' AND created_at < NOW() - interval '15 minutes' GROUP BY 1;
+SQL
+# expect: no "pending" line (ready / error only); a second dry run says found=0
+
+# Prod: the same from the prod checkout and database
+cd ~/MyPortfolioSite
+docker compose exec backend node scripts/reprocess-stuck-media.js --dry-run
+docker compose exec backend node scripts/reprocess-stuck-media.js
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT media_status, count(*) FROM post_media
+WHERE media_url LIKE '/uploads/original/%' AND created_at < NOW() - interval '15 minutes' GROUP BY 1;
+SQL
+```
+
+Use `--older-than <minutes>` to change the 15-minute age. The script leaves `ready` rows alone, so a photo that was processed before #634 and came out sideways stays sideways: remove it and add it again in the travel editor.
+
+**Logs to grep** (`docker compose logs backend`): `[media] update matched 0 rows — media_url=…` (a job finished before its row existed; the editor save then logs `[media] pending upload already processed — marked ready from disk`), `[media] reconcile — post=… pending=N marked_ready=N`, `[mediaProcessor] job failed` (with `killed: true` when ffmpeg hit its timeout).
+
+### 10. pg-boss 12 and Node 26: first deploy, rollback, old schema (#640)
+
+#640 moved the backend image to Node 26 LTS and pg-boss from 10 to 12. pg-boss can't migrate its v10 schema (`pgboss`, version 24), and the v10 backend can't use a newer one. So pg-boss 12 creates its own schema, `pgboss_v12`, on the first boot after the deploy, and leaves `pgboss` exactly as it was. On every boot the backend copies any v10 jobs that never finished (queued, waiting to retry, or cut off by the deploy's restart) into the new queue, keeping their ids, and marks them `cancelled` in `pgboss`. No manual step is needed: uploads queued just before the deploy are processed after it.
+
+**Logs to grep** (`docker compose logs backend | grep '\[boss\]'`), first boot on dev or prod:
+
+```text
+[boss] starting pg-boss 12.43.0 — schema pgboss_v12 vnone, v10 schema pgboss v24 found (left as is; its unfinished jobs are copied over)
+[boss] pg-boss started — schema pgboss_v12 created at v49
+[boss] legacy job carried over                  ← one per copied job, with jobId (only if any were unfinished)
+[boss] carried N unfinished job(s) over from the v10 schema pgboss (0 already present)
+```
+
+Later boots say `schema pgboss_v12 up to date at v49` (or `migrated vX → vY` after a pg-boss minor that changes its schema). Trouble shows as `[boss] pg-boss start failed — schema create/migration did not complete` (boot aborts and the deploy rolls back) or `[boss] carrying v10 jobs over failed` (the site runs; the jobs stay in `pgboss` and are tried again at the next boot).
+
+```bash
+# Dev: which pg-boss schemas exist, and their versions
+cd ~/MyPortfolioSite-dev
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT 'pgboss_v12' AS schema, version FROM pgboss_v12.version
+UNION ALL SELECT 'pgboss (v10)', version FROM pgboss.version;
+SELECT state, count(*) FROM pgboss.job GROUP BY 1;   -- v10: no created/retry/active left
+SQL
+# expect: pgboss_v12 | 49   and   pgboss (v10) | 24; the v10 jobs are completed / cancelled / failed only
+```
+
+**Rollback.** An automatic or manual rollback to a pre-#640 build works: that build runs pg-boss 10 on the untouched `pgboss` schema. Jobs it queues there are copied over when you deploy #640 again. Jobs already copied into `pgboss_v12` and not yet processed are not copied back: if a rollback happens mid-upload, run §9 (`reprocess-stuck-media.js`) afterwards for anything left `pending`.
+
+**Dropping the old schema (optional, later).** Once you no longer want to roll back past #640, and the v10 query above shows no `created` / `retry` / `active` jobs:
+
+```bash
+cd ~/MyPortfolioSite   # or ~/MyPortfolioSite-dev
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "DROP SCHEMA pgboss CASCADE"'
+# expect: DROP SCHEMA (the next boot logs no "v10 schema pgboss … found")
+```
 
 ---
 
@@ -453,7 +730,7 @@ If a prod deploy introduces a serious regression and you need to roll back quick
 3. Check the banner reads `DEPLOY ROLLED BACK` and `/api/health` returns 200.
 4. Fix `main` with a hotfix (see docs/AI.md); otherwise the next deploy brings the problem back.
 
-A rollback restores code, not data. Database migrations are not reversed.
+A rollback restores code, not data. Database migrations are not reversed. Rolling back past #640 (pg-boss 12) needs nothing extra: the old build uses its untouched `pgboss` schema (§10).
 
 ---
 

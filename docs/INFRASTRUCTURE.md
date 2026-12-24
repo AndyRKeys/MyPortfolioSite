@@ -6,7 +6,7 @@ This document describes the host-level infrastructure for MyPortfolioSite on Ubu
 
 The same physical server hosts both environments:
 
-- **Dev environment** — `dev` branch, LAN-only, HTTPS on port 3001 (self-signed certificate) (see `DEV_ENVIRONMENT.md`).
+- **Dev environment** — `dev` branch, LAN-only, HTTPS on port 3001. Let's Encrypt certificate through DNS-01 with acme-dns, falling back to self-signed (see `DEV_ENVIRONMENT.md`, #626).
 - **Prod environment** — `main` branch, public site, HTTPS on the configured domain (see `PROD_ENVIRONMENT.md`).
 
 Docker is installed via the official Docker CE apt packages on the server. Docker via snap is **not** supported; see `DOCKER_MIGRATION.md` for the (historical) migration story.
@@ -188,6 +188,8 @@ cryptroot-unlock
 ```
 
 The disk encryption passphrase is **not** stored in the repo or `.env`; keep it in a secure password manager.
+
+**How to tell the server is waiting for the unlock:** it answers ping and port 2222 is open, but port 22 (SSH), 80 and 443 refuse connections. From Windows: `Test-NetConnection ak-home-server -Port 2222`. A reboot by `scripts/ops/server-update.ps1` ends here every time. After the unlock, Docker brings prod and dev back, and the Claude Code session starts again if it is installed (`docs/RUNBOOK.md` §9).
 
 ---
 

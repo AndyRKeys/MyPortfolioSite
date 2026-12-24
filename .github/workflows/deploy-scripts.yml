@@ -1,5 +1,5 @@
-# Tests for the deploy (#579, seeding #548), log rotation (#559), backup (#592), restore (#597)
-# and client error clean-up (#593) scripts, and for the nginx templates (#612).
+# Tests for the deploy (#579, seeding #548, read-only dry run #616), the deploy daemon (#627) and its installer, log rotation (#559), backup (#592), restore (#597)
+# and client error clean-up (#593) scripts, the dev site certificate (#626), the Claude Code session launcher (#641), and for the nginx templates (#612).
 #
 # The backend suite runs inside the deployed container (see ci.yml), but the
 # deploy scripts' own logic — e.g. which commit a failed deploy rolls back to —
@@ -16,6 +16,10 @@ on:
       - 'scripts/backup/**'
       - 'scripts/ops/rotate-log.sh'
       - 'scripts/tests/test-deploy-rollback.sh'
+      - 'scripts/tests/test-deploy-daemon.sh'
+      - 'scripts/tests/test-deploy-dry-run.sh'
+      - 'scripts/tests/test-install-deploy-daemon.sh'
+      - 'scripts/config/deploy-daemon.service'
       - 'scripts/tests/test-log-rotate.sh'
       - 'scripts/tests/test-backup.sh'
       - 'scripts/tests/test-restore.sh'
@@ -24,7 +28,19 @@ on:
       - 'scripts/tests/lib-postgres.sh'
       - 'scripts/tests/test-nginx-versions.sh'
       - 'scripts/tests/test-deploy-seed.sh'
+      - 'scripts/tests/test-ssl-cert-names.sh'
+      - 'scripts/tests/test-certbot-hooks.sh'
+      - 'scripts/infra/install-certbot-hooks.sh'
       - 'scripts/dev/seed-dev-data.sh'
+      - 'scripts/infra/dev-cert.sh'
+      - 'scripts/infra/acme-dns-auth.py'
+      - 'scripts/setup/generate-dev-certs.sh'
+      - 'scripts/tests/test-dev-cert.sh'
+      - 'scripts/setup/claude-session-launch.sh'
+      - 'scripts/setup/install-claude-session.sh'
+      - 'scripts/tests/test-claude-session.sh'
+      - 'scripts/setup/ai-lab-daemon.sh'
+      - 'scripts/tests/test-ai-lab-daemon.sh'
       - 'scripts/config/nginx-*'
       - 'docker-compose*.yml'
       - '**.html'
@@ -41,6 +57,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Rollback target selection
         run: bash scripts/tests/test-deploy-rollback.sh
+      # switch-branch.sh and deploy.sh are stubbed; real switch-branch.sh on a throwaway remote
+      - name: Deploy daemon branch deploys, .git ownership, run IDs, lock, options and features file (#627, #631, #632, #616)
+        run: bash scripts/tests/test-deploy-daemon.sh
+      # Real deploy.sh --dry-run in a temp HOME; docker, ip and sudo are stubs
+      - name: Dry run is read-only (#616 review)
+        run: bash scripts/tests/test-deploy-dry-run.sh
+      # Temp HOME and throwaway repos; never touches ~/.local/lib or systemd
+      - name: Deploy daemon installer (#629 review)
+        run: bash scripts/tests/test-install-deploy-daemon.sh
       - name: Log rotation (#559)
         run: bash scripts/tests/test-log-rotate.sh
       - name: Backup and offsite sync (#592)
@@ -54,6 +79,19 @@ jobs:
         run: bash scripts/tests/test-deploy-messages.sh
       - name: Seeding dev from the deploy (#548)
         run: bash scripts/tests/test-deploy-seed.sh
+      - name: Certificate names (#608)
+        run: bash scripts/tests/test-ssl-cert-names.sh
+      - name: Certificate reissue in install-certbot-hooks.sh (#608)
+        run: bash scripts/tests/test-certbot-hooks.sh
+      # acme-dns is a local stand-in; docker, dig and crontab are stubbed
+      - name: Dev site certificate (#626)
+        run: bash scripts/tests/test-dev-cert.sh
+      # tmux, claude, systemctl, loginctl and sudo are stubs; temp HOME
+      - name: Claude Code session launcher and installer (#641)
+        run: bash scripts/tests/test-claude-session.sh
+      # tmux, pgrep and the launcher are stubs; temp HOME and queue dir
+      - name: AI lab daemon (#642)
+        run: bash scripts/tests/test-ai-lab-daemon.sh
       # Uses the nginx that comes with the runner image, on local ports
       - name: Versioned styles and scripts (#612)
         run: bash scripts/tests/test-nginx-versions.sh

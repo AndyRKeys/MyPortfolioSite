@@ -18,17 +18,20 @@ map $scheme $hsts_header {
     default "";
 }
 
-# HTTP → HTTPS redirect
+# HTTP → HTTPS, and www → ${DOMAIN}, in one hop (#608). The site has one
+# address: the backend's CORS check and passkeys accept only ${DOMAIN}, and
+# browsers keep logins separately for each address.
 server {
     listen 80;
     server_name ${DOMAIN} www.${DOMAIN};
-    return 301 https://$host$request_uri;
+    return 301 https://${DOMAIN}$request_uri;
 }
 
-# HTTPS server
+# HTTPS server. Listed first, so it stays the default for requests by IP or
+# for an unknown name (the deploy's health check calls https://localhost).
 server {
     listen 443 ssl;
-    server_name ${DOMAIN} www.${DOMAIN};
+    server_name ${DOMAIN};
 
     ssl_certificate     /etc/letsencrypt/live/${DOMAIN}/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/${DOMAIN}/privkey.pem;
@@ -113,6 +116,22 @@ server {
     }
 }
 
+# https://www.${DOMAIN} → https://${DOMAIN} (#608). The browser checks the
+# certificate before it sees the redirect, so the certificate must name www too:
+# scripts/infra/install-certbot-hooks.sh makes sure it does.
+server {
+    listen 443 ssl;
+    server_name www.${DOMAIN};
+
+    ssl_certificate     /etc/letsencrypt/live/${DOMAIN}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${DOMAIN}/privkey.pem;
+    include             /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam         /etc/letsencrypt/ssl-dhparams.pem;
+
+    include /etc/nginx/snippets/security-headers.conf;
+    return 301 https://${DOMAIN}$request_uri;
+}
+
 # Redirect accidental prod-port hits on the dev hostname to the correct port.
 # Visiting https://dev.${DOMAIN} (omitting :3001) otherwise lands on prod nginx
 # and silently runs prod code — the cause of repeated test confusion (#358).
@@ -121,7 +140,7 @@ server {
 # or nginx-local.conf.template. The dev nginx already listens on 3001 and
 # serves dev.${DOMAIN} there; adding this redirect to it would loop forever.
 #
-# The prod cert is for ${DOMAIN}/www.${DOMAIN}, so browsers show a one-time
+# The prod cert is for ${DOMAIN} and www.${DOMAIN}, so browsers show a one-time
 # hostname-mismatch warning on the TLS handshake; the 301 fires before any
 # content is served, so the redirect still works once accepted.
 server {

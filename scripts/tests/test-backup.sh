@@ -137,6 +137,19 @@ fresh; mv "$REPO" "$REPO.x"
 OUT=$(PATH="$WORK/bin:$PATH" bash "$REPO.x/scripts/backup/db-backup.sh" 2>&1); RC=$?
 assert "repo missing: fails loudly" '[ "$RC" -ne 0 ] && [[ "$OUT" == *"Backup FAILED"* ]] && old_kept'
 
+echo "── db-backup: owner-only permissions (#587)"
+mode() { stat -c %a "$1"; }
+fresh; chmod 775 "$B"; run
+assert "new dump and archive are 600" '[ "$(mode "$(new_db)")" = 600 ] && [ "$(mode "$(new_up)")" = 600 ]'
+assert "backup folder is 700" '[ "$(mode "$B")" = 700 ]'
+assert "older backups made 600, and the run says how many" '[ -z "$(find "$B" -type f -perm /077)" ] && [[ "$OUT" == *"made 8 older backup file(s) owner-only"* ]]'
+run
+assert "second run: nothing to fix, no note" '[ "$RC" -eq 0 ] && [[ "$OUT" != *"older backup file(s)"* ]]'
+fresh; echo x > "$B/notes.txt"; chmod 644 "$B/notes.txt"; run
+assert "files that aren't backups are left alone" '[ "$(mode "$B/notes.txt")" = 644 ]'
+fresh; rm -rf "$B"; run
+assert "folder created owner-only" '[ "$RC" -eq 0 ] && [ "$(mode "$B")" = 700 ]'
+
 echo "── offsite-sync"
 fresh; run; offsite
 assert "ships DB dumps and uploads archives from the backup folder" '[ "$RC" -eq 0 ] && grep -qF "copy $B b2:portfolio-backups/db/ --include portfolio-*.sql.gz" "$RCLONE_CALLS" && grep -qF "copy $B b2:portfolio-backups/uploads/ --include uploads-*.tar.gz" "$RCLONE_CALLS"'

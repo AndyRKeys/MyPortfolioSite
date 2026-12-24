@@ -22,7 +22,7 @@ docker compose -f docker-compose.yml <command>
 | Service | Image | Port (host) | Purpose |
 |---------|-------|-------------|---------|
 | **nginx** | nginx:alpine | 80, 443 → host | Reverse proxy + static file serving; terminates SSL |
-| **backend** | portfolio_prod-backend (built from `node:20-bookworm-slim`) | 8080 (internal only) | Express API; handles `/api/*` routes |
+| **backend** | portfolio_prod-backend (built from `node:26-bookworm-slim`, Node 26 LTS since #640) | 8080 (internal only) | Express API; handles `/api/*` routes |
 | **postgres** | postgres:16-alpine | 5432 (internal only) | PostgreSQL database; data in named volume |
 
 **SSL:** Let's Encrypt certs managed by certbot on the host; `/etc/letsencrypt` is bind-mounted into the nginx container read-only.
@@ -73,6 +73,8 @@ The prod deploy script validates required variables (including length and obviou
 
 - Connects to the server via SSH.
 - Switches to `main` via `switch-branch.sh`, then runs `deploy.sh --env prod`.
+- After a clean deploy, refreshes the deploy daemon's installed copy in `~/.local/lib/deploy-daemon/` from `main` (`[deploy:daemon-install] status=installed restart=needed | up-to-date`). If the daemon code changed, restart it: `sudo systemctl restart deploy-daemon`. See [RUNBOOK.md §0](RUNBOOK.md#0-deploy-daemon-first-time-setup-and-management).
+- After a clean deploy of `main`, also refreshes the Claude session launcher and AI Lab daemon copies in `~/.local/lib/claude-session/` (`install-claude-session.sh --refresh`; restarts `claude-lab` only if the daemon changed, never the Claude session; skipped if not installed) (#642).
 - Optional rollback:
 
   ```powershell
@@ -152,17 +154,19 @@ Automatic. The certbot **snap** ships `snap.certbot.renew.timer` (runs twice dai
 
 Expect ~10–30 s of prod downtime per actual renewal (roughly every 60 days).
 
-**Install / repair** certbot and the hooks (idempotent — also run by `server-setup.sh` and `migration-restore.sh`):
+**Install / repair** certbot and the hooks (idempotent — also run by `server-setup.sh` and `migration-restore.sh`). It also checks that the certificate names both `andykeys.me` and `www.andykeys.me`, and if one is missing it reissues the certificate with both (prod is down for up to a minute while it does; see below):
 
 ```bash
 bash ~/MyPortfolioSite/scripts/infra/install-certbot-hooks.sh
 ```
 
-**Verify** — every prod deploy runs `check_ssl_cert_health` (days left on the served cert, timer present, hooks executable) and prints `[deploy:ssl-cert]` / `[deploy:ssl-renew-timer]` / `[deploy:ssl-renew-hook]` checkpoints. To check by hand:
+**Verify** — every prod deploy runs `check_ssl_cert_health` (days left on the served cert, both `andykeys.me` and `www.andykeys.me` on it, timer present, hooks executable) and prints `[deploy:ssl-cert]` / `[deploy:ssl-cert-names]` / `[deploy:ssl-renew-timer]` / `[deploy:ssl-renew-hook]` checkpoints. To check by hand:
 
 ```bash
 # Served cert expiry
 echo | openssl s_client -connect localhost:443 -servername andykeys.me 2>/dev/null | openssl x509 -noout -enddate
+# Names on the served cert: expect DNS:andykeys.me, DNS:www.andykeys.me
+echo | openssl s_client -connect localhost:443 -servername andykeys.me 2>/dev/null | openssl x509 -noout -ext subjectAltName
 # Timer present
 systemctl list-timers | grep certbot
 # Full renewal cycle without touching the real cert (stops nginx briefly)
@@ -177,6 +181,19 @@ sudo less /var/log/letsencrypt/letsencrypt.log
 ```bash
 sudo certbot renew --cert-name andykeys.me
 ```
+
+**Add a name to the certificate** (#608). nginx answers to `andykeys.me` and `www.andykeys.me` (`www` only to redirect to `andykeys.me`), and the browser checks the certificate before it sees the redirect, so the certificate must list both. Renewals keep whatever names a certificate already has, so a missing name needs a one-off reissue. The deploy warns when one is missing (`[deploy:ssl-cert-names] status=warn missing=…`). To fix it, run the install script above: it stops nginx, runs `certbot certonly --standalone --cert-name andykeys.me --expand -d andykeys.me -d www.andykeys.me`, and starts nginx again, even if certbot fails. Renewals then keep both names. Check afterwards:
+
+```bash
+# Expect DNS:andykeys.me, DNS:www.andykeys.me
+echo | openssl s_client -connect localhost:443 -servername andykeys.me 2>/dev/null | openssl x509 -noout -ext subjectAltName
+# Expect "all simulated renewals succeeded"
+sudo certbot renew --dry-run
+```
+
+### One address: www redirects to andykeys.me
+
+`https://www.andykeys.me/…` and `http://` on either name return `301` to `https://andykeys.me/…`, keeping the path and query, in one hop (`nginx-portfolio.conf.template`, #608). The site needs one address: the backend's CORS check only accepts `andykeys.me` (`SITE_HOST`), passkeys are bound to it (`WEBAUTHN_ORIGIN`), and browsers keep logins separately for each address. Requests by IP or for an unknown name still get the site, as before.
 
 When pasting these over SSH, keep each command on one line — a terminal-wrapped `tee` into a hook file writes a broken hook (seen in #554).
 

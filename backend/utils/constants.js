@@ -64,10 +64,24 @@ export const MEDIA_MAX_FILE_SIZE = 1 * 1024 * 1024 * 1024; // 1 GB
 // pg-boss job queue name for media processing jobs.
 export const MEDIA_JOB_NAME   = 'process-media';
 
+// pg-boss's Postgres schema since the v12 upgrade (#640), and the schema the
+// v10 backend used. pg-boss 11+ can't migrate v10's schema (version 24; the
+// oldest v12 migrates from is 25), and v10 can't run on a newer one, so v12
+// gets a schema of its own and the v10 schema stays as it was: a rollback to a
+// v10 build keeps working. pg-boss migrates BOSS_SCHEMA in place from now on.
+export const BOSS_SCHEMA                = 'pgboss_v12';
+export const BOSS_LEGACY_SCHEMA         = 'pgboss';
+export const BOSS_MIN_MIGRATABLE_SCHEMA = 25;
+
 // Sharp output settings for image optimisation.
 export const SHARP_FULL_SIZE  = 2400;  // max px on longest side
 export const SHARP_THUMB_SIZE = 400;   // thumb width (square crop)
 export const SHARP_QUALITY    = 85;    // WebP quality
+
+// Kill an ffmpeg video-thumbnail run that takes longer than this, so a stuck
+// process fails the job (pg-boss retries it) instead of holding it until the
+// job expires (#634). One frame at 1s takes well under a second normally.
+export const FFMPEG_TIMEOUT_MS = 2 * 60 * 1000;
 
 // Allowed MIME types for generic media uploads.
 export const MEDIA_ALLOWED_MIME = new Set([
@@ -121,6 +135,10 @@ export const DEPLOY_READ_RATE_LIMIT       = 60;
 export const DEPLOY_WRITE_RATE_WINDOW_MS = 60 * 1000; // 1 minute
 export const DEPLOY_WRITE_RATE_LIMIT      = 10;
 
+// Dev sample data (#616): Add / Remove on the dev Deploy page
+export const DEV_SEED_RATE_WINDOW_MS     = 60 * 1000; // 1 minute
+export const DEV_SEED_RATE_LIMIT          = 20;
+
 export const DEBUG_RATE_WINDOW_MS        = 60 * 1000; // 1 minute
 export const DEBUG_RATE_LIMIT             = 50;
 
@@ -141,3 +159,14 @@ export const AUDIT_RATE_LIMIT             = 120;
 // external monitoring too.
 export const HEALTH_RATE_WINDOW_MS = 60 * 1000; // 1 minute
 export const HEALTH_RATE_LIMIT     = 60;
+
+// ── AI lab (#642) ─────────────────────────────────────────────────────────────
+
+export const AI_LAB_READ_RATE_WINDOW_MS  = 60 * 1000;      // 1 minute
+export const AI_LAB_READ_RATE_LIMIT       = 60;
+
+export const AI_LAB_WRITE_RATE_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
+export const AI_LAB_WRITE_RATE_LIMIT      = 10;
+
+// status.json older than this means the host daemon is not running
+export const AI_LAB_STATUS_MAX_AGE_MS    = 60 * 1000;      // 1 minute

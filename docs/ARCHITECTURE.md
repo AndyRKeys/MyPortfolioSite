@@ -124,8 +124,9 @@ backend/
 │   ├── search.js           ← Full-text search
 │   ├── github.js           ← GitHub activity proxy
 │   ├── audit.js            ← Admin activity log
+│   ├── ai-lab.js           ← AI Lab: wake/new/resume/close/kill Claude on the host via the queue folder (#642)
 │   ├── debug.js            ← Client error and CSP reports
-│   ├── workspace/          ← Admin Workspace: tasks, shared tags, counts
+│   ├── workspace/          ← Admin Workspace: tasks, notes, shared tags, counts
 │   └── health.js           ← Health check
 ├── middleware/             ← Auth, validation, rate limiting, caching, metrics, errors
 ├── workers/
@@ -160,13 +161,13 @@ resources/
 │   │   ├── travel.js       ← Travel memory CRUD, geocoding, EXIF, map
 │   │   ├── ai-blog.js      ← AI dev blog CRUD and generation
 │   │   ├── deploy.js       ← Deployment console
+│   │   ├── ai-lab.js       ← AI Lab: Wake and Resume Claude (#642)
 │   │   ├── cv.js           ← CV upload and versions
 │   │   ├── activity.js     ← Audit log view
 │   │   ├── auth.js         ← Auth session handling
 │   │   ├── passkeys.js     ← Passkey management
 │   │   ├── stats.js        ← Visit/error stats
-│   │   ├── notes.js        ← Notes section
-│   │   └── workspace/      ← Tasks, tags and the dashboard's Due now list
+│   │   └── workspace/      ← Tasks, notes (Markdown preview), tags, Due now list
 │   ├── darkmode.js, nav.js ← Theme and navigation toggles
 │   └── utils/              ← html.js, date.js, dom.js, lightbox.js, messenger.js, stats.js
 ├── css/
@@ -189,7 +190,7 @@ Served as static files by Nginx:
 ├── login/                      ← Login page (passkey + magic link)
 ├── setup/                      ← Retired setup page (#282)
 └── admin/                      ← index, posts, travel, ai-blog, media, deploy,
-                                  stats, activity, settings, workspace/ (index, tasks)
+                                  ai-lab, stats, activity, settings, workspace/ (index, tasks, notes)
 ```
 
 ---

@@ -9,15 +9,25 @@
 # (snap.certbot.renew.timer, twice daily) drives renewal; these hooks run
 # around it. Replaces the old cron + scripts/backup/certbot-renew.sh. (#554)
 #
+# It also makes sure the certificate names every address nginx answers to,
+# DOMAIN and www.DOMAIN, and reissues it with both if one is missing (#608).
+# Renewal keeps a certificate's names, so that can't happen on its own.
+#
 # Idempotent — safe to re-run. Needs interactive sudo.
 #
 # Usage:
-#   bash scripts/infra/install-certbot-hooks.sh [nginx-container-name]
+#   [DOMAIN=andykeys.me] bash scripts/infra/install-certbot-hooks.sh [nginx-container-name]
 #   (default container: portfolio_prod-nginx-1)
 set -euo pipefail
 
 NGINX_CONTAINER="${1:-portfolio_prod-nginx-1}"
-HOOK_DIR="/etc/letsencrypt/renewal-hooks"
+DOMAIN="${DOMAIN:-andykeys.me}"
+LE_DIR="${LE_DIR:-/etc/letsencrypt}"   # the tests point this at a throwaway folder
+HOOK_DIR="$LE_DIR/renewal-hooks"
+
+# cert_covers_name, shared with the deploy's certificate check
+# shellcheck source=scripts/deploy/deploy-lib-checks.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/deploy/deploy-lib-checks.sh"
 
 log() { echo "[certbot-hooks] $*"; }
 
@@ -43,6 +53,40 @@ write_hook() {
 sudo mkdir -p "$HOOK_DIR/pre" "$HOOK_DIR/post"
 write_hook "$HOOK_DIR/pre/stop-nginx.sh"  "docker stop $NGINX_CONTAINER"
 write_hook "$HOOK_DIR/post/start-nginx.sh" "docker start $NGINX_CONTAINER"
+
+# ── certificate names (#608) ──
+# Before the first certificate exists there is nothing to check:
+# server-setup.sh requests one with both names.
+CERT="$LE_DIR/live/$DOMAIN/cert.pem"
+if ! sudo test -f "$CERT"; then
+  log "No certificate for $DOMAIN yet — skipping the name check (server-setup.sh requests both names)."
+else
+  sans=$(sudo openssl x509 -in "$CERT" -noout -ext subjectAltName 2>/dev/null | tail -n +2) || sans=""
+  missing=()
+  for name in "$DOMAIN" "www.$DOMAIN"; do
+    cert_covers_name "$sans" "$name" || missing+=("$name")
+  done
+  if [ "${#missing[@]}" -eq 0 ]; then
+    log "Certificate covers $DOMAIN and www.$DOMAIN ✓"
+  else
+    # Stop and start nginx here rather than with --pre-hook/--post-hook:
+    # certonly would save those into the renewal config, doubling the hooks above.
+    log "Certificate is missing ${missing[*]} — reissuing it with both names. Prod is down for up to a minute..."
+    trap 'docker start "$NGINX_CONTAINER" >/dev/null' EXIT
+    docker stop "$NGINX_CONTAINER" >/dev/null
+    rc=0
+    sudo certbot certonly --standalone --non-interactive --cert-name "$DOMAIN" --expand \
+      -d "$DOMAIN" -d "www.$DOMAIN" || rc=$?
+    docker start "$NGINX_CONTAINER" >/dev/null
+    trap - EXIT
+    if [ "$rc" -ne 0 ]; then
+      log "ERROR: certbot failed (exit $rc). nginx is back up with the old certificate." >&2
+      log "Check that www.$DOMAIN resolves to this server and port 80 is reachable, then re-run this script." >&2
+      exit 1
+    fi
+    log "Reissued with $DOMAIN and www.$DOMAIN ✓ (renewals keep both from now on)"
+  fi
+fi
 
 # ── verify ──
 if systemctl list-timers --all 2>/dev/null | grep -q "certbot"; then

@@ -95,6 +95,7 @@ Two independent methods are supported. Either can be used to obtain a JWT.
 | `GET /api/cv`, `GET /api/cv/exists` | No | Current CV download |
 | Other `/api/cv` routes | Yes | Upload, versions, delete |
 | `/api/deploy/*` | Yes | Admin JWT or scoped service JWT |
+| `/api/dev/seed`, `/api/dev/seed/older-copies` | Yes | **Dev only (#616):** 404 for every request unless `DEPLOY_ENV=dev`, checked on each request before the login. Adds, counts and removes sample data. `Cache-Control: no-store` |
 | `GET /api/audit` | Yes | Admin activity log |
 | `GET /api/search`, `GET /api/github/activity` | No | Published content; public GitHub activity |
 | `POST /api/stats/visit` | No | Records a page visit |
@@ -105,6 +106,12 @@ Two independent methods are supported. Either can be used to obtain a JWT.
 | `POST /api/debug/errors` | No | Client error reports. Rate-limited; URL query strings and fragments are stripped before storing and logging (#567) |
 | `GET /api/debug/errors` | Yes | Stored client errors. Admin JWT in **every** environment; it never depends on `NODE_ENV` (#567) |
 | `GET /health` | No | **Internal only** — direct backend port; nginx does not proxy this path (#279). The public health check is `GET /api/health` |
+
+**Deploy branch input (#627).** `POST /api/deploy` takes a `branch` that ends up as an argument to `switch-branch.sh` and `deploy.sh` on the host. It is checked twice: the backend requires `^[A-Za-z0-9._/-]+$`, no `..`, no leading `-`, and that the branch is in `git branch -r`; the deploy daemon re-checks the same rule before running anything. It is only ever passed quoted, never through `eval`. Prod ignores it and deploys `main`. The backend runs all git commands as the repo folder's owner (not root) with a minimal environment, so a Fetch can't leave root-owned files in the host repo's `.git`.
+
+**Deploy options (#616).** `POST /api/deploy` may take `options`, an object of `true`/`false`. The backend accepts only `seed` and `skip_regression` (dev) and `dry_run` (dev and prod); an unknown name, a non-boolean value or an option not allowed on this environment is a 400, and nothing is queued or audited. Ticked names go into the trigger as `{ "name": true }`. The deploy daemon checks them again with the same rules and maps each name to a fixed flag (`--seed`, `--dry-run`, `--skip-regression`); no text from the trigger reaches the command line, and anything it rejects refuses the whole run before the branch switch. Options are queued only when the running daemon's `~/deploy-queue/.daemon-features` has `deploy_options=1`, `options_queue=opts` and an instance id and was refreshed by its heartbeat within the last 60 s (409 otherwise, with `reason` missing / old-daemon / stale); the daemon replaces the file at start and removes it on exit. Triggers with options are written as `.opts` files, which a daemon from before #616 never reads, so an older daemon can't silently ignore a Dry run and deploy for real. A dry run never switches or resets the live checkout (#616 review).
+
+**Dev sample data (#616).** `/api/dev/seed` checks `DEPLOY_ENV` on every request and is 404 anywhere but dev, before any login check, so its existence isn't advertised. Then the usual order: rate limit (20/min, inline), `resolveUser`, `authenticate`. Rows it adds carry `is_sample = true`; no normal create or update schema has that field, so it can't be set or cleared through the content APIs. **Remove** deletes only `is_sample` rows. The one-time older-copies delete takes a list of `{type, id}` (strict schema, at most 2000) and deletes only ids that are still unflagged and still have a sample title, so a confirmed list can't be used to delete anything else.
 
 ---
 
@@ -141,6 +148,7 @@ The following routes are rate-limited using the `rate_limits` table (DB-backed �
 | `/api/posts`, `/api/ai-blog`, `/api/travel`, `/api/audit` | 120/min each |
 | `/api/upload`, `/api/cv` | 30/min each |
 | `/api/deploy` | 60/min reads, 10/min writes |
+| `/api/dev/seed` (dev only) | 20/min |
 | `/api/debug` reports and error list | 50/min |
 | `/api/stats`, `/api/search`, `/api/health` | 60/min each |
 
@@ -173,7 +181,7 @@ All response security headers come from one snippet, `scripts/config/nginx-secur
 - `base-uri 'self'`, `form-action 'self'`, `object-src 'none'` and `frame-ancestors 'none'` are set.
 - `img-src` allows `'self'`, `data:` and OpenStreetMap tiles only. A blog post that embeds an image from another host will not load it: upload the image instead.
 - Violations are reported to `/api/debug/csp-violations` (logged, query strings stripped).
-- **HSTS (#565):** `Strict-Transport-Security` is set in the shared snippet from `$hsts_header`, which each template defines with a `map`. Prod sends it **on HTTPS only**; dev and local leave it empty, so nginx doesn't send it. Dev must never get HSTS: it runs a self-signed certificate on `dev.andykeys.me:3001`, and HSTS turns certificate warnings into hard errors that can't be clicked through, for the whole hostname on every port. For the same reason there is **no `includeSubDomains`**. The regression run checks the header is present when the certificate is trusted and absent on dev.
+- **HSTS (#565):** `Strict-Transport-Security` is set in the shared snippet from `$hsts_header`, which each template defines with a `map`. Prod sends it **on HTTPS only**; dev and local leave it empty, so nginx doesn't send it. Dev must never get HSTS. Its certificate falls back to self-signed whenever the Let's Encrypt one (#626) is missing, and HSTS turns certificate warnings into hard errors that can't be clicked through, for the whole hostname on every port. For the same reason there is **no `includeSubDomains`**. The regression run checks the header is present when the certificate is trusted and absent on dev.
   - **Rollout:** it starts at `max-age=300` (5 minutes). After a week with no HTTPS or certificate problems, raise it in `nginx-portfolio.conf.template` (`map $scheme $hsts_header`) to `max-age=31536000`. Don't add `includeSubDomains` or `preload` while dev uses a self-signed certificate.
   - **Why short first:** browsers keep the policy for `max-age`. If HTTPS broke during that time (the certificate expired once, in 2026-08, before #554), visitors couldn't load the site over HTTP, and couldn't click through the warning, until the policy expired.
 
@@ -188,6 +196,27 @@ All response security headers come from one snippet, `scripts/config/nginx-secur
 - **Author guard (#586):** the job starts only if the author of the triggering comment, review or issue is `OWNER`, `MEMBER` or `COLLABORATOR`. Anyone else's shows as a skipped run. For issues, the author is whoever opened it, so assigning an outsider's issue starts nothing.
 - **What the guard doesn't cover:** it checks who wrote the trigger, not the rest of the thread. It can't protect against a trusted user invoking Claude on untrusted content.
 - **Tokens:** the workflow's `GITHUB_TOKEN` is read-only. Writes use a short-lived token from the Claude GitHub App, which the action gets through OIDC (`id-token: write`). The App's permissions, not the workflow's `permissions:` block, set what Claude can change, so review Claude's PRs like anyone else's.
+
+---
+
+## Claude Code session on the server (#641)
+
+`scripts/setup/install-claude-session.sh` starts Claude Code on `ak-home-server` at boot. In `remote` mode (the default) it runs `claude remote-control`, so **anyone signed in to the Claude account can drive an agent that runs as `modnar3` on the server**. That user can read the prod checkout and its `.env`, run Docker without sudo, and use any git credentials stored on the server. Your Claude account login is now effectively a server login, so protect it like the SSH key.
+
+- **Permission mode:** `auto` by default. An automated check approves routine actions and blocks risky ones. `bypassPermissions` is refused by both the installer and the launcher. `default` asks before every action, if you want that instead.
+- **Prompts arrive from claude.ai and the app only.** Nothing on the website or the backend can send text to this session. The admin AI Lab page (#642) can only start the session, open a new conversation in it, stop it, or resume a listed conversation, never pass prompts (below).
+- **Turning it off:** in `terminal` mode (`--mode terminal`) nothing listens remotely. `--uninstall` removes the service, and any running session stays until you exit it (`tmux kill-session -t claude`, or the AI Lab page's **Stop Claude**, ends it now).
+- Its logs (`journalctl -t claude-session`) record mode, folder, start, skip and exit only, never prompts.
+
+**AI Lab page (#642).** The backend can now ask the host to act, through one folder (`~/ai-lab-queue`, mounted into the backend container). It can ask for only these five actions:
+
+- **Five actions, no free text.** `POST /api/ai-lab/wake`, `/new`, `/resume`, `/close` and `/kill` write a trigger file `{action, run_id, requested_at, env, session_id?, window_id?}`. No prompt text, folder, flag or command comes from the browser: the resume body takes one `session_id` and nothing else (unknown keys are a 400); the close body takes one tmux `window_id` (`@<n>`), which must be a window of the running session in the daemon's fresh list, and the daemon checks its own live tmux list again before running `--close-window` (by id, never by name); wake, new and kill ignore their body entirely, and the daemon passes `new` to the launcher as `--new` alone. A new conversation opens in the folder from the host's own config (`DIR`), in a window named from the host's clock (`n-<MMDD-HHMMSS>`), so nothing from the trigger reaches tmux or the command line.
+- **The id must come from the daemon's own list.** The backend accepts a resume only for an id in the daemon's fresh `status.json` (under 60 s old), and the daemon checks again against its own list, takes the folder from that list, refuses a conversation that is already open (an `r-<id8>` window, a `--resume <id>` process, a live Claude process whose `~/.claude/sessions/<pid>.json` names it — pid alive with the same start time — or a transcript written in the last 2 minutes; the `.key` files beside the session files hold a token and are never read), and passes values to `claude-session-launch.sh` only as separate arguments after validation. It deletes a trigger before acting on it and refuses triggers older than 10 minutes.
+- **Only allowed sites are obeyed (`ALLOW_ENVS`).** Dev and prod use the same `docker-compose.yml`, so both backends mount the same `~/ai-lab-queue`, and dev runs unreviewed feature branches with its own JWT secret and admin. Every trigger carries the backend's `DEPLOY_ENV`, and the daemon refuses (and logs) any whose env is not listed in `ALLOW_ENVS` in `~/.config/claude-session/config`. The installer writes `ALLOW_ENVS=prod` unless given `--allow-envs` (e.g. `prod,dev` while testing the AI Lab on dev; set it back afterwards). A config without the key means prod only. The daemon publishes the list in `status.json`, and the backend answers 403 for a site not on it, so the page says so instead of queuing.
+- **Kill switch.** `claude-session-launch.sh --kill` stops the whole tmux session (every window in it, ending any running Claude process). It is idempotent — an already-stopped session is not an error — and nothing restarts the session afterwards: only Wake or the next boot does. The `claude-lab` daemon itself is unaffected, so it can still take a later Wake. The admin page confirms before sending the request.
+- **Admin login, limits, audit.** Every `/api/ai-lab` route needs the admin JWT (no service tokens), and is rate limited before auth (reads 60/min, wake, new, resume, close and kill 10 per 10 min combined; the write limit applies to the admin JWT too, only the service account is exempt). A queued wake, new, resume, close or kill is audited as `ai_lab.wake` / `ai_lab.new` / `ai_lab.resume` / `ai_lab.close` (window id and name) / `ai_lab.kill` with the run id (and session id, for resume) only, and only after the file was really written. Responses are `Cache-Control: no-store`.
+- **Titles are admin-only.** Conversation titles reach the browser only in `GET /api/ai-lab/status`. They are never logged by the backend or the daemon (`journalctl -t claude-lab`), never in audit detail and never in `/api/search`.
+- **Blast radius.** A stolen admin JWT can start the session, stop it, open one of the 10 listed conversations, or open new empty conversations in the configured folder (at most 10 actions per 10 minutes), and nothing more. A new conversation has no prompt until someone signed in to the Claude account sends one. What the session then does is bounded by its permission mode (above). Being able to stop the session is a safety control, not an added risk: it only ever reduces what a running agent can do next.
 
 ---
 

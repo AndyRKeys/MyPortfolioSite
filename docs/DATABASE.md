@@ -19,7 +19,7 @@ Schema changes are managed by a lightweight migration runner (`backend/db/migrat
 
 1. Create `backend/db/migrations/<NNN>_short_description.sql` (e.g. `002_add_notes_table.sql`).
 2. Write idempotent SQL (`IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`, etc.).
-3. Make the same change in `backend/db/schema.sql`, so new databases match.
+3. Make the same change in `backend/db/schema.sql`, so new databases match. `backend/tests/db/schemaParity.db.test.js` builds a database from each and fails if their columns differ (#638; migration `002` was once missing from `schema.sql`).
 4. Deploy — the runner picks it up automatically on the next boot.
 
 **Reference files:**
@@ -28,6 +28,9 @@ Schema changes are managed by a lightweight migration runner (`backend/db/migrat
 - `backend/db/migrations/001_initial_schema.sql` — baseline migration (all tables as of #169).
 - `backend/db/migrations/002_media_processing_columns.sql` — media processing columns (#174).
 - `backend/db/migrations/003_strip_client_error_url_queries.sql` — strips query strings from stored error URLs (#567).
+- `backend/db/migrations/004_workspace_tasks.sql` — Workspace tasks, shared tags and item-tag links (#548).
+- `backend/db/migrations/005_workspace_notes.sql` — Workspace notes table (#550).
+- `backend/db/migrations/006_sample_data_flag.sql` — `is_sample` on `posts`, `workspace_tasks`, `workspace_notes` and `workspace_tags` (#616). No backfill.
 - `backend/db/migrate.js` — migration runner; call `runMigrations(pool)` on startup.
 - `backend/tests/utils/migrate.test.js` — Vitest suite for the runner.
 
@@ -131,7 +134,8 @@ Unified table for blog posts, travel memories and AI blog posts. Discriminated b
 | `search_vector` | `TSVECTOR` (generated) | Full-text search index source (#157) |
 | `full_url` | `TEXT` | Processed full-size version (#174) |
 | `thumb_url` | `TEXT` | Processed thumbnail (#174) |
-| `media_status` | `TEXT` | Background processing state (#174) |
+| `media_status` | `TEXT` | Background processing state (#174): `NULL` (not an upload), `pending`, `ready` or `error` |
+| `is_sample` | `BOOLEAN NOT NULL DEFAULT false` | Dev sample data (#616) — see [Sample data flag](#sample-data-flag-is_sample) |
 
 **Slug generation:** `slugify(title)` → lowercase, strip non-alphanumeric, collapse spaces to `-`, truncate at 90 chars. On UNIQUE conflict, retry with `-1`, `-2` … `-100`.
 
@@ -208,6 +212,7 @@ DB-backed rate limiting for the API (`backend/middleware/postgresStore.js`). One
 | `audit_log_user_id` | `audit_log` | `user_id` | Audit queries by user (#154) |
 | `workspace_tags_name_lower` | `workspace_tags` | `lower(name)` UNIQUE | One tag per name, whatever the case (#548) |
 | `workspace_item_tags_item` | `workspace_item_tags` | `item_type, item_id` | Find an item's tags (#548) |
+| `workspace_notes_order` | `workspace_notes` | `pinned DESC, updated_at DESC` | Pinned notes first, then most recently changed (#550) |
 | `cvs_one_current` | `cvs` | `is_current` WHERE true (partial unique) | Enforce one current CV (#109) |
 
 ---
@@ -299,6 +304,22 @@ Tasks in the admin Workspace (#548).
 | `done` | `BOOLEAN NOT NULL DEFAULT false` | |
 | `completed_at` | `TIMESTAMPTZ` | Set when done, cleared when reopened |
 | `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+| `is_sample` | `BOOLEAN NOT NULL DEFAULT false` | Dev sample data (#616) |
+
+---
+
+### `workspace_notes`
+
+Markdown notes in the admin Workspace (#550). Admin-only: they never appear on public pages or in `/api/search`.
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | `UUID PK` | |
+| `title` | `TEXT NOT NULL` | Up to 200 characters, checked by the API. The only part of a note written to the audit log |
+| `body_md` | `TEXT NOT NULL DEFAULT ''` | Markdown, up to 50,000 characters, checked by the API. Never logged |
+| `pinned` | `BOOLEAN NOT NULL DEFAULT false` | Pinned notes are listed first |
+| `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+| `is_sample` | `BOOLEAN NOT NULL DEFAULT false` | Dev sample data (#616) |
 
 ---
 
@@ -311,6 +332,18 @@ Tags shared by every Workspace app. A unique index on `lower(name)` makes "Serve
 | `id` | `UUID PK` | |
 | `name` | `TEXT NOT NULL` | Up to 40 characters, no commas, checked by the API |
 | `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+| `is_sample` | `BOOLEAN NOT NULL DEFAULT false` | Set only on a tag the dev seeding **created** (#616); a tag that already existed keeps `false` |
+
+---
+
+### Sample data flag (`is_sample`)
+
+Marks the dev sample data (#616), so **Remove sample data** on the dev Deploy page deletes exactly what seeding added. On `posts` (blog, travel and AI blog), `workspace_tasks`, `workspace_notes` and `workspace_tags`.
+
+- **Only the seeding code sets it:** `backend/utils/devSeed.js`, which saves each item from the sample list (`backend/scripts/seed-data.js`) with the route's own insert function and `{ isSample: true }`. No create or update schema in `middleware/validate.js` has the field, so the normal API can't set or clear it.
+- **Remove** deletes `WHERE is_sample` (and those items' tag links), so your own items stay, even one with a sample's title. A sample tag is deleted only once no other item uses it.
+- **No backfill:** migration `006` also runs on prod, where marking rows by title could catch real posts. Items seeded before #616 have `false`; the Deploy page's one-time **older copies** step lists unflagged items with a sample title and deletes the ones you confirm.
+- Always `false` on prod: the seeding routes are 404 there and `seed-dev.js` refuses to run.
 
 ---
 
@@ -321,7 +354,7 @@ Which items have which tags. `item_id` points at a different table for each `ite
 | Column | Type | Notes |
 |--------|------|-------|
 | `tag_id` | `UUID FK → workspace_tags(id)` | `ON DELETE CASCADE` |
-| `item_type` | `TEXT NOT NULL` | `task`, `note`, `snippet`, `bookmark` or `routine`. Only `task` is used so far |
+| `item_type` | `TEXT NOT NULL` | `task`, `note`, `snippet`, `bookmark` or `routine`. Only `task` and `note` are used so far |
 | `item_id` | `UUID NOT NULL` | |
 
 Primary key on all three columns.
@@ -338,7 +371,7 @@ Migrations already applied. Managed by `migrate.js`; do not edit by hand.
 | `filename` | `TEXT UNIQUE NOT NULL` | |
 | `applied_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
 
-The `pg-boss` job queue keeps its own tables in a separate `pgboss` schema.
+The `pg-boss` job queue keeps its own tables in a separate schema, which pg-boss creates and migrates itself on start: `pgboss_v12` since the pg-boss 12 upgrade (#640). The old `pgboss` schema is pg-boss 10's. It is left untouched so a rollback to a pre-#640 build still works, and the backend copies its unfinished jobs into `pgboss_v12` on boot. It can be dropped later (RUNBOOK §10). Both are in the nightly `pg_dump`.
 
 ---
 

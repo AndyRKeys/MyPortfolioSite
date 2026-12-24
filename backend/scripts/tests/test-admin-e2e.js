@@ -7,7 +7,8 @@
  *                 free of JS console errors on load.
  *   Interaction — create/delete a blog post; create/delete a travel memory;
  *                 trigger a git fetch and verify streaming output; add, tick,
- *                 edit, filter and delete a Workspace task.
+ *                 edit, filter and delete a Workspace task; write, preview,
+ *                 pin, search, filter and delete a Workspace note.
  *
  * Auth: mints a short-lived JWT from JWT_SECRET (same technique as the
  * regression suite) and injects it into localStorage.adminToken — no passkey
@@ -52,6 +53,11 @@ const TEST_TITLE   = `${TEST_PREFIX} Admin E2E test post`;
 const TEST_TRAVEL  = `${TEST_PREFIX} Admin E2E test memory`;
 const TEST_TASK    = `${TEST_PREFIX} Workspace task`;
 const TEST_TAG     = `${TEST_PREFIX} tag`;
+const TEST_NOTE    = `${TEST_PREFIX} Workspace note`;
+// Hostile Markdown: the preview must run none of it, and keep the safe link.
+// The links get a paragraph of their own: on the <script> line they'd be raw HTML.
+const TEST_NOTE_BODY = '# Heading\n\n<script>window.e2eXss=1</script><img src=x onerror="window.e2eXss=1">\n\n'
+  + '[bad](javascript:window.e2eXss=1) [good](https://example.com)';
 
 const testToken = jwt.sign({ userId: 'e2e-test' }, JWT_SECRET, { expiresIn: '5m' });
 
@@ -135,7 +141,8 @@ async function deleteTestData(browser) {
   await cleanupPage.goto(`${baseUrl}/login/`, { waitUntil: 'domcontentloaded', timeout: 20000 });
   const authHeaders = { Authorization: `Bearer ${testToken}`, 'Content-Type': 'application/json' };
 
-  const checkAndDelete = async (listUrl, deleteBase) => {
+  const isTestItem = label => label?.startsWith(TEST_PREFIX);
+  const checkAndDelete = async (listUrl, deleteBase, matches = isTestItem) => {
     try {
       const items = await cleanupPage.evaluate(async (url, headers) => {
         try {
@@ -145,7 +152,7 @@ async function deleteTestData(browser) {
       }, listUrl, authHeaders);
       for (const item of (items || [])) {
         const label = item.title ?? item.name;
-        if (label?.startsWith(TEST_PREFIX)) {
+        if (matches(label)) {
           await cleanupPage.evaluate(async (url, headers) => {
             try { await fetch(url, { method: 'DELETE', headers }); } catch {}
           }, `${deleteBase}/${item.id}`, authHeaders);
@@ -158,6 +165,7 @@ async function deleteTestData(browser) {
   await checkAndDelete(`${baseUrl}/api/posts/all`, `${baseUrl}/api/posts`);
   await checkAndDelete(`${baseUrl}/api/travel/all`, `${baseUrl}/api/travel`);
   await checkAndDelete(`${baseUrl}/api/workspace/tasks?status=all`, `${baseUrl}/api/workspace/tasks`);
+  await checkAndDelete(`${baseUrl}/api/workspace/notes`, `${baseUrl}/api/workspace/notes`);
   await checkAndDelete(`${baseUrl}/api/workspace/tags`, `${baseUrl}/api/workspace/tags`);
   await cleanupPage.close();
 }
@@ -187,10 +195,74 @@ try {
   const page = await browser.newPage();
 
   // Suppress debug/errors POSTs so test runs don't pollute the client_errors table.
+  // POST /api/deploy and /api/deploy/rollback are ALWAYS answered here, never
+  // sent (#627): this suite runs during a deploy, and a real request would
+  // queue another deploy. I5b checks what the Deploy button would send; I5c
+  // sets deployReply to check how the page reports each outcome (#632).
+  const deployRequests = [];
+  let deployReply = { status: 200, contentType: 'text/event-stream', body: 'data: {"type":"done"}\n\n' };
+  // I5d: answer GET /api/deploy/branches with this instead of sending it
+  let branchesReply = null;
+  // I5e (#616): answer GET /api/deploy/status / GET /api/dev/seed(/older-copies)
+  // with these when set. Sample data changes (POST/DELETE /api/dev/seed…) are
+  // ALWAYS answered here, never sent: a real Remove would delete sample data
+  // someone added to the dev site on purpose.
+  let statusReply = null;
+  let seedStatusReply = null;
+  let olderListReply = null;
+  const seedRequests = [];
+  let seedReply = { status: 200, contentType: 'application/json', body: '{}' };
+  // I5f (#642): GET /api/ai-lab/status is answered with this; POSTs to /api/ai-lab/*
+  // are ALWAYS answered here, never sent: a real wake would start Claude on the server
+  let aiLabStatusReply = null;
+  const aiLabRequests = [];
   await page.setRequestInterception(true);
   page.on('request', (req) => {
+    const aiLabPath = new URL(req.url()).pathname.replace(/\/+$/, '');
+    if (aiLabPath.startsWith('/api/ai-lab/')) {
+      if (req.method() === 'POST') {
+        aiLabRequests.push({ path: aiLabPath, body: req.postData() || '' });
+        req.respond({ status: 202, contentType: 'application/json', body: '{"run_id":"e2e-run-0001"}' });
+        return;
+      }
+      if (aiLabStatusReply && aiLabPath === '/api/ai-lab/status') {
+        req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(aiLabStatusReply) });
+        return;
+      }
+      if (aiLabPath.startsWith('/api/ai-lab/runs/')) {
+        req.respond({ status: 202, contentType: 'application/json', body: '{"pending":true}' });
+        return;
+      }
+    }
+    const reqPath = new URL(req.url()).pathname.replace(/\/+$/, '');
+    if (branchesReply && req.method() === 'GET' && reqPath === '/api/deploy/branches') {
+      req.respond(branchesReply);
+      return;
+    }
+    if (statusReply && req.method() === 'GET' && reqPath === '/api/deploy/status') {
+      req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(statusReply) });
+      return;
+    }
+    if (reqPath === '/api/dev/seed' || reqPath === '/api/dev/seed/older-copies') {
+      if (req.method() !== 'GET') {
+        seedRequests.push({ method: req.method(), path: reqPath, body: req.postData() || '' });
+        req.respond(seedReply);
+        return;
+      }
+      const canned = reqPath === '/api/dev/seed' ? seedStatusReply : olderListReply;
+      if (canned) {
+        req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(canned) });
+        return;
+      }
+    }
     if (req.method() === 'POST' && req.url().includes('/api/debug/errors')) {
       req.respond({ status: 200, contentType: 'application/json', body: '{"received":true}' });
+      return;
+    }
+    const deployPath = new URL(req.url()).pathname.replace(/\/+$/, '');
+    if (req.method() === 'POST' && (deployPath === '/api/deploy' || deployPath === '/api/deploy/rollback')) {
+      deployRequests.push(req.postData() || '');
+      req.respond(deployReply);
       return;
     }
     req.continue();
@@ -207,7 +279,9 @@ try {
   });
 
   // Auto-accept all confirm() dialogs (delete confirmations, etc.).
-  page.on('dialog', async dialog => dialog.accept());
+  // The last dialog's text is kept so a test can check what a confirm said (#616).
+  let lastDialog = '';
+  page.on('dialog', async dialog => { lastDialog = dialog.message(); await dialog.accept(); });
 
   // ── Authenticated page load ──────────────────────────────────────────────
 
@@ -242,17 +316,38 @@ try {
   smoke('Admin sub-nav present', subnavExists, '.admin-subnav not found');
   if (subnavExists) {
     const subnavCount = await page.$$eval('.admin-subnav-item', els => els.length);
-    smoke('Admin sub-nav has 10 items', subnavCount === 10, `found ${subnavCount}`);
+    smoke('Admin sub-nav has 11 items', subnavCount === 11, `found ${subnavCount}`);
     const subnavLabels = await page.$$eval('.admin-subnav-item .admin-subnav-label', els => els.map(e => e.textContent.trim()));
     smoke('Admin sub-nav includes Activity', subnavLabels.includes('Activity'), `labels: ${subnavLabels.join(', ')}`);
+    smoke('Admin sub-nav includes AI Lab', subnavLabels.includes('AI Lab'), `labels: ${subnavLabels.join(', ')}`);
     smoke('Admin sub-nav includes AI Blog', subnavLabels.includes('AI Blog'), `labels: ${subnavLabels.join(', ')}`);
     const activeLabel = await page.$eval('.admin-subnav-item.active', el => el.textContent.trim()).catch(() => '');
     smoke('Dashboard active in sub-nav', activeLabel.includes('Dashboard'), `active item: "${activeLabel}"`);
   }
 
-  // S4: all 9 dashboard navigation cards present (#378, +Activity #155, +AI Dev Blog #106, +Workspace #548)
+  // S4: all 10 dashboard navigation cards present (#378, +Activity #155, +AI Dev Blog #106, +Workspace #548)
   const cardCount = await page.$$eval('.admin-dashboard-card', els => els.length).catch(() => 0);
-  smoke('Dashboard has 9 navigation cards', cardCount === 9, `found ${cardCount}`);
+  smoke('Dashboard has 10 navigation cards', cardCount === 10, `found ${cardCount}`);
+
+  // S4b: mobile hamburger menu opens on the admin page and contains the full
+  // menu. nav.js used to bail out of all its init (including the toggle click
+  // listener) on every /admin/ path, leaving the hamburger visible but inert
+  // on mobile. Once that was fixed, the admin section bar below it (Dashboard/
+  // Workspace/Posts/...) still only fit ~4 of its 10 items on a phone screen
+  // with no hint it scrolled — none of this was caught by this suite because
+  // it never ran at a mobile viewport. Those sections now fold into the
+  // hamburger menu itself on mobile instead of staying in the separate bar.
+  await page.setViewport({ width: 390, height: 844, isMobile: true });
+  await page.click('.nav-toggle');
+  const mobileMenuOpen = await page.$eval('ul.nav', el => el.classList.contains('nav-open'));
+  smoke('Admin page — mobile hamburger menu opens', mobileMenuOpen, 'ul.nav did not get .nav-open after tapping .nav-toggle');
+  const subnavHiddenOnMobile = await page.$eval('.admin-subnav', el => getComputedStyle(el).display === 'none');
+  smoke('Admin page — section bar hidden on mobile', subnavHiddenOnMobile, '.admin-subnav is still visible at a mobile viewport');
+  const mobileMenuLabels = await page.$$eval('ul.nav li', els => els.map(el => el.textContent.trim()));
+  const hasAllSections = ['Dashboard', 'Workspace', 'Posts', 'AI Blog', 'Deploy', 'Media', 'Activity', 'Stats', 'Settings']
+    .every(label => mobileMenuLabels.some(text => text.includes(label)));
+  smoke('Admin page — mobile menu includes every admin section', hasAllSections, `menu items: ${mobileMenuLabels.join(', ')}`);
+  await page.setViewport({ width: 800, height: 600 });
 
   // S5: Search link present in rendered nav on blog and travel pages (#157)
   // Nav is JS-rendered so check DOM after navigation, not raw HTML
@@ -299,6 +394,7 @@ try {
   for (const [name, path, selector] of [
     ['Workspace page', '/admin/workspace/', '#tag-list'],
     ['Tasks page', '/admin/workspace/tasks.html', '#new-task-title'],
+    ['Notes page', '/admin/workspace/notes.html', '#note-search'],
   ]) {
     consoleErrors.length = 0;
     await page.goto(`${baseUrl}${path}`, { waitUntil: 'networkidle0', timeout: 20000 });
@@ -429,6 +525,419 @@ try {
     interact('Deploy fetch — output appeared', false, e.message);
   }
 
+  // ── I5b: Deploy sends the selected branch (dev) / nothing (prod) (#627) ──
+  // The POST is intercepted above — no deploy is queued.
+  console.log('\n🚀 I5b — deploy sends the selected branch (request intercepted)');
+  try {
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
+    const isProd = await page.$eval('#branch-selector-group', el => el.classList.contains('hidden'));
+    let expected;
+    if (!isProd) {
+      await page.waitForFunction(
+        () => document.querySelectorAll('#deploy-branch-select option').length > 1,
+        { timeout: 8000 },
+      );
+      expected = await page.$eval('#deploy-branch-select', el => el.options[0].value);
+      await page.select('#deploy-branch-select', expected);
+    }
+    deployRequests.length = 0;
+    await page.click('#deploy-btn');
+    await page.waitForFunction(
+      () => document.getElementById('deploy-message')?.textContent.includes('Deploy'),
+      { timeout: 10000 },
+    );
+    const sent = deployRequests[0] ?? null;
+    if (isProd) {
+      interact('Deploy (prod) — sends no branch, no selector shown', sent === '', `sent: ${sent}`);
+    } else {
+      const body = sent ? JSON.parse(sent) : {};
+      interact(`Deploy (dev) — sends the selected branch (${expected})`, body.branch === expected, `sent: ${sent}`);
+    }
+  } catch (e) {
+    interact('Deploy — sends the selected branch', false, e.message);
+  }
+
+  // ── I5c: deploy outcomes and rollback buttons (#632, #633) ──────────────
+  // Every POST is answered by the interception above — nothing is queued.
+  console.log('\n🧭 I5c — deploy outcomes and rollback buttons (requests intercepted)');
+  const sse = (...events) => ({
+    status: 200, contentType: 'text/event-stream',
+    body: events.map(e => `data: ${JSON.stringify(e)}\n\n`).join(''),
+  });
+  // deployAndRead(reply) → { text, color } of #deploy-message after Deploy
+  const deployAndRead = async (reply) => {
+    deployReply = reply;
+    await page.$eval('#deploy-message', el => { el.textContent = ''; });
+    await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
+    await page.click('#deploy-btn');
+    await page.waitForFunction(
+      () => document.getElementById('deploy-message')?.textContent.trim().length > 0,
+      { timeout: 10000 },
+    );
+    return page.$eval('#deploy-message', el => ({ text: el.textContent, color: el.style.color }));
+  };
+  try {
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    const started = { type: 'started', fromByte: 0, runId: '00000000-0000-4000-8000-0000000000e2' };
+
+    let m = await deployAndRead(sse(started, { type: 'done', status: 'failed' }));
+    interact('Deploy — a FAILED run is reported as failed, not complete', /Deploy failed/.test(m.text) && m.color.includes('error'), JSON.stringify(m));
+
+    m = await deployAndRead(sse(started, { type: 'error', code: 'timeout', text: 'The deploy daemon did not start this request within 15 min' }));
+    interact('Deploy — a stream timeout is an error, not complete', /did not start this request/.test(m.text) && m.color.includes('error'), JSON.stringify(m));
+
+    m = await deployAndRead({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Could not queue the deploy (EACCES) — check the deploy-queue folder on the server' }) });
+    interact('Deploy — a queue write failure (500) is shown as an error', /Could not queue the deploy/.test(m.text) && m.color.includes('error'), JSON.stringify(m));
+
+    m = await deployAndRead(sse(started, { type: 'done', status: 'ok' }));
+    interact('Deploy — an ok run is reported as complete', /Deploy complete/.test(m.text), JSON.stringify(m));
+  } catch (e) {
+    interact('Deploy — outcomes reported correctly', false, e.message);
+  } finally {
+    deployReply = sse({ type: 'done' });
+  }
+
+  try {
+    const isProd = await page.$eval('#branch-selector-group', el => el.classList.contains('hidden'));
+    const rollbackState = () => page.evaluate(() => ({
+      buttons: document.querySelectorAll('#commit-list .rollback-btn').length,
+      note:    Boolean(document.getElementById('rollback-note')),
+      heading: document.querySelector('#commit-browser h3')?.textContent || '',
+    }));
+    const waitForHeading = (branch) => page.waitForFunction(
+      b => (document.querySelector('#commit-browser h3')?.textContent || '').endsWith(`— ${b}`),
+      { timeout: 8000 }, branch,
+    );
+    if (isProd) {
+      await waitForHeading('main');
+      const st = await rollbackState();
+      interact('Rollback (prod) — buttons shown for main, no note', st.buttons > 0 && !st.note, JSON.stringify(st));
+    } else {
+      const options = await page.$$eval('#deploy-branch-select option', els => els.map(e => e.value));
+      const other = options.find(v => v !== 'dev' && v !== '__other__');
+      if (other) {
+        await page.select('#deploy-branch-select', other);
+        await waitForHeading(other);
+        const st = await rollbackState();
+        interact(`Rollback (dev) — no buttons for ${other}, note shown`, st.buttons === 0 && st.note, JSON.stringify(st));
+      } else {
+        console.log('  ⏭️  no branch other than dev on origin — skipped the "other branch" check');
+      }
+      if (options.includes('dev')) {
+        await page.select('#deploy-branch-select', 'dev');
+        await waitForHeading('dev');
+        const st = await rollbackState();
+        interact('Rollback (dev) — buttons shown for dev, no note', st.buttons > 0 && !st.note, JSON.stringify(st));
+      }
+    }
+  } catch (e) {
+    interact('Rollback buttons follow the deploy branch', false, e.message);
+  }
+
+  // ── I5d: no branch list still loads the commit browser (#629 review) ─────
+  // GET /deploy/branches is answered with a 429 by the interception above.
+  console.log('\n🌿 I5d — branch list unavailable falls back to the deploy branch');
+  try {
+    branchesReply = { status: 429, contentType: 'application/json', body: JSON.stringify({ error: 'Too many requests' }) };
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    const isProd = await page.$eval('#branch-selector-group', el => el.classList.contains('hidden'));
+    if (isProd) {
+      console.log('  ⏭️  prod has no branch selector — skipped');
+    } else {
+      await page.waitForFunction(
+        () => (document.querySelector('#commit-browser h3')?.textContent || '').endsWith('— dev'),
+        { timeout: 8000 },
+      );
+      const st = await page.evaluate(() => ({
+        selected: document.getElementById('deploy-branch-select').value,
+        commits:  document.querySelectorAll('#commit-list .commit-row').length,
+        message:  document.getElementById('deploy-message').textContent,
+      }));
+      interact('Branch list 429 — commit browser and history load for dev', st.selected === 'dev' && st.commits > 0 && /Could not load the branch list/.test(st.message), JSON.stringify(st));
+    }
+  } catch (e) {
+    interact('Branch list 429 — commit browser and history load for dev', false, e.message);
+  } finally {
+    branchesReply = null;
+  }
+
+  // ── I5e: deploy options and Sample data (#616) ───────────────────────────
+  // Every deploy POST and every sample data change is answered by the
+  // interception above — nothing is queued, added or removed.
+  console.log('\n🧪 I5e — deploy options and Sample data (requests intercepted)');
+  let realStatus = null;
+  try {
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    realStatus = await page.evaluate(async (token) => {
+      const r = await fetch('/api/deploy/status', { headers: { Authorization: `Bearer ${token}` } });
+      return r.json();
+    }, testToken);
+    const isProd = realStatus.env === 'prod';
+    const expectedOptions = isProd ? ['dry_run'] : ['seed', 'dry_run', 'skip_regression'];
+    interact(`Deploy options — the backend offers ${expectedOptions.join(', ')} on ${realStatus.env}, and says whether the daemon applies them`,
+      JSON.stringify(realStatus.deploy_options) === JSON.stringify(expectedOptions)
+        && ['ok', 'missing', 'old-daemon', 'stale'].includes(realStatus.options_reason),
+      JSON.stringify({ options: realStatus.deploy_options, reason: realStatus.options_reason }));
+
+    // A daemon that applies options: tick every one shown and check what Deploy sends
+    statusReply = { ...realStatus, can_deploy: true, options_supported: true, options_reason: 'ok' };
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
+    const shown = await page.$$eval('#deploy-options .deploy-option:not(.hidden) input', els => els.map(e => ({ name: e.name, disabled: e.disabled })));
+    interact('Deploy options — only this env\'s options are shown, enabled',
+      JSON.stringify(shown.map(o => o.name)) === JSON.stringify(expectedOptions) && shown.every(o => !o.disabled), JSON.stringify(shown));
+    const labelled = await page.$$eval('#deploy-options .deploy-option:not(.hidden)', els => els.every(l => l.querySelector('input') && l.textContent.trim().length > 0));
+    smoke('Deploy options — every checkbox is inside its text label', labelled);
+    for (const o of shown) await page.click(`#deploy-options input[name="${o.name}"]`);
+    deployRequests.length = 0;
+    deployReply = sse({ type: 'started', fromByte: 0, runId: '00000000-0000-4000-8000-0000000000e3' }, { type: 'done', status: 'dry_run' });
+    await page.$eval('#deploy-message', el => { el.textContent = ''; });
+    await page.click('#deploy-btn');
+    await page.waitForFunction(() => document.getElementById('deploy-message')?.textContent.trim().length > 0, { timeout: 10000 });
+    const sent = deployRequests[0] ? JSON.parse(deployRequests[0]) : {};
+    const wanted = Object.fromEntries(expectedOptions.map(n => [n, true]));
+    interact('Deploy options — ticked options are sent as { name: true }', JSON.stringify(sent.options) === JSON.stringify(wanted), JSON.stringify(sent));
+    // #616 review: a dry run never switches the checkout, so the confirm says exactly that
+    interact('Deploy options — the confirm names the options and says what a dry run does and does not change',
+      /Options: .*dry run/.test(lastDialog) && /fetches the branch/.test(lastDialog) && /Nothing is switched, rebuilt or restarted/.test(lastDialog), lastDialog);
+    const after = await page.evaluate(() => ({
+      message: document.getElementById('deploy-message').textContent,
+      ticked:  document.querySelectorAll('#deploy-options input:checked').length,
+    }));
+    interact('Deploy options — a dry run is reported as one, and the options are cleared', /Dry run complete — the branch was fetched; the site, checkout/.test(after.message) && after.ticked === 0, JSON.stringify(after));
+
+    // A daemon whose heartbeat stopped (or an older one): shown but disabled, with why; Deploy sends no options
+    statusReply = { ...realStatus, can_deploy: true, options_supported: false, options_reason: 'stale' };
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
+    const old = await page.evaluate(() => ({
+      disabled: [...document.querySelectorAll('#deploy-options .deploy-option:not(.hidden) input')].every(i => i.disabled),
+      hint:     document.getElementById('deploy-options-hint').textContent,
+    }));
+    deployRequests.length = 0;
+    deployReply = sse({ type: 'done', status: 'ok' });
+    await page.click('#deploy-btn');
+    await page.waitForFunction(() => document.getElementById('deploy-message')?.textContent.includes('Deploy'), { timeout: 10000 });
+    const plain = deployRequests[0] ? JSON.parse(deployRequests[0] || '{}') : {};
+    interact('Deploy options — with a stale or older daemon they are disabled, say why, and none are sent',
+      old.disabled && /not checked in for over a minute/.test(old.hint) && !('options' in plain), JSON.stringify({ old, plain }));
+  } catch (e) {
+    interact('Deploy options — shown, sent and cleared correctly', false, e.message);
+  } finally {
+    statusReply = null;
+    deployReply = sse({ type: 'done' });
+  }
+
+  try {
+    // The real GET /api/dev/seed decides whether the section exists: 404 on prod
+    seedStatusReply = null;
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    const realSeed = await page.evaluate(async (token) => (await fetch('/api/dev/seed', { headers: { Authorization: `Bearer ${token}` } })).status, testToken);
+    const hidden = await page.$eval('#sample-data-section', el => el.classList.contains('hidden'));
+    if (realStatus?.env === 'prod') {
+      interact('Sample data (prod) — routes are 404 and the section is hidden', realSeed === 404 && hidden, JSON.stringify({ realSeed, hidden }));
+    } else {
+      interact('Sample data (dev) — the section is shown', realSeed === 200 && !hidden, JSON.stringify({ realSeed, hidden }));
+
+      seedStatusReply = {
+        env: 'dev',
+        sample: { blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, tags: 4, total: 46 },
+        older_copies: { blog: 2, travel: 0, task: 0, note: 0, total: 2 },
+      };
+      await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await page.waitForSelector('#sample-data-section:not(.hidden)', { timeout: 8000 });
+      const counts = await page.$eval('#sample-data-counts', el => el.textContent);
+      interact('Sample data — shows what is there now', counts.includes('18 posts, 8 travel memories, 14 tasks and 6 notes'), counts);
+
+      const readMessage = async () => {
+        await page.waitForFunction(() => /^(Added|Removed|Could not)/.test(document.getElementById('sample-data-message')?.textContent || ''), { timeout: 8000 });
+        return page.$eval('#sample-data-message', el => el.textContent);
+      };
+      seedRequests.length = 0;
+      seedReply = { status: 200, contentType: 'application/json', body: JSON.stringify({ added: 3, skipped: 43, failed: 0, check: 'ok', problems: [], items: [] }) };
+      await page.click('#sample-add-btn');
+      let msg = await readMessage();
+      interact('Sample data — Add sends POST and says what it did', seedRequests[0]?.method === 'POST' && msg === 'Added 3, 43 already there.', JSON.stringify({ msg, seedRequests }));
+
+      await page.$eval('#sample-data-message', el => { el.textContent = ''; });
+      seedRequests.length = 0;
+      seedReply = { status: 200, contentType: 'application/json', body: JSON.stringify({ removed: { blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, tags: 4, total: 46 } }) };
+      await page.click('#sample-remove-btn');
+      msg = await readMessage();
+      interact('Sample data — Remove confirms with the counts first', lastDialog.startsWith('Remove 18 posts, 8 travel memories, 14 tasks and 6 notes?'), lastDialog);
+      interact('Sample data — Remove sends DELETE and says what went', seedRequests[0]?.method === 'DELETE' && seedRequests[0]?.path === '/api/dev/seed' && msg.startsWith('Removed 18 posts') && msg.includes('4 unused sample tags'), JSON.stringify({ msg, seedRequests }));
+
+      const ID1 = '11111111-2222-4333-8444-555555555555';
+      const ID2 = '11111111-2222-4333-8444-666666666666';
+      olderListReply = { items: [
+        { type: 'blog', id: ID1, title: '<img src=x onerror="window.e2eXss=1">Old copy', slug: 'old-copy-1' },
+        { type: 'blog', id: ID2, title: 'Old copy', slug: 'old-copy-2' },
+      ], counts: { blog: 2, travel: 0, task: 0, note: 0, total: 2 } };
+      const olderShown = await page.$eval('#sample-older', el => !el.classList.contains('hidden'));
+      await page.click('#sample-older-show-btn');
+      await page.waitForSelector('#sample-older-list:not(.hidden) li', { timeout: 8000 });
+      const listed = await page.evaluate(() => ({
+        items: [...document.querySelectorAll('#sample-older-list li')].map(li => li.textContent),
+        imgs:  document.querySelectorAll('#sample-older-list img').length,
+        xss:   Boolean(window.e2eXss),
+      }));
+      interact('Sample data — older copies are listed as text before removing', olderShown && listed.items.length === 2 && listed.imgs === 0 && !listed.xss
+        && listed.items[0].includes('<img'), JSON.stringify(listed));
+      await page.$eval('#sample-data-message', el => { el.textContent = ''; });
+      seedRequests.length = 0;
+      seedReply = { status: 200, contentType: 'application/json', body: JSON.stringify({ removed: { blog: 2, travel: 0, task: 0, note: 0, total: 2 }, ignored: 0 }) };
+      await page.click('#sample-older-remove-btn');
+      msg = await readMessage();
+      const body = seedRequests[0] ? JSON.parse(seedRequests[0].body) : {};
+      interact('Sample data — removing older copies sends exactly the listed ids',
+        seedRequests[0]?.method === 'DELETE' && seedRequests[0]?.path === '/api/dev/seed/older-copies'
+          && JSON.stringify(body.items) === JSON.stringify([{ type: 'blog', id: ID1 }, { type: 'blog', id: ID2 }])
+          && msg === 'Removed 2 older copies.', JSON.stringify({ msg, body }));
+    }
+  } catch (e) {
+    interact('Sample data — section works', false, e.message);
+  } finally {
+    seedStatusReply = null;
+    olderListReply = null;
+  }
+
+  // ── I5f: AI Lab page (#642) ──────────────────────────────────────────────
+  // POSTs are intercepted above — nothing is woken on the server.
+  console.log('\n🧪 I5f — AI Lab page (requests intercepted)');
+  try {
+    aiLabStatusReply = {
+      configured: true,
+      daemon: { online: true, reason: 'ok', age_seconds: 3 },
+      mode: 'remote',
+      session: { name: 'claude', running: true, windows: ['main', 'r-11111111', 'n-1224-151226'],
+        window_list: [{ id: '@0', name: 'main' }, { id: '@4', name: 'r-11111111' }, { id: '@5', name: 'n-1224-151226' }] },
+      remote_control: true,
+      recent: [{
+        id: '11111111-2222-4333-8444-555555555555',
+        title: '<img src=x onerror=alert(1)>',
+        folder: '/home/modnar3/MyPortfolioSite-dev',
+        branch: 'dev',
+        updated_at: new Date().toISOString(),
+        open: false,
+      }],
+    };
+    consoleErrors.length = 0;
+    aiLabRequests.length = 0;
+    await page.goto(`${baseUrl}/admin/ai-lab.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#ai-lab-tbody tr', { timeout: 8000 });
+    const lab = await page.evaluate(() => ({
+      imgs:    document.querySelectorAll('#ai-lab-tbody img').length,
+      title:   document.querySelector('#ai-lab-tbody td')?.textContent,
+      folder:  document.querySelectorAll('#ai-lab-tbody td')[1]?.textContent,
+      wake:    document.getElementById('ai-lab-wake-btn').disabled,
+      newBtn:  document.getElementById('ai-lab-new-btn').disabled,
+      kill:    document.getElementById('ai-lab-kill-btn').disabled,
+      resume:  document.querySelector('#ai-lab-tbody button')?.textContent,
+      daemon:  document.getElementById('ai-lab-daemon').textContent,
+    }));
+    interact('AI Lab — recent title is escaped (no element created)', lab.imgs === 0 && lab.title === '<img src=x onerror=alert(1)>', JSON.stringify(lab));
+    interact('AI Lab — folder shows only its last segment', lab.folder === 'MyPortfolioSite-dev', JSON.stringify(lab));
+    interact('AI Lab — daemon online, Wake enabled, Resume offered', lab.daemon === 'Online' && lab.wake === false && lab.resume === 'Resume', JSON.stringify(lab));
+    interact('AI Lab — session running, Stop Claude enabled', lab.kill === false, JSON.stringify(lab));
+    interact('AI Lab — daemon online, New session enabled', lab.newBtn === false, JSON.stringify(lab));
+    const labErrors = consoleErrors.filter(e => !e.includes('zlib'));
+    interact('AI Lab — no console errors on load', labErrors.length === 0, labErrors.join('; '));
+    await page.click('#ai-lab-wake-btn');
+    // The POST is recorded Node-side when intercepted; poll for it rather than trusting the message
+    const waitUntil = Date.now() + 5000;
+    while (aiLabRequests.length === 0 && Date.now() < waitUntil) await new Promise(r => setTimeout(r, 100));
+    interact('AI Lab — Wake POSTs /api/ai-lab/wake with an empty body', aiLabRequests[0]?.path === '/api/ai-lab/wake' && aiLabRequests[0]?.body === '{}', JSON.stringify(aiLabRequests));
+    const busy = await page.evaluate(() => ({
+      msg:  document.getElementById('ai-lab-message').textContent,
+      wake: document.getElementById('ai-lab-wake-btn').disabled,
+    }));
+    interact('AI Lab — says Queued and Wake is disabled while the run is pending', busy.msg === 'Queued…' && busy.wake === true, JSON.stringify(busy));
+    // Reload so Wake's pending run isn't still in flight when Stop is clicked below
+    aiLabStatusReply.session.running = true;
+    await page.reload({ waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#ai-lab-tbody tr', { timeout: 8000 });
+
+    // ── New session (#642 follow-up): POSTs /api/ai-lab/new with an empty body
+    aiLabRequests.length = 0;
+    await page.click('#ai-lab-new-btn');
+    const newWaitUntil = Date.now() + 5000;
+    while (aiLabRequests.length === 0 && Date.now() < newWaitUntil) await new Promise(r => setTimeout(r, 100));
+    interact('AI Lab — New session POSTs /api/ai-lab/new with an empty body', aiLabRequests[0]?.path === '/api/ai-lab/new' && aiLabRequests[0]?.body === '{}', JSON.stringify(aiLabRequests));
+    const newBusy = await page.evaluate(() => ({
+      msg:    document.getElementById('ai-lab-message').textContent,
+      newBtn: document.getElementById('ai-lab-new-btn').disabled,
+      wake:   document.getElementById('ai-lab-wake-btn').disabled,
+    }));
+    interact('AI Lab — says Queued and New session/Wake are disabled while the run is pending', newBusy.msg === 'Queued…' && newBusy.newBtn === true && newBusy.wake === true, JSON.stringify(newBusy));
+    await page.reload({ waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#ai-lab-tbody tr', { timeout: 8000 });
+
+    // ── Close one window (#642 follow-up): listed with what it holds, confirms, POSTs its id
+    const wins = await page.evaluate(() => ({
+      rows:  [...document.querySelectorAll('#ai-lab-windows-tbody tr')].map(tr => [...tr.cells].slice(0, 2).map(td => td.textContent)),
+      imgs:  document.querySelectorAll('#ai-lab-windows-tbody img').length,
+    }));
+    interact('AI Lab — open windows listed with what they hold (resumed title escaped, new, main)',
+      wins.imgs === 0 && JSON.stringify(wins.rows) === JSON.stringify([
+        ['main', 'Main window'], ['r-11111111', 'Resumed: <img src=x onerror=alert(1)>'], ['n-1224-151226', 'New conversation (started 24/12 15:12)'],
+      ]), JSON.stringify(wins));
+    aiLabRequests.length = 0;
+    lastDialog = '';
+    await page.click('#ai-lab-windows-tbody button[data-window-id="@5"]');
+    const closeWaitUntil = Date.now() + 5000;
+    while (aiLabRequests.length === 0 && Date.now() < closeWaitUntil) await new Promise(r => setTimeout(r, 100));
+    interact('AI Lab — Close asks first, naming the window, and says the others keep running',
+      lastDialog.includes('Close window n-1224-151226?') && lastDialog.includes('other windows keep running'), lastDialog);
+    interact('AI Lab — Close POSTs /api/ai-lab/close with only the window id', aiLabRequests[0]?.path === '/api/ai-lab/close' && aiLabRequests[0]?.body === '{"window_id":"@5"}', JSON.stringify(aiLabRequests));
+    await page.reload({ waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#ai-lab-tbody tr', { timeout: 8000 });
+    // Clicking Close scrolled down and reload keeps the scroll: Stop Claude would then be
+    // scrolled in under the fixed nav, and the click would land on its Home link
+    await page.evaluate(() => window.scrollTo(0, 0));
+
+    // ── Kill switch (#642 follow-up): confirms, then POSTs /api/ai-lab/kill
+    aiLabRequests.length = 0;
+    await page.click('#ai-lab-kill-btn');
+    const killWaitUntil = Date.now() + 5000;
+    while (aiLabRequests.length === 0 && Date.now() < killWaitUntil) await new Promise(r => setTimeout(r, 100));
+    interact('AI Lab — Stop Claude asks for confirmation first', lastDialog.toLowerCase().includes('stop the claude session'), lastDialog);
+    interact('AI Lab — Stop Claude POSTs /api/ai-lab/kill with an empty body', aiLabRequests[0]?.path === '/api/ai-lab/kill' && aiLabRequests[0]?.body === '{}', JSON.stringify(aiLabRequests));
+    const killBusy = await page.evaluate(() => ({
+      msg:  document.getElementById('ai-lab-message').textContent,
+      kill: document.getElementById('ai-lab-kill-btn').disabled,
+    }));
+    interact('AI Lab — says Queued and Stop Claude is disabled while the run is pending', killBusy.msg === 'Queued…' && killBusy.kill === true, JSON.stringify(killBusy));
+
+    // Not running: Stop Claude is disabled, nothing to confirm or send
+    aiLabStatusReply.session.running = false;
+    aiLabRequests.length = 0;
+    await page.reload({ waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#ai-lab-tbody tr', { timeout: 8000 });
+    const notRunning = await page.evaluate(() => document.getElementById('ai-lab-kill-btn').disabled);
+    interact('AI Lab — session not running: Stop Claude is disabled', notRunning === true, String(notRunning));
+
+    // A daemon that does not obey this site (ALLOW_ENVS): every control disabled, and it says why
+    aiLabStatusReply.session.running = true;
+    aiLabStatusReply.env_allowed = false;
+    await page.reload({ waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#ai-lab-tbody tr', { timeout: 8000 });
+    const notAllowed = await page.evaluate(() => ({
+      text: document.getElementById('ai-lab-daemon').textContent,
+      enabled: [...document.querySelectorAll('#ai-lab-wake-btn, #ai-lab-new-btn, #ai-lab-kill-btn, #ai-lab-tbody button, #ai-lab-windows-tbody button')]
+        .filter(b => !b.disabled).map(b => b.id || b.textContent),
+    }));
+    interact('AI Lab — site not in ALLOW_ENVS: every control disabled, says why',
+      notAllowed.enabled.length === 0 && notAllowed.text.includes('ALLOW_ENVS'), JSON.stringify(notAllowed));
+
+    // Intercepted run is always pending; leave the page so its 60 s wait is dropped
+    await page.goto(`${baseUrl}/admin/`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+  } catch (e) {
+    interact('AI Lab — page works', false, e.message);
+  } finally {
+    aiLabStatusReply = null;
+  }
+
   // ── I6: full-text search returns results (#157) ──────────────────────────
   console.log('\n🔍 I6 — full-text search');
   await page.goto(`${baseUrl}/search/`, { waitUntil: 'networkidle0', timeout: 20000 });
@@ -543,6 +1052,103 @@ try {
     interact('Workspace task — deleted', true);
   } catch (e) {
     interact('Workspace task', false, e.message);
+  }
+
+  // ── I9: a Workspace note from start to finish (#550) ─────────────────────
+  console.log('\n🗒 I9 — Workspace note');
+  try {
+    const waitForNote = (title, present = true) => page.waitForFunction(
+      (t, want) => [...document.querySelectorAll('.note-title')].some(el => el.textContent === t) === want,
+      { timeout: 10000 }, title, present,
+    );
+    // Wait for the list to be redrawn: the old rows go when the new answer arrives
+    const markRows = () => page.evaluate(() => { window.e2eOldRows = [...document.getElementById('note-list').children]; });
+    const waitForRedraw = () => page.waitForFunction(
+      () => window.e2eOldRows.every(row => !row.isConnected), { timeout: 10000 });
+    const clickEditorButton = (text) => page.evaluate((t) => {
+      [...document.querySelectorAll('.note-editor button')].find(b => b.textContent === t).click();
+    }, text);
+    const awaitNoteRequest = (method) => page.waitForResponse(
+      r => r.request().method() === method && r.url().includes('/api/workspace/notes'), { timeout: 10000 });
+
+    await page.goto(`${baseUrl}/admin/workspace/notes.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.click('#new-note');
+    await page.waitForSelector('.note-editor .note-title-input', { timeout: 5000 });
+    await page.type('.note-editor .note-title-input', TEST_NOTE);
+    await page.evaluate((tag, body) => {
+      document.querySelector('.note-editor input[type=text]:not(.note-title-input)').value = tag;
+      document.querySelector('.note-editor textarea').value = body;
+    }, TEST_TAG, TEST_NOTE_BODY);
+    const created = awaitNoteRequest('POST');
+    await page.click('.note-editor button[type=submit]');
+    const createRes = await created;
+    if (!createRes.ok()) throw new Error(`create failed: HTTP ${createRes.status()}`);
+    await waitForNote(TEST_NOTE);
+    interact('Workspace note — created', true);
+
+    await clickEditorButton('Preview');
+    await page.waitForSelector('.note-editor .note-preview:not([hidden]) h1', { timeout: 5000 });
+    await new Promise(r => setTimeout(r, 500));   // time for a broken image's onerror to fire, were it kept
+    const preview = await page.evaluate(() => {
+      const box = document.querySelector('.note-editor .note-preview');
+      const good = box.querySelector('a[href="https://example.com"], a[href="https://example.com/"]');
+      return {
+        heading: box.querySelector('h1')?.textContent,
+        script:  box.querySelector('script') !== null,
+        onerror: box.querySelector('[onerror]') !== null,
+        jsLink:  [...box.querySelectorAll('a')].some(a => /^\s*javascript:/i.test(a.getAttribute('href') || '')),
+        xss:     window.e2eXss,
+        goodRel: good?.getAttribute('rel'),
+      };
+    });
+    interact('Workspace note — preview shows the heading', preview.heading === 'Heading', `h1 is "${preview.heading}"`);
+    interact('Workspace note — preview drops hostile HTML',
+      !preview.script && !preview.onerror && !preview.jsLink && preview.xss === undefined,
+      JSON.stringify(preview));
+    interact('Workspace note — links open with rel="noopener noreferrer"',
+      preview.goodRel === 'noopener noreferrer', `rel is "${preview.goodRel}"`);
+
+    const pinned = awaitNoteRequest('PATCH');
+    await clickEditorButton('Pin');
+    const pinRes = await pinned;
+    if (!pinRes.ok() || (await pinRes.json()).pinned !== true) throw new Error(`pin failed: HTTP ${pinRes.status()}`);
+    await page.waitForFunction((t) => {
+      const title = [...document.querySelectorAll('.note-title')].find(el => el.textContent === t);
+      return title?.closest('ul').previousElementSibling?.textContent === 'Pinned';
+    }, { timeout: 10000 }, TEST_NOTE);
+    interact('Workspace note — pinned', true);
+
+    await markRows();
+    await page.type('#note-search', 'Workspace note');
+    await waitForRedraw();
+    await waitForNote(TEST_NOTE);
+    interact('Workspace note — found by search', true);
+
+    // Clear the search first, so the tag filter is tested on its own
+    await markRows();
+    await page.$eval('#note-search', el => { el.value = ''; el.dispatchEvent(new Event('input')); });
+    await waitForRedraw();
+    await markRows();
+    await page.evaluate((tag) => {
+      const select = document.getElementById('note-tag-filter');
+      select.value = [...select.options].find(o => o.textContent === tag).value;
+      select.dispatchEvent(new Event('change'));
+    }, TEST_TAG);
+    await waitForRedraw();
+    await waitForNote(TEST_NOTE);
+    const allTagged = await page.evaluate((tag) => [...document.querySelectorAll('.note-row')]
+      .every(row => [...row.querySelectorAll('.tag-chip')].some(c => c.textContent === tag)), TEST_TAG);
+    interact('Workspace note — filtered by tag', allTagged, 'a note without the tag is listed');
+
+    const deleted = awaitNoteRequest('DELETE');
+    await page.click('.note-editor .btn-delete');   // the confirm() is accepted above
+    const deleteRes = await deleted;
+    if (!deleteRes.ok()) throw new Error(`delete failed: HTTP ${deleteRes.status()}`);
+    await waitForNote(TEST_NOTE, false);
+    await page.waitForFunction(() => !document.querySelector('.note-editor'), { timeout: 10000 });
+    interact('Workspace note — deleted', true);
+  } catch (e) {
+    interact('Workspace note', false, e.message);
   }
 
   // S-final: no unhandled JS exceptions fired during interactions (#397)
