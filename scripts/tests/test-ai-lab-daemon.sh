@@ -48,12 +48,13 @@ export PATH="$WORK/bin:$PATH"
 
 export AI_LAB_QUEUE_DIR="$WORK/queue"
 export AI_LAB_CLAUDE_PROJECTS="$WORK/projects"
+export AI_LAB_CLAUDE_SESSIONS="$WORK/sessions"
 export AI_LAB_LAUNCHER="$WORK/launcher.sh"
 export CLAUDE_SESSION_CONFIG="$WORK/none"
 # Fixture transcripts are written moments ago; 0 turns the recent-write "open" rule off so the
 # other tests see only tmux windows / --resume processes. The recent-write block below turns it on.
 export AI_LAB_OPEN_WINDOW_SECONDS=0
-mkdir -p "$AI_LAB_QUEUE_DIR/results" "$AI_LAB_CLAUDE_PROJECTS" "$WORK/repo" "$WORK/repo2"
+mkdir -p "$AI_LAB_QUEUE_DIR/results" "$AI_LAB_CLAUDE_PROJECTS" "$AI_LAB_CLAUDE_SESSIONS" "$WORK/repo" "$WORK/repo2"
 export AI_LAB_DIRS="$WORK/repo:$WORK/repo2:$WORK/repo"
 
 # shellcheck source=/dev/null
@@ -120,6 +121,23 @@ assert "mtime 10 min ago: not open" '[ "$(jq -r "[.[]|select(.id==\"$ID2\")][0].
 OPEN_WINDOW_SECONDS=0
 out="$(list_recent)"
 assert "window 0 disables the mtime rule" '[ "$(jq -r "[.[]|select(.id==\"$ID1\")][0].open" <<<"$out")" = false ]'
+# a live Claude process's ~/.claude/sessions/<pid>.json marks its conversation open, even
+# when it was started in a plain terminal (no r- window, no --resume) and is idle
+SD="$AI_LAB_CLAUDE_SESSIONS"
+ME=$BASHPID; MESTART="$(awk '{sub(/.*\) /, ""); print $20}' /proc/$ME/stat)"
+sess() { printf '{"pid":%s,"sessionId":"%s","procStart":"%s","kind":"interactive"}' "$2" "$3" "$4" > "$SD/$1.json"; }
+sess "$ME" "$ME" "$ID2" "$MESTART"
+out="$(list_recent)"
+assert "open via a live session file (pid alive, same start time)" '[ "$(jq -r "[.[]|select(.id==\"$ID2\")][0].open" <<<"$out")" = true ] && [ "$(jq -r "[.[]|select(.id==\"$ID1\")][0].open" <<<"$out")" = false ]'
+sess "$ME" "$ME" "$ID2" "1"
+assert "session file whose pid was reused (other start time): not open" '[ "$(list_recent | jq -r "[.[]|select(.id==\"$ID2\")][0].open")" = false ]'
+rm -f "$SD"/*.json; sess 4194303 4194303 "$ID2" ""
+assert "session file for a dead pid: not open" '[ "$(list_recent | jq -r "[.[]|select(.id==\"$ID2\")][0].open")" = false ]'
+rm -f "$SD"/*.json; sess 12345 "$ME" "$ID2" "$MESTART"
+assert "session file whose name doesn't match its pid: ignored" '[ "$(list_recent | jq -r "[.[]|select(.id==\"$ID2\")][0].open")" = false ]'
+rm -f "$SD"/*.json; printf 'secret-token' > "$SD/$ME.abc.key"; chmod 000 "$SD/$ME.abc.key"
+assert ".key files are never read (unreadable one causes no error)" 'list_recent >/dev/null 2>"$WORK/keyerr" && [ ! -s "$WORK/keyerr" ]'
+rm -f "$SD"/*
 reset_state; clear_convs
 for i in $(seq 10 25); do mkconv "$PD/$(uuid $i).jsonl" $((NOW-1000+i)) "t$i"; done
 out="$(list_recent)"

@@ -17,8 +17,10 @@
 #           daemon's own fresh recent list, and FOLDER comes from that list: no prompt
 #           text, folder or command is ever taken from a trigger. A conversation that
 #           is already open (open:true) is refused. open means: an r-<id8> tmux window,
-#           a process running --resume <id>, or a transcript written in the last
-#           AI_LAB_OPEN_WINDOW_SECONDS (a live conversation in any other window).
+#           a process running --resume <id>, a live Claude process whose
+#           ~/.claude/sessions/<pid>.json names the conversation (pid alive, same start time,
+#           so a recycled pid doesn't count; covers sessions started in a plain terminal),
+#           or a transcript written in the last AI_LAB_OPEN_WINDOW_SECONDS.
 #   kill    claude-session-launch.sh --kill (stops the tmux session and every window in
 #           it; already stopped is not an error). The daemon itself, under claude-lab.service,
 #           is unaffected — only the session it controls stops. Nothing restarts the session:
@@ -30,7 +32,8 @@
 # Config/test seams: AI_LAB_QUEUE_DIR (~/ai-lab-queue), AI_LAB_POLL_SECONDS (2),
 # AI_LAB_STATUS_SECONDS (15), AI_LAB_TRIGGER_MAX_AGE_SECONDS (600), AI_LAB_OPEN_WINDOW_SECONDS (120), AI_LAB_LAUNCHER
 # (claude-session-launch.sh beside this script), AI_LAB_CLAUDE_PROJECTS
-# (~/.claude/projects), CLAUDE_SESSION_CONFIG (the launcher's KEY=VALUE file: SESSION,
+# (~/.claude/projects), AI_LAB_CLAUDE_SESSIONS (~/.claude/sessions; only <pid>.json is
+# read, never the .key files beside them), CLAUDE_SESSION_CONFIG (the launcher's KEY=VALUE file: SESSION,
 # MODE, DIR; read, never sourced), AI_LAB_DIRS (colon-separated folders whose
 # conversations are listed; default: DIR plus ~/MyPortfolioSite if it exists).
 # Sourcing the script defines the functions without starting the loop.
@@ -48,6 +51,7 @@ OPEN_WINDOW_SECONDS="${AI_LAB_OPEN_WINDOW_SECONDS:-120}"
 DAEMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 LAUNCHER="${AI_LAB_LAUNCHER:-$DAEMON_DIR/claude-session-launch.sh}"
 CLAUDE_PROJECTS="${AI_LAB_CLAUDE_PROJECTS:-$HOME/.claude/projects}"
+CLAUDE_SESSIONS="${AI_LAB_CLAUDE_SESSIONS:-$HOME/.claude/sessions}"
 CONFIG_FILE="${CLAUDE_SESSION_CONFIG:-$HOME/.config/claude-session/config}"
 MAX_RECENT=10
 RESULT_MAX_AGE_MINUTES=$((24 * 60))
@@ -114,6 +118,30 @@ clean_text() {
   printf '%s' "$1" | tr -d '[:cntrl:]' | jq -Rjs --argjson n "$2" '.[0:$n]'
 }
 
+# Session ids of running Claude processes, one per line. Claude Code writes
+# <sessions>/<pid>.json ({pid, sessionId, procStart, ...}) for each live interactive
+# process. A file counts only if its pid is alive and, when procStart is given, the
+# process started at that time (field 22 of /proc/<pid>/stat), so a stale file whose pid
+# was reused never marks a conversation open. The .key files beside them hold a token
+# and are never opened.
+live_session_ids() {
+  local f base pid sid start actual
+  for f in "$CLAUDE_SESSIONS"/*.json; do
+    [ -f "$f" ] || continue
+    base="$(basename "$f" .json)"
+    [[ "$base" =~ ^[0-9]+$ ]] || continue
+    IFS=$'\t' read -r pid sid start < <(jq -r '[(.pid|tostring), (.sessionId // ""), (.procStart // "" | tostring)] | @tsv' "$f" 2>/dev/null) || continue
+    [ "$pid" = "$base" ] || continue
+    [[ "$sid" =~ $SESSION_ID_RE ]] || continue
+    [ -r "/proc/$pid/stat" ] || continue
+    if [ -n "$start" ]; then
+      actual="$(awk '{sub(/.*\) /, ""); print $20}' "/proc/$pid/stat" 2>/dev/null || true)"
+      [ "$actual" = "$start" ] || continue
+    fi
+    printf '%s\n' "$sid"
+  done
+}
+
 open_window_names() {
   tmux list-windows -t "=$SESSION" -F '#{window_name}' 2>/dev/null || true
 }
@@ -153,6 +181,8 @@ list_recent() {
   done < <(lab_dirs)
 
   windows="$(open_window_names)"
+  local live
+  live="$(live_session_ids)"
   local out="[]" n=0 entry
   if [ "${#rows[@]}" -gt 0 ]; then
     while IFS=$'\t' read -r mtime folder f; do
@@ -164,6 +194,8 @@ list_recent() {
         open=true
       elif pgrep -u "$(id -u)" -f -- "--resume $id" >/dev/null 2>&1; then
         open=true
+      elif grep -qxF "$id" <<<"$live"; then
+        open=true # a live Claude process names this conversation (any window or terminal)
       elif [ $((now_s - ${mtime%.*})) -lt "$OPEN_WINDOW_SECONDS" ]; then
         open=true # written moments ago: a live conversation in another window
       fi
