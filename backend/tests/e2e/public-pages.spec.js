@@ -26,7 +26,7 @@ import { test, expect } from '@playwright/test';
 const STATIC_PAGES = [
   '/', '/blog/', '/travel/', '/login/', '/setup/',
   // Admin sub-pages (#378) — unauthenticated load still runs all page JS before the auth redirect
-  '/admin/', '/admin/posts.html', '/admin/travel.html', '/admin/deploy.html',
+  '/admin/', '/admin/posts.html', '/admin/travel.html', '/admin/deploy.html', '/admin/ai-lab.html',
   '/admin/media.html', '/admin/stats.html', '/admin/settings.html',
   '/admin/workspace/', '/admin/workspace/tasks.html', '/admin/workspace/notes.html',
 ];

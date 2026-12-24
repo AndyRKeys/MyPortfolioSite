@@ -8,6 +8,7 @@
         { href: '/admin/travel.html',   label: 'Travel',    icon: '✈' },
         { href: '/admin/ai-blog.html',  label: 'AI Blog',   icon: '🤖' },
         { href: '/admin/deploy.html',   label: 'Deploy',    icon: '⚡' },
+        { href: '/admin/ai-lab.html',   label: 'AI Lab',    icon: '🧪' },
         { href: '/admin/media.html',    label: 'Media',     icon: '📁' },
         { href: '/admin/activity.html', label: 'Activity',  icon: '📋' },
         { href: '/admin/stats.html',    label: 'Stats',     icon: '📊' },

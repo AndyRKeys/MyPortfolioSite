@@ -52,6 +52,14 @@ assert "statements after the failed one still run" '[ "$(sql portfolio_test "SEL
 DB_NAME=missing run deploy-lib-docker.sh apply_schema
 assert "can't connect: warns with the reason" '[[ "$OUT" == *"WARN "*"database \"missing\" does not exist"* ]] && [[ "$OUT" != *"OK Schema"* ]]'
 
+echo "── AI lab queue dir (#642)"
+H=$(mktemp -d); mkdir -p "$H/pre"
+HOME="$H" run deploy-lib-docker.sh ensure_ai_lab_queue_dir
+assert "missing dir is created, owned by the user, no warning" '[ -d "$H/ai-lab-queue" ] && [[ "$OUT" == *"STATUS ai-lab-queue created dir=$H/ai-lab-queue"* ]] && [[ "$OUT" != *WARN* ]]'
+HOME="$H" run deploy-lib-docker.sh ensure_ai_lab_queue_dir
+assert "existing dir is reported as exists" '[[ "$OUT" == *"STATUS ai-lab-queue exists dir=$H/ai-lab-queue"* ]]'
+rm -rf "$H"
+
 echo
 echo "Passed: $PASS  Failed: $FAIL"
 [ "$FAIL" -eq 0 ]

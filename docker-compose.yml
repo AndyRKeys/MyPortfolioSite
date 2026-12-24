@@ -57,6 +57,7 @@ services:
       DEPLOY_ENV: ${DEPLOY_ENV}
       REPO_DIR: /repo
       DEPLOY_QUEUE_DIR: /deploy-queue
+      AI_LAB_QUEUE_DIR: /ai-lab-queue
       DB_HOST: postgres
       DB_PORT: 5432
       DB_NAME: ${DB_NAME}
@@ -101,6 +102,8 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${HOME}/logs:/app/logs:ro   # deploy logs readable by history endpoint
       - ${HOME}/deploy-queue:/deploy-queue
+      # AI lab triggers/status (#642); created by the deploy before compose up
+      - ${HOME}/ai-lab-queue:/ai-lab-queue
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:

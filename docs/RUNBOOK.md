@@ -410,7 +410,7 @@ docker compose logs -f backend | grep -i "auth/email"
 Runs `apt-get update` then `apt-get upgrade --with-new-pkgs` over SSH (`sudo` may ask for your server password). By default it installs without asking and removes unused packages (`-Autoremove:$false` keeps them). It keeps existing config files and lists anything held back so it isn't silently missed. Snap packages (including certbot) aren't covered, because `snapd` refreshes them automatically.
 
 - **Docker engine updates** (`docker-ce`, `containerd.io`) restart the daemon, so prod and dev drop for a few seconds. The script warns first, and containers come back on their own (`restart: always`).
-- **Reboot required?** The script reboots the server straight away unless you pass `-Reboot:$false`. This includes a reboot still pending from an earlier update, even if nothing new was installed. Prod is down for a minute or two; check it is back with `ssh ak-home-server uptime`, then step 1 above.
+- **Reboot required?** The script reboots the server straight away unless you pass `-Reboot:$false`. This includes a reboot still pending from an earlier update, even if nothing new was installed. Prod is down for a minute or two; check it is back with `ssh ak-home-server uptime`, then step 1 above. The server then waits at the disk-unlock prompt, so SSH on port 22 refuses connections and the site stays down until you unlock it through Dropbear (`docs/INFRASTRUCTURE.md`). The Claude Code session comes back on its own after the unlock (§9).
 - **Log:** `~/logs/server-update.log` on the server.
 
 ### 8. Rotate secrets
@@ -463,6 +463,97 @@ docker compose logs backend --tail=40   # no "password authentication failed" / 
 ```
 
 **5. Verify:** `/api/health` returns 200 (it queries the DB); log in again (the new `JWT_SECRET` ends every session); request a magic link (Outlook); send a contact-form test. Any service tokens made with `scripts/ops/generate-service-token.js` must be regenerated after `SERVICE_JWT_SECRET` changes. The regression runner reads `SERVICE_KEY` from the container and needs nothing.
+
+### 9. Claude Code session on the server (#641)
+
+Claude Code runs on the server in a tmux session named `claude`. A user-level systemd service recreates it at every boot. That happens once the disk has been unlocked through Dropbear (`docs/INFRASTRUCTURE.md`): nothing on the server starts before then.
+
+| Mode | What runs | How you use it |
+|---|---|---|
+| `remote` (default) | `claude remote-control --permission-mode auto --spawn same-dir` | From **claude.ai/code** or the **Claude app**, no SSH needed. Sessions run in `~/MyPortfolioSite-dev` |
+| `terminal` | `claude --continue` (plain `claude` if that folder has no conversation yet) | Over SSH: `tmux attach -t claude`, or `.\scripts\ops\claude-session.ps1` from Windows |
+
+Either way the session lives in tmux, so a dropped SSH connection only detaches you. Detach on purpose with **Ctrl+B, then D**. When Claude exits, the tmux window stays open as a plain shell and shows the command to run it again.
+
+**Install (one-time; also to change settings):** run it as your user, not with sudo. It asks for your sudo password only to turn on linger, which lets user services start at boot without a login.
+
+```bash
+bash ~/MyPortfolioSite-dev/scripts/setup/install-claude-session.sh                  # remote, auto
+bash ~/MyPortfolioSite-dev/scripts/setup/install-claude-session.sh --mode terminal  # SSH use only
+# other options: --permission-mode default|acceptEdits|plan|dontAsk, --spawn worktree|session, --dir DIR, --no-start
+# expect, last line: [claude-session-install] done. ...
+```
+
+It installs a copy of the launcher in `~/.local/lib/claude-session/` (outside every checkout, so a branch switch in the dev repo can't change what runs at boot), the settings in `~/.config/claude-session/config`, and `~/.config/systemd/user/claude-session.service`. Re-running it is safe. **New settings apply the next time the session starts:** after a reboot, or once you exit the running session and start it again. The installer never kills a running session, and neither does stopping or restarting the unit (`KillMode=process`).
+
+- **`bypassPermissions` is refused** by the installer and the launcher. With Remote Control, anyone signed in to the Claude account gets an agent on this server; `auto` still blocks risky actions.
+- **`--spawn` is always passed.** Without it, Remote Control asks which spawn mode to use the first time it runs in a folder, and at boot nobody is there to answer. With `same-dir`, sessions work in the dev checkout itself. A dashboard deploy of another branch runs `switch-branch.sh`, which hard-resets that checkout, so commit or push work from a Claude session before deploying. `--spawn worktree` gives each session its own git worktree instead.
+- Remote Control needs the server's Claude Code to be signed in to your claude.ai account (`claude` → `/login`).
+
+**Check it:**
+
+```bash
+tmux ls                                                    # expect: claude: 1 windows ...
+systemctl --user status claude-session --no-pager          # expect: active (exited) — normal for this unit
+journalctl -t claude-session -n 20 --no-pager              # every start, skip and exit, with mode and reason
+# expect e.g.: [claude-session] started session 'claude' in /home/modnar3/MyPortfolioSite-dev mode=remote ...
+loginctl show-user "$USER" -p Linger                       # expect: Linger=yes
+```
+
+**Start it by hand** (after you've exited it, or if Remote Control dropped):
+
+```bash
+~/.local/lib/claude-session/claude-session-launch.sh       # starts it, or says "already running — left alone"
+```
+
+```powershell
+.\scripts\ops\claude-session.ps1              # from Windows: start if needed, then attach
+.\scripts\ops\claude-session.ps1 -StartOnly   # start if needed, don't attach
+```
+
+**If it isn't running after a reboot:** read `journalctl -t claude-session -b --no-pager`.
+
+| Log line | Meaning |
+|---|---|
+| No `[claude-session]` lines at all | The unit didn't run. Check `Linger=yes` and `systemctl --user is-enabled claude-session` |
+| `ERROR: … not found in PATH` (exit 2) | tmux or claude isn't installed where the user manager looks (`/usr/bin`) |
+| `ERROR: working directory … does not exist` (exit 3) | `DIR` in the config is wrong. Re-run the installer with `--dir` |
+| `claude exited in session claude (rc=…)` | Claude started and then stopped, often because Remote Control is signed out or the network was down. `tmux attach -t claude` shows its last output |
+
+**Uninstall:** `bash ~/MyPortfolioSite-dev/scripts/setup/install-claude-session.sh --uninstall`. A running session stays until you exit it. It also stops and removes `claude-lab.service` (a session it started keeps running: `KillMode=process`); `~/ai-lab-queue` is left in place. Linger is left on (`sudo loginctl disable-linger $USER` turns it off).
+
+#### AI Lab page (#642)
+
+The admin page **AI Lab** (`/admin/ai-lab.html`, dashboard card and sub-nav) shows whether the Claude session is up, lists the 10 most recent conversations, and has these controls: **Wake** (start the session if it isn't running, or reopen its main Remote Control window, named `main`, if Close or Resume left it running without one), **New session** (open a fresh conversation in the configured folder in its own tmux window `n-<MMDD-HHMMSS>`, starting the session if needed; in `remote` mode with `--remote-control`, so it appears in claude.ai/code), **Resume** (open one listed conversation in its own tmux window `r-<first 8 of the id>`, running `claude --resume <id>`; in `remote` mode with `--remote-control`, so it also appears in claude.ai/code) an **Open windows** list with a **Close** button per window (asks to confirm, then closes just that tmux window and the Claude conversation in it, by window id; the others keep running; closing the last one ends the session) and **Stop Claude** (a kill switch — asks to confirm, then stops the whole tmux session and every window in it; enabled only while the session is running). It never takes text from the browser: the backend can only ask the host to wake, open a new conversation, stop, or resume a conversation from the daemon's own list, and a conversation that is already open is refused. Nothing restarts a stopped session on its own — Wake or the next boot does. Titles are shown on this page only.
+
+How it works: the backend writes a trigger file into `~/ai-lab-queue` (mounted in the backend container as `/ai-lab-queue`, env `AI_LAB_QUEUE_DIR`). The host daemon `ai-lab-daemon.sh`, run by the user unit `claude-lab.service`, takes the oldest trigger every 2 s, deletes it, checks it again and runs `claude-session-launch.sh`. It writes `status.json` every 15 s and one `results/<run_id>.json` per request (kept 24 h). The page treats the daemon as online while `status.json` is under 60 s old. Trigger files are named `<epoch-ms>-<action>-<run_id>.json`.
+
+**Which site may use it (`ALLOW_ENVS`):** dev and prod both mount `~/ai-lab-queue`, so the daemon obeys only the sites listed in `ALLOW_ENVS` in `~/.config/claude-session/config` (default `prod`). To test the AI Lab from dev, rerun `install-claude-session.sh --allow-envs prod,dev` (plus any non-default flags you used), then rerun it without `--allow-envs` when you're done. `--refresh` never changes it, but says so when the key is missing. A refused request shows as `outcome=refused reason=requests from env=dev are not allowed (ALLOW_ENVS=prod)` in `journalctl -t claude-lab`, and the page shows "Online, but this site may not control it".
+
+**Install:** `install-claude-session.sh` (above) now also installs `~/.local/lib/claude-session/ai-lab-daemon.sh`, the user unit `claude-lab.service` (enabled and restarted on every run; the unit has `KillMode=process`, so restarting or stopping the daemon, or a crash, never kills a tmux session it started) and creates `~/ai-lab-queue`. `--no-lab` skips all three. A deploy creates `~/ai-lab-queue` as the deploying user before `docker compose up` (`[deploy:ai-lab-queue]` line in the deploy log), so Docker never creates it root-owned; if it is owned by someone else the deploy warns with the `chown` to run. The installer exits 7 if the folder exists but isn't writable by you.
+
+**Updates after install (#642):** you run the installer by hand once. After that, every clean **prod deploy of `main`** refreshes the installed launcher and daemon from the prod repo: `install-claude-session.sh --refresh` copies only the scripts that changed (swapped by rename, so a running copy is never half-overwritten), restarts `claude-lab` only if the daemon changed (a running Claude session is never touched), and never rewrites your settings, the units or linger, and never uses sudo. The deploy log shows `[deploy:claude-session] status=installed launcher=… daemon=… restart=done`, `status=up-to-date`, `status=skipped reason=not-on-main|not-installed`, or `status=failed rc=N` (a WARN only: the deploy has already succeeded; rerun `bash ~/MyPortfolioSite/scripts/setup/install-claude-session.sh --refresh` to see why). Dev deploys never refresh it, so testing a feature branch can't change what runs at boot: to try an unmerged AI Lab change on the server, run the installer from the dev checkout by hand. Deploys run under a system service with no user session; the installer points `systemctl --user` at `/run/user/<uid>` itself (linger keeps that user manager running).
+
+```bash
+systemctl --user status claude-lab --no-pager        # expect: active (running)
+journalctl -t claude-lab -n 20 --no-pager            # started / running / finished / refused lines, with run_id and reason
+jq .session ~/ai-lab-queue/status.json               # expect: {"name":"claude","running":true,"windows":[...]}
+ls -l ~/ai-lab-queue ~/ai-lab-queue/results          # owned by your user; one result file per request
+```
+
+| Page or log shows | Meaning and fix |
+|---|---|
+| "Offline (missing)", or `409 The AI lab daemon is not running` | No `status.json`: `claude-lab` isn't running. `systemctl --user status claude-lab`, then `journalctl -t claude-lab -b`. Re-run the installer to reinstall and restart it |
+| "Offline (stale)" | `status.json` is over 60 s old: the daemon stopped or hangs. While it is stale, Wake, New session, Resume, Close and Stop Claude answer `409 The AI lab daemon is not running`. Restart: `systemctl --user restart claude-lab` (a running Claude session is not touched) |
+| "Offline (invalid)" | `status.json` exists but is unreadable or not valid JSON (half-written by a crash, or edited by hand). `jq . ~/ai-lab-queue/status.json` shows the error; check the file is owned by your user and the disk isn't full, then `systemctl --user restart claude-lab` (it rewrites the file within 15 s) |
+| "Not configured" / `503 Queue not configured` | `/ai-lab-queue` isn't mounted in the backend. Check `AI_LAB_QUEUE_DIR` and the volume in `docker-compose.yml`, then redeploy |
+| `FATAL: … missing or not writable` (exit 3, `[ai-lab-daemon]`) | The folder is missing or owned by root (Docker made it). `sudo chown -R $USER:$USER ~/ai-lab-queue`, then `systemctl --user restart claude-lab` |
+| Resume answers 404 "Session not in the recent list" | The id isn't in the daemon's fresh list (older than the newest 10, or the page is out of date). Reload the page |
+| Resume answers 409 "already open", or `refused … reason=that conversation is already open` | That conversation is running in an `r-<id8>` tmux window, in another `claude --resume` process, in any live Claude process that lists it in `~/.claude/sessions/<pid>.json` (a terminal session too), or its transcript was written in the last 2 minutes (`AI_LAB_OPEN_WINDOW_SECONDS`, default 120). Use the open copy instead (`tmux attach -t claude`, the terminal it runs in, or claude.ai/code); a session file only counts while its process is alive |
+| `refused … reason=request is too old` | The daemon was down when you clicked; triggers over 10 minutes old are refused. Click again |
+| No result within 60 s on the page | The request may still run. Check `journalctl -t claude-lab`, and `ls ~/ai-lab-queue/results` |
+
+Every request is logged by the backend as `[ai-lab] queued … run=… ` and audited (`ai_lab.wake`, `ai_lab.new`, `ai_lab.resume`, `ai_lab.close`, `ai_lab.kill`) with run and session ids only. Neither side logs titles.
 
 ---
 

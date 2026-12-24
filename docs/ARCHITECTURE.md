@@ -124,6 +124,7 @@ backend/
 │   ├── search.js           ← Full-text search
 │   ├── github.js           ← GitHub activity proxy
 │   ├── audit.js            ← Admin activity log
+│   ├── ai-lab.js           ← AI Lab: wake/new/resume/close/kill Claude on the host via the queue folder (#642)
 │   ├── debug.js            ← Client error and CSP reports
 │   ├── workspace/          ← Admin Workspace: tasks, notes, shared tags, counts
 │   └── health.js           ← Health check
@@ -160,6 +161,7 @@ resources/
 │   │   ├── travel.js       ← Travel memory CRUD, geocoding, EXIF, map
 │   │   ├── ai-blog.js      ← AI dev blog CRUD and generation
 │   │   ├── deploy.js       ← Deployment console
+│   │   ├── ai-lab.js       ← AI Lab: Wake and Resume Claude (#642)
 │   │   ├── cv.js           ← CV upload and versions
 │   │   ├── activity.js     ← Audit log view
 │   │   ├── auth.js         ← Auth session handling
@@ -188,7 +190,7 @@ Served as static files by Nginx:
 ├── login/                      ← Login page (passkey + magic link)
 ├── setup/                      ← Retired setup page (#282)
 └── admin/                      ← index, posts, travel, ai-blog, media, deploy,
-                                  stats, activity, settings, workspace/ (index, tasks, notes)
+                                  ai-lab, stats, activity, settings, workspace/ (index, tasks, notes)
 ```
 
 ---

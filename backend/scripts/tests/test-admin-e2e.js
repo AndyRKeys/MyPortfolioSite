@@ -212,8 +212,28 @@ try {
   let olderListReply = null;
   const seedRequests = [];
   let seedReply = { status: 200, contentType: 'application/json', body: '{}' };
+  // I5f (#642): GET /api/ai-lab/status is answered with this; POSTs to /api/ai-lab/*
+  // are ALWAYS answered here, never sent: a real wake would start Claude on the server
+  let aiLabStatusReply = null;
+  const aiLabRequests = [];
   await page.setRequestInterception(true);
   page.on('request', (req) => {
+    const aiLabPath = new URL(req.url()).pathname.replace(/\/+$/, '');
+    if (aiLabPath.startsWith('/api/ai-lab/')) {
+      if (req.method() === 'POST') {
+        aiLabRequests.push({ path: aiLabPath, body: req.postData() || '' });
+        req.respond({ status: 202, contentType: 'application/json', body: '{"run_id":"e2e-run-0001"}' });
+        return;
+      }
+      if (aiLabStatusReply && aiLabPath === '/api/ai-lab/status') {
+        req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(aiLabStatusReply) });
+        return;
+      }
+      if (aiLabPath.startsWith('/api/ai-lab/runs/')) {
+        req.respond({ status: 202, contentType: 'application/json', body: '{"pending":true}' });
+        return;
+      }
+    }
     const reqPath = new URL(req.url()).pathname.replace(/\/+$/, '');
     if (branchesReply && req.method() === 'GET' && reqPath === '/api/deploy/branches') {
       req.respond(branchesReply);
@@ -296,17 +316,18 @@ try {
   smoke('Admin sub-nav present', subnavExists, '.admin-subnav not found');
   if (subnavExists) {
     const subnavCount = await page.$$eval('.admin-subnav-item', els => els.length);
-    smoke('Admin sub-nav has 10 items', subnavCount === 10, `found ${subnavCount}`);
+    smoke('Admin sub-nav has 11 items', subnavCount === 11, `found ${subnavCount}`);
     const subnavLabels = await page.$$eval('.admin-subnav-item .admin-subnav-label', els => els.map(e => e.textContent.trim()));
     smoke('Admin sub-nav includes Activity', subnavLabels.includes('Activity'), `labels: ${subnavLabels.join(', ')}`);
+    smoke('Admin sub-nav includes AI Lab', subnavLabels.includes('AI Lab'), `labels: ${subnavLabels.join(', ')}`);
     smoke('Admin sub-nav includes AI Blog', subnavLabels.includes('AI Blog'), `labels: ${subnavLabels.join(', ')}`);
     const activeLabel = await page.$eval('.admin-subnav-item.active', el => el.textContent.trim()).catch(() => '');
     smoke('Dashboard active in sub-nav', activeLabel.includes('Dashboard'), `active item: "${activeLabel}"`);
   }
 
-  // S4: all 9 dashboard navigation cards present (#378, +Activity #155, +AI Dev Blog #106, +Workspace #548)
+  // S4: all 10 dashboard navigation cards present (#378, +Activity #155, +AI Dev Blog #106, +Workspace #548)
   const cardCount = await page.$$eval('.admin-dashboard-card', els => els.length).catch(() => 0);
-  smoke('Dashboard has 9 navigation cards', cardCount === 9, `found ${cardCount}`);
+  smoke('Dashboard has 10 navigation cards', cardCount === 10, `found ${cardCount}`);
 
   // S4b: mobile hamburger menu opens on the admin page and contains the full
   // menu. nav.js used to bail out of all its init (including the toggle click
@@ -779,6 +800,142 @@ try {
   } finally {
     seedStatusReply = null;
     olderListReply = null;
+  }
+
+  // ── I5f: AI Lab page (#642) ──────────────────────────────────────────────
+  // POSTs are intercepted above — nothing is woken on the server.
+  console.log('\n🧪 I5f — AI Lab page (requests intercepted)');
+  try {
+    aiLabStatusReply = {
+      configured: true,
+      daemon: { online: true, reason: 'ok', age_seconds: 3 },
+      mode: 'remote',
+      session: { name: 'claude', running: true, windows: ['main', 'r-11111111', 'n-1224-151226'],
+        window_list: [{ id: '@0', name: 'main' }, { id: '@4', name: 'r-11111111' }, { id: '@5', name: 'n-1224-151226' }] },
+      remote_control: true,
+      recent: [{
+        id: '11111111-2222-4333-8444-555555555555',
+        title: '<img src=x onerror=alert(1)>',
+        folder: '/home/modnar3/MyPortfolioSite-dev',
+        branch: 'dev',
+        updated_at: new Date().toISOString(),
+        open: false,
+      }],
+    };
+    consoleErrors.length = 0;
+    aiLabRequests.length = 0;
+    await page.goto(`${baseUrl}/admin/ai-lab.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#ai-lab-tbody tr', { timeout: 8000 });
+    const lab = await page.evaluate(() => ({
+      imgs:    document.querySelectorAll('#ai-lab-tbody img').length,
+      title:   document.querySelector('#ai-lab-tbody td')?.textContent,
+      folder:  document.querySelectorAll('#ai-lab-tbody td')[1]?.textContent,
+      wake:    document.getElementById('ai-lab-wake-btn').disabled,
+      newBtn:  document.getElementById('ai-lab-new-btn').disabled,
+      kill:    document.getElementById('ai-lab-kill-btn').disabled,
+      resume:  document.querySelector('#ai-lab-tbody button')?.textContent,
+      daemon:  document.getElementById('ai-lab-daemon').textContent,
+    }));
+    interact('AI Lab — recent title is escaped (no element created)', lab.imgs === 0 && lab.title === '<img src=x onerror=alert(1)>', JSON.stringify(lab));
+    interact('AI Lab — folder shows only its last segment', lab.folder === 'MyPortfolioSite-dev', JSON.stringify(lab));
+    interact('AI Lab — daemon online, Wake enabled, Resume offered', lab.daemon === 'Online' && lab.wake === false && lab.resume === 'Resume', JSON.stringify(lab));
+    interact('AI Lab — session running, Stop Claude enabled', lab.kill === false, JSON.stringify(lab));
+    interact('AI Lab — daemon online, New session enabled', lab.newBtn === false, JSON.stringify(lab));
+    const labErrors = consoleErrors.filter(e => !e.includes('zlib'));
+    interact('AI Lab — no console errors on load', labErrors.length === 0, labErrors.join('; '));
+    await page.click('#ai-lab-wake-btn');
+    // The POST is recorded Node-side when intercepted; poll for it rather than trusting the message
+    const waitUntil = Date.now() + 5000;
+    while (aiLabRequests.length === 0 && Date.now() < waitUntil) await new Promise(r => setTimeout(r, 100));
+    interact('AI Lab — Wake POSTs /api/ai-lab/wake with an empty body', aiLabRequests[0]?.path === '/api/ai-lab/wake' && aiLabRequests[0]?.body === '{}', JSON.stringify(aiLabRequests));
+    const busy = await page.evaluate(() => ({
+      msg:  document.getElementById('ai-lab-message').textContent,
+      wake: document.getElementById('ai-lab-wake-btn').disabled,
+    }));
+    interact('AI Lab — says Queued and Wake is disabled while the run is pending', busy.msg === 'Queued…' && busy.wake === true, JSON.stringify(busy));
+    // Reload so Wake's pending run isn't still in flight when Stop is clicked below
+    aiLabStatusReply.session.running = true;
+    await page.reload({ waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#ai-lab-tbody tr', { timeout: 8000 });
+
+    // ── New session (#642 follow-up): POSTs /api/ai-lab/new with an empty body
+    aiLabRequests.length = 0;
+    await page.click('#ai-lab-new-btn');
+    const newWaitUntil = Date.now() + 5000;
+    while (aiLabRequests.length === 0 && Date.now() < newWaitUntil) await new Promise(r => setTimeout(r, 100));
+    interact('AI Lab — New session POSTs /api/ai-lab/new with an empty body', aiLabRequests[0]?.path === '/api/ai-lab/new' && aiLabRequests[0]?.body === '{}', JSON.stringify(aiLabRequests));
+    const newBusy = await page.evaluate(() => ({
+      msg:    document.getElementById('ai-lab-message').textContent,
+      newBtn: document.getElementById('ai-lab-new-btn').disabled,
+      wake:   document.getElementById('ai-lab-wake-btn').disabled,
+    }));
+    interact('AI Lab — says Queued and New session/Wake are disabled while the run is pending', newBusy.msg === 'Queued…' && newBusy.newBtn === true && newBusy.wake === true, JSON.stringify(newBusy));
+    await page.reload({ waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#ai-lab-tbody tr', { timeout: 8000 });
+
+    // ── Close one window (#642 follow-up): listed with what it holds, confirms, POSTs its id
+    const wins = await page.evaluate(() => ({
+      rows:  [...document.querySelectorAll('#ai-lab-windows-tbody tr')].map(tr => [...tr.cells].slice(0, 2).map(td => td.textContent)),
+      imgs:  document.querySelectorAll('#ai-lab-windows-tbody img').length,
+    }));
+    interact('AI Lab — open windows listed with what they hold (resumed title escaped, new, main)',
+      wins.imgs === 0 && JSON.stringify(wins.rows) === JSON.stringify([
+        ['main', 'Main window'], ['r-11111111', 'Resumed: <img src=x onerror=alert(1)>'], ['n-1224-151226', 'New conversation (started 24/12 15:12)'],
+      ]), JSON.stringify(wins));
+    aiLabRequests.length = 0;
+    lastDialog = '';
+    await page.click('#ai-lab-windows-tbody button[data-window-id="@5"]');
+    const closeWaitUntil = Date.now() + 5000;
+    while (aiLabRequests.length === 0 && Date.now() < closeWaitUntil) await new Promise(r => setTimeout(r, 100));
+    interact('AI Lab — Close asks first, naming the window, and says the others keep running',
+      lastDialog.includes('Close window n-1224-151226?') && lastDialog.includes('other windows keep running'), lastDialog);
+    interact('AI Lab — Close POSTs /api/ai-lab/close with only the window id', aiLabRequests[0]?.path === '/api/ai-lab/close' && aiLabRequests[0]?.body === '{"window_id":"@5"}', JSON.stringify(aiLabRequests));
+    await page.reload({ waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#ai-lab-tbody tr', { timeout: 8000 });
+    // Clicking Close scrolled down and reload keeps the scroll: Stop Claude would then be
+    // scrolled in under the fixed nav, and the click would land on its Home link
+    await page.evaluate(() => window.scrollTo(0, 0));
+
+    // ── Kill switch (#642 follow-up): confirms, then POSTs /api/ai-lab/kill
+    aiLabRequests.length = 0;
+    await page.click('#ai-lab-kill-btn');
+    const killWaitUntil = Date.now() + 5000;
+    while (aiLabRequests.length === 0 && Date.now() < killWaitUntil) await new Promise(r => setTimeout(r, 100));
+    interact('AI Lab — Stop Claude asks for confirmation first', lastDialog.toLowerCase().includes('stop the claude session'), lastDialog);
+    interact('AI Lab — Stop Claude POSTs /api/ai-lab/kill with an empty body', aiLabRequests[0]?.path === '/api/ai-lab/kill' && aiLabRequests[0]?.body === '{}', JSON.stringify(aiLabRequests));
+    const killBusy = await page.evaluate(() => ({
+      msg:  document.getElementById('ai-lab-message').textContent,
+      kill: document.getElementById('ai-lab-kill-btn').disabled,
+    }));
+    interact('AI Lab — says Queued and Stop Claude is disabled while the run is pending', killBusy.msg === 'Queued…' && killBusy.kill === true, JSON.stringify(killBusy));
+
+    // Not running: Stop Claude is disabled, nothing to confirm or send
+    aiLabStatusReply.session.running = false;
+    aiLabRequests.length = 0;
+    await page.reload({ waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#ai-lab-tbody tr', { timeout: 8000 });
+    const notRunning = await page.evaluate(() => document.getElementById('ai-lab-kill-btn').disabled);
+    interact('AI Lab — session not running: Stop Claude is disabled', notRunning === true, String(notRunning));
+
+    // A daemon that does not obey this site (ALLOW_ENVS): every control disabled, and it says why
+    aiLabStatusReply.session.running = true;
+    aiLabStatusReply.env_allowed = false;
+    await page.reload({ waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#ai-lab-tbody tr', { timeout: 8000 });
+    const notAllowed = await page.evaluate(() => ({
+      text: document.getElementById('ai-lab-daemon').textContent,
+      enabled: [...document.querySelectorAll('#ai-lab-wake-btn, #ai-lab-new-btn, #ai-lab-kill-btn, #ai-lab-tbody button, #ai-lab-windows-tbody button')]
+        .filter(b => !b.disabled).map(b => b.id || b.textContent),
+    }));
+    interact('AI Lab — site not in ALLOW_ENVS: every control disabled, says why',
+      notAllowed.enabled.length === 0 && notAllowed.text.includes('ALLOW_ENVS'), JSON.stringify(notAllowed));
+
+    // Intercepted run is always pending; leave the page so its 60 s wait is dropped
+    await page.goto(`${baseUrl}/admin/`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+  } catch (e) {
+    interact('AI Lab — page works', false, e.message);
+  } finally {
+    aiLabStatusReply = null;
   }
 
   // ── I6: full-text search returns results (#157) ──────────────────────────

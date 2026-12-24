@@ -159,3 +159,14 @@ export const AUDIT_RATE_LIMIT             = 120;
 // external monitoring too.
 export const HEALTH_RATE_WINDOW_MS = 60 * 1000; // 1 minute
 export const HEALTH_RATE_LIMIT     = 60;
+
+// ── AI lab (#642) ─────────────────────────────────────────────────────────────
+
+export const AI_LAB_READ_RATE_WINDOW_MS  = 60 * 1000;      // 1 minute
+export const AI_LAB_READ_RATE_LIMIT       = 60;
+
+export const AI_LAB_WRITE_RATE_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
+export const AI_LAB_WRITE_RATE_LIMIT      = 10;
+
+// status.json older than this means the host daemon is not running
+export const AI_LAB_STATUS_MAX_AGE_MS    = 60 * 1000;      // 1 minute
