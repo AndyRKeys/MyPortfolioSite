@@ -25,6 +25,15 @@
 #                 ever put on the deploy.sh command line. Anything else refuses
 #                 the whole run. No field: no flags, as before.
 #                 Ignored (and logged) on a rollback.
+#                 --install-host-scripts (#652 review): before the switch, the
+#                 deploy.sh that will run (origin/<branch>'s, or the checkout's
+#                 for a dry run) must handle the flag, or the run is refused
+#                 and the checkout is not switched (FLAGS_NEEDING_SUPPORT).
+#
+# deploy.sh exiting non-zero without an end banner (e.g. refusing an unknown
+# flag before it logs anything) gets a "deploy.sh exited rc=N without an end
+# banner" line and a DEPLOY FAILED banner from the daemon, so the dashboard
+# stream ends instead of timing out (run_deploy_sh_closed, #652 review).
 #
 # Trigger files: <ts>-<env>.json (plain deploys and rollbacks, as every daemon
 # has read) and <ts>-<env>.opts (#616 review: deploys WITH options). A daemon
@@ -177,6 +186,56 @@ rotate_deploy_log() {
 run_deploy_sh() {
   local repo="$1"; shift
   DEPLOY_LOG_ROTATED="$LOG_ROTATED" bash "$repo/scripts/deploy/deploy.sh" "$@" 9>&-
+}
+
+# deploy.sh that exits non-zero without an end banner (e.g. an older
+# branch's deploy.sh refusing an unknown flag before it logs anything) would
+# leave the dashboard stream waiting until it times out (#652 review). Runs
+# deploy.sh, then writes the missing banners. log_from: the deploy log's size
+# before deploy.sh started (if deploy.sh rotated it, the whole file is read).
+run_deploy_sh_closed() {
+  local env_val="$1"; shift
+  local repo="$1" rc=0 before now from tail_text
+  before=$(stat -c %s "$DEPLOY_LOG" 2>/dev/null || echo 0)
+  run_deploy_sh "$@" || rc=$?
+  [ "$rc" -eq 0 ] && return 0
+  now=$(stat -c %s "$DEPLOY_LOG" 2>/dev/null || echo 0)
+  from=$((before + 1)); [ "$now" -lt "$before" ] && from=1
+  tail_text=$(tail -c +"$from" "$DEPLOY_LOG" 2>/dev/null || true)
+  if grep -qE 'DEPLOY (COMPLETE|FAILED|ROLLED BACK|DRY RUN) —' <<<"$tail_text"; then
+    return 0
+  fi
+  grep -q '🚀' <<<"$tail_text" || start_banner "$env_val"
+  log_both "[deploy-daemon] deploy.sh exited rc=$rc without an end banner env=$env_val repo=$repo — writing DEPLOY FAILED so the dashboard stream ends; its error is in: journalctl -u deploy-daemon -n 30"
+  failed_banner "$env_val"
+  return 0
+}
+
+# ── Flags an older deploy.sh may not know (#652 review). Before a deploy
+# with one of these, the daemon reads the deploy.sh that will actually run
+# (origin/<branch>'s for a real deploy, the current checkout's for a dry run)
+# and refuses the run — before any switch — if it doesn't handle the flag.
+# The #616 flags are older than every branch still deployed, so not listed.
+FLAGS_NEEDING_SUPPORT=(--install-host-scripts)
+
+# Prints the first flag in OPTION_FLAGS that needs support and is missing
+# from the deploy.sh text in $1 (a "  --flag)" case line); nothing if all are there.
+missing_deploy_flag() {
+  local f
+  for f in ${OPTION_FLAGS[@]+"${OPTION_FLAGS[@]}"}; do
+    [[ " ${FLAGS_NEEDING_SUPPORT[*]} " == *" $f "* ]] || continue
+    grep -qE -- "^[[:space:]]*${f}\)" <<<"$1" || { printf '%s' "$f"; return 0; }
+  done
+  return 0
+}
+
+# True if any OPTION_FLAGS entry needs the check above
+options_need_deploy_check() {
+  local f
+  for f in ${OPTION_FLAGS[@]+"${OPTION_FLAGS[@]}"}; do
+    [[ " ${FLAGS_NEEDING_SUPPORT[*]} " == *" $f "* ]] && return 0
+  done
+  return 1
 }
 
 # ── Switch the repo to a branch; on failure write the refusal the dashboard
@@ -457,7 +516,7 @@ process_request() {
       switch_or_reject "$env_val" "$default_branch" rollback || return 0
     fi
     echo "[deploy-daemon] triggering rollback env=$env_val sha=$sha run=${run_id:--}"
-    run_deploy_sh "$REPO_DIR" --env "$env_val" --rollback "$sha" || true
+    run_deploy_sh_closed "$env_val" "$REPO_DIR" --env "$env_val" --rollback "$sha"
     return 0
   fi
 
@@ -492,16 +551,41 @@ process_request() {
     return 0
   fi
 
+  local missing="" deploy_text
   if [ "$dry_run" -eq 1 ]; then
     dry_run_prepare "$env_val" "$branch" || return 0
+    # A dry run runs the current checkout's deploy.sh
+    if options_need_deploy_check; then
+      deploy_text=$(cat "$REPO_DIR/scripts/deploy/deploy.sh" 2>/dev/null || true)
+      missing=$(missing_deploy_flag "$deploy_text")
+      if [ -n "$missing" ]; then
+        reject_run "$env_val" "[deploy-daemon] refused deploy options env=$env_val branch=$branch reason=the checkout's deploy.sh does not support $missing (it predates the option; deploy a branch that has it first) — dry run NOT run, nothing was changed"
+        return 0
+      fi
+    fi
   else
+    # A real deploy runs origin/<branch>'s deploy.sh after the switch: check it
+    # BEFORE switching, so an older branch never leaves dev half-switched
+    if options_need_deploy_check; then
+      if ! git -C "$REPO_DIR" fetch --quiet origin "+refs/heads/$branch:refs/remotes/origin/$branch" >> "$DEPLOY_LOG" 2>&1 9>&-; then
+        reject_run "$env_val" "[deploy-daemon] refused deploy options env=$env_val branch=$branch reason=could not fetch origin/$branch to check its deploy.sh — deploy NOT run, checkout not switched"
+        return 0
+      fi
+      deploy_text=$(git -C "$REPO_DIR" show "refs/remotes/origin/$branch:scripts/deploy/deploy.sh" 2>/dev/null || true)
+      missing=$(missing_deploy_flag "$deploy_text")
+      if [ -n "$missing" ]; then
+        reject_run "$env_val" "[deploy-daemon] refused deploy options env=$env_val branch=$branch reason=deploy.sh on origin/$branch does not support $missing (the branch predates the option; merge dev into it, or untick the option) — deploy NOT run, checkout not switched"
+        return 0
+      fi
+      log_both "[deploy-daemon] options check env=$env_val branch=$branch — deploy.sh on origin/$branch supports ${OPTION_FLAGS[*]}"
+    fi
     log_both "[deploy-daemon] switching env=$env_val branch=$branch repo=$REPO_DIR"
     switch_or_reject "$env_val" "$branch" deploy || return 0
   fi
 
   log_both "[deploy-daemon] deploy env=$env_val branch=$branch options=${OPTION_NAMES:-none} flags=$flags_text"
   echo "[deploy-daemon] triggering deploy env=$env_val branch=$branch run=${run_id:--} flags=$flags_text"
-  run_deploy_sh "$REPO_DIR" --env "$env_val" "$branch" ${OPTION_FLAGS[@]+"${OPTION_FLAGS[@]}"} || true
+  run_deploy_sh_closed "$env_val" "$REPO_DIR" --env "$env_val" "$branch" ${OPTION_FLAGS[@]+"${OPTION_FLAGS[@]}"}
   return 0
 }
 

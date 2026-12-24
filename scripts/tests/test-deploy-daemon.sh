@@ -49,6 +49,8 @@ EOF
 #!/usr/bin/env bash
 echo "deploy \$*" >> "$CALLS"
 echo "\${DEPLOY_LOG_ROTATED:-unset}" > "$WORK/rotated-flag"
+[ -f "$WORK/deploy-banner" ] && echo "║  ❌  DEPLOY FAILED — dev — stub" >> "$WORK/logs/dev-deploy.log"
+exit \$(cat "$WORK/deploy-rc" 2>/dev/null || echo 0)
 EOF
 }
 make_stub_repo "$WORK/dev"
@@ -84,6 +86,11 @@ git -C "$WORK/dryseed" push -q origin HEAD:dev HEAD:main 2>/dev/null
 echo two > "$WORK/dryseed/page.html"
 git -C "$WORK/dryseed" -c user.email=t@example.invalid -c user.name=t commit -qam "feature change"
 git -C "$WORK/dryseed" push -q origin HEAD:refs/heads/feature/x HEAD:refs/heads/main 2>/dev/null
+# #652 review: feature/hs has a deploy.sh that handles --install-host-scripts; feature/x's doesn't
+git -C "$WORK/dryseed" checkout -q -b feature/hs
+printf 'case "${1:-}" in\n  --install-host-scripts) ;;\nesac\n' >> "$WORK/dryseed/scripts/deploy/deploy.sh"
+git -C "$WORK/dryseed" -c user.email=t@example.invalid -c user.name=t commit -qam "deploy.sh knows --install-host-scripts"
+git -C "$WORK/dryseed" push -q origin HEAD:refs/heads/feature/hs 2>/dev/null
 git clone -q -b dev "$WORK/dryorigin.git" "$WORK/drydev" 2>/dev/null
 git clone -q -b main "$WORK/dryorigin.git" "$WORK/dryprod" 2>/dev/null
 git -C "$WORK/dryprod" reset -q --hard HEAD~1   # prod checkout one commit behind origin/main
@@ -94,7 +101,7 @@ repo_state() {
 }
 
 reset_case() {
-  : > "$CALLS"; rm -rf "$WORK/logs" "$WORK/pwned"; echo 0 > "$WORK/switch-rc"
+  : > "$CALLS"; rm -rf "$WORK/logs" "$WORK/pwned" "$WORK/deploy-rc" "$WORK/deploy-banner"; echo 0 > "$WORK/switch-rc"
   unset GIT_OWNERSHIP_EXPECT_UID
 }
 
@@ -202,18 +209,65 @@ run_trigger '{"env":"prod","options":{"dry_run":true}}'
 assert_eq "prod dry run: --dry-run, no switch" "$(calls)" "deploy --env prod main --dry-run"
 REPO_DIR_PROD="$WORK/prod"
 
-reset_case
-run_trigger '{"env":"dev","branch":"feature/x","options":{"install_host_scripts":true}}' opts
-assert_eq "#652 dev install_host_scripts: deploy.sh gets --install-host-scripts (after the switch)" "$(calls)" \
-  "switch feature/x $WORK/dev|deploy --env dev feature/x --install-host-scripts"
-assert_grep "  deploy log names the option and the flag" "\[deploy-daemon\] deploy env=dev branch=feature/x options=install_host_scripts flags=--install-host-scripts" "$DEV_LOG"
-
 REPO_DIR_DEV="$WORK/drydev"
 reset_case
+run_trigger '{"env":"dev","branch":"feature/hs","options":{"install_host_scripts":true}}' opts
+assert_eq "#652 dev install_host_scripts: origin's deploy.sh has the flag → switch, then deploy.sh --install-host-scripts" "$(calls)" \
+  "switch feature/hs $WORK/drydev|deploy --env dev feature/hs --install-host-scripts"
+assert_grep "  log: options check passed before the switch" "\[deploy-daemon\] options check env=dev branch=feature/hs — deploy.sh on origin/feature/hs supports --install-host-scripts" "$DEV_LOG"
+assert_grep "  deploy log names the option and the flag" "\[deploy-daemon\] deploy env=dev branch=feature/hs options=install_host_scripts flags=--install-host-scripts" "$DEV_LOG"
+
+reset_case
+before=$(repo_state "$WORK/drydev")
+run_trigger '{"env":"dev","branch":"feature/x","options":{"install_host_scripts":true}}' opts
+assert_eq "#652 review: branch whose deploy.sh predates the flag → refused, nothing run, NO switch" "$(calls)" ""
+assert_eq "  checkout unchanged" "$(repo_state "$WORK/drydev")" "$before"
+assert_grep "  reason in the deploy log" "refused deploy options env=dev branch=feature/x reason=deploy.sh on origin/feature/x does not support --install-host-scripts .* — deploy NOT run, checkout not switched" "$DEV_LOG"
+assert_grep "  FAILED banner ends the stream" "DEPLOY FAILED — dev —" "$DEV_LOG"
+
+reset_case
+run_trigger '{"env":"dev","branch":"no-such-branch","options":{"install_host_scripts":true}}' opts
+assert_eq "#652 review: origin/<branch> can't be fetched → refused, no switch" "$(calls)" ""
+assert_grep "  says it could not fetch to check" "reason=could not fetch origin/no-such-branch to check its deploy.sh — deploy NOT run, checkout not switched" "$DEV_LOG"
+
+reset_case
 run_trigger '{"env":"dev","branch":"feature/x","options":{"install_host_scripts":true,"skip_regression":true,"dry_run":true,"seed":true}}' opts
-assert_eq "#652 all four: fixed flags in a fixed order (a dry run, so no switch)" "$(calls)" \
+assert_eq "#652 review: dry run whose checkout deploy.sh predates the flag → refused, nothing run" "$(calls)" ""
+assert_grep "  reason in the deploy log" "reason=the checkout's deploy.sh does not support --install-host-scripts .* — dry run NOT run, nothing was changed" "$DEV_LOG"
+
+printf 'case "${1:-}" in\n  --install-host-scripts) ;;\nesac\n' >> "$WORK/drydev/scripts/deploy/deploy.sh"
+reset_case
+run_trigger '{"env":"dev","branch":"feature/x","options":{"install_host_scripts":true,"skip_regression":true,"dry_run":true,"seed":true}}' opts
+assert_eq "#652 all four (checkout's deploy.sh has the flag): fixed flags in a fixed order (a dry run, so no switch)" "$(calls)" \
   "deploy --env dev feature/x --seed --dry-run --skip-regression --install-host-scripts"
+git -C "$WORK/drydev" checkout -q -- scripts/deploy/deploy.sh
 REPO_DIR_DEV="$WORK/dev"
+
+OPTION_FLAGS=(--install-host-scripts)
+assert_eq "#652 review: this repo's real deploy.sh passes the daemon's flag check" "$(missing_deploy_flag "$(cat "$DEPLOY_DIR/deploy.sh")")" ""
+assert_eq "  an empty deploy.sh does not" "$(missing_deploy_flag "")" "--install-host-scripts"
+OPTION_FLAGS=()
+
+echo "── deploy.sh fails without an end banner (#652 review)"
+reset_case
+echo 1 > "$WORK/deploy-rc"
+run_trigger '{"env":"dev","branch":"dev"}'
+assert_grep "deploy.sh exit 1, no banner: the daemon says so" "deploy.sh exited rc=1 without an end banner env=dev .*journalctl -u deploy-daemon" "$DEV_LOG"
+assert_grep "  and writes the start banner" "🚀 +Dev Deploy" "$DEV_LOG"
+assert_grep "  and the DEPLOY FAILED banner that ends the stream" "DEPLOY FAILED — dev —" "$DEV_LOG"
+reset_case
+echo 1 > "$WORK/deploy-rc"; touch "$WORK/deploy-banner"
+run_trigger '{"env":"dev","branch":"dev"}'
+assert_eq "deploy.sh exit 1 after its own FAILED banner: no second banner" "$(grep -c 'DEPLOY FAILED' "$DEV_LOG")" "1"
+assert_no_grep "  and no 'without an end banner' line" "without an end banner" "$DEV_LOG"
+reset_case
+run_trigger '{"env":"dev","branch":"dev"}'
+assert_no_grep "deploy.sh exit 0: nothing added" "DEPLOY FAILED|without an end banner" "$DEV_LOG"
+reset_case
+echo 2 > "$WORK/deploy-rc"
+run_trigger '{"env":"dev","rollback_sha":"abc1234"}'
+assert_grep "a rollback whose deploy.sh fails without a banner gets one too" "deploy.sh exited rc=2 without an end banner" "$DEV_LOG"
+assert_grep "  FAILED banner" "DEPLOY FAILED — dev —" "$DEV_LOG"
 
 reset_case
 run_trigger '{"env":"dev","branch":"dev","options":{"install_host_scripts":false}}'
