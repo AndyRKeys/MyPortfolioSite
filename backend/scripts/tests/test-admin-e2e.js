@@ -757,6 +757,13 @@ try {
     const released = await page.$eval('#host-scripts-status', el => ({ text: el.textContent, hidden: el.classList.contains('hidden'), warn: el.classList.contains('host-scripts-unreleased') }));
     interact('Host scripts — installed from main: shown, no warning',
       !released.hidden && !released.warn && released.text === 'Host scripts: installed from main @ bbbbbbb', JSON.stringify(released));
+    // #652 review: an install that stopped part-way is a warning even from main
+    statusReply = { ...realStatus, can_deploy: true, host_scripts: { installer: 'claude-session', branch: 'main', commit: 'c'.repeat(40), installed_at: '2026-12-24T10:00:00Z', state: 'partial', released: false } };
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
+    const partial = await page.$eval('#host-scripts-status', el => ({ text: el.textContent, warn: el.classList.contains('host-scripts-unreleased') }));
+    interact('Host scripts — partly installed (state=partial): a warning even from main',
+      partial.warn && partial.text.startsWith('Host scripts: partly installed from main @ ccccccc') && /stopped part-way/.test(partial.text), JSON.stringify(partial));
 
     // A daemon whose heartbeat stopped (or an older one): shown but disabled, with why; Deploy sends no options
     statusReply = { ...realStatus, can_deploy: true, options_supported: false, options_reason: 'stale' };

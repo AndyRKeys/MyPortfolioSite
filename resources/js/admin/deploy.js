@@ -112,7 +112,10 @@ export function initDeploy() {
         }
         const sha = record.commit && record.commit !== 'unknown' ? record.commit.slice(0, 7) : 'unknown commit';
         let text = `Host scripts: installed from ${record.branch} @ ${sha}`;
-        if (!record.released) {
+        if (record.state === 'partial') {
+            // #652 review: the installer stopped after replacing some copies
+            text = `Host scripts: partly installed from ${record.branch} @ ${sha} — ⚠ the last install stopped part-way, so the copies may be a mix of versions. They keep running, even after a reboot, until main is reinstalled by the next prod deploy of main.`;
+        } else if (!record.released) {
             const what = record.branch === 'dev' ? 'merged but not released' : 'not reviewed or released';
             text += ` — ⚠ ${what} code. It keeps running, even after a reboot, until main is reinstalled by the next prod deploy of main. To swap it for dev's code sooner, deploy dev to dev with "Install host scripts".`;
         }

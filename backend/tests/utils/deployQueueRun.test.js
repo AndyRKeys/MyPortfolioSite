@@ -279,8 +279,14 @@ describe('deploy options (#616)', () => {
     it('a feature branch install → its branch and commit, released false', async () => {
       await write(`installer=claude-session\nbranch=feature/x\ncommit=${SHA}\ninstalled_at=2026-12-24T10:00:00Z\nsource=/home/u/MyPortfolioSite-dev\n`);
       expect(await readHostScriptsRecord()).toEqual({
-        installer: 'claude-session', branch: 'feature/x', commit: SHA, installed_at: '2026-12-24T10:00:00Z', released: false,
+        installer: 'claude-session', branch: 'feature/x', commit: SHA, installed_at: '2026-12-24T10:00:00Z', state: 'complete', released: false,
       });
+    });
+    it('#652 review: state=partial is never released, even from main; an unknown state is treated as complete only if absent', async () => {
+      await write(`installer=claude-session\nbranch=main\ncommit=${SHA}\nstate=partial\n`);
+      expect(await readHostScriptsRecord()).toMatchObject({ branch: 'main', state: 'partial', released: false });
+      await write(`installer=claude-session\nbranch=main\ncommit=${SHA}\nstate=complete\n`);
+      expect(await readHostScriptsRecord()).toMatchObject({ state: 'complete', released: true });
     });
     it('main → released true', async () => {
       await write(`installer=claude-session\nbranch=main\ncommit=${SHA}\n`);

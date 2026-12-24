@@ -500,6 +500,25 @@ assert "refresh records branch and sha too, even when nothing changed" '[ "$rc" 
 assert "  summary line ends with branch= and sha=" 'grep -q "refresh launcher=same daemon=same restart=not-needed branch=$WANT_BRANCH sha=${WANT_SHA:0:7}$" "$WORK/out"'
 assert "  log names the record and where it was published" 'grep -q "install record: $LIB/INSTALLED branch=$WANT_BRANCH sha=${WANT_SHA:0:7}" "$WORK/out" && grep -q "install record published: $H/deploy-queue/.host-scripts" "$WORK/out"'
 assert "  still never uses sudo" '! grep -q "^sudo" "$STATE/calls"'
+# #652 review: a refresh that stops after replacing a copy must not leave the old record behind
+printf 'installer=claude-session\nbranch=main\ncommit=%s\nstate=complete\n' "$(printf 'a%.0s' {1..40})" > "$LIB/INSTALLED"
+cp "$LIB/INSTALLED" "$H/deploy-queue/.host-scripts"
+echo "# old copy" >> "$LIB/ai-lab-daemon.sh"
+SYSTEMCTL_STUB_FAIL=restart install_run --refresh; rc=$?
+assert "refresh, claude-lab restart fails after the swap: exit 6, record says this branch with state=partial" '[ "$rc" -eq 6 ] && grep -qx "branch=$WANT_BRANCH" "$LIB/INSTALLED" && grep -qx "state=partial" "$LIB/INSTALLED" && grep -qx "state=partial" "$H/deploy-queue/.host-scripts" && grep -q "recording state=partial" "$WORK/out"'
+BROKEN2="$WORK/broken2/scripts/setup"; rm -rf "$WORK/broken2"; mkdir -p "$BROKEN2"; cp "$SETUP_DIR"/*.sh "$BROKEN2/"
+git -C "$WORK/broken2" init -q -b feature/broken && git -C "$WORK/broken2" -c user.email=t@t -c user.name=t add -A && git -C "$WORK/broken2" -c user.email=t@t -c user.name=t commit -qm b
+printf 'if then\n' >> "$BROKEN2/ai-lab-daemon.sh"
+printf 'installer=claude-session\nbranch=main\ncommit=%s\nstate=complete\n' "$(printf 'a%.0s' {1..40})" > "$LIB/INSTALLED"
+echo "# old copy" >> "$LIB/claude-session-launch.sh"
+HOME="$H" USER=tester bash "$BROKEN2/install-claude-session.sh" --refresh >"$WORK/out" 2>&1; rc=$?
+assert "refresh, launcher swapped then daemon source fails bash -n: exit 3, record names that branch, state=partial" '[ "$rc" -eq 3 ] && grep -qx "branch=feature/broken" "$LIB/INSTALLED" && grep -qx "state=partial" "$H/deploy-queue/.host-scripts"'
+echo "# old copy" >> "$LIB/claude-session-launch.sh"
+cp "$LIB/INSTALLED" "$WORK/installed.before"
+HOME="$H" USER=tester bash "$WORK/broken2/scripts/setup/install-claude-session.sh" --bogus >"$WORK/out" 2>&1; rc=$?
+assert "a run that fails before replacing anything leaves the record alone" '[ "$rc" -eq 2 ] && cmp -s "$WORK/installed.before" "$LIB/INSTALLED"'
+install_run --refresh; rc=$?
+assert "a later successful refresh writes state=complete again" '[ "$rc" -eq 0 ] && grep -qx "state=complete" "$LIB/INSTALLED"'
 rm -f "$H/deploy-queue/.host-scripts"; chmod a-w "$H/deploy-queue"
 install_run --refresh; rc=$?
 chmod u+w "$H/deploy-queue"

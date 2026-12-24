@@ -45,9 +45,12 @@
 #                      install_host_scripts in deploy-lib-checks.sh), from the deployed branch.
 #
 # Install record (#652): every install and refresh writes ~/.local/lib/claude-session/INSTALLED
-# (installer, branch, commit, installed_at, source) for the checkout the copies came from, and
+# (installer, branch, commit, installed_at, source, state) for the checkout the copies came from, and
 # a copy to ~/deploy-queue/.host-scripts when that folder exists, so the admin Deploy page can
 # say "Host scripts: installed from <branch> @ <sha>" and warn while that isn't main.
+# If a run stops after it has replaced any copy (a failed bash -n, swap or claude-lab restart),
+# an EXIT trap writes the record with state=partial, which the page always shows as a warning
+# (#652 review): the copies may be a mix, but never silently labelled as main.
 #
 # Safe to re-run: files are rewritten, and a running tmux session is never
 # killed (the unit uses KillMode=process). New settings apply the next time the
@@ -142,18 +145,20 @@ fi
 # like a branch name or a full sha is written as unknown, never passed on as it is.
 RECORD_BRANCH=unknown
 RECORD_SHA=unknown
-write_install_record() {
-    local branch commit body tmp
+COPIES_CHANGED=0   # set once any installed copy has been replaced in this run
+RECORD_WRITTEN=0   # set once the complete record is written
+write_install_record() { # [complete|partial]
+    local state="${1:-complete}" branch commit body tmp
     branch="$(git -C "$REPO_ROOT" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)"
     commit="$(git -C "$REPO_ROOT" rev-parse --verify --quiet HEAD 2>/dev/null || echo unknown)"
     [[ "$branch" =~ ^[A-Za-z0-9._/-]{1,100}$ ]] || branch=unknown
     [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || commit=unknown
     RECORD_BRANCH="$branch"; RECORD_SHA="${commit:0:7}"
-    body="$(printf 'installer=claude-session\nbranch=%s\ncommit=%s\ninstalled_at=%s\nsource=%s\n' \
-        "$branch" "$commit" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$REPO_ROOT")"
+    body="$(printf 'installer=claude-session\nbranch=%s\ncommit=%s\ninstalled_at=%s\nsource=%s\nstate=%s\n' \
+        "$branch" "$commit" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$REPO_ROOT" "$state")"
     tmp="$LIB_DIR/.INSTALLED.new"
     if printf '%s\n' "$body" > "$tmp" && mv -f "$tmp" "$RECORD"; then
-        log "install record: $RECORD branch=$branch sha=${commit:0:7}"
+        log "install record: $RECORD branch=$branch sha=${commit:0:7} state=$state"
     else
         rm -f "$tmp"
         log "WARN: could not write $RECORD — the copies are installed, but where they came from is not recorded"
@@ -168,8 +173,20 @@ write_install_record() {
         rm -f "$tmp" 2>/dev/null
         log "WARN: could not write $PUBLISHED_RECORD — the Deploy page will show an out-of-date install"
     fi
+    [ "$state" = complete ] && RECORD_WRITTEN=1
     return 0
 }
+
+# A run that fails after replacing a copy still says where that copy came from
+record_partial_on_exit() {
+    local rc=$?
+    if [ "$rc" -ne 0 ] && [ "$COPIES_CHANGED" -eq 1 ] && [ "$RECORD_WRITTEN" -eq 0 ]; then
+        log "WARN: stopped (exit $rc) after replacing installed copies — recording state=partial"
+        write_install_record partial || true
+    fi
+    exit "$rc"
+}
+trap record_partial_on_exit EXIT
 
 # ── Refresh: swap changed script copies in place, nothing else
 # cp to a dot-named temp beside the target, then rename: a new inode, so bash in a running
@@ -190,12 +207,14 @@ if [ "$REFRESH" -eq 1 ]; then
     [ -f "$SRC" ] || die 3 "launcher not found at $SRC"
     bash -n "$SRC" || die 3 "$SRC fails bash -n — installed copy left as it was"
     launcher_state="$(swap_in "$SRC" "$LAUNCHER")" || die 6 "could not replace $LAUNCHER"
+    [ "$launcher_state" = updated ] && COPIES_CHANGED=1
     daemon_state=not-installed
     restart=not-needed
     if [ -f "$DAEMON" ]; then
         [ -f "$DAEMON_SRC" ] || die 3 "AI Lab daemon not found at $DAEMON_SRC"
         bash -n "$DAEMON_SRC" || die 3 "$DAEMON_SRC fails bash -n — installed copy left as it was"
         daemon_state="$(swap_in "$DAEMON_SRC" "$DAEMON")" || die 6 "could not replace $DAEMON"
+        [ "$daemon_state" = updated ] && COPIES_CHANGED=1
         if [ "$daemon_state" = updated ]; then
             # Deploys run from a system service with no user session: point systemctl --user
             # at the lingering user manager
@@ -248,6 +267,7 @@ fi
 
 # ── Install
 mkdir -p "$LIB_DIR" "$CONFIG_DIR" "$UNIT_DIR"
+COPIES_CHANGED=1
 install -m 755 "$SRC" "$LAUNCHER"
 log "launcher installed: $LAUNCHER"
 

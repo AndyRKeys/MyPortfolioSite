@@ -122,16 +122,18 @@ export async function daemonSupportsOptions() {
 // ── Host scripts install record (#652)
 // install-claude-session.sh writes where the installed host scripts came from
 // to ~/deploy-queue/.host-scripts (one host, so both sites read the same file).
-// Returns { installer, branch, commit, installed_at, released } or null when
+// Returns { installer, branch, commit, installed_at, state, released } or null when
 // there is no record. Every field is checked: anything else is left out, and a
 // record without a valid branch is treated as unreadable. Display only — it
-// never decides what runs.
+// never decides what runs. state (#652 review) is partial when the installer
+// stopped after replacing a copy: never released, whatever the branch.
 export const HOST_SCRIPTS_FILE = '.host-scripts';
 const HOST_SCRIPTS_FIELDS = {
   installer:    /^[a-z0-9-]{1,40}$/,
   branch:       /^[A-Za-z0-9._/-]{1,100}$/,
   commit:       /^(?:[0-9a-f]{40}|unknown)$/,
   installed_at: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/,
+  state:        /^(?:complete|partial)$/,
 };
 
 export async function readHostScriptsRecord() {
@@ -154,8 +156,10 @@ export async function readHostScriptsRecord() {
       logger.warn({ file: HOST_SCRIPTS_FILE }, '[deploy-status] host scripts record unreadable — no valid branch=, not shown');
       return null;
     }
+    // Records from before the state field were only written after a full run
+    const state = record.state ?? 'complete';
     return { installer: record.installer ?? 'unknown', branch: record.branch, commit: record.commit ?? 'unknown',
-      installed_at: record.installed_at ?? null, released: record.branch === 'main' };
+      installed_at: record.installed_at ?? null, state, released: record.branch === 'main' && state === 'complete' };
   } catch (err) {
     logger.warn({ err: err.message }, '[deploy-status] host scripts record could not be read');
     return null;

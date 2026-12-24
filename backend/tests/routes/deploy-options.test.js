@@ -315,10 +315,14 @@ describe('Install host scripts (#652)', () => {
   it('status: host_scripts names the branch and commit, released only for main', async () => {
     hostRecord(`installer=claude-session\nbranch=feature/x\ncommit=${SHA}\ninstalled_at=2026-12-24T10:00:00Z\n`);
     let res = await request(app).get('/deploy/status').set('Authorization', auth());
-    expect(res.body.host_scripts).toEqual({ installer: 'claude-session', branch: 'feature/x', commit: SHA, installed_at: '2026-12-24T10:00:00Z', released: false });
+    expect(res.body.host_scripts).toEqual({ installer: 'claude-session', branch: 'feature/x', commit: SHA, installed_at: '2026-12-24T10:00:00Z', state: 'complete', released: false });
     hostRecord(`installer=claude-session\nbranch=main\ncommit=${SHA}\ninstalled_at=2026-12-24T11:00:00Z\n`);
     res = await request(app).get('/deploy/status').set('Authorization', auth());
     expect(res.body.host_scripts).toMatchObject({ branch: 'main', released: true });
+    // #652 review: a refresh that stopped part-way is a warning even on main
+    hostRecord(`installer=claude-session\nbranch=main\ncommit=${SHA}\nstate=partial\n`);
+    res = await request(app).get('/deploy/status').set('Authorization', auth());
+    expect(res.body.host_scripts).toMatchObject({ branch: 'main', state: 'partial', released: false });
   });
 
   it('status: an unreadable record is left out, never passed through', async () => {
