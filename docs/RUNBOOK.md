@@ -410,7 +410,13 @@ docker compose logs -f backend | grep -i "auth/email"
 Runs `apt-get update` then `apt-get upgrade --with-new-pkgs` over SSH (`sudo` may ask for your server password). By default it installs without asking and removes unused packages (`-Autoremove:$false` keeps them). It keeps existing config files and lists anything held back so it isn't silently missed. Snap packages (including certbot) aren't covered, because `snapd` refreshes them automatically.
 
 - **Docker engine updates** (`docker-ce`, `containerd.io`) restart the daemon, so prod and dev drop for a few seconds. The script warns first, and containers come back on their own (`restart: always`).
-- **Reboot required?** The script reboots the server straight away unless you pass `-Reboot:$false`. This includes a reboot still pending from an earlier update, even if nothing new was installed. Prod is down for a minute or two; check it is back with `ssh ak-home-server uptime`, then step 1 above. The server then waits at the disk-unlock prompt, so SSH on port 22 refuses connections and the site stays down until you unlock it through Dropbear (`docs/INFRASTRUCTURE.md`). The Claude Code session comes back on its own after the unlock (§9).
+- **Reboot required?** The script reboots the server straight away unless you pass `-Reboot:$false`. This includes a reboot still pending from an earlier update, even if nothing new was installed. Prod is down for a minute or two. The script waits for the server to come back and checks its containers (below); then do step 1 above. The server then waits at the disk-unlock prompt, so SSH on port 22 refuses connections and the site stays down until you unlock it through Dropbear (`docs/INFRASTRUCTURE.md`). The Claude Code session comes back on its own after the unlock (§9).
+- **NVIDIA driver updates (#651).** If `nvidia-*` packages are in the upgrade the script warns that GPU containers (Ollama) may not start until a reboot. After upgrading it runs `container-check.sh nvidia`: if the loaded kernel module's version differs from the installed driver's (`/proc/driver/nvidia/version` vs `modinfo nvidia`; `nvidia-smi` then fails with "Driver/library version mismatch"), or `/run/nvidia-persistenced/socket` is missing while it is expected (see below), it logs `[server-update] nvidia-check REBOOT NEEDED for GPU containers: <why>` and reboots (unless `-Reboot:$false`).
+- **Container check (#651).** Last, `scripts/ops/container-check.sh containers` (copied over with the script) lists every container with restart policy `always` or `unless-stopped` that isn't `running`, waiting up to a minute for any still starting: `[server-update] container-check FAIL name=<n> state=<s> policy=<p> error=<last start error>`, plus a reboot hint when the error is a GPU one. The script then exits 3 and says so in red. All running: `container-check ok containers=<n>`. After a reboot the PowerShell script waits up to `-PostRebootWaitMinutes` (default 15) for SSH to come back (unlock the disk via Dropbear in that time), then runs the same check with a 2-minute wait; if the server isn't back by then it prints the command to run by hand. `-DryRun` runs both checks too. Run them yourself any time on the server: `bash ~/MyPortfolioSite/scripts/ops/container-check.sh containers` (or `nvidia`); both are read-only.
+- **Ollama pinned tag, one-time step after #651 is on the server:** `docker tag ollama/ollama:latest ollama/ollama:0.31.2` (no effect on the running container). Without it a deploy can't recreate a missing `ollama` container (`reason=image-missing`). Details: `docs/INFRASTRUCTURE.md` → Container.
+- **Dropped connection (#658 review):** a reboot is recognised only from the remote script's own exit code 10, or from ssh's 255 followed by a changed boot ID (`/proc/sys/kernel/random/boot_id`, read before and after). A 255 with the same boot ID, no boot ID beforehand, or a server that doesn't answer within the wait is reported as a red failure (exit 255), never as success: rerun the script after checking `~/logs/server-update.log`.
+- **nvidia-persistenced socket:** a missing socket only asks for a reboot when the service is enabled/static or active (or failed), NVIDIA packages were upgraded in this run, or the version check also failed. With the service disabled or masked it logs `nvidia-check note: … not expected, no reboot`.
+- **Updating Ollama** isn't part of this script: it is a deliberate step (`docs/INFRASTRUCTURE.md` → "Updating Ollama"). Deploys never pull its image.
 - **Log:** `~/logs/server-update.log` on the server.
 
 ### 8. Rotate secrets
@@ -689,6 +695,19 @@ Look for:
 
 If it looks like a regression from a recent change, see **Rolling back a bad deploy**.
 
+### 4. GPU container won't start after a driver update (#651)
+
+Symptom: `ollama` isn't running after `apt upgrade` or `server-update.ps1`; the deploy log has `[deploy:ollama] status=failed reason=gpu`, or the update log has `container-check FAIL name=ollama … error=… nvidia …`. On 2026-12-18 the error was `OCI runtime create failed … /run/nvidia-persistenced/socket: no such file or directory`: the new driver's helper wasn't running until the next reboot.
+
+```bash
+# Why did it fail? (last start error)
+docker inspect --format '{{.State.Status}} {{.State.Error}}' ollama
+# Does the driver need a reboot? (exit 2 = yes, with the reason)
+bash ~/MyPortfolioSite/scripts/ops/container-check.sh nvidia
+```
+
+Fix: reboot (`sudo reboot`, then unlock the disk through Dropbear). The container has `--restart always` and comes back by itself; the next deploy also starts it. If a reboot isn't convenient and the versions match (only the socket is missing), try `sudo systemctl restart nvidia-persistenced && docker start ollama`. If the container is gone, any deploy recreates it from `scripts/config/ollama.sh` (or run `docs/INFRASTRUCTURE.md` step 7); the models are kept in the `ollama` volume. AI drafts fall back to the Anthropic API meanwhile.
+
 ---
 
 ## Rolling Back a Bad Deploy
@@ -700,6 +719,13 @@ When any deploy check fails (compose up, health, Vitest, browser/CSP checks, reg
 1. **last-good state** — `~/.last-good-deploy-{dev,prod}`, written by `mark_deploy_good` at the very end of `deploy.sh`, only when every check passed. (Before #579 it was written as soon as health passed, so a later failure "rolled back" to the failing commit.)
 2. **stable branch** — `ROLLBACK_BRANCH` (e.g. `dev` when a feature branch was deployed to dev), if it differs from the deployed branch.
 3. **previous commit** — whatever was deployed before this run. `switch-branch.sh` records it in `.git/pre-deploy-sha` before resetting; `record_deploy_sha` loads it as `PRE_SHA`.
+
+**If the rolled-back site still isn't healthy** (`_check_rollback_health`), it escalates:
+
+1. **Level 1:** poll `/api/health` (the rollback already rebuilt the containers).
+2. **Level 2:** `docker compose down` + `up -d --build --no-cache`.
+3. **Level 3, dev only:** remove the dev Compose project's own containers and images, then rebuild (`_rollback_prune_project`). It first logs exactly what it removes: `[deploy:rollback-prune] project=portfolio_dev removing=<containers> images=<images>`. Only containers and images labelled `com.docker.compose.project=portfolio_dev` are touched; other containers on the host (prod, `ollama`, test containers), pulled images (postgres, nginx), build cache and named volumes are not. Before #650 this level ran `docker system prune -f`, which deletes **every stopped container on the host**; that most likely removed the stopped `ollama` container in 2026-12. Never run `docker system prune` or `docker container prune` on this server.
+4. **Manual:** prod stops after level 2; both print the commands to try by hand.
 
 If none of them differ, **nothing is rolled back**: the log shows `status=no-rollback-available` plus `NO ROLLBACK PERFORMED … STILL SERVING`, and the report says FAILED. Roll back by hand (below). A successful rollback logs `method=<which> from=<failed sha> target=<sha>`. The report title reads `ROLLED BACK <failed> → <target>`, and the final banner reads `↩️ DEPLOY ROLLED BACK — <env>` (#584). This holds whether the failure was regression, Vitest, browser checks or admin E2E, and for a manual `--rollback <sha>`. The deploy still exits non-zero for automatic rollbacks. The admin console's deploy history lists these runs as **↩️ rolled back**, and dry runs as **🧪 dry run**.
 

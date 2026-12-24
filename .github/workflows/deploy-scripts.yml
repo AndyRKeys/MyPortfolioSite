@@ -1,5 +1,5 @@
 # Tests for the deploy (#579, seeding #548, read-only dry run #616), the deploy daemon (#627) and its installer, log rotation (#559), backup (#592), restore (#597)
-# and client error clean-up (#593) scripts, the dev site certificate (#626), the Claude Code session launcher (#641), and for the nginx templates (#612).
+# and client error clean-up (#593) scripts, the dev site certificate (#626), the Claude Code session launcher (#641), Ollama container safety (#650, #651), and for the nginx templates (#612).
 #
 # The backend suite runs inside the deployed container (see ci.yml), but the
 # deploy scripts' own logic — e.g. which commit a failed deploy rolls back to —
@@ -16,6 +16,11 @@ on:
       - 'scripts/backup/**'
       - 'scripts/ops/rotate-log.sh'
       - 'scripts/tests/test-deploy-rollback.sh'
+      - 'scripts/tests/test-ollama-container-safety.sh'
+      - 'scripts/ops/container-check.sh'
+      - 'scripts/ops/migration-restore.sh'
+      - 'scripts/config/ollama.sh'
+      - 'docs/INFRASTRUCTURE.md'
       - 'scripts/tests/test-deploy-daemon.sh'
       - 'scripts/tests/test-deploy-dry-run.sh'
       - 'scripts/tests/test-install-deploy-daemon.sh'
@@ -57,6 +62,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Rollback target selection
         run: bash scripts/tests/test-deploy-rollback.sh
+      # docker and curl are stubs with a fake container list; never touches real containers
+      - name: Rollback prune stays in the project, ensure_ollama, container-check (#650, #651)
+        run: bash scripts/tests/test-ollama-container-safety.sh
       # switch-branch.sh and deploy.sh are stubbed; real switch-branch.sh on a throwaway remote
       - name: Deploy daemon branch deploys, .git ownership, run IDs, lock, options and features file (#627, #631, #632, #616)
         run: bash scripts/tests/test-deploy-daemon.sh
