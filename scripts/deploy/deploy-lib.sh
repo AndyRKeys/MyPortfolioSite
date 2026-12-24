@@ -121,7 +121,7 @@ dstatus() {
     # In quiet mode show a single tick/cross per step so progress is visible
     local _status; _status=$(echo "$*" | grep -oP '(?<=status=)\S+' || true)
     case "$_status" in
-      ok|up-to-date|exists|cloned|created|migrated|cleaned|rebuilt|wrapper-managed|skipped|updated|installed|detected|free)
+      ok|up-to-date|exists|cloned|created|migrated|cleaned|rebuilt|wrapper-managed|skipped|updated|installed|detected|free|started|recreated)
         echo -e "${DEPLOY_GREEN}${DEPLOY_BOLD}  ✔  ${DEPLOY_RESET}[${phase}] ${_status}" ;;
       failed|missing|error|blocked|low|warn|mismatch)
         echo -e "${DEPLOY_RED}${DEPLOY_BOLD}  ✘  ${DEPLOY_RESET}[${phase}] ${_status}" ;;

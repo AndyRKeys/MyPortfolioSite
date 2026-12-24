@@ -6,12 +6,21 @@
 #
 # A remote log is appended to ~/logs/server-update.log on the server.
 #
+# Afterwards (#651) it checks that every container with restart policy always
+# or unless-stopped is running (scripts/ops/container-check.sh, copied over with
+# the script) and exits non-zero if one isn't. If the NVIDIA driver needs a
+# reboot for GPU containers (loaded module != installed driver, or the
+# nvidia-persistenced socket is missing), it says so and reboots with -Reboot.
+# After a reboot it waits for SSH to come back (the disk must be unlocked via
+# Dropbear first) and runs the container check then.
+#
 # Usage:
 #   .\scripts\ops\server-update.ps1                      # upgrade, clean up, reboot if required
 #   .\scripts\ops\server-update.ps1 -DryRun              # list pending updates only
 #   .\scripts\ops\server-update.ps1 -Yes:$false          # ask before installing
 #   .\scripts\ops\server-update.ps1 -Autoremove:$false   # keep unused packages
 #   .\scripts\ops\server-update.ps1 -Reboot:$false       # report a needed reboot, don't do it
+#   .\scripts\ops\server-update.ps1 -PostRebootWaitMinutes 30   # wait longer for the disk unlock
 #
 # Notes:
 #   - sudo may prompt for your server password (ssh -t gives it a terminal).
@@ -24,7 +33,8 @@ param(
     [switch]$DryRun = $false,
     [switch]$Yes = $true,
     [switch]$Autoremove = $true,
-    [switch]$Reboot = $true
+    [switch]$Reboot = $true,
+    [int]$PostRebootWaitMinutes = 15
 )
 
 $ErrorActionPreference = 'Stop'
@@ -55,6 +65,10 @@ APT_OPTS=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confo
 
 log "start on `$(hostname) — dry_run=`$DRY_RUN autoremove=`$AUTOREMOVE reboot=`$REBOOT"
 
+# Container + NVIDIA checks (#651), shipped alongside this script
+CHECK="`${SERVER_UPDATE_CHECK:-/tmp/server-update-container-check.sh}"
+run_check() { local rc=0; bash "`$CHECK" "`$1" 2>&1 | tee -a "`$LOG" || rc=`${PIPESTATUS[0]}; return `$rc; }
+
 # ── Refresh package lists
 log "apt-get update"
 sudo apt-get update 2>&1 | tee -a "`$LOG"
@@ -71,11 +85,19 @@ else
     if printf '%s' "`$UPGRADABLE" | grep -qE '^(docker-ce|docker-ce-cli|containerd\.io)/'; then
         log "WARNING: Docker engine is in this upgrade — the daemon restarts and the site (prod + dev) drops for a few seconds"
     fi
+    if printf '%s' "`$UPGRADABLE" | grep -qE '^(lib)?nvidia-'; then
+        export NVIDIA_UPGRADED=1
+        log "WARNING: NVIDIA driver packages are in this upgrade — GPU containers (ollama) may not start again until a reboot"
+    fi
 fi
 
 if [ "`$DRY_RUN" -eq 1 ]; then
     log "dry run — nothing installed"
     [ -f /var/run/reboot-required ] && log "NOTE: a reboot is already pending from an earlier update"
+    run_check nvidia || true
+    CHECK_RC=0; run_check containers || CHECK_RC=`$?
+    trap - EXIT
+    [ "`$CHECK_RC" -eq 0 ] || { log "dry run — but containers that should be running aren't (container-check FAIL lines above)"; exit 3; }
     exit 0
 fi
 
@@ -108,14 +130,24 @@ if [ "`$AUTOREMOVE" -eq 1 ]; then
     sudo "`${APT_ENV[@]}" apt-get autoremove --purge "`${APT_OPTS[@]}" 2>&1 | tee -a "`$LOG"
 fi
 
+# ── NVIDIA: does the new driver need a reboot before GPU containers start? (#651)
+GPU_REBOOT=0
+NV_RC=0
+run_check nvidia || NV_RC=`$?
+if [ "`$NV_RC" -eq 2 ]; then GPU_REBOOT=1; fi
+
 # ── Reboot check
-if [ -f /var/run/reboot-required ]; then
-    log "REBOOT REQUIRED by: `$(tr '\n' ' ' < /var/run/reboot-required.pkgs 2>/dev/null || echo unknown)"
+if [ -f /var/run/reboot-required ] || [ "`$GPU_REBOOT" -eq 1 ]; then
+    if [ -f /var/run/reboot-required ]; then
+        log "REBOOT REQUIRED by: `$(tr '\n' ' ' < /var/run/reboot-required.pkgs 2>/dev/null || echo unknown)"
+    else
+        log "REBOOT REQUIRED for GPU containers (nvidia-check above)"
+    fi
     if [ "`$REBOOT" -eq 1 ]; then
         log "rebooting now (-Reboot given) — prod will be down for a minute or two"
         trap - EXIT
         sudo systemctl reboot
-        exit 0
+        exit 10   # tells server-update.ps1 a reboot started, even if ssh exits cleanly
     else
         log "not rebooting — rerun with -Reboot, or reboot manually when convenient"
     fi
@@ -123,7 +155,15 @@ else
     log "no reboot required"
 fi
 
+# ── Containers meant to stay up (#651)
+CHECK_RC=0
+run_check containers || CHECK_RC=`$?
+
 trap - EXIT
+if [ "`$CHECK_RC" -ne 0 ]; then
+    log "done — but containers that should be running aren't (container-check FAIL lines above)"
+    exit 3
+fi
 log "done"
 "@
 
@@ -134,16 +174,49 @@ $remoteScript = $remoteScript -replace "`r`n", "`n"
 # and keep the TTY (-t) free for sudo's password prompt and the confirmation.
 $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($remoteScript))
 
+# The container/NVIDIA check (#651) is a separate script so CI can test it
+$checkPath = Join-Path $PSScriptRoot 'container-check.sh'
+$checkScript = (Get-Content -Raw $checkPath) -replace "`r`n", "`n"
+$encodedCheck = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($checkScript))
+$writeCheck = "echo $encodedCheck | base64 -d > /tmp/server-update-container-check.sh"
+
 Write-Host "Updating packages on $Hostname..." -ForegroundColor Cyan
-ssh -t $Hostname "echo $encoded | base64 -d > /tmp/server-update.sh && bash /tmp/server-update.sh; rc=`$?; rm -f /tmp/server-update.sh; exit `$rc"
+ssh -t $Hostname "$writeCheck && echo $encoded | base64 -d > /tmp/server-update.sh && bash /tmp/server-update.sh; rc=`$?; rm -f /tmp/server-update.sh /tmp/server-update-container-check.sh; exit `$rc"
 $rc = $LASTEXITCODE
 
-# ssh returns 255 when the connection drops — expected after -Reboot
-if ($Reboot -and $rc -eq 255) {
-    Write-Host "Connection closed (server rebooting). Check it is back with: ssh $Hostname uptime" -ForegroundColor Yellow
+# ssh returns 255 when the connection drops, or the script's own 10 if it got
+# out first — both expected after -Reboot.
+# Wait for the server (the disk must be unlocked via Dropbear first), then
+# check that the containers came back (#651).
+if ($Reboot -and ($rc -eq 255 -or $rc -eq 10)) {
+    Write-Host "Connection closed (server rebooting). Unlock the disk via Dropbear; waiting up to $PostRebootWaitMinutes min for SSH..." -ForegroundColor Yellow
+    $manual = "ssh $Hostname 'bash ~/MyPortfolioSite/scripts/ops/container-check.sh containers'"
+    $deadline = (Get-Date).AddMinutes($PostRebootWaitMinutes)
+    Start-Sleep -Seconds 30
+    $back = $false
+    while ((Get-Date) -lt $deadline) {
+        # -q, not 2>$null: Windows PowerShell 5.1 turns redirected native stderr into a terminating error under Stop
+        ssh -q -o ConnectTimeout=5 -o BatchMode=yes $Hostname true
+        if ($LASTEXITCODE -eq 0) { $back = $true; break }
+        Start-Sleep -Seconds 15
+    }
+    if (-not $back) {
+        Write-Host "[server-update] container-check skipped reason=server-not-back-after-${PostRebootWaitMinutes}min. When it is up, run: $manual" -ForegroundColor Yellow
+        exit 0
+    }
+    Write-Host "Server is back. Checking containers (waits up to 2 min for them to start)..." -ForegroundColor Cyan
+    ssh $Hostname "$writeCheck && CONTAINER_CHECK_WAIT=120 bash /tmp/server-update-container-check.sh containers 2>&1 | tee -a ~/logs/server-update.log; rc=`${PIPESTATUS[0]}; rm -f /tmp/server-update-container-check.sh; exit `$rc"
+    $rc = $LASTEXITCODE
+    if ($rc -ne 0) {
+        Write-Host "Server rebooted, but containers that should be running aren't (exit $rc). See the container-check FAIL lines above." -ForegroundColor Red
+        exit $rc
+    }
+    Write-Host "Server update complete; all containers are running." -ForegroundColor Green
     exit 0
 }
-if ($rc -ne 0) {
+if ($rc -eq 3) {
+    Write-Host "Packages updated, but containers that should be running aren't (see the container-check FAIL lines above)." -ForegroundColor Red
+} elseif ($rc -ne 0) {
     Write-Host "Server update failed (exit $rc). See ~/logs/server-update.log on $Hostname." -ForegroundColor Red
 } else {
     Write-Host "Server update complete." -ForegroundColor Green
