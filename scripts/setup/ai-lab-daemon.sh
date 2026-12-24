@@ -72,6 +72,7 @@ load_config() {
   SESSION=claude
   DIR="$HOME/MyPortfolioSite-dev"
   MODE=remote
+  ALLOW_ENVS=prod
   local key value
   if [ -f "$CONFIG_FILE" ]; then
     while IFS='=' read -r key value || [ -n "$key" ]; do
@@ -79,12 +80,21 @@ load_config() {
         SESSION) SESSION="$value" ;;
         DIR) DIR="$value" ;;
         MODE) MODE="$value" ;;
+        ALLOW_ENVS) ALLOW_ENVS="$value" ;;
       esac
     done < "$CONFIG_FILE"
   fi
   SESSION="${CLAUDE_SESSION_NAME:-$SESSION}"
   DIR="${CLAUDE_SESSION_DIR:-$DIR}"
   MODE="${CLAUDE_SESSION_MODE:-$MODE}"
+  ALLOW_ENVS="${AI_LAB_ALLOW_ENVS:-$ALLOW_ENVS}"
+}
+
+# Is a trigger's env (the backend's DEPLOY_ENV) one this daemon obeys? Dev and prod share
+# the queue folder, and dev runs unreviewed branches, so only prod is obeyed unless
+# ALLOW_ENVS in the config lists more (comma-separated, e.g. prod,dev).
+env_allowed() {
+  [ -n "$1" ] && tr ',' '\n' <<<"$ALLOW_ENVS" | tr -d ' ' | grep -qxF -- "$1"
 }
 load_config
 
@@ -235,11 +245,12 @@ write_status() {
   fi
   tmp="$QUEUE_DIR/status.json.tmp"
   jq -n --arg written "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg instance "$INSTANCE" \
-    --arg mode "$MODE" --arg session "$SESSION" --argjson running "$running" \
+    --arg mode "$MODE" --arg session "$SESSION" --argjson running "$running" --arg allow "$ALLOW_ENVS" \
     --argjson windows "$windows_json" --argjson window_list "$window_list" --argjson rc "$rc" --argjson recent "$recent" \
     '{version:1, written_at:$written, instance:$instance, mode:$mode,
       session:{name:$session, running:$running, windows:$windows, window_list:$window_list},
-      remote_control:$rc, recent:$recent}' > "$tmp" || {
+      remote_control:$rc, recent:$recent,
+      allow_envs:($allow | split(",") | map(gsub(" "; "")) | map(select(length > 0)))}' > "$tmp" || {
     log "ERROR: write_status could not build status.json — left as it was"
     rm -f "$tmp"
     return 1
@@ -268,13 +279,14 @@ refuse() { # run_id action reason
 }
 
 process_trigger() {
-  local file="$1" name ts action run_id session_id window_id now_ms age_ms
+  local file="$1" name ts action run_id session_id window_id trig_env now_ms age_ms
   local recent folder args out rc msg
   name="$(basename "$file")"
   action="$(jq -r '.action // empty' "$file" 2>/dev/null || true)"
   run_id="$(jq -r '.run_id // empty' "$file" 2>/dev/null || true)"
   session_id="$(jq -r '.session_id // empty' "$file" 2>/dev/null || true)"
   window_id="$(jq -r '.window_id // empty' "$file" 2>/dev/null || true)"
+  trig_env="$(jq -r '.env // empty' "$file" 2>/dev/null || true)"
 
   if ! rm -f -- "$file" 2>/dev/null || [ -e "$file" ]; then
     log "ERROR: cannot delete trigger $name — not acting on it (check ownership of $QUEUE_DIR)"
@@ -289,6 +301,10 @@ process_trigger() {
     wake|new|resume|close|kill) ;;
     *) refuse "$run_id" "" "unknown action"; return 0 ;;
   esac
+
+  if ! env_allowed "$trig_env"; then
+    refuse "$run_id" "$action" "requests from env=${trig_env:-none} are not allowed (ALLOW_ENVS=$ALLOW_ENVS)"; return 0
+  fi
 
   ts="${name%%-*}"
   if ! [[ "$ts" =~ ^[0-9]{1,13}$ ]]; then
@@ -384,7 +400,7 @@ main() {
   fi
   mkdir -p "$QUEUE_DIR/results"
   INSTANCE="$(date -u +%Y%m%dT%H%M%SZ)-$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')"
-  log "started pid=$$ instance=$INSTANCE queue=$QUEUE_DIR session=$SESSION mode=$MODE"
+  log "started pid=$$ instance=$INSTANCE queue=$QUEUE_DIR session=$SESSION mode=$MODE allow_envs=$ALLOW_ENVS"
 
   trap 'rm -f "$QUEUE_DIR/status.json" "$QUEUE_DIR/status.json.tmp"' EXIT
   trap 'log "stopping on SIGTERM"; exit 143' TERM

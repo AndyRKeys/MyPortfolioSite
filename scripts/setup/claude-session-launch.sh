@@ -241,9 +241,23 @@ if [ "$VALIDATE_ONLY" -eq 1 ]; then
     exit 0
 fi
 
+# The main window is any window that is not a resumed (r-<id8>) or new (n-<MMDD-HHMMSS>)
+# conversation: it is named "main" now, and sessions started before that have a tmux-chosen
+# name. The AI Lab page uses the same rule. Close or Resume can leave a session without
+# one, so Wake checks for the window itself, not just the session.
+main_window_open() {
+    local out
+    out=$(tmux list-windows -t "=$SESSION" -F '#{window_name}' 2>/dev/null || true)
+    grep -qvE '^(r-[0-9a-f]{8}|n-[0-9]{4}-[0-9]{6})$' <<<"$out"
+}
+
+WAKE_INTO_SESSION=0
 if [ -z "$RESUME" ] && [ "$NEW" -eq 0 ] && tmux has-session -t "=$SESSION" 2>/dev/null; then
-    log "session '$SESSION' already running — left alone"
-    exit 0
+    if main_window_open; then
+        log "session '$SESSION' already running — left alone"
+        exit 0
+    fi
+    WAKE_INTO_SESSION=1
 fi
 
 # ── Pick the command
@@ -336,7 +350,16 @@ if [ -n "$RESUME" ]; then
     exit 0
 fi
 
-if ! tmux new-session -d -s "$SESSION" -c "$DIR" bash -lc "$inner"; then
+if [ "$WAKE_INTO_SESSION" -eq 1 ]; then
+    if ! tmux new-window -d -t "=$SESSION:" -n main -c "$DIR" bash -lc "$inner"; then
+        log "ERROR: tmux could not open the main window in session '$SESSION' (dir=$DIR)"
+        exit 4
+    fi
+    log "session '$SESSION' was running without its main window — opened it in $DIR mode=$MODE $detail ($claude_cmd)"
+    exit 0
+fi
+
+if ! tmux new-session -d -s "$SESSION" -n main -c "$DIR" bash -lc "$inner"; then
     # Lost a race with another start (boot service vs claude-session.ps1)?
     if tmux has-session -t "=$SESSION" 2>/dev/null; then
         log "session '$SESSION' was started by someone else meanwhile — left alone"

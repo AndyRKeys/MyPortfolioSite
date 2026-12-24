@@ -41,6 +41,14 @@ const aiLabWriteLimit = rateLimit(rateLimiterOptions({
 // ── Shared checks ─────────────────────────────────────────────────────────────
 
 // Send the refusal and return null unless the queue is mounted and the daemon is beating
+// The daemon refuses triggers from a site not in its ALLOW_ENVS (dev and prod share the
+// queue); checked here too so the page can say so at once. A daemon that does not
+// publish the list is left to decide for itself.
+function envAllowed(status) {
+  const allowed = status?.allow_envs;
+  return !Array.isArray(allowed) || allowed.includes(process.env.DEPLOY_ENV);
+}
+
 async function requireOnlineDaemon(res, action) {
   const info = await readStatus();
   if (!info.configured) {
@@ -51,6 +59,12 @@ async function requireOnlineDaemon(res, action) {
   if (!info.online) {
     logger.warn({ action, reason: info.reason, age_seconds: info.ageSeconds }, '[ai-lab] refused: daemon not running');
     res.status(409).json({ error: 'The AI lab daemon is not running — see RUNBOOK §9' });
+    return null;
+  }
+  if (!envAllowed(info.status)) {
+    logger.warn({ action, env: process.env.DEPLOY_ENV || 'unknown', allow_envs: info.status.allow_envs },
+      '[ai-lab] refused: this site is not in the daemon\'s ALLOW_ENVS');
+    res.status(403).json({ error: `This site (${process.env.DEPLOY_ENV || 'unknown'}) may not control the Claude session — ALLOW_ENVS in ~/.config/claude-session/config` });
     return null;
   }
   return info;
@@ -74,6 +88,7 @@ router.get('/status', aiLabReadLimit, authenticate, async (_req, res, next) => {
       mode:           status?.mode ?? null,
       session:        info.online && status ? status.session : { name: 'claude', running: false, windows: [], window_list: [] },
       remote_control: info.online && status ? status.remote_control : false,
+      env_allowed:    envAllowed(status),
       // A stale daemon still shows its last list (marked offline); a missing one has none
       recent:         status ? status.recent : [],
     });

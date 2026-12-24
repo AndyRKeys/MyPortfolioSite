@@ -59,6 +59,8 @@ export CLAUDE_SESSION_CONFIG="$WORK/none"
 # Fixture transcripts are written moments ago; 0 turns the recent-write "open" rule off so the
 # other tests see only tmux windows / --resume processes. The recent-write block below turns it on.
 export AI_LAB_OPEN_WINDOW_SECONDS=0
+# Triggers without an env get env=test (see trig); the ALLOW_ENVS tests below change this
+export AI_LAB_ALLOW_ENVS="test,dev"
 mkdir -p "$AI_LAB_QUEUE_DIR/results" "$AI_LAB_CLAUDE_PROJECTS" "$AI_LAB_CLAUDE_SESSIONS" "$WORK/repo" "$WORK/repo2"
 export AI_LAB_DIRS="$WORK/repo:$WORK/repo2:$WORK/repo"
 
@@ -163,11 +165,15 @@ cp "$S" "$S.keep"
 assert "recent entry keys" 'jq -e ".recent[0]|keys==[\"branch\",\"folder\",\"id\",\"open\",\"title\",\"updated_at\"]" "$S" >/dev/null'
 find "$STUB" -maxdepth 1 \( -name session -o -name procs \) -delete
 write_status
+assert "allow_envs published as a list" 'jq -e ".allow_envs==[\"test\",\"dev\"]" "$S.keep" >/dev/null'
 assert "window_list: id and name per window, in tmux order" 'jq -e ".session.window_list==[{\"id\":\"@0\",\"name\":\"claude\"},{\"id\":\"@1\",\"name\":\"r-aaaaaaaa\"}]" "$S.keep" >/dev/null'
 assert "no session / no remote control: running=false, windows=[], remote_control=false" 'jq -e ".session.running==false and .session.windows==[] and .remote_control==false" "$S" >/dev/null'
 
 echo "── process_trigger"
-trig() { printf '%s' "$2" > "$Q/$1"; }   # name json
+# name json; a JSON object with no env gets env=test, like a real trigger always carries one.
+# trig_raw writes the text exactly (broken JSON, or no env on purpose).
+trig() { jq -ce 'if type == "object" and (has("env") | not) then .env = "test" else . end' <<<"$2" > "$Q/$1" 2>/dev/null || printf '%s' "$2" > "$Q/$1"; }
+trig_raw() { printf '%s' "$2" > "$Q/$1"; }
 run_id() { printf 'run-%s-abcdef12' "$1"; }
 result() { cat "$Q/results/$1.json" 2>/dev/null; }
 launcher_calls() { [ -f "$STUB/launcher.log" ] && grep -c "^CALL" "$STUB/launcher.log" || echo 0; }
@@ -219,6 +225,28 @@ RID=$(run_id cn); F="$(nowms)-close.json"
 trig "$F" "{\"action\":\"close\",\"run_id\":\"$RID\",\"window_id\":\"@0\"}"
 process_trigger "$Q/$F" 2>"$WORK/err"
 assert "close with no session running: refused (window not open), launcher not called" '[ ! -s "$STUB/launcher.log" ] && [[ "$(result "$RID" | jq -r .message)" == *"not open"* ]]'
+
+# ── ALLOW_ENVS: only listed sites are obeyed (dev and prod share the queue folder)
+reset_state
+RID=$(run_id e1); F="$(nowms)-wake.json"
+trig "$F" "{\"action\":\"wake\",\"run_id\":\"$RID\",\"env\":\"prod\"}"
+process_trigger "$Q/$F" 2>"$WORK/err"
+assert "env not in ALLOW_ENVS: refused with the reason, launcher not called" '[ "$(launcher_calls)" = 0 ] && [[ "$(result "$RID" | jq -r .message)" == *"env=prod are not allowed (ALLOW_ENVS=test,dev)"* ]] && grep -q "outcome=refused" "$WORK/err"'
+reset_state
+RID=$(run_id e2); F="$(nowms)-wake.json"
+trig_raw "$F" "{\"action\":\"wake\",\"run_id\":\"$RID\"}"
+process_trigger "$Q/$F" 2>"$WORK/err"
+assert "trigger with no env: refused (env=none)" '[ "$(launcher_calls)" = 0 ] && [[ "$(result "$RID" | jq -r .message)" == *"env=none are not allowed"* ]]'
+reset_state
+RID=$(run_id e3); F="$(nowms)-wake.json"
+trig "$F" "{\"action\":\"wake\",\"run_id\":\"$RID\",\"env\":\"de\"}"
+process_trigger "$Q/$F" 2>"$WORK/err"
+assert "env must match a listed name exactly (de is not dev)" '[ "$(launcher_calls)" = 0 ]'
+printf 'MODE=remote\nALLOW_ENVS=prod, dev\n' > "$WORK/cfg"
+assert "config ALLOW_ENVS read (spaces ignored); default prod without it; AI_LAB_ALLOW_ENVS overrides" '
+  [ "$(env -u AI_LAB_ALLOW_ENVS CLAUDE_SESSION_CONFIG="$WORK/cfg" bash -c "source \"$ROOT/scripts/setup/ai-lab-daemon.sh\"; env_allowed dev && env_allowed prod && ! env_allowed test && echo y")" = y ] &&
+  [ "$(env -u AI_LAB_ALLOW_ENVS CLAUDE_SESSION_CONFIG="$WORK/none" bash -c "source \"$ROOT/scripts/setup/ai-lab-daemon.sh\"; env_allowed prod && ! env_allowed dev && echo y")" = y ] &&
+  [ "$(AI_LAB_ALLOW_ENVS=dev CLAUDE_SESSION_CONFIG="$WORK/cfg" bash -c "source \"$ROOT/scripts/setup/ai-lab-daemon.sh\"; env_allowed dev && ! env_allowed prod && echo y")" = y ]'
 
 reset_state
 RID=$(run_id k1); F="$(nowms)-kill.json"
@@ -285,14 +313,19 @@ assert "\$(touch pwned) in a trigger never executes" '[ ! -e "$WORK/pwned" ]'
 # exactly the clean argv, and nothing is executed
 reset_state; mkconv "$PD2/$ID3.jsonl" $((NOW-50)) "Second"; rm -f "$WORK/pwned2"
 RID=$(run_id inj3); F="$(nowms)-resume.json"
-trig "$F" "{\"action\":\"resume\",\"run_id\":\"$RID\",\"session_id\":\"$ID3\",\"env\":\"\$(touch $WORK/pwned2)\",\"requested_at\":\"\`touch $WORK/pwned2\`\",\"dir\":\"/etc; touch $WORK/pwned2\"}"
+trig "$F" "{\"action\":\"resume\",\"run_id\":\"$RID\",\"session_id\":\"$ID3\",\"env\":\"test\",\"requested_at\":\"\`touch $WORK/pwned2\`\",\"dir\":\"/etc; touch $WORK/pwned2\"}"
 process_trigger "$Q/$F" 2>/dev/null
 assert "listed resume with \$(touch …) in other fields: launcher argv exactly --resume ID --dir folder" '[ "$(tr "\n" " " < "$STUB/launcher.log")" = "CALL arg:--resume arg:$ID3 arg:--dir arg:$WORK/repo2 " ] && [ ! -e "$WORK/pwned2" ]'
 reset_state; rm -f "$WORK/pwned2"
 RID=$(run_id inj4); F="$(nowms)-wake.json"
-trig "$F" "{\"action\":\"wake\",\"run_id\":\"$RID\",\"session_id\":\"\$(touch $WORK/pwned2)\",\"env\":\"\$(touch $WORK/pwned2)\"}"
+trig "$F" "{\"action\":\"wake\",\"run_id\":\"$RID\",\"session_id\":\"\$(touch $WORK/pwned2)\"}"
 process_trigger "$Q/$F" 2>/dev/null
-assert "wake with \$(touch …) in session_id/env: launcher gets no args, nothing executed" '[ "$(launcher_calls)" = 1 ] && ! grep -q "^arg:" "$STUB/launcher.log" && [ ! -e "$WORK/pwned2" ]'
+assert "wake with \$(touch …) in session_id: launcher gets no args, nothing executed" '[ "$(launcher_calls)" = 1 ] && ! grep -q "^arg:" "$STUB/launcher.log" && [ ! -e "$WORK/pwned2" ]'
+reset_state; rm -f "$WORK/pwned2"
+RID=$(run_id inj5); F="$(nowms)-wake.json"
+trig "$F" "{\"action\":\"wake\",\"run_id\":\"$RID\",\"env\":\"\$(touch $WORK/pwned2)\"}"
+process_trigger "$Q/$F" 2>/dev/null
+assert "wake with \$(touch …) as env: refused as not allowed, nothing executed" '[ "$(launcher_calls)" = 0 ] && [[ "$(result "$RID" | jq -r .message)" == *"not allowed"* ]] && [ ! -e "$WORK/pwned2" ]'
 
 # ── Timestamps in the trigger name
 refuse_case future "{\"action\":\"wake\",\"run_id\":\"$(run_id future)\"}" "in the future" "$(( $(nowms) + 60000 ))-wake.json"

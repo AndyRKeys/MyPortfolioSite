@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync, utimesSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -53,6 +53,13 @@ describe('readStatus', () => {
     expect(status.session.window_list).toEqual([{ id: '@0', name: 'a' }, { id: '@1', name: '' }]);
   });
 
+  it('keeps allow_envs names, drops bad ones, and is null from a daemon that does not send it', async () => {
+    put({ allow_envs: ['prod', 'dev', 5, 'Bad Name', ''] });
+    expect((await readStatus()).status.allow_envs).toEqual(['prod', 'dev']);
+    put({});
+    expect((await readStatus()).status.allow_envs).toBeNull();
+  });
+
   it('is invalid for a JSON array', async () => {
     put([]);
     expect((await readStatus()).reason).toBe('invalid');
@@ -71,11 +78,23 @@ describe('readStatus', () => {
 describe('writeTrigger', () => {
   it('writes <ms>-<action>.json with the trigger shape and leaves no temp file', async () => {
     const { run_id, file } = await writeTrigger('resume', { env: 'dev', session_id: ID });
-    expect(file).toMatch(/^\d+-resume\.json$/);
+    expect(file).toMatch(/^\d+-resume-[0-9a-f-]{36}\.json$/);
     expect(readdirSync(dir)).toEqual([file]);
     expect(JSON.parse(readFileSync(join(dir, file), 'utf8'))).toEqual({
       action: 'resume', run_id, requested_at: expect.any(String), env: 'dev', session_id: ID,
     });
+  });
+
+  it('gives two triggers in the same millisecond different names, so neither replaces the other', async () => {
+    const spy = vi.spyOn(Date, 'now').mockReturnValue(1767225600000);
+    try {
+      const a = await writeTrigger('wake', { env: 'prod' });
+      const b = await writeTrigger('wake', { env: 'prod' });
+      expect(a.file).not.toBe(b.file);
+      expect(readdirSync(dir).sort()).toEqual([a.file, b.file].sort());
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('omits session_id for wake and defaults env to unknown', async () => {

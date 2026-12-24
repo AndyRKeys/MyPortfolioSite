@@ -17,7 +17,7 @@
 #
 # Usage:
 #   bash scripts/setup/install-claude-session.sh [--mode remote|terminal]
-#        [--permission-mode MODE] [--spawn MODE] [--dir DIR] [--no-start] [--no-lab]
+#        [--permission-mode MODE] [--spawn MODE] [--dir DIR] [--allow-envs LIST] [--no-start] [--no-lab]
 #   bash scripts/setup/install-claude-session.sh --uninstall
 #   bash scripts/setup/install-claude-session.sh --refresh
 #
@@ -26,6 +26,9 @@
 #   --permission-mode  for remote sessions; default auto (bypassPermissions is refused)
 #   --spawn            Remote Control spawn mode: same-dir (default), worktree or session
 #   --dir              working directory; default ~/MyPortfolioSite-dev
+#   --allow-envs       sites whose AI Lab page the daemon obeys, comma-separated DEPLOY_ENV
+#                      values; default prod. Dev runs unreviewed branches and shares the queue
+#                      folder, so add it (prod,dev) only while testing the AI Lab on dev.
 #   --no-start         install and enable, but don't start it now
 #   --no-lab           skip the AI Lab daemon, its unit and ~/ai-lab-queue (terminal-only use)
 #   --refresh          update an existing install's launcher and daemon copies from this
@@ -73,6 +76,7 @@ MODE=remote
 PERMISSION_MODE=auto
 SPAWN=same-dir
 DIR="$HOME/MyPortfolioSite-dev"
+ALLOW_ENVS=prod
 START=1
 LAB=1
 UNINSTALL=0
@@ -80,13 +84,14 @@ REFRESH=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --mode|--permission-mode|--spawn|--dir)
+        --mode|--permission-mode|--spawn|--dir|--allow-envs)
             [ $# -ge 2 ] || die 2 "$1 needs a value"
             case "$1" in
                 --mode) MODE="$2" ;;
                 --permission-mode) PERMISSION_MODE="$2" ;;
                 --spawn) SPAWN="$2" ;;
                 --dir) DIR="$2" ;;
+                --allow-envs) ALLOW_ENVS="$2" ;;
             esac
             shift 2 ;;
         --no-start) START=0; shift ;;
@@ -159,6 +164,9 @@ if [ "$REFRESH" -eq 1 ]; then
         fi
     fi
     log "refresh launcher=$launcher_state daemon=$daemon_state restart=$restart"
+    if [ -f "$DAEMON" ] && ! grep -q '^ALLOW_ENVS=' "$CONFIG" 2>/dev/null; then
+        log "note: $CONFIG has no ALLOW_ENVS, so the AI Lab daemon obeys only prod's page; to use it from dev, run this installer once with --allow-envs prod,dev (plus any non-default flags)"
+    fi
     exit 0
 fi
 
@@ -174,6 +182,10 @@ if [ "$LAB" -eq 1 ]; then
 fi
 
 # The launcher checks the settings (exit 2/3) before anything is written;
+if ! [[ "$ALLOW_ENVS" =~ ^[a-z0-9_-]{1,32}(,[a-z0-9_-]{1,32})*$ ]]; then
+    die 2 "--allow-envs needs DEPLOY_ENV names separated by commas, e.g. prod or prod,dev"
+fi
+
 # --validate-only stops before tmux is touched
 if ! CLAUDE_SESSION_CONFIG=/dev/null bash "$SRC" --dir "$DIR" --mode "$MODE" --permission-mode "$PERMISSION_MODE" --spawn "$SPAWN" --validate-only 2>&1 | sed 's/^/  /'; then
     die 4 "the launcher refused these settings (see above) — nothing installed"
@@ -197,8 +209,9 @@ log "launcher installed: $LAUNCHER"
     echo "PERMISSION_MODE=$PERMISSION_MODE"
     echo "SPAWN=$SPAWN"
     echo "DIR=$DIR"
+    echo "ALLOW_ENVS=$ALLOW_ENVS"
 } > "$CONFIG"
-log "settings: $CONFIG (mode=$MODE permission-mode=$PERMISSION_MODE spawn=$SPAWN dir=$DIR)"
+log "settings: $CONFIG (mode=$MODE permission-mode=$PERMISSION_MODE spawn=$SPAWN dir=$DIR allow-envs=$ALLOW_ENVS)"
 
 cat > "$UNIT" <<'EOF'
 # Written by scripts/setup/install-claude-session.sh (#641)

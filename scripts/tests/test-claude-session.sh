@@ -313,11 +313,31 @@ assert "kill + --validate-only: exit 0, tmux untouched" '[ "$rc" -eq 0 ] && grep
 echo "── launcher: never replaces a session"
 
 reset
-touch "$STATE/sessions/claude"
+touch "$STATE/sessions/claude"; echo bash > "$STATE/windows"
 launch; rc=$?
 assert "existing session left alone, exit 0, no new-session" '[ "$rc" -eq 0 ] && grep -q "already running" "$WORK/err" && ! grep -q new-session "$STATE/calls"'
 assert "never kills a session" '! grep -q kill "$STATE/calls"'
 assert "exact-name match (=claude), not a prefix" 'grep -q "has-session -t =claude" "$STATE/calls"'
+
+reset
+launch; rc=$?
+assert "a fresh session's main window is named main" '[ "$rc" -eq 0 ] && grep -q "^tmux new-session -d -s claude -n main" "$STATE/calls"'
+
+reset
+touch "$STATE/sessions/claude"; printf 'r-0a1b2c3d\nn-1224-151226\n' > "$STATE/windows"
+launch; rc=$?
+assert "wake, session running without a main window: opens main in it, exit 0" '[ "$rc" -eq 0 ] && grep -q "^tmux new-window -d -t =claude: -n main" "$STATE/calls" && grep -q "running without its main window — opened it" "$WORK/err" && ! grep -qE "new-session|kill" "$STATE/calls"'
+assert "the main window runs the remote-control spawner" 'grep "^tmux new-window" "$STATE/calls" | grep -q "claude remote-control --permission-mode"'
+
+reset
+touch "$STATE/sessions/claude"; printf 'r-0a1b2c3d\nmain\n' > "$STATE/windows"
+launch; rc=$?
+assert "wake, main window open beside others: left alone" '[ "$rc" -eq 0 ] && grep -q "already running" "$WORK/err" && ! grep -q new-window "$STATE/calls"'
+
+reset
+touch "$STATE/sessions/claude"; printf 'r-0a1b2c3d\n' > "$STATE/windows"
+TMUX_STUB_FAIL=1 launch; rc=$?
+assert "wake, main window cannot be opened: exit 4" '[ "$rc" -eq 4 ] && grep -q "could not open the main window" "$WORK/err"'
 
 reset
 TMUX_STUB_RACE=1 launch; rc=$?
@@ -348,6 +368,7 @@ install_run; rc=$?
 assert "default install: exit 0" '[ "$rc" -eq 0 ]'
 assert "launcher copied outside the checkout, executable, identical" '[ -x "$H/.local/lib/claude-session/claude-session-launch.sh" ] && cmp -s "$LAUNCH" "$H/.local/lib/claude-session/claude-session-launch.sh"'
 assert "config: remote, auto, same-dir, dev repo" 'grep -qx "MODE=remote" "$H/.config/claude-session/config" && grep -qx "PERMISSION_MODE=auto" "$H/.config/claude-session/config" && grep -qx "SPAWN=same-dir" "$H/.config/claude-session/config" && grep -qx "DIR=$H/MyPortfolioSite-dev" "$H/.config/claude-session/config"'
+assert "config: ALLOW_ENVS=prod by default" 'grep -qx "ALLOW_ENVS=prod" "$H/.config/claude-session/config"'
 assert "installed config is accepted by the installed launcher" 'HOME="$H" bash "$H/.local/lib/claude-session/claude-session-launch.sh" --validate-only 2>/dev/null'
 U="$H/.config/systemd/user/claude-session.service"
 assert "unit runs the installed copy" 'grep -qx "ExecStart=%h/.local/lib/claude-session/claude-session-launch.sh" "$U"'
@@ -413,6 +434,14 @@ assert "uninstall never stops claude-session or kills tmux" '! grep -qE "systemc
 assert "uninstall stops and disables claude-lab, removes its unit and daemon" 'grep -q "^systemctl --user stop claude-lab.service" "$STATE/calls" && grep -q "^systemctl --user disable claude-lab.service" "$STATE/calls" && [ ! -e "$LU" ] && [ ! -e "$H/.local/lib/claude-session" ]'
 assert "uninstall leaves the queue dir and says so" '[ -d "$H/ai-lab-queue" ] && grep -q "queue dir left in place" "$WORK/out"'
 
+reset
+install_run --allow-envs prod,dev --no-start >/dev/null
+assert "--allow-envs prod,dev is written to the config" 'grep -qx "ALLOW_ENVS=prod,dev" "$H/.config/claude-session/config"'
+for bad in "prod dev" "Prod" "prod,,dev" "prod;rm" ""; do
+    reset; install_run --allow-envs "$bad"; rc=$?
+    assert "--allow-envs '$bad': exit 2" '[ "$rc" -eq 2 ]'
+done
+
 echo "── installer: --refresh (#642, run by prod deploys of main)"
 LIB="$H/.local/lib/claude-session"
 CFG="$H/.config/claude-session/config"
@@ -423,10 +452,11 @@ assert "refresh, not installed: exit 0, says so, nothing written, no systemctl" 
 
 reset
 LINGER_STUB=yes install_run --mode terminal --permission-mode plan --no-start >/dev/null
-printf '# hand-edited\nMODE=terminal\n' >> "$CFG"; cfg_before="$(cat "$CFG")"; units_before="$(cat "$U" "$LU" | md5sum)"
+sed -i "/^ALLOW_ENVS=/d" "$CFG"; printf '# hand-edited\nMODE=terminal\n' >> "$CFG"; cfg_before="$(cat "$CFG")"; units_before="$(cat "$U" "$LU" | md5sum)"
 : > "$STATE/calls"
 install_run --refresh; rc=$?
 assert "refresh, nothing changed: exit 0, same/same, no restart" '[ "$rc" -eq 0 ] && grep -q "refresh launcher=same daemon=same restart=not-needed" "$WORK/out" && ! grep -q "^systemctl" "$STATE/calls"'
+assert "refresh notes when the config has no ALLOW_ENVS (only prod obeyed)" 'grep -q "has no ALLOW_ENVS" "$WORK/out"' 
 assert "refresh never rewrites the settings or the units, never uses sudo" '[ "$(cat "$CFG")" = "$cfg_before" ] && [ "$(cat "$U" "$LU" | md5sum)" = "$units_before" ] && ! grep -q "^sudo" "$STATE/calls"'
 
 echo "# old copy" >> "$LIB/ai-lab-daemon.sh"; ino_before="$(stat -c %i "$LIB/ai-lab-daemon.sh")"

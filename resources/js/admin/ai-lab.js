@@ -79,7 +79,10 @@ export function initAiLab() {
 
     function renderStatus(data) {
         const configured = Boolean(data.configured);
-        online = configured && Boolean(data.daemon && data.daemon.online);
+        const daemonOnline = configured && Boolean(data.daemon && data.daemon.online);
+        // A daemon that does not obey this site (ALLOW_ENVS) is treated like an offline one
+        const allowed = data.env_allowed !== false;
+        online = daemonOnline && allowed;
 
         unconfigEl.classList.toggle('hidden', configured);
         statusEl.classList.toggle('hidden', !configured);
@@ -87,7 +90,9 @@ export function initAiLab() {
         sessionRunning = false;
         if (configured) {
             const reason = data.daemon && data.daemon.reason;
-            daemonEl.textContent = online ? 'Online' : `Offline${reason ? ` (${reason})` : ''}`;
+            daemonEl.textContent = online ? 'Online'
+                : daemonOnline ? 'Online, but this site may not control it (ALLOW_ENVS in the session config)'
+                : `Offline${reason ? ` (${reason})` : ''}`;
             daemonEl.style.color = online ? 'var(--color-success)' : 'var(--color-error)';
 
             const session = data.session || {};

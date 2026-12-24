@@ -45,7 +45,7 @@ const age = (seconds) => {
   const t = (Date.now() - seconds * 1000) / 1000;
   utimesSync(join(dir, 'status.json'), t, t);
 };
-const triggers = () => readdirSync(dir).filter((f) => /^\d+-(wake|new|resume|close|kill)\.json$/.test(f));
+const triggers = () => readdirSync(dir).filter((f) => /^\d+-(wake|new|resume|close|kill)-[0-9a-f-]{36}\.json$/.test(f));
 
 beforeEach(() => {
   process.env.JWT_SECRET = SECRET;
@@ -142,7 +142,7 @@ describe('POST /ai-lab/wake', () => {
 
     const files = readdirSync(dir).filter((f) => f !== 'status.json');
     expect(files).toHaveLength(1);
-    expect(files[0]).toMatch(/^\d+-wake\.json$/);
+    expect(files[0]).toMatch(/^\d+-wake-[0-9a-f-]{36}\.json$/);
     const body = JSON.parse(readFileSync(join(dir, files[0]), 'utf8'));
     expect(body).toEqual({
       action: 'wake', run_id: res.body.run_id, requested_at: expect.any(String), env: expect.any(String),
@@ -190,7 +190,7 @@ describe('POST /ai-lab/new', () => {
 
     const files = readdirSync(dir).filter((f) => f !== 'status.json');
     expect(files).toHaveLength(1);
-    expect(files[0]).toMatch(/^\d+-new\.json$/);
+    expect(files[0]).toMatch(/^\d+-new-[0-9a-f-]{36}\.json$/);
     const body = JSON.parse(readFileSync(join(dir, files[0]), 'utf8'));
     expect(body).toEqual({
       action: 'new', run_id: res.body.run_id, requested_at: expect.any(String), env: expect.any(String),
@@ -220,6 +220,36 @@ describe('POST /ai-lab/new', () => {
     process.env.AI_LAB_QUEUE_DIR = join(dir, 'nope');
     const res = await post('/ai-lab/new', {});
     expect(res.status).toBe(503);
+    expect(logAudit).not.toHaveBeenCalled();
+  });
+});
+
+describe('ALLOW_ENVS: a daemon that does not obey this site', () => {
+  let savedEnv;
+  beforeEach(() => { savedEnv = process.env.DEPLOY_ENV; process.env.DEPLOY_ENV = 'dev'; });
+  afterEach(() => { if (savedEnv === undefined) delete process.env.DEPLOY_ENV; else process.env.DEPLOY_ENV = savedEnv; });
+
+  it('status says env_allowed false when this site is not listed, true when it is or no list is sent', async () => {
+    writeStatus(status({ allow_envs: ['prod'] }));
+    expect((await get('/ai-lab/status')).body.env_allowed).toBe(false);
+    writeStatus(status({ allow_envs: ['prod', 'dev'] }));
+    expect((await get('/ai-lab/status')).body.env_allowed).toBe(true);
+    writeStatus(status());
+    expect((await get('/ai-lab/status')).body.env_allowed).toBe(true);
+  });
+
+  it.each([
+    ['/ai-lab/wake', {}],
+    ['/ai-lab/new', {}],
+    ['/ai-lab/kill', {}],
+    ['/ai-lab/resume', { session_id: ID_A }],
+    ['/ai-lab/close', { window_id: '@3' }],
+  ])('%s answers 403 naming this site and queues nothing', async (path, body) => {
+    writeStatus(status({ allow_envs: ['prod'] }));
+    const res = await post(path, body);
+    expect(res.status).toBe(403);
+    expect(res.body.error).toMatch(/This site \(dev\) may not control the Claude session/);
+    expect(triggers()).toHaveLength(0);
     expect(logAudit).not.toHaveBeenCalled();
   });
 });
@@ -258,7 +288,7 @@ describe('POST /ai-lab/close', () => {
     const res = await post('/ai-lab/close', { window_id: '@3' });
     expect(res.status).toBe(202);
     const [file] = triggers();
-    expect(file).toMatch(/^\d+-close\.json$/);
+    expect(file).toMatch(/^\d+-close-[0-9a-f-]{36}\.json$/);
     const body = JSON.parse(readFileSync(join(dir, file), 'utf8'));
     expect(body).toEqual({ action: 'close', run_id: res.body.run_id, requested_at: expect.any(String), env: expect.any(String), window_id: '@3' });
     expect(logAudit).toHaveBeenCalledWith(expect.anything(), 'ai_lab.close', 'ai_lab', '@3', { run_id: res.body.run_id, window: 'r-aaaaaaaa' });
@@ -275,7 +305,7 @@ describe('POST /ai-lab/kill', () => {
 
     const files = readdirSync(dir).filter((f) => f !== 'status.json');
     expect(files).toHaveLength(1);
-    expect(files[0]).toMatch(/^\d+-kill\.json$/);
+    expect(files[0]).toMatch(/^\d+-kill-[0-9a-f-]{36}\.json$/);
     const body = JSON.parse(readFileSync(join(dir, files[0]), 'utf8'));
     expect(body).toEqual({
       action: 'kill', run_id: res.body.run_id, requested_at: expect.any(String), env: expect.any(String),
@@ -356,7 +386,7 @@ describe('POST /ai-lab/resume', () => {
     expect(res.status).toBe(202);
     const files = triggers();
     expect(files).toHaveLength(1);
-    expect(files[0]).toMatch(/^\d+-resume\.json$/);
+    expect(files[0]).toMatch(/^\d+-resume-[0-9a-f-]{36}\.json$/);
     const body = JSON.parse(readFileSync(join(dir, files[0]), 'utf8'));
     expect(body).toMatchObject({ action: 'resume', run_id: res.body.run_id, session_id: ID_A });
     expect(readdirSync(dir).filter((f) => f.endsWith('.tmp'))).toHaveLength(0);

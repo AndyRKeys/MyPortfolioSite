@@ -897,6 +897,19 @@ try {
     const notRunning = await page.evaluate(() => document.getElementById('ai-lab-kill-btn').disabled);
     interact('AI Lab — session not running: Stop Claude is disabled', notRunning === true, String(notRunning));
 
+    // A daemon that does not obey this site (ALLOW_ENVS): every control disabled, and it says why
+    aiLabStatusReply.session.running = true;
+    aiLabStatusReply.env_allowed = false;
+    await page.reload({ waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#ai-lab-tbody tr', { timeout: 8000 });
+    const notAllowed = await page.evaluate(() => ({
+      text: document.getElementById('ai-lab-daemon').textContent,
+      enabled: [...document.querySelectorAll('#ai-lab-wake-btn, #ai-lab-new-btn, #ai-lab-kill-btn, #ai-lab-tbody button, #ai-lab-windows-tbody button')]
+        .filter(b => !b.disabled).map(b => b.id || b.textContent),
+    }));
+    interact('AI Lab — site not in ALLOW_ENVS: every control disabled, says why',
+      notAllowed.enabled.length === 0 && notAllowed.text.includes('ALLOW_ENVS'), JSON.stringify(notAllowed));
+
     // Intercepted run is always pending; leave the page so its 60 s wait is dropped
     await page.goto(`${baseUrl}/admin/`, { waitUntil: 'domcontentloaded', timeout: 20000 });
   } catch (e) {

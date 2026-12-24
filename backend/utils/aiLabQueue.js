@@ -59,6 +59,10 @@ function cleanStatus(raw) {
     },
     remote_control: raw.remote_control === true,
     recent: cleanRecent(raw.recent),
+    // Sites (DEPLOY_ENV values) the daemon obeys; null from a daemon too old to say
+    allow_envs: Array.isArray(raw.allow_envs)
+      ? raw.allow_envs.filter((e) => typeof e === 'string' && /^[a-z0-9_-]{1,32}$/.test(e))
+      : null,
   };
 }
 
@@ -107,7 +111,10 @@ export async function readStatus({ now = Date.now() } = {}) {
 
 // ── Triggers ──────────────────────────────────────────────────────────────────
 
-// Write <epoch-ms>-<action>.json atomically (dot-named temp, then rename).
+// Write <epoch-ms>-<action>-<run_id>.json atomically (dot-named temp, then rename). The run id
+// keeps two requests in the same millisecond from sharing a name, where the second rename
+// would replace the first trigger after both callers got a 202. The daemon takes only the
+// timestamp from the name (up to the first '-') and everything else from the JSON.
 // fields: { env, session_id?, window_id? }. Throws on a write failure: nothing was queued.
 export async function writeTrigger(action, fields = {}) {
   const dir     = queueDir();
@@ -115,7 +122,7 @@ export async function writeTrigger(action, fields = {}) {
   const payload = { action, run_id, requested_at: new Date().toISOString(), env: fields.env || 'unknown' };
   if (fields.session_id) payload.session_id = fields.session_id;
   if (fields.window_id)  payload.window_id  = fields.window_id;
-  const file = `${Date.now()}-${action}.json`;
+  const file = `${Date.now()}-${action}-${run_id}.json`;
   const tmp  = path.join(dir, `.${file}.tmp`);
   try {
     await fsPromises.writeFile(tmp, JSON.stringify(payload));
