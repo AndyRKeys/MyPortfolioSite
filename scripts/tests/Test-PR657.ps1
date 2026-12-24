@@ -5,15 +5,15 @@
 .DESCRIPTION
     Read-only. Calls GET /api/github/activity on the target (public route, no
     login) and checks, after this branch is deployed there:
-      1. the response has issue and PR totals
-      2. issue and PR counts are numbers (null means GitHub refused a
+      1. the response has the new commitStats object
+      2. commit, issue and PR counts are numbers (null means GitHub refused a
          count; the backend log then has a '[github] count unavailable' line)
-      3. counts are past the old cap: issues + PRs > 100 (the real repo has
-         600+), while Recent commits stays the latest 30 (by choice)
+      3. counts are past the old caps: commits > 30, issues + PRs > 100
+         (the real repo has 600+ issues and PRs)
       4. issues.total = open + closed, and merged <= total PRs
       5. a second call is served from the cache (same cachedAt)
 
-    Uses at most 8 GitHub API requests from the server (3 core, 4 search),
+    Uses at most 8 GitHub API requests from the server (4 core, 4 search),
     once per 10 minutes.
 
         .\scripts\tests\Test-PR657.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure
@@ -49,26 +49,27 @@ Write-Host ""
 # ── 1. Response shape
 Write-Host "--- 1. GET /api/github/activity ---"
 $a = Invoke-RestMethod -Uri $url @skipCert
-$i = $a.issues; $p = $a.pullRequestStats
-if ($null -ne $i.PSObject.Properties['total'] -and $null -ne $p.PSObject.Properties['total']) { Pass "issue and PR totals present" }
-else { Fail "no issues.total / pullRequestStats.total — deploy this branch to the target first" }
+if ($null -ne $a.commitStats) { Pass "commitStats present (new backend deployed)" }
+else { Fail "no commitStats — deploy this branch to the target first" }
 
-Info "recent commits=$($a.commits.Count)"
+$c = $a.commitStats; $i = $a.issues; $p = $a.pullRequestStats
+Info "commits total=$($c.total) recent=$($c.recent)"
 Info "issues open=$($i.open) closed=$($i.closed) total=$($i.total)"
 Info "PRs open=$($p.open) merged=$($p.merged) total=$($p.total)"
 
 # ── 2. Every count is a number
 Write-Host "--- 2. Counts are numbers ---"
-$counts = @($i.open, $i.closed, $i.total, $p.open, $p.merged, $p.total)
-if (-not ($counts | Where-Object { $null -eq $_ })) { Pass "all 6 counts are numbers" }
+$counts = @($c.total, $i.open, $i.closed, $i.total, $p.open, $p.merged, $p.total)
+if (-not ($counts | Where-Object { $null -eq $_ })) { Pass "all 7 counts are numbers" }
 else { Fail "a count is null — check: docker logs portfolio_dev-backend-1 2>&1 | grep '\[github\]'" }
 
 # ── 3. Past the old caps
 Write-Host "--- 3. Counts past the old one-page caps ---"
+if ($c.total -gt 30) { Pass "commit total $($c.total) > 30" } else { Fail "commit total $($c.total) not above 30" }
 if (($i.total + $p.total) -gt 100) { Pass "issues + PRs = $($i.total + $p.total) > 100" }
 else { Fail "issues + PRs = $($i.total + $p.total), expected > 100" }
-if ($a.commits.Count -ge 1 -and $a.commits.Count -le 30) { Pass "Recent commits is the latest $($a.commits.Count) (at most 30, by choice)" }
-else { Fail "recent commits list has $($a.commits.Count) entries, expected 1-30" }
+if ($c.recent -le 30 -and $a.commits.Count -eq $c.recent) { Pass "recent commits list ($($c.recent)) still capped at 30" }
+else { Fail "recent commits $($c.recent) vs list $($a.commits.Count)" }
 
 # ── 4. Consistency
 Write-Host "--- 4. Totals add up ---"

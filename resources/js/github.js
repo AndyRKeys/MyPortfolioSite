@@ -30,7 +30,8 @@ function renderStats(data) {
     var grid    = document.getElementById('gh-stats-grid');
     if (!loading || !grid) return;
 
-    setStat('gh-stat-commits',       data.commits.length); // the latest 30, by choice
+    var commitStats = data.commitStats || {};
+    setStat('gh-stat-commits',       commitStats.total);
     setStat('gh-stat-prs-merged',    data.pullRequestStats.merged);
     setStat('gh-stat-prs-open',      data.pullRequestStats.open);
     setStat('gh-stat-issues-open',   data.issues.open);
