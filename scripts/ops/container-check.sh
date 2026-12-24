@@ -12,6 +12,8 @@
 # Usage:
 #   bash container-check.sh containers   # exit 1 if any always/unless-stopped container isn't running
 #   bash container-check.sh nvidia       # exit 2 if GPU containers need a reboot, else 0
+#                                        # (a missing persistenced socket counts only if
+#                                        # the service is enabled/active or nvidia was upgraded)
 #
 # Settings (env):
 #   CONTAINER_CHECK_WAIT  seconds to wait for containers still starting (default 60)
@@ -27,14 +29,20 @@ _log() { echo "[server-update] $*"; }
 
 # _restart_policy_containers — "name|policy|state|error" for every container
 # whose restart policy is always or unless-stopped.
+# Only `docker ps` failing means Docker is unreachable (return 1). Each
+# container is inspected on its own, so one removed between `ps` and
+# `inspect` is skipped instead of failing the whole check.
 _restart_policy_containers() {
-  local ids
+  local ids id line
   ids=$(docker ps -aq 2>/dev/null) || return 1
-  [ -z "$ids" ] && return 0
-  # shellcheck disable=SC2086
-  docker inspect --format '{{.Name}}|{{.HostConfig.RestartPolicy.Name}}|{{.State.Status}}|{{.State.Error}}' $ids 2>/dev/null \
-    | sed 's#^/##' \
-    | awk -F'|' '$2 == "always" || $2 == "unless-stopped"'
+  for id in $ids; do
+    line=$(docker inspect --format '{{.Name}}|{{.HostConfig.RestartPolicy.Name}}|{{.State.Status}}|{{.State.Error}}' "$id" 2>/dev/null) || continue
+    line="${line#/}"
+    case "$(cut -d'|' -f2 <<< "$line")" in
+      always|unless-stopped) printf '%s\n' "$line" ;;
+    esac
+  done
+  return 0
 }
 
 check_containers() {
@@ -106,10 +114,25 @@ check_nvidia() {
   if [ -n "$loaded" ] && [ -n "$installed" ] && [ "$loaded" != "$installed" ]; then
     reasons+=("loaded module ${loaded} != installed ${installed}")
   fi
-  # Only where nvidia-persistenced is installed: without it there's no socket
-  # to expect, and this would ask for a reboot after every update.
-  if [ ! -S "$socket" ] && { command -v nvidia-persistenced >/dev/null 2>&1 || [ -n "${NVIDIA_SOCKET:-}" ]; }; then
-    reasons+=("${socket} missing")
+  # A missing persistenced socket only means "reboot" when the socket is
+  # expected: the service is enabled/static or active (or failed trying), the
+  # driver was upgraded in this run, or the version check above already failed.
+  # A disabled, masked or absent service never has a socket, and counting it
+  # would reboot prod (and stop it at the disk-unlock prompt) on every update.
+  if [ ! -S "$socket" ]; then
+    local enabled active expected=0
+    enabled=$(systemctl is-enabled nvidia-persistenced 2>/dev/null | head -n1)
+    active=$(systemctl is-active nvidia-persistenced 2>/dev/null | head -n1)
+    case "$enabled" in enabled|enabled-runtime|static|alias|indirect|generated|linked|linked-runtime) expected=1 ;; esac
+    case "$active" in active|activating|reloading|failed) expected=1 ;; esac
+    [ "${NVIDIA_UPGRADED:-0}" = "1" ] && expected=1
+    [ "${#reasons[@]}" -gt 0 ] && expected=1
+    case "$enabled" in masked|masked-runtime) expected=0 ;; esac
+    if [ "$expected" = "1" ]; then
+      reasons+=("${socket} missing (nvidia-persistenced enabled=${enabled:-unknown} active=${active:-unknown})")
+    else
+      _log "nvidia-check note: ${socket} missing, but nvidia-persistenced is enabled=${enabled:-unknown} active=${active:-unknown} — not expected, no reboot"
+    fi
   fi
 
   if [ "${#reasons[@]}" -eq 0 ]; then

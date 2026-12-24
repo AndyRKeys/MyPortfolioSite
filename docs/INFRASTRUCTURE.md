@@ -39,8 +39,19 @@ Ollama runs as a standalone Docker container (not part of the portfolio Compose 
 
 ```bash
 docker ps --filter name=ollama
-# ollama   ollama/ollama:0.31.2   Up X days   127.0.0.1:11434->11434/tcp, 172.17.0.1:11434->11434/tcp
+# ollama   ollama/ollama:latest   Up X days   127.0.0.1:11434->11434/tcp, 172.17.0.1:11434->11434/tcp
 ```
+
+The container recreated on 2026-12-24 was started from `ollama/ollama:latest` (which is 0.31.2), so `docker ps` shows `:latest` until it is next recreated; after that it shows the pinned `ollama/ollama:0.31.2`. Both are the same image (`509fdf54e23b`).
+
+**One-time rollout step (#651):** deploys never pull, so the pinned tag must exist on the host before a deploy can recreate a missing container. Give the image already there the pinned tag (this doesn't touch the running container):
+
+```bash
+docker tag ollama/ollama:latest ollama/ollama:0.31.2
+docker image ls ollama/ollama   # latest and 0.31.2, same IMAGE ID
+```
+
+Until then, a deploy that finds the container **missing** logs `[deploy:ollama] status=failed reason=image-missing` with the fix instead of recreating it. The running, stopped and bindings checks don't need the tag.
 
 ### Kept running by every deploy (#651)
 

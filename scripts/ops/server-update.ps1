@@ -12,7 +12,9 @@
 # reboot for GPU containers (loaded module != installed driver, or the
 # nvidia-persistenced socket is missing), it says so and reboots with -Reboot.
 # After a reboot it waits for SSH to come back (the disk must be unlocked via
-# Dropbear first) and runs the container check then.
+# Dropbear first) and runs the container check then. A reboot is recognised
+# only from the remote script's exit 10 or a changed boot ID; a dropped
+# connection without one is reported as a failure.
 #
 # Usage:
 #   .\scripts\ops\server-update.ps1                      # upgrade, clean up, reboot if required
@@ -180,31 +182,56 @@ $checkScript = (Get-Content -Raw $checkPath) -replace "`r`n", "`n"
 $encodedCheck = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($checkScript))
 $writeCheck = "echo $encodedCheck | base64 -d > /tmp/server-update-container-check.sh"
 
+# Boot ID before the update: after a dropped connection (ssh exit 255) it tells
+# a real reboot apart from a network drop or an unreachable host.
+function Get-BootId {
+    # -q, not 2>$null: Windows PowerShell 5.1 turns redirected native stderr into a terminating error under Stop
+    $id = ssh -q -o ConnectTimeout=10 -o BatchMode=yes $Hostname cat /proc/sys/kernel/random/boot_id
+    if ($LASTEXITCODE -eq 0 -and $id) { return ([string]($id | Select-Object -First 1)).Trim() }
+    return $null
+}
+$bootBefore = Get-BootId
+
 Write-Host "Updating packages on $Hostname..." -ForegroundColor Cyan
 ssh -t $Hostname "$writeCheck && echo $encoded | base64 -d > /tmp/server-update.sh && bash /tmp/server-update.sh; rc=`$?; rm -f /tmp/server-update.sh /tmp/server-update-container-check.sh; exit `$rc"
 $rc = $LASTEXITCODE
 
-# ssh returns 255 when the connection drops, or the script's own 10 if it got
-# out first — both expected after -Reboot.
-# Wait for the server (the disk must be unlocked via Dropbear first), then
-# check that the containers came back (#651).
+# A reboot is either the remote script's own exit 10, or ssh's 255 (connection
+# dropped) confirmed by a changed boot ID once the server answers again. A bare
+# 255 without a new boot ID is a failure: the network dropped mid-upgrade or
+# the host was unreachable (#658 review).
 if ($Reboot -and ($rc -eq 255 -or $rc -eq 10)) {
-    Write-Host "Connection closed (server rebooting). Unlock the disk via Dropbear; waiting up to $PostRebootWaitMinutes min for SSH..." -ForegroundColor Yellow
     $manual = "ssh $Hostname 'bash ~/MyPortfolioSite/scripts/ops/container-check.sh containers'"
+    if ($rc -eq 255 -and -not $bootBefore) {
+        Write-Host "Server update failed: ssh lost the connection (exit 255), and there is no boot ID from before the update to confirm a reboot. Check ~/logs/server-update.log on $Hostname, then run: $manual" -ForegroundColor Red
+        exit 255
+    }
+    if ($rc -eq 10) {
+        Write-Host "Server is rebooting. Unlock the disk via Dropbear; waiting up to $PostRebootWaitMinutes min for SSH..." -ForegroundColor Yellow
+    } else {
+        Write-Host "Connection lost (ssh exit 255) — maybe a reboot, maybe a network drop. Waiting up to $PostRebootWaitMinutes min for SSH to tell which (unlock the disk via Dropbear if it is rebooting)..." -ForegroundColor Yellow
+    }
     $deadline = (Get-Date).AddMinutes($PostRebootWaitMinutes)
     Start-Sleep -Seconds 30
-    $back = $false
-    while ((Get-Date) -lt $deadline) {
-        # -q, not 2>$null: Windows PowerShell 5.1 turns redirected native stderr into a terminating error under Stop
-        ssh -q -o ConnectTimeout=5 -o BatchMode=yes $Hostname true
-        if ($LASTEXITCODE -eq 0) { $back = $true; break }
+    $bootAfter = $null
+    do {   # at least one try, even with -PostRebootWaitMinutes 0
+        $bootAfter = Get-BootId
+        if ($bootAfter) { break }
         Start-Sleep -Seconds 15
+    } while ((Get-Date) -lt $deadline)
+    if (-not $bootAfter) {
+        if ($rc -eq 10) {
+            Write-Host "[server-update] container-check skipped reason=server-not-back-after-${PostRebootWaitMinutes}min. When it is up, run: $manual" -ForegroundColor Yellow
+            exit 0
+        }
+        Write-Host "Server update failed: ssh lost the connection (exit 255) and $Hostname did not answer for $PostRebootWaitMinutes min. Check it, ~/logs/server-update.log, then run: $manual" -ForegroundColor Red
+        exit 255
     }
-    if (-not $back) {
-        Write-Host "[server-update] container-check skipped reason=server-not-back-after-${PostRebootWaitMinutes}min. When it is up, run: $manual" -ForegroundColor Yellow
-        exit 0
+    if ($rc -eq 255 -and $bootAfter -eq $bootBefore) {
+        Write-Host "Server update failed: ssh lost the connection (exit 255) but $Hostname did not reboot (same boot ID). The upgrade may be incomplete: check ~/logs/server-update.log and rerun this script." -ForegroundColor Red
+        exit 255
     }
-    Write-Host "Server is back. Checking containers (waits up to 2 min for them to start)..." -ForegroundColor Cyan
+    Write-Host "Server is back after a reboot. Checking containers (waits up to 2 min for them to start)..." -ForegroundColor Cyan
     ssh $Hostname "$writeCheck && CONTAINER_CHECK_WAIT=120 bash /tmp/server-update-container-check.sh containers 2>&1 | tee -a ~/logs/server-update.log; rc=`${PIPESTATUS[0]}; rm -f /tmp/server-update-container-check.sh; exit `$rc"
     $rc = $LASTEXITCODE
     if ($rc -ne 0) {

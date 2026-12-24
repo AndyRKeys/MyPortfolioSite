@@ -48,7 +48,9 @@ case "$1" in
   ps)
     # docker ps -a [--filter label=com.docker.compose.project=X] [--format …] | -aq
     proj=""; for a in "$@"; do case "$a" in label=com.docker.compose.project=*) proj="${a#*=}"; proj="${proj#*=}";; esac; done
-    if [ "$2" = "-aq" ]; then cut -d'|' -f1 "$db"; exit 0; fi
+    [ -n "${FAKE_PS_FAIL:-}" ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+    # FAKE_VANISH: listed by `ps`, gone by the time it is inspected
+    if [ "$2" = "-aq" ]; then cut -d'|' -f1 "$db"; [ -n "${FAKE_VANISH:-}" ] && echo "$FAKE_VANISH"; exit 0; fi
     if [ -n "$proj" ]; then awk -F'|' -v p="$proj" '$2==p{print $1}' "$db"; else cut -d'|' -f1 "$db"; fi ;;
   system|container)
     # what the old level 3 did: every stopped container on the host goes
@@ -251,6 +253,18 @@ check "  restart policy 'no' is ignored" '[[ "$out" != *"oneoff"* ]]'
 check "  GPU error → reboot hint" '[[ "$out" == *"reboot needed for GPU containers"* ]]'
 check "  never starts anything" '! grep -qE "docker (start|run|rm|restart)" "$CALLS"'
 
+# A container removed between `docker ps` and `docker inspect` (#658 review)
+reset
+add "portfolio_prod-backend-1|portfolio_prod|running|||always"
+add "ollama||running|||always"
+out=$(FAKE_VANISH=gone-in-between CONTAINER_CHECK_WAIT=0 bash "$CC" containers); rc=$?
+check "a container vanishing between ps and inspect is skipped → exit 0, not docker-unreachable" '[ "$rc" -eq 0 ] && [[ "$out" == *"container-check ok containers=2"* && "$out" != *"docker-unreachable"* ]]'
+add "watcher||exited||boom|always"
+out=$(FAKE_VANISH=gone-in-between CONTAINER_CHECK_WAIT=0 bash "$CC" containers); rc=$?
+check "  and a real stopped container is still reported alongside it" '[ "$rc" -eq 1 ] && [[ "$out" == *"FAIL name=watcher"* && "$out" != *"gone-in-between"* ]]'
+out=$(FAKE_PS_FAIL=1 CONTAINER_CHECK_WAIT=0 bash "$CC" containers); rc=$?
+check "docker ps failing → exit 1, reason=docker-unreachable" '[ "$rc" -eq 1 ] && [[ "$out" == *"container-check FAIL reason=docker-unreachable"* ]]'
+
 NV="$WORK/nv"; mkdir -p "$NV"
 echo "NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.173  Mon Nov 10 2026" > "$NV/proc"
 cat > "$WORK/bin/modinfo" <<'STUB'
@@ -267,8 +281,31 @@ python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[
 out=$(NVIDIA_PROC_VERSION="$NV/proc" NVIDIA_SOCKET="$NV/socket" FAKE_SMI="Failed to initialize NVML: Driver/library version mismatch" bash "$CC" nvidia); rc=$?
 check "loaded module 580.173 != installed 580.196.07 → exit 2, REBOOT NEEDED" '[ "$rc" -eq 2 ] && [[ "$out" == *"REBOOT NEEDED for GPU containers"* && "$out" == *"loaded module 580.173 != installed 580.196.07"* ]]'
 echo "NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 2026" > "$NV/proc"
-out=$(NVIDIA_PROC_VERSION="$NV/proc" NVIDIA_SOCKET="$NV/no-socket" bash "$CC" nvidia); rc=$?
-check "versions match but the persistenced socket is missing → exit 2" '[ "$rc" -eq 2 ] && [[ "$out" == *"no-socket missing"* ]]'
+# systemctl stub for nvidia-persistenced: FAKE_PD_ENABLED / FAKE_PD_ACTIVE
+cat > "$WORK/bin/systemctl" <<'STUB'
+#!/usr/bin/env bash
+case "$1" in
+  is-enabled) echo "${FAKE_PD_ENABLED:-not-found}"; [ "${FAKE_PD_ENABLED:-}" = enabled ] ;;
+  is-active)  echo "${FAKE_PD_ACTIVE:-inactive}"; [ "${FAKE_PD_ACTIVE:-}" = active ] ;;
+esac
+STUB
+chmod +x "$WORK/bin/systemctl"
+nv_socket_missing() { NVIDIA_PROC_VERSION="$NV/proc" NVIDIA_SOCKET="$NV/no-socket" bash "$CC" nvidia; }
+
+out=$(FAKE_PD_ENABLED=enabled FAKE_PD_ACTIVE=inactive nv_socket_missing); rc=$?
+check "socket missing, service enabled (not running) → exit 2" '[ "$rc" -eq 2 ] && [[ "$out" == *"no-socket missing (nvidia-persistenced enabled=enabled active=inactive)"* ]]'
+out=$(FAKE_PD_ENABLED=static FAKE_PD_ACTIVE=failed nv_socket_missing); rc=$?
+check "socket missing, service static + failed (the 2026-12-18 case) → exit 2" '[ "$rc" -eq 2 ]'
+out=$(FAKE_PD_ENABLED=disabled FAKE_PD_ACTIVE=inactive nv_socket_missing); rc=$?
+check "socket missing, service disabled → exit 0 (no reboot), note logged" '[ "$rc" -eq 0 ] && [[ "$out" == *"not expected, no reboot"* && "$out" == *"nvidia-check ok"* ]]'
+out=$(FAKE_PD_ENABLED=masked FAKE_PD_ACTIVE=inactive nv_socket_missing); rc=$?
+check "socket missing, service masked → exit 0 (no reboot)" '[ "$rc" -eq 0 ] && [[ "$out" == *"enabled=masked"* ]]'
+out=$(nv_socket_missing); rc=$?
+check "socket missing, no nvidia-persistenced unit → exit 0 (no reboot)" '[ "$rc" -eq 0 ]'
+out=$(FAKE_PD_ENABLED=disabled FAKE_PD_ACTIVE=inactive NVIDIA_UPGRADED=1 nv_socket_missing); rc=$?
+check "socket missing, service disabled, but NVIDIA upgraded this run → exit 2" '[ "$rc" -eq 2 ] && [[ "$out" == *"nvidia packages upgraded in this run"* ]]'
+out=$(FAKE_PD_ENABLED=masked NVIDIA_UPGRADED=1 nv_socket_missing); rc=$?
+check "socket missing, service masked, NVIDIA upgraded → exit 0 (a reboot can't bring a masked socket)" '[ "$rc" -eq 0 ]'
 if [ -S "$NV/socket" ]; then
   out=$(NVIDIA_PROC_VERSION="$NV/proc" NVIDIA_SOCKET="$NV/socket" bash "$CC" nvidia); rc=$?
   check "versions match and socket present → exit 0" '[ "$rc" -eq 0 ] && [[ "$out" == *"nvidia-check ok loaded=580.196.07 installed=580.196.07"* ]]'
