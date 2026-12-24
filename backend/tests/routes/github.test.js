@@ -118,7 +118,6 @@ describe('GET /github/activity', () => {
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({
       commits:          expect.any(Array),
-      commitStats:      expect.objectContaining({ total: expect.any(Number), recent: expect.any(Number) }),
       pullRequests:     expect.any(Array),
       issues:           expect.objectContaining({ open: expect.any(Number), closed: expect.any(Number), total: expect.any(Number) }),
       pullRequestStats: expect.objectContaining({ open: expect.any(Number), merged: expect.any(Number), total: expect.any(Number) }),
@@ -148,9 +147,13 @@ describe('GET /github/activity', () => {
     expect(res.body.pullRequestStats).toEqual({ open: 3, merged: 412, total: 430 });
   });
 
-  it('reports the true commit total from the Link header, not the 30 recent commits (#636)', async () => {
+  it('fetches only the 30 most recent commits, never an all-time commit total', async () => {
     const res = await request(app).get('/github/activity');
-    expect(res.body.commitStats).toEqual({ total: 1234, recent: 3 });
+    expect(res.body.commitStats).toBeUndefined();
+    const commitCalls = global.fetch.mock.calls
+      .map(([url]) => new URL(url))
+      .filter(u => u.pathname.endsWith('/commits'));
+    expect(commitCalls.map(u => u.searchParams.get('per_page'))).toEqual(['30']);
   });
 
   it('counts a list that fits on one page (no Link header) from the body', async () => {
@@ -180,11 +183,11 @@ describe('GET /github/activity', () => {
     for (const u of queries) expect(u.searchParams.get('per_page')).toBe('1');
   });
 
-  it('stays within the rate limits: 4 core and 4 search requests per refresh', async () => {
+  it('stays within the rate limits: 3 core and 4 search requests per refresh', async () => {
     await request(app).get('/github/activity');
     const paths = global.fetch.mock.calls.map(([url]) => new URL(url).pathname);
     expect(paths.filter(p => p === '/search/issues')).toHaveLength(4);
-    expect(paths.filter(p => p !== '/search/issues')).toHaveLength(4);
+    expect(paths.filter(p => p !== '/search/issues')).toHaveLength(3);
   });
 
   it('requests GitHub API paths built from the shared GITHUB_REPO constant (#522 M13)', async () => {
@@ -212,7 +215,7 @@ describe('GET /github/activity', () => {
     expect(res.status).toBe(200);
     expect(res.body.issues).toEqual({ open: null, closed: null, total: null });
     expect(res.body.pullRequestStats).toMatchObject({ merged: null, total: null, open: 3 });
-    expect(res.body.commitStats.total).toBe(1234);
+    expect(res.body.commits).toHaveLength(3); // core API lists still load
   });
 
   it('caches the response — second request does not call fetch again', async () => {

@@ -9,8 +9,9 @@
  * Counts come from totals GitHub reports, never from the length of one
  * page of results (#636): the Search API's `total_count` for issues and
  * merged/total PRs, and the `Link` header's last page (with `per_page=1`)
- * for the commit total and open PRs. One refresh makes 4 core requests
- * (60/h limit) and 4 search requests (10/min limit).
+ * for open PRs. Commits are the latest 30 only (a recent figure, by choice).
+ * One refresh makes 3 core requests (60/h limit) and 4 search requests
+ * (10/min limit).
  */
 import { Router } from 'express';
 import { logger } from '../utils/logger.js';
@@ -134,13 +135,12 @@ async function fetchActivity() {
   const repo = `/repos/${GITHUB_REPO}`;
   const [
     commitsRaw, prsRaw,
-    commitTotal, prsOpen, prsMerged, prsTotal, issuesOpen, issuesClosed,
+    prsOpen, prsMerged, prsTotal, issuesOpen, issuesClosed,
   ] = await Promise.all([
     // Lists the page renders: a failure here fails the request (502)
     ghFetch(`${repo}/commits?per_page=${RECENT_COMMITS}`),
     ghFetch(`${repo}/pulls?state=all&sort=created&direction=desc&per_page=${RECENT_PRS}`),
     // Counts: each falls back to null on its own
-    optionalCount('commits.total',  () => countViaLink(`${repo}/commits`)),
     optionalCount('prs.open',       () => countViaLink(`${repo}/pulls?state=open`)),
     optionalCount('prs.merged',     () => searchCount('is:pr is:merged')),
     optionalCount('prs.total',      () => searchCount('is:pr')),
@@ -165,11 +165,9 @@ async function fetchActivity() {
   }));
 
   return {
+    // The page shows how many of the latest RECENT_COMMITS commits there are, not the
+    // repo's all-time total: the owner chose a recent figure over a total of 1,000+
     commits,
-    commitStats: {
-      total:  commitTotal,
-      recent: commits.length,
-    },
     pullRequests,
     issues: {
       open:   issuesOpen,
@@ -187,7 +185,6 @@ async function fetchActivity() {
 
 function hasMissingCount(data) {
   return [
-    data.commitStats.total,
     data.issues.open, data.issues.closed,
     data.pullRequestStats.open, data.pullRequestStats.merged, data.pullRequestStats.total,
   ].some(v => v === null);
@@ -210,7 +207,7 @@ router.get('/activity', async (_req, res, next) => {
     logger.info(
       {
         commits:          data.commits.length,
-        commitTotal:      data.commitStats.total,
+        recentCommits:    data.commits.length,
         issues:           data.issues,
         pullRequestStats: data.pullRequestStats,
         partial,
