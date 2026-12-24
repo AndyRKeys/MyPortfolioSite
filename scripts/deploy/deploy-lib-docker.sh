@@ -48,8 +48,10 @@ _check_rollback_health() {
   #
   # Level 1 — rollback already brought containers up; just poll health.
   # Level 2 — no-cache rebuild: stale image layers may be the problem.
-  # Level 3 — docker system prune + rebuild: clears dangling images/networks.
-  #           Prod stops here. Dev only — never deletes named volumes (data safe).
+  # Level 3 — dev only: remove this Compose project's own containers and
+  #           images (_rollback_prune_project), then rebuild. Never touches
+  #           other containers on the host, named volumes or pulled images (#650).
+  #           Prod stops at level 2.
   # Manual  — all levels failed; print exact commands for operator.
 
   dwarn "Checking rollback health at $HEALTH_URL ..."
@@ -72,18 +74,17 @@ _check_rollback_health() {
     return 0
   fi
 
-  # ── Level 3: docker system prune + rebuild (dev only) ────────────────────
+  # ── Level 3: project-scoped prune + rebuild (dev only) ───────────────────
   dstatus rollback-health status=failed level=2
   if [ "${DEPLOY_ENV:-}" = "dev" ]; then
-    dwarn "Escalating to level 3: docker system prune + rebuild (dev only)..."
-    dwarn "This removes dangling images and networks — named volumes (data) are preserved."
-    dc down --remove-orphans 2>&1 | tee -a "$LOG_FILE" || true
-    docker system prune -f 2>&1 | tee -a "$LOG_FILE" || true
+    dwarn "Escalating to level 3: remove project ${COMPOSE_PROJECT_NAME:-?}'s containers and images, then rebuild (dev only)..."
+    dwarn "Other containers on the host, named volumes (data) and pulled images are not touched."
+    _rollback_prune_project
     dc up -d --build 2>&1 | tee -a "$LOG_FILE" || true
 
     if _poll_health 12 5; then
       dstatus rollback-health status=ok level=3
-      dok "Recovered at level 3 (system prune + rebuild)."
+      dok "Recovered at level 3 (project prune + rebuild)."
       return 0
     fi
     dstatus rollback-health status=failed level=3
@@ -101,6 +102,33 @@ _check_rollback_health() {
   dfail "To attempt a manual recovery:"
   dfail "  docker compose -f $COMPOSE_FILE down --remove-orphans"
   dfail "  docker compose -f $COMPOSE_FILE up -d --build"
+}
+
+# _rollback_prune_project
+# Level 3 clean-up, limited to this deploy's Compose project (#650). It used to
+# run `docker system prune -f`, which deletes EVERY stopped container on the
+# host — most likely how the stopped `ollama` container was lost in 2026-12.
+# Now it removes only:
+#   - the project's containers and networks (`dc down --remove-orphans`),
+#   - images labelled com.docker.compose.project=<project>, i.e. the ones
+#     Compose built for this project (portfolio_dev-backend), so the rebuild
+#     starts from scratch. Pulled images (postgres, nginx) carry no such label.
+# Never `docker system prune`, `docker container prune` or a prune without the
+# project filter. Named volumes are never removed. Build cache is left alone:
+# level 2 already rebuilt with --no-cache.
+_rollback_prune_project() {
+  local project="${COMPOSE_PROJECT_NAME:-}"
+  if [ -z "$project" ]; then
+    dstatus rollback-prune status=skipped reason=no-compose-project
+    dwarn "[deploy:rollback-prune] COMPOSE_PROJECT_NAME is not set — nothing pruned (a prune without the project filter would hit every container on the host)"
+    return 0
+  fi
+  local filter="label=com.docker.compose.project=${project}" containers images
+  containers=$(docker ps -a --filter "$filter" --format '{{.Names}}' 2>/dev/null | sort | paste -sd, -)
+  images=$(docker image ls -a --filter "$filter" --format '{{.Repository}}:{{.Tag}}@{{.ID}}' 2>/dev/null | sort -u | paste -sd, -)
+  dstatus rollback-prune project="$project" removing="${containers:-none}" images="${images:-none}"
+  dc down --remove-orphans 2>&1 | tee -a "$LOG_FILE" || true
+  docker image prune -a -f --filter "$filter" 2>&1 | tee -a "$LOG_FILE" || true
 }
 
 # mark_deploy_good
@@ -492,6 +520,158 @@ ensure_ai_lab_queue_dir() {
   if [ -n "$owner" ] && [ "$owner" != "$(id -u)" ]; then
     dwarn "[deploy:ai-lab-queue] $dir is owned by uid $owner, not $(id -un) — the claude-lab daemon cannot write to it. Fix: sudo chown -R $(id -un): $dir"
   fi
+}
+
+# ── Ollama container (#651)
+
+# Ollama runs outside the Compose stacks (scripts/config/ollama.sh). Nothing
+# else notices when it doesn't come back after a Docker restart or a driver
+# update (it was down 6 days in 2026-12), so every deploy, dev and prod, checks
+# it after compose up:
+#   missing  → recreate it with the pinned settings (models volume reused)
+#   stopped  → docker start
+#   running  → GET /api/version from the host, and check its port bindings
+# Warning only: always returns 0, never a rollback — the site works without
+# Ollama (AI drafts fall back to the Anthropic API). Never pulls an image.
+# OLLAMA_ENSURE=0 turns it off (e.g. a host without Ollama).
+# Logs: [deploy:ollama] status=ok|started|recreated|failed|skipped reason=…
+
+# _ollama_api_version [tries] — prints the version from GET /api/version on
+# loopback; returns 1 if it never answers.
+_ollama_api_version() {
+  local tries="${1:-1}" i body
+  for ((i = 1; i <= tries; i++)); do
+    if body=$(curl -s --max-time 3 "http://127.0.0.1:${OLLAMA_PORT}/api/version" 2>/dev/null) \
+        && [[ "$body" == *'"version"'* ]]; then
+      sed -n 's/.*"version" *: *"\([^"]*\)".*/\1/p' <<< "$body"
+      return 0
+    fi
+    [ "$i" -lt "$tries" ] && sleep "${OLLAMA_API_WAIT:-2}"
+  done
+  return 1
+}
+
+# _ollama_is_gpu_error <text> — true for the errors a GPU container gets when
+# the NVIDIA driver/runtime isn't ready (e.g. the 2026-12-18 upgrade:
+# "/run/nvidia-persistenced/socket: no such file or directory").
+_ollama_is_gpu_error() {
+  grep -qiE 'nvidia|gpu|nvml|could not select device driver|cdi' <<< "$1"
+}
+
+# _ollama_report_failure <action> <output> — classify a failed start/run and
+# print the fix. GPU errors need a reboot, which a deploy can't do.
+_ollama_report_failure() {
+  local action="$1" out="$2" state_err
+  state_err=$(docker inspect --type container --format '{{.State.Error}}' "$OLLAMA_CONTAINER" 2>/dev/null || true)
+  local detail="${state_err:-$out}"
+  detail=$(tr '\n' ' ' <<< "$detail" | cut -c1-300)
+  if _ollama_is_gpu_error "$out $state_err"; then
+    dstatus ollama status=failed reason=gpu action="$action"
+    dwarn "[deploy:ollama] $OLLAMA_CONTAINER failed to $action: GPU not available — reboot needed for GPU containers. Last error: $detail"
+    dwarn "[deploy:ollama] Fix: reboot the server (or: sudo systemctl restart nvidia-persistenced), then: docker start $OLLAMA_CONTAINER. RUNBOOK: 'GPU container won't start after a driver update'."
+  else
+    dstatus ollama status=failed reason="${action}-failed"
+    dwarn "[deploy:ollama] $OLLAMA_CONTAINER failed to $action. Last error: $detail"
+    dwarn "[deploy:ollama] Check: docker logs --tail=50 $OLLAMA_CONTAINER ; docker inspect --format '{{.State.Error}}' $OLLAMA_CONTAINER"
+  fi
+}
+
+# _ollama_check_bindings — WARN if the API is published anywhere other than
+# loopback / docker0 (all interfaces would expose it to the LAN, #649).
+_ollama_check_bindings() {
+  local ips bad="" ip
+  ips=$(docker inspect --type container \
+      --format '{{range $p, $b := .HostConfig.PortBindings}}{{range $b}}[{{.HostIp}}] {{end}}{{end}}' \
+      "$OLLAMA_CONTAINER" 2>/dev/null || true)
+  for ip in $ips; do
+    ip="${ip#[}"; ip="${ip%]}"
+    [[ " $OLLAMA_BIND_IPS " == *" $ip "* ]] || bad+="${ip:-0.0.0.0(all)} "
+  done
+  if [ -n "$bad" ]; then
+    dstatus ollama-bindings status=warn bad="${bad% }"
+    dwarn "[deploy:ollama] $OLLAMA_CONTAINER publishes port $OLLAMA_PORT on ${bad% } — only ${OLLAMA_BIND_IPS// / and } are allowed (it would be reachable from the LAN, #649)."
+    dwarn "[deploy:ollama] Recreate it (models are kept in the '$OLLAMA_VOLUME' volume): docker rm -f $OLLAMA_CONTAINER && $(ollama_run_command)"
+    return 1
+  fi
+  return 0
+}
+
+ensure_ollama() {
+  if [ "${OLLAMA_ENSURE:-1}" = "0" ]; then
+    dstatus ollama status=skipped reason=disabled
+    return 0
+  fi
+  local conf="${_DEPLOY_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}/../config/ollama.sh"
+  if [ ! -f "$conf" ]; then
+    dstatus ollama status=failed reason=config-missing
+    dwarn "[deploy:ollama] $conf not found — Ollama not checked"
+    return 0
+  fi
+  # shellcheck source=../config/ollama.sh
+  . "$conf"
+
+  local state out version
+  state=$(docker inspect --type container --format '{{.State.Status}}' "$OLLAMA_CONTAINER" 2>/dev/null) || state=missing
+
+  if _dry_run; then
+    dstatus ollama status=dry-run state="$state"
+    return 0
+  fi
+
+  case "$state" in
+    missing)
+      if ! docker image inspect "$OLLAMA_IMAGE" >/dev/null 2>&1; then
+        dstatus ollama status=failed reason=image-missing image="$OLLAMA_IMAGE"
+        dwarn "[deploy:ollama] No $OLLAMA_CONTAINER container, and the pinned image $OLLAMA_IMAGE isn't on this host. Deploys never pull images."
+        dwarn "[deploy:ollama] Fix: docker pull $OLLAMA_IMAGE && $(ollama_run_command)"
+        return 0
+      fi
+      local args
+      mapfile -t args < <(ollama_run_args)
+      dinfo "[deploy:ollama] no $OLLAMA_CONTAINER container — recreating: $(ollama_run_command)"
+      if ! out=$(docker run --pull never "${args[@]}" 2>&1); then
+        printf '%s\n' "$out" >> "$LOG_FILE"
+        _ollama_report_failure run "$out"
+        return 0
+      fi
+      printf '%s\n' "$out" >> "$LOG_FILE"
+      state=recreated
+      ;;
+    running)
+      ;;
+    exited|created|dead)
+      dinfo "[deploy:ollama] $OLLAMA_CONTAINER is $state — starting it"
+      if ! out=$(docker start "$OLLAMA_CONTAINER" 2>&1); then
+        printf '%s\n' "$out" >> "$LOG_FILE"
+        _ollama_report_failure start "$out"
+        return 0
+      fi
+      state=started
+      ;;
+    *)
+      # restarting (crash loop), paused, removing: report, don't interfere
+      dstatus ollama status=failed reason="state-${state}"
+      dwarn "[deploy:ollama] $OLLAMA_CONTAINER is '$state' — not touched. Last error: $(docker inspect --type container --format '{{.State.Error}}' "$OLLAMA_CONTAINER" 2>/dev/null || echo unknown)"
+      dwarn "[deploy:ollama] Check: docker logs --tail=50 $OLLAMA_CONTAINER"
+      return 0
+      ;;
+  esac
+
+  _ollama_check_bindings || true
+
+  local tries=1
+  [ "$state" = running ] || tries="${OLLAMA_API_TRIES:-10}"
+  if version=$(_ollama_api_version "$tries"); then
+    case "$state" in
+      running) dstatus ollama status=ok version="$version" ;;
+      *)       dstatus ollama status="$state" version="$version"
+               dwarn "[deploy:ollama] $OLLAMA_CONTAINER was not running — $state it (now answering, version $version)" ;;
+    esac
+  else
+    dstatus ollama status=failed reason=api-unreachable state="$state"
+    dwarn "[deploy:ollama] $OLLAMA_CONTAINER is up ($state) but http://127.0.0.1:${OLLAMA_PORT}/api/version doesn't answer. Check: docker logs --tail=50 $OLLAMA_CONTAINER"
+  fi
+  return 0
 }
 
 # ── Compose and rollback ───────────────────────────────────────────────────────

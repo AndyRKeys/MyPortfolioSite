@@ -64,7 +64,7 @@ if docker inspect ollama &>/dev/null; then
     docker inspect ollama --format '
 Image:          {{.Config.Image}}
 RestartPolicy:  {{.HostConfig.RestartPolicy.Name}}
-Ports:          {{range $p, $b := .HostConfig.PortBindings}}{{$p}} -> {{(index $b 0).HostPort}} {{end}}
+Ports:          {{range $p, $b := .HostConfig.PortBindings}}{{range $b}}{{.HostIp}}:{{.HostPort}} -> {{$p}} {{end}}{{end}}
 Mounts:         {{range .Mounts}}{{.Type}} {{.Source}} -> {{.Destination}} {{end}}
 GPUs:           {{range .HostConfig.DeviceRequests}}driver={{.Driver}} count={{.Count}} caps={{.Capabilities}}{{end}}' 2>/dev/null | tee -a "$OUT"
 
@@ -76,9 +76,11 @@ GPUs:           {{range .HostConfig.DeviceRequests}}driver={{.Driver}} count={{.
     log "Reconstructed docker run command:"
     IMAGE=$(docker inspect ollama --format '{{.Config.Image}}')
     VOLUME=$(docker inspect ollama --format '{{range .Mounts}}{{if eq .Type "volume"}}-v {{.Name}}:{{.Destination}} {{end}}{{end}}')
+    # Ports as published now, host address included (#650: loopback + docker0, never all interfaces)
+    PORTS=$(docker inspect ollama --format '{{range $p, $b := .HostConfig.PortBindings}}{{range $b}}-p {{if .HostIp}}{{.HostIp}}:{{end}}{{.HostPort}}:{{$p}} {{end}}{{end}}' | sed 's#/tcp##g')
     log "docker run -d --name ollama --restart always \\"
     log "  --gpus all \\"
-    log "  -p 11434:11434 \\"
+    log "  $PORTS\\"
     log "  $VOLUME\\"
     log "  $IMAGE"
 else

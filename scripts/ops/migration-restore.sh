@@ -236,18 +236,25 @@ fi
 # ── 10. Ollama container ───────────────────────────────────────────────────────
 section "10. Ollama"
 
-if ! docker inspect --type container ollama &>/dev/null; then
-  log "Starting Ollama container..."
-  if ! docker run -d --name ollama --restart always --gpus all \
-      -p 11434:11434 -v ollama:/root/.ollama ollama/ollama:latest 2>/dev/null; then
+# Name, pinned image, volume and port bindings come from scripts/config/ollama.sh
+# (shared with the deploy's ensure_ollama, #651): loopback + docker0 only, never
+# all interfaces (#650). Uses an image already on the host; pulls only the
+# pinned tag if it is missing.
+# shellcheck source=../config/ollama.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../config/ollama.sh"
+
+if ! docker inspect --type container "$OLLAMA_CONTAINER" &>/dev/null; then
+  log "Starting Ollama container: $(ollama_run_command)"
+  mapfile -t OLLAMA_ARGS < <(ollama_run_args)
+  if ! docker run "${OLLAMA_ARGS[@]}" 2>/dev/null; then
     log "WARN: --gpus all failed (NVIDIA driver/container-toolkit not installed yet)."
     log "Starting Ollama on CPU for now — restart it with --gpus all after GPU setup:"
     log "  docs/INFRASTRUCTURE.md has the confirmed driver version (535.309.01) for the GTX 970."
     # The failed --gpus all attempt above can leave a stopped/created "ollama"
     # container behind, which would block this run from reusing the name.
-    docker rm -f ollama &>/dev/null || true
-    docker run -d --name ollama --restart always \
-      -p 11434:11434 -v ollama:/root/.ollama ollama/ollama:latest
+    docker rm -f "$OLLAMA_CONTAINER" &>/dev/null || true
+    mapfile -t OLLAMA_ARGS < <(ollama_run_args --no-gpu)
+    docker run "${OLLAMA_ARGS[@]}"
   fi
 else
   log "Ollama container already exists — skipping."
@@ -285,7 +292,8 @@ cat <<'EOF'
   5. Trigger a manual backup run and check ~/backups/:
        bash ~/MyPortfolioSite/scripts/backup/db-backup.sh
   6. If Ollama started without GPU, install NVIDIA driver 535.309.01 +
-     nvidia-container-toolkit, then: docker rm -f ollama and re-run section 10.
+     nvidia-container-toolkit, then: docker rm -f ollama and re-run section 10
+     (or run any deploy: ensure_ollama recreates it with --gpus all).
   7. Leave sda installed but unused for 2-4 weeks as cold fallback.
   8. When confident: wipe sda or repurpose it.
 EOF

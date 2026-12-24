@@ -389,6 +389,7 @@ if [ -n "$ROLLBACK_SHA" ]; then
   git reset --hard "$ROLLBACK_SHA" 2>&1 | tee -a "$LOG_FILE" || ddie "git reset to rollback SHA failed"
 
   compose_up_with_rollback "$BACKEND_SERVICE"
+  ensure_ollama || true   # warning only (#651)
   POST_SHA=$(git rev-parse HEAD)
   dlog "$(date -u +'%Y-%m-%dT%H:%M:%SZ') rollback $PRE_SHA → $POST_SHA" >> "$LOG_FILE"
   dsection "Rollback complete"
@@ -477,6 +478,12 @@ if [ "$DRY_RUN" = "1" ]; then
 fi
 
 compose_up_with_rollback "$BACKEND_SERVICE"
+
+# ── Ollama (#651) ─────────────────────────────────────────────────────────────
+# Starts or recreates the host's Ollama container if it's down. Warning only:
+# never fails or rolls back the deploy. OLLAMA_ENSURE=0 skips it.
+
+ensure_ollama || true
 
 # ── Schema + maintenance ──────────────────────────────────────────────────────
 
