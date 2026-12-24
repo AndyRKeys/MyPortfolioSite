@@ -8,6 +8,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ## Unreleased (dev)
 
+---
+
+## Release 2026-12-24
+
+First release since 2026-12-21-2 (#617).
+
 ### Added
 
 - **#641:** **Claude Code on the server comes back after a reboot.** `scripts/setup/install-claude-session.sh` installs a user-level systemd service (with linger) that starts Claude Code in a tmux session named `claude` once the disk is unlocked. By default it runs Remote Control (`claude remote-control --permission-mode auto --spawn same-dir`), so the session can be used from claude.ai/code or the Claude app without SSH. `--mode terminal` runs `claude --continue` for SSH use instead. In tmux, a dropped SSH connection only detaches the session. Starting or resuming never kills or replaces a running session (a new `--kill` flag added for #642 below stops one on request, never on its own); the launcher also refuses `bypassPermissions`, always passes `--spawn` (otherwise Remote Control waits at a first-run prompt), and logs every start, skip, stop and exit to `journalctl -t claude-session`. `scripts/ops/claude-session.ps1` attaches from Windows, starting the session if needed. Tested in CI by `scripts/tests/test-claude-session.sh`. RUNBOOK §9. The first step towards the AI lab; the admin page for it is #642 below.
