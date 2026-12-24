@@ -1,3 +1,5 @@
+> Archived: fully shipped (#548, release 2026-12-21-2). Relative links to `../specs/` now resolve under `docs/superpowers/specs/`.
+
 # Workspace and Tasks Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
