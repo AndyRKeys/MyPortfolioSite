@@ -1,5 +1,62 @@
 # Release Notes
 
+## Release 2026-12-24
+
+**Released:** 2026-12-24  
+**Branch:** release/2026-12-24  
+**PR:** #655  
+**Closes:** #550, #587, #588, #608, #616, #618, #622, #626, #627, #631, #632, #633, #634, #635, #638, #640, #641, #642, #645
+
+### Summary
+
+Adds the **AI Lab** admin page, so the server's Claude Code session can be started, resumed, opened and closed from the website. Also adds Workspace **Notes**, sample data and deploy options on the dev Deploy page, and a trusted certificate for the dev site. The backend moves to **Node 26 LTS** and pg-boss 12. Travel media processing and CSV import are fixed, and the deploy dashboard deploys the branch you choose and reports honestly.
+
+### Features
+
+- feat(#642): AI Lab admin page with Wake, New session, Resume, Close window and Stop Claude. It works through a host queue folder and daemon. No prompt, folder or command comes from the browser. Admin-only, rate limited and audited. The daemon obeys only sites listed in `ALLOW_ENVS` (default `prod`) (#643)
+- feat(#641): Claude Code comes back after a reboot, in a tmux session running Remote Control (`install-claude-session.sh`, RUNBOOK §9) (#643)
+- feat(#550): Notes in the admin Workspace: Markdown with preview, pinned and tagged, stored in PostgreSQL (migration `005`). Replaces the browser-only notes box on the Media page (#630)
+- feat(#616): Add and Remove sample data, plus deploy options (add sample data, dry run, skip regression), on the Deploy page. Sample rows are marked `is_sample` (migration `006`) (#637)
+- feat(#626): trusted Let's Encrypt certificate for the LAN dev site, so passkeys work on phones and tablets (#628)
+
+### Security
+
+- fix(#587): backups and migration snapshots are readable only by the server user (`600` files, `700` folder), and older backups are tightened (#625)
+- fix(#622): pg-boss 12 clears the `cron-parser` advisory GHSA-r9w7-75q6-r884 (#644)
+- fix(#588): node-cron v4 clears the `uuid` advisory GHSA-w5hq-g745-h8pq (#623)
+
+### Bug Fixes
+
+- fix(#634): travel uploads no longer stay pending, portrait photos are no longer sideways, and retried videos no longer hang in ffmpeg. New `reprocess-stuck-media.js` fixes uploads already stuck (#644, from #639)
+- fix(#635): travel CSV import keeps quoted multi-line notes in one field (#644, from #639)
+- fix(#638): `schema.sql` has migration 002's media columns, and a test keeps it in step with the migrations (#644, from #639)
+- fix(#645): the mobile hamburger menu opens on admin pages, and admin sections fold into it on phones (#646)
+- fix(#608): `www.andykeys.me` and plain HTTP redirect to `https://andykeys.me`, and the certificate check covers both names (#624)
+
+### Ops / Infra
+
+- ops(#640): backend on Node 26 LTS. pg-boss 12 runs in a new `pgboss_v12` schema, and unfinished v10 jobs are carried over on boot (#644)
+- fix(#627): the Deploy page deploys the chosen branch at its latest commit. Fetch runs as the repo owner (#629)
+- fix(#631): a crashed deploy no longer blocks later deploys: the daemon holds an `flock` (#629)
+- fix(#632): the deploy stream follows its own run id and reports failed or rolled-back runs honestly (#629)
+- fix(#633): Roll back is shown only on the deploy branch, and self-deploys wait up to 15 minutes for the backend (#629)
+- ops: the deploy daemon runs from an installed copy (`install-deploy-daemon.sh`), refreshed by clean prod deploys of `main` (#629)
+- ops(#642): clean prod deploys of `main` refresh the installed AI Lab scripts (`install-claude-session.sh --refresh`, no sudo) (#643)
+- docs(#618): release steps commit the release notes before the first push (#619)
+
+### Breaking Changes / Deployment Notes
+
+The deploy itself needs no manual steps: the image is rebuilt on Node 26, migrations `005` and `006` run on boot, pg-boss creates `pgboss_v12`, and the deploy daemon and AI Lab scripts are refreshed. After the prod deploy:
+
+1. **Deploy daemon:** if the deploy log shows `daemon-install status=installed restart=needed`, run `sudo systemctl restart deploy-daemon` (RUNBOOK §0).
+2. **www certificate (#608):** `bash ~/MyPortfolioSite/scripts/infra/install-certbot-hooks.sh` (needs interactive sudo). It reissues the certificate with `www.andykeys.me` if it's missing.
+3. **Stuck media (#634):** in `~/MyPortfolioSite`, run `docker compose exec backend node scripts/reprocess-stuck-media.js --dry-run`, then without `--dry-run` (RUNBOOK §9).
+4. **AI Lab prod only:** `bash ~/MyPortfolioSite-dev/scripts/setup/install-claude-session.sh` with no `--allow-envs`, so only prod's page controls the session (it is `prod,dev` while dev testing is on).
+5. **Backups (#587):** nothing to do. The next nightly backup tightens existing files.
+6. Roll back as usual. The old `pgboss` schema is left untouched for a v10 backend (RUNBOOK §10).
+
+---
+
 ## Release 2026-12-21-2
 
 **Released:** 2026-12-21  
