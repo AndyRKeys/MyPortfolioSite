@@ -524,7 +524,7 @@ loginctl show-user "$USER" -p Linger                       # expect: Linger=yes
 
 #### AI Lab page (#642)
 
-The admin page **AI Lab** (`/admin/ai-lab.html`, dashboard card and sub-nav) shows whether the Claude session is up, lists the 10 most recent conversations, and has three buttons: **Wake** (start the session if it isn't running), **Resume** (open one listed conversation in its own tmux window `r-<first 8 of the id>`, running `claude --resume <id>`; in `remote` mode with `--remote-control`, so it also appears in claude.ai/code) and **Stop Claude** (a kill switch — asks to confirm, then stops the whole tmux session and every window in it; enabled only while the session is running). It never takes text from the browser: the backend can only ask the host to wake, stop, or resume a conversation from the daemon's own list, and a conversation that is already open is refused. Nothing restarts a stopped session on its own — Wake or the next boot does. Titles are shown on this page only.
+The admin page **AI Lab** (`/admin/ai-lab.html`, dashboard card and sub-nav) shows whether the Claude session is up, lists the 10 most recent conversations, and has four buttons: **Wake** (start the session if it isn't running), **New session** (open a fresh conversation in the configured folder in its own tmux window `n-<MMDD-HHMMSS>`, starting the session if needed; in `remote` mode with `--remote-control`, so it appears in claude.ai/code), **Resume** (open one listed conversation in its own tmux window `r-<first 8 of the id>`, running `claude --resume <id>`; in `remote` mode with `--remote-control`, so it also appears in claude.ai/code) and **Stop Claude** (a kill switch — asks to confirm, then stops the whole tmux session and every window in it; enabled only while the session is running). It never takes text from the browser: the backend can only ask the host to wake, open a new conversation, stop, or resume a conversation from the daemon's own list, and a conversation that is already open is refused. Nothing restarts a stopped session on its own — Wake or the next boot does. Titles are shown on this page only.
 
 How it works: the backend writes a trigger file into `~/ai-lab-queue` (mounted in the backend container as `/ai-lab-queue`, env `AI_LAB_QUEUE_DIR`). The host daemon `ai-lab-daemon.sh`, run by the user unit `claude-lab.service`, takes the oldest trigger every 2 s, deletes it, checks it again and runs `claude-session-launch.sh`. It writes `status.json` every 15 s and one `results/<run_id>.json` per request (kept 24 h). The page treats the daemon as online while `status.json` is under 60 s old.
 
@@ -540,7 +540,7 @@ ls -l ~/ai-lab-queue ~/ai-lab-queue/results          # owned by your user; one r
 | Page or log shows | Meaning and fix |
 |---|---|
 | "Offline (missing)", or `409 The AI lab daemon is not running` | No `status.json`: `claude-lab` isn't running. `systemctl --user status claude-lab`, then `journalctl -t claude-lab -b`. Re-run the installer to reinstall and restart it |
-| "Offline (stale)" | `status.json` is over 60 s old: the daemon stopped or hangs. While it is stale, Wake, Resume and Stop Claude answer `409 The AI lab daemon is not running`. Restart: `systemctl --user restart claude-lab` (a running Claude session is not touched) |
+| "Offline (stale)" | `status.json` is over 60 s old: the daemon stopped or hangs. While it is stale, Wake, New session, Resume and Stop Claude answer `409 The AI lab daemon is not running`. Restart: `systemctl --user restart claude-lab` (a running Claude session is not touched) |
 | "Offline (invalid)" | `status.json` exists but is unreadable or not valid JSON (half-written by a crash, or edited by hand). `jq . ~/ai-lab-queue/status.json` shows the error; check the file is owned by your user and the disk isn't full, then `systemctl --user restart claude-lab` (it rewrites the file within 15 s) |
 | "Not configured" / `503 Queue not configured` | `/ai-lab-queue` isn't mounted in the backend. Check `AI_LAB_QUEUE_DIR` and the volume in `docker-compose.yml`, then redeploy |
 | `FATAL: … missing or not writable` (exit 3, `[ai-lab-daemon]`) | The folder is missing or owned by root (Docker made it). `sudo chown -R $USER:$USER ~/ai-lab-queue`, then `systemctl --user restart claude-lab` |
@@ -549,7 +549,7 @@ ls -l ~/ai-lab-queue ~/ai-lab-queue/results          # owned by your user; one r
 | `refused … reason=request is too old` | The daemon was down when you clicked; triggers over 10 minutes old are refused. Click again |
 | No result within 60 s on the page | The request may still run. Check `journalctl -t claude-lab`, and `ls ~/ai-lab-queue/results` |
 
-Every request is logged by the backend as `[ai-lab] queued … run=… ` and audited (`ai_lab.wake`, `ai_lab.resume`, `ai_lab.kill`) with run and session ids only. Neither side logs titles.
+Every request is logged by the backend as `[ai-lab] queued … run=… ` and audited (`ai_lab.wake`, `ai_lab.new`, `ai_lab.resume`, `ai_lab.kill`) with run and session ids only. Neither side logs titles.
 
 ---
 

@@ -8,9 +8,11 @@
 #                         delete it, validate it, run claude-session-launch.sh and
 #                         write $QUEUE_DIR/results/<run_id>.json
 #
-# Trigger JSON: {"action":"wake"|"resume"|"kill","run_id":"…","requested_at":"…",
+# Trigger JSON: {"action":"wake"|"new"|"resume"|"kill","run_id":"…","requested_at":"…",
 #                "env":"…","session_id":"…" (resume only)}
 #   wake    claude-session-launch.sh (starts the session if absent; never replaces one)
+#   new     claude-session-launch.sh --new (a fresh conversation in the configured DIR, in its
+#           own n-<MMDD-HHMMSS> window; the trigger carries no folder, prompt or command)
 #   resume  claude-session-launch.sh --resume ID --dir FOLDER. ID must be in this
 #           daemon's own fresh recent list, and FOLDER comes from that list: no prompt
 #           text, folder or command is ever taken from a trigger. A conversation that
@@ -241,7 +243,7 @@ process_trigger() {
     return 0
   fi
   case "$action" in
-    wake|resume|kill) ;;
+    wake|new|resume|kill) ;;
     *) refuse "$run_id" "" "unknown action"; return 0 ;;
   esac
 
@@ -277,6 +279,8 @@ process_trigger() {
       refuse "$run_id" "$action" "that conversation is already open"; return 0
     fi
     args=(--resume "$session_id" --dir "$folder")
+  elif [ "$action" = new ]; then
+    args=(--new)
   elif [ "$action" = kill ]; then
     args=(--kill)
   fi

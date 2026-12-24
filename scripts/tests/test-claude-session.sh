@@ -207,6 +207,37 @@ reset
 launch --resume bad --validate-only; rc=$?
 assert "bad resume id + --validate-only: exit 2" '[ "$rc" -eq 2 ]'
 
+echo "── launcher: new conversation"
+
+reset
+launch --new; rc=$?
+assert "new, no session: new-session with an n-<MMDD-HHMMSS> window and the remote command, no --resume" '[ "$rc" -eq 0 ] && new_session_line | grep -qE -- "-n n-[0-9]{4}-[0-9]{6} " && new_session_line | grep -q "claude --remote-control --permission-mode auto;" && ! new_session_line | grep -q -- "--resume"'
+assert "new logs the window it opened" 'grep -qE "started new conversation in session .claude. window .n-[0-9]{4}-[0-9]{6}. dir=.*mode=remote" "$WORK/err"'
+assert "new keeps the logging wrapper and shell fallback" 'new_session_line | grep -q "logger -t claude-session" && new_session_line | grep -q "exec bash -l"'
+
+reset
+touch "$STATE/sessions/claude"; echo claude > "$STATE/windows"
+launch --new; rc=$?
+assert "new, session exists: detached new-window in the dir, never new-session or kill" '[ "$rc" -eq 0 ] && new_window_line | grep -qE -- "new-window -d -t =claude: -n n-[0-9]{4}-[0-9]{6} " && new_window_line | grep -q -- "-c $WORK/home/MyPortfolioSite-dev " && ! grep -q "^tmux new-session" "$STATE/calls" && ! grep -q kill "$STATE/calls"'
+
+reset
+launch --new --mode terminal
+assert "terminal-mode new: plain claude, no remote control" 'new_session_line | grep -q "bash -lc claude;" && ! new_session_line | grep -q "remote-control"'
+
+reset
+touch "$STATE/sessions/claude"
+TMUX_STUB_FAIL=1 launch --new; rc=$?
+assert "new, new-window fails: exit 4" '[ "$rc" -eq 4 ] && grep -q "could not open window" "$WORK/err"'
+
+reset; launch --new --resume "$RID"; rc=$?
+assert "new combined with --resume: exit 2, tmux untouched" '[ "$rc" -eq 2 ] && grep -q "cannot be combined with --resume or --kill" "$WORK/err" && ! grep -q "^tmux" "$STATE/calls"'
+reset; launch --new --kill; rc=$?
+assert "new combined with --kill: exit 2, tmux untouched" '[ "$rc" -eq 2 ] && ! grep -q "^tmux" "$STATE/calls"'
+
+reset
+launch --new --validate-only; rc=$?
+assert "new + --validate-only: exit 0, tmux untouched" '[ "$rc" -eq 0 ] && grep -q "settings ok" "$WORK/err" && ! grep -q "^tmux" "$STATE/calls"'
+
 echo "── launcher: kill"
 
 reset; launch --kill; rc=$?

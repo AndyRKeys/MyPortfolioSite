@@ -30,6 +30,7 @@ function sleep(ms) {
 
 export function initAiLab() {
     const wakeBtn     = document.getElementById('ai-lab-wake-btn');
+    const newBtn      = document.getElementById('ai-lab-new-btn');
     const killBtn     = document.getElementById('ai-lab-kill-btn');
     const tbody       = document.getElementById('ai-lab-tbody');
     const table       = document.getElementById('ai-lab-table');
@@ -50,6 +51,7 @@ export function initAiLab() {
 
     function updateButtons() {
         wakeBtn.disabled = !online || busy;
+        newBtn.disabled  = !online || busy;
         killBtn.disabled = !online || busy || !sessionRunning;
         tbody.querySelectorAll('button[data-session-id]').forEach(btn => {
             btn.disabled = !online || busy || btn.dataset.open === 'true';
@@ -163,6 +165,9 @@ export function initAiLab() {
     }
 
     wakeBtn.addEventListener('click', () => runAction('/ai-lab/wake'));
+
+    // A fresh conversation in its own window; the server picks the folder
+    newBtn.addEventListener('click', () => runAction('/ai-lab/new'));
 
     killBtn.addEventListener('click', () => {
         if (!confirm('Stop the Claude session? Any open conversation windows end immediately — wake it again afterward when you need it.')) return;

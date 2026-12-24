@@ -7,13 +7,18 @@
 # replacing it. --kill stops it instead, on request only (#642).
 #
 # Usage: claude-session-launch.sh [--session NAME] [--dir DIR] [--mode remote|terminal]
-#                                 [--permission-mode MODE] [--spawn MODE] [--resume ID] [--kill] [--validate-only]
+#                                 [--permission-mode MODE] [--spawn MODE] [--resume ID] [--new] [--kill] [--validate-only]
 #   --validate-only  check the settings and exit; starts nothing (used by the installer)
 #   --resume ID      open conversation ID (a session UUID) in its own tmux window 'r-<first 8
 #                    chars of ID>' of the session, creating the session if it is not running.
 #                    Remote mode: claude --resume ID --remote-control --permission-mode MODE;
 #                    terminal mode: claude --resume ID. A window with that name that already
 #                    exists is left alone. Used by the AI Lab daemon (#642).
+#   --new            open a fresh conversation in DIR in its own tmux window 'n-<MMDD-HHMMSS>'
+#                    of the session, creating the session if it is not running. Remote mode:
+#                    claude --remote-control --permission-mode MODE; terminal mode: claude.
+#                    Takes no other input. Refused together with --resume or --kill. Used by the
+#                    AI Lab page's New session button (#642).
 #   --kill           stop the tmux session (and every window in it, ending any running Claude
 #                    process). Already stopped is not an error. Refused together with --resume.
 #                    Nothing restarts it: the next boot, or Wake on the AI Lab page. Used by the
@@ -35,7 +40,8 @@
 #             permission-mode auto · spawn same-dir (same-dir, worktree or session)
 #
 # Exit codes: 0 started/already running/open, or stopped/already stopped · 2 bad usage or
-#             setting (including a bad --resume id, or --kill with --resume), or tmux/claude
+#             setting (including a bad --resume id, or --kill/--new combined with another
+#             action), or tmux/claude
 #             missing · 3 DIR missing · 4 tmux could not start or stop the session/window
 #
 # Logs: "[claude-session] ..." on stderr and in the journal (journalctl -t claude-session)
@@ -62,6 +68,7 @@ VALIDATE_ONLY=0
 RESUME=
 RESUME_SET=0
 KILL=0
+NEW=0
 
 # KEY=VALUE lines for known keys only; the file is read, never sourced
 if [ -f "$CONFIG_FILE" ]; then
@@ -99,6 +106,7 @@ while [ $# -gt 0 ]; do
             shift 2 ;;
         --validate-only) VALIDATE_ONLY=1; shift ;;
         --kill) KILL=1; shift ;;
+        --new) NEW=1; shift ;;
         -h|--help) sed -n '2,/^$/{s/^# \{0,1\}//;p}' "$0"; exit 0 ;;
         *) log "ERROR: unknown argument '$1' (see --help)"; exit 2 ;;
     esac
@@ -142,6 +150,11 @@ if [ "$KILL" -eq 1 ] && [ "$RESUME_SET" -eq 1 ]; then
     exit 2
 fi
 
+if [ "$NEW" -eq 1 ] && { [ "$RESUME_SET" -eq 1 ] || [ "$KILL" -eq 1 ]; }; then
+    log "ERROR: --new cannot be combined with --resume or --kill"
+    exit 2
+fi
+
 for bin in tmux claude; do
     if ! command -v "$bin" >/dev/null 2>&1; then
         log "ERROR: $bin not found in PATH=$PATH"
@@ -178,13 +191,24 @@ if [ "$VALIDATE_ONLY" -eq 1 ]; then
     exit 0
 fi
 
-if [ -z "$RESUME" ] && tmux has-session -t "=$SESSION" 2>/dev/null; then
+if [ -z "$RESUME" ] && [ "$NEW" -eq 0 ] && tmux has-session -t "=$SESSION" 2>/dev/null; then
     log "session '$SESSION' already running — left alone"
     exit 0
 fi
 
 # ── Pick the command
-if [ -n "$RESUME" ]; then
+if [ "$NEW" -eq 1 ]; then
+    # A timestamp, not a run id: no trigger value reaches tmux or the command line.
+    # Seconds are enough: the page allows one action at a time and the write limit
+    # caps requests; a clash is reported, never handled by replacing a window.
+    window="n-$(date +%m%d-%H%M%S)"
+    if [ "$MODE" = remote ]; then
+        claude_cmd="claude --remote-control --permission-mode $PERMISSION_MODE"
+    else
+        claude_cmd="claude"
+    fi
+    detail="new=$window"
+elif [ -n "$RESUME" ]; then
     id8="${RESUME:0:8}"
     window="r-$id8"
     if [ "$MODE" = remote ]; then
@@ -217,6 +241,24 @@ window_open() {
     out=$(tmux list-windows -t "=$SESSION" -F '#{window_name}' 2>/dev/null || true)
     grep -qxF "$window" <<<"$out"
 }
+
+if [ "$NEW" -eq 1 ]; then
+    if tmux has-session -t "=$SESSION" 2>/dev/null; then
+        if window_open; then
+            log "ERROR: window '$window' already exists in session '$SESSION' — try again in a second"
+            exit 4
+        fi
+        if ! tmux new-window -d -t "=$SESSION:" -n "$window" -c "$DIR" bash -lc "$inner"; then
+            log "ERROR: tmux could not open window '$window' in session '$SESSION' (dir=$DIR)"
+            exit 4
+        fi
+    elif ! tmux new-session -d -s "$SESSION" -n "$window" -c "$DIR" bash -lc "$inner"; then
+        log "ERROR: tmux could not start session '$SESSION' for a new conversation in $DIR"
+        exit 4
+    fi
+    log "started new conversation in session '$SESSION' window '$window' dir=$DIR mode=$MODE"
+    exit 0
+fi
 
 if [ -n "$RESUME" ]; then
     if tmux has-session -t "=$SESSION" 2>/dev/null; then

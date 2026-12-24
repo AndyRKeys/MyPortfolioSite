@@ -14,7 +14,7 @@ import {
   AI_LAB_WRITE_RATE_WINDOW_MS, AI_LAB_WRITE_RATE_LIMIT,
 } from '../utils/constants.js';
 
-// AI lab (#642): wake / resume / kill the host's Claude session through the daemon's
+// AI lab (#642): wake / new / resume / kill the host's Claude session through the daemon's
 // queue folder. No prompt text, folder or command ever comes from the browser,
 // and session titles are shown to the admin only: never logged, never audited.
 const router = Router();
@@ -82,46 +82,34 @@ router.get('/status', aiLabReadLimit, authenticate, async (_req, res, next) => {
   }
 });
 
-// ── POST /ai-lab/wake ─────────────────────────────────────────────────────────
+// ── POST /ai-lab/wake, /ai-lab/new, /ai-lab/kill ─────────────────────────────
 
-router.post('/wake', aiLabWriteLimit, authenticate, async (req, res, next) => {
-  try {
-    if (!(await requireOnlineDaemon(res, 'wake'))) return;
-    let queued;
+// Actions that carry no input: the daemon decides everything from its own settings.
+//   wake  starts the session if it is not running (never replaces one)
+//   new   opens a fresh conversation in its own window, in the configured folder (#642 follow-up)
+//   kill  stops the tmux session and every window in it. Idempotent; nothing restarts it.
+function queueAction(action) {
+  return async (req, res, next) => {
     try {
-      queued = await writeTrigger('wake', { env: process.env.DEPLOY_ENV });
+      if (!(await requireOnlineDaemon(res, action))) return;
+      let queued;
+      try {
+        queued = await writeTrigger(action, { env: process.env.DEPLOY_ENV });
+      } catch (err) {
+        return queueFailed(res, err, action);
+      }
+      await logAudit(req, `ai_lab.${action}`, 'ai_lab', null, { run_id: queued.run_id });
+      logger.info({ run_id: queued.run_id }, `[ai-lab] queued ${action} run=${queued.run_id} env=${process.env.DEPLOY_ENV || 'unknown'}`);
+      res.status(202).json({ run_id: queued.run_id });
     } catch (err) {
-      return queueFailed(res, err, 'wake');
+      next(err);
     }
-    await logAudit(req, 'ai_lab.wake', 'ai_lab', null, { run_id: queued.run_id });
-    logger.info({ run_id: queued.run_id }, `[ai-lab] queued wake run=${queued.run_id} env=${process.env.DEPLOY_ENV || 'unknown'}`);
-    res.status(202).json({ run_id: queued.run_id });
-  } catch (err) {
-    next(err);
-  }
-});
+  };
+}
 
-// ── POST /ai-lab/kill ─────────────────────────────────────────────────────────
-
-// Kill switch: stops the tmux session (and every window in it). Idempotent —
-// an already-stopped session is not an error. Nothing restarts it; Wake starts
-// it again. No session id: there is one session, not one per conversation.
-router.post('/kill', aiLabWriteLimit, authenticate, async (req, res, next) => {
-  try {
-    if (!(await requireOnlineDaemon(res, 'kill'))) return;
-    let queued;
-    try {
-      queued = await writeTrigger('kill', { env: process.env.DEPLOY_ENV });
-    } catch (err) {
-      return queueFailed(res, err, 'kill');
-    }
-    await logAudit(req, 'ai_lab.kill', 'ai_lab', null, { run_id: queued.run_id });
-    logger.info({ run_id: queued.run_id }, `[ai-lab] queued kill run=${queued.run_id} env=${process.env.DEPLOY_ENV || 'unknown'}`);
-    res.status(202).json({ run_id: queued.run_id });
-  } catch (err) {
-    next(err);
-  }
-});
+router.post('/wake', aiLabWriteLimit, authenticate, queueAction('wake'));
+router.post('/new',  aiLabWriteLimit, authenticate, queueAction('new'));
+router.post('/kill', aiLabWriteLimit, authenticate, queueAction('kill'));
 
 // ── POST /ai-lab/resume ───────────────────────────────────────────────────────
 

@@ -167,6 +167,15 @@ assert "resume: result ok" '[ "$(result "$RID" | jq -r .ok)" = true ]'
 assert "resume: titles never logged" '! grep -q "Second" "$WORK/err"'
 
 reset_state
+RID=$(run_id n1); F="$(nowms)-new.json"
+trig "$F" "{\"action\":\"new\",\"run_id\":\"$RID\",\"requested_at\":\"x\",\"env\":\"dev\",\"session_id\":\"$ID3\",\"dir\":\"/etc\"}"
+process_trigger "$Q/$F" 2>"$WORK/err"
+assert "new: launcher called with only --new (no folder or id from the trigger)" '[ "$(tr "\n" " " < "$STUB/launcher.log")" = "CALL arg:--new " ]'
+assert "new: trigger deleted" '[ ! -e "$Q/$F" ]'
+assert "new: result ok" '[ "$(result "$RID" | jq -r .ok)" = true ]'
+assert "new: logs run_id and outcome" 'grep -q "run_id=$RID" "$WORK/err" && grep -q "action=new outcome=ok" "$WORK/err"'
+
+reset_state
 RID=$(run_id k1); F="$(nowms)-kill.json"
 trig "$F" "{\"action\":\"kill\",\"run_id\":\"$RID\",\"requested_at\":\"x\",\"env\":\"dev\"}"
 process_trigger "$Q/$F" 2>"$WORK/err"

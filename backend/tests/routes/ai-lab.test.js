@@ -45,7 +45,7 @@ const age = (seconds) => {
   const t = (Date.now() - seconds * 1000) / 1000;
   utimesSync(join(dir, 'status.json'), t, t);
 };
-const triggers = () => readdirSync(dir).filter((f) => /^\d+-(wake|resume|kill)\.json$/.test(f));
+const triggers = () => readdirSync(dir).filter((f) => /^\d+-(wake|new|resume|kill)\.json$/.test(f));
 
 beforeEach(() => {
   process.env.JWT_SECRET = SECRET;
@@ -65,6 +65,7 @@ describe('authentication', () => {
   it.each([
     ['get', '/ai-lab/status'],
     ['post', '/ai-lab/wake'],
+    ['post', '/ai-lab/new'],
     ['post', '/ai-lab/resume'],
     ['post', '/ai-lab/kill'],
     ['get', '/ai-lab/runs/abcdefgh-1234'],
@@ -175,6 +176,50 @@ describe('POST /ai-lab/wake', () => {
     expect(res.status).toBe(500);
     expect(logAudit).not.toHaveBeenCalled();
     expect(triggers()).toHaveLength(0);
+  });
+});
+
+describe('POST /ai-lab/new', () => {
+  it('queues one atomic trigger with no input, audits and returns 202', async () => {
+    writeStatus(status());
+    const res = await post('/ai-lab/new', {});
+    expect(res.status).toBe(202);
+    expect(res.body.run_id).toMatch(/^[A-Za-z0-9-]{8,64}$/);
+    expect(res.headers['cache-control']).toBe('no-store');
+
+    const files = readdirSync(dir).filter((f) => f !== 'status.json');
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatch(/^\d+-new\.json$/);
+    const body = JSON.parse(readFileSync(join(dir, files[0]), 'utf8'));
+    expect(body).toEqual({
+      action: 'new', run_id: res.body.run_id, requested_at: expect.any(String), env: expect.any(String),
+    });
+    expect(logAudit).toHaveBeenCalledTimes(1);
+    expect(logAudit).toHaveBeenCalledWith(expect.anything(), 'ai_lab.new', 'ai_lab', null, { run_id: res.body.run_id });
+  });
+
+  it('ignores anything in the body: no folder, prompt or command reaches the trigger', async () => {
+    writeStatus(status());
+    const res = await post('/ai-lab/new', { dir: '/etc', prompt: 'rm -rf /', session_id: ID_A });
+    expect(res.status).toBe(202);
+    const [file] = triggers();
+    const body = JSON.parse(readFileSync(join(dir, file), 'utf8'));
+    expect(Object.keys(body).sort()).toEqual(['action', 'env', 'requested_at', 'run_id']);
+  });
+
+  it('returns 409 when the daemon status is stale', async () => {
+    writeStatus(status()); age(120);
+    const res = await post('/ai-lab/new', {});
+    expect(res.status).toBe(409);
+    expect(triggers()).toHaveLength(0);
+    expect(logAudit).not.toHaveBeenCalled();
+  });
+
+  it('returns 503 when the queue is not configured', async () => {
+    process.env.AI_LAB_QUEUE_DIR = join(dir, 'nope');
+    const res = await post('/ai-lab/new', {});
+    expect(res.status).toBe(503);
+    expect(logAudit).not.toHaveBeenCalled();
   });
 });
 
@@ -332,6 +377,15 @@ describe('rate limits apply to the admin JWT (#642 review)', () => {
     writeStatus(status());
     hits(11);
     expect((await post('/ai-lab/resume', { session_id: ID_A })).status).toBe(429);
+  });
+
+  it('answers 429 to the 11th new session too', async () => {
+    writeStatus(status());
+    hits(11);
+    const res = await post('/ai-lab/new', {});
+    expect(res.status).toBe(429);
+    expect(triggers()).toHaveLength(0);
+    expect(logAudit).not.toHaveBeenCalled();
   });
 
   it('answers 429 to the 11th kill too', async () => {
