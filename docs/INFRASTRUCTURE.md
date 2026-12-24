@@ -29,16 +29,46 @@ A separate Raspberry Pi running Home Assistant OS (HAOS) provides host-level **h
 
 ## Local LLM inference (Ollama)
 
-> **Status (2026-12-21): not running.** No `ollama` container exists on the server, only its `ollama` model volume. AI blog generation therefore can't use the local model. To bring it back, run step 7 of the setup below; the models are kept in the volume.
+> **Status (2026-12-24): running.** An NVIDIA driver update on 2026-12-18 left the container unable to start (`/run/nvidia-persistenced/socket: no such file or directory`), and it later disappeared — most likely deleted by the dev rollback's old `docker system prune -f` (#650, now limited to the dev Compose project). It was recreated on 2026-12-24 from the surviving image and `ollama` volume. Every deploy now checks it (`ensure_ollama`, #651, below).
 
-Ollama is designed to run as a standalone Docker container (not part of the portfolio Compose stacks), accessible on the server at `http://localhost:11434`.
+Ollama runs as a standalone Docker container (not part of the portfolio Compose stacks), shared by prod and dev. Its API is published on loopback (`http://localhost:11434`, for the host) and on the docker0 bridge address `172.17.0.1` (for the backend containers, through `host.docker.internal`), **never on all interfaces**, so it can't be reached from the LAN (#649, #650).
+
+**One source for its settings:** `scripts/config/ollama.sh` holds the container name, pinned image (`ollama/ollama:0.31.2`), volume and port bindings. The deploy's `ensure_ollama` and `scripts/ops/migration-restore.sh` read it; the command in step 7 below is the same. Change a value there, not in the scripts.
 
 ### Container
 
 ```bash
 docker ps --filter name=ollama
-# ollama   ollama/ollama:latest   Up X days   0.0.0.0:11434->11434/tcp
+# ollama   ollama/ollama:0.31.2   Up X days   127.0.0.1:11434->11434/tcp, 172.17.0.1:11434->11434/tcp
 ```
+
+### Kept running by every deploy (#651)
+
+After `docker compose up`, every dev and prod deploy runs `ensure_ollama` (`scripts/deploy/deploy-lib-docker.sh`). No sudo is needed; the deploy user is in the `docker` group.
+
+| Ollama is… | The deploy… | Log line |
+|---|---|---|
+| running | checks `GET /api/version` on loopback, and warns if the port is published on anything other than `127.0.0.1` / `172.17.0.1` (with the recreate command) | `[deploy:ollama] status=ok version=…` (`[deploy:ollama-bindings] status=warn bad=…`) |
+| stopped (`exited`, `created`) | `docker start ollama` | `status=started` |
+| missing | recreates it with the settings above (`--pull never`; the `ollama` volume keeps the models, so nothing is re-downloaded) | `status=recreated` |
+| missing, and the pinned image isn't on the host | nothing; prints `docker pull <image> && docker run …` | `status=failed reason=image-missing` |
+| failing on the GPU (driver/persistenced not ready) | nothing more; a deploy can't reboot. Prints the last `.State.Error` | `status=failed reason=gpu` |
+| restarting / paused | leaves it alone and prints the last error | `status=failed reason=state-…` |
+
+It is **warning only**: never fatal and never a rollback, because the site works without Ollama (AI drafts fall back to the Anthropic API). It never pulls an image. Set `OLLAMA_ENSURE=0` in the deploy's environment (or `.env`) to turn it off, e.g. on a host without Ollama.
+
+### Updating Ollama (deliberate, never by a deploy)
+
+```bash
+docker pull ollama/ollama:<new tag>
+# edit OLLAMA_IMAGE in scripts/config/ollama.sh (PR to dev, like any change), then on the server:
+docker rm -f ollama
+docker run -d --name ollama --restart always --gpus all \
+  -p 127.0.0.1:11434:11434 -p 172.17.0.1:11434:11434 \
+  -v ollama:/root/.ollama ollama/ollama:<new tag>
+```
+
+Until the new tag is merged, a deploy treats the running container as fine (it only checks it runs and answers); it recreates from the pinned tag only if the container is missing.
 
 GPU access is granted via Docker device requests (`--gpus all` or equivalent). Confirmed working in 2026-07: `ollama ps` reports `100% GPU` for a loaded model, and `nvidia-smi` shows utilization/VRAM rise during inference.
 
@@ -79,10 +109,12 @@ sudo systemctl restart docker   # existing --restart always containers resume au
 # 6. Confirm the runtime registered
 docker info | grep -i runtime   # should list "nvidia" alongside "runc"
 
-# 7. (Re)start Ollama with GPU access
+# 7. (Re)start Ollama with GPU access. Settings from scripts/config/ollama.sh:
+#    loopback + docker0 bindings only, never a bare 11434:11434 (all interfaces).
 docker rm -f ollama 2>/dev/null
 docker run -d --name ollama --restart always --gpus all \
-  -p 11434:11434 -v ollama:/root/.ollama ollama/ollama:latest
+  -p 127.0.0.1:11434:11434 -p 172.17.0.1:11434:11434 \
+  -v ollama:/root/.ollama ollama/ollama:0.31.2
 docker exec ollama ollama ps   # PROCESSOR column should show "100% GPU" once a model is loaded
 ```
 
@@ -355,8 +387,12 @@ These checks apply regardless of environment:
 
   ```bash
   df -h
-  docker system prune -f
+  docker system df                 # what images, containers, volumes and build cache use
+  docker image prune -f            # dangling images only
+  docker builder prune -f          # build cache only
   docker volume ls
+  # Never `docker system prune` or `docker container prune` on this host: they
+  # delete EVERY stopped container, e.g. ollama waiting for a GPU fix (#650).
   ```
 
 For more detailed, environment-specific troubleshooting, see:

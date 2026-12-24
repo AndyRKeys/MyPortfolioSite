@@ -8,6 +8,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ## Unreleased (dev)
 
+### Fixed
+
+- **#650:** **A dev rollback no longer deletes other containers on the server.** The rollback's level 3 ran `docker system prune -f`, which removes every stopped container on the host, plus unused networks and build cache; it most likely deleted the stopped `ollama` container after the 2026-12-18 NVIDIA driver update. Level 3 now removes only the dev Compose project's own containers and the images Compose built for it (`com.docker.compose.project=portfolio_dev` label), and logs them first: `[deploy:rollback-prune] project=… removing=<containers> images=<images>`. Without a project name it prunes nothing. Prod still stops at level 2. The Ollama commands in `docs/INFRASTRUCTURE.md`, `migration-restore.sh` and `migration-capture.sh` now publish the API only on `127.0.0.1` and the docker0 address `172.17.0.1`, not on all interfaces (#649), and the disk-space tips no longer suggest `docker system prune`. RUNBOOK "Rolling back a bad deploy" lists the levels.
+
+### Added
+
+- **#651:** **Ollama and other always-on containers are checked after updates and deploys.** Every dev and prod deploy runs `ensure_ollama` after compose up: a stopped `ollama` is started, a missing one is recreated from the pinned settings in the new `scripts/config/ollama.sh` (`ollama/ollama:0.31.2`, loopback + docker0 bindings, models volume reused, `--pull never`), and a running one is checked with `GET /api/version` and warned about if published on any other address. A GPU failure is reported as `reason=gpu` with "reboot needed" and the last error. It logs `[deploy:ollama] status=ok|started|recreated|failed reason=…`, is warning only (never fails or rolls back a deploy), never pulls, and `OLLAMA_ENSURE=0` turns it off. `server-update.ps1` now runs `scripts/ops/container-check.sh` after the upgrade (and after a reboot, once SSH is back): any `always` / `unless-stopped` container that isn't running is listed as `[server-update] container-check FAIL name=… state=… error=…` and the script exits non-zero. If the NVIDIA kernel module and driver versions differ, or the nvidia-persistenced socket is missing, it says a reboot is needed for GPU containers and reboots unless `-Reboot:$false`. New RUNBOOK entry "GPU container won't start after a driver update"; `docs/INFRASTRUCTURE.md` covers the deploy check and updating Ollama. Tested by `scripts/tests/test-ollama-container-safety.sh` (CI).
+
 ---
 
 ## Release 2026-12-24
