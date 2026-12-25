@@ -44,9 +44,9 @@ try {
   process.exit(1);
 }
 
-// Register the AI blog draft generation cron job (#500).
-// No-op when AI_BLOG_SCHEDULE is unset or invalid — never crashes startup.
-startScheduler();
+// Register the nightly AI blog draft job (#500, #605) from the admin's saved
+// settings, or AI_BLOG_SCHEDULE until something is saved. Never crashes startup.
+await startScheduler();
 
 server = app.listen(PORT, () => {
   logger.info({ port: PORT }, `[startup] Backend listening on http://localhost:${PORT}`);

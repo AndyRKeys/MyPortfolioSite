@@ -82,7 +82,7 @@ This document is a frank self-assessment of the current state of MyPortfolioSite
 - **Docker Compose provides process supervision.** Since the migration off PM2 (#165/#171/#179), the backend runs under Docker with a restart policy — if the container exits, Docker restarts it. This is the minimum viable reliability for a personal site and is now consistent between dev and prod.
 - **Nginx handles static files independently.** The Nginx container serves static pages even if the backend container is down. In practice, most pages rely on API calls, so this is limited comfort.
 - **SSL renewal is checked only at deploy time.** Let's Encrypt auto-renews via a systemd timer, and each prod deploy warns if the certificate is close to expiry or renewal isn't set up (#554). There is no alert between deploys.
-- **Basic host monitoring exists but is not installed.** `scripts/monitoring/monitor.sh` is meant to run every 5 minutes via cron, but as of 2026-12-21 it is not in the server's user crontab. When installed it tracks CPU/memory/disk/swap, logs to `~/logs/monitor.log`, and applies graduated responses at thresholds (drop caches, restart app/postgres/nginx). This is better than nothing, but it is local-only — no external alert or dashboard; you only know there's a problem if you SSH in and read the log.
+- **Host health comes from the admin Stats page and Glances, not a cron monitor.** The old `monitor.sh` cron monitor targeted PM2 and host `postgresql`/`nginx` units, was never installed on this server, and was removed in #671. Instead: the admin **Stats** page shows CPU, load, memory, swap, disk and storage, plus whether the scheduled jobs and containers last ran and worked, and warns on the dashboard (#534, #606). Glances (`setup-glances-monitoring.sh`) feeds Home Assistant for remote metrics (#348, #668). Docker's restart policy restarts a crashed container, and the deploy and `server-update.ps1` container checks (#651) catch one that stays down. What's still missing is alerting that reaches you without opening a page: the Home Assistant alerts (#348).
 
 ### Observability
 
@@ -96,7 +96,7 @@ This document is a frank self-assessment of the current state of MyPortfolioSite
 - ✅ **Images are optimised (#174).** Uploads are converted to full-size and thumbnail WebP in the background.
 - ✅ **Static assets have cache headers.** Nginx sets long-lived caching for images and vendored files, and `no-cache` where freshness matters.
 
-**Overall reliability/observability rating: Amber.** Structured logging, internal health checks, local daily backups, and a basic host monitor script are available. What remains: an offsite backup copy (most critical gap), the monitor not being installed, no external alerting, no log aggregation/viewer. For a personal site this is acceptable; for anything more important it would not be.
+**Overall reliability/observability rating: Amber.** Structured logging, internal health checks, local daily backups, and server health and scheduled job status on the admin Stats page are available. What remains: an offsite backup copy (most critical gap), no external alerting (Home Assistant, #348), no log aggregation/viewer. For a personal site this is acceptable; for anything more important it would not be.
 
 ---
 
@@ -186,6 +186,7 @@ It should **not** be updated for every PR or minor fix. It is a baseline snapsho
 
 ## 9. Change log
 
+- **2026-12-25** — §4 Reliability: the unused `monitor.sh` host monitor was retired (#671); host health now comes from the admin Stats page (#534, #606), Glances and Home Assistant (#348) and the container checks (#651).
 - **2026-12-21** — Facts corrected as part of the docs audit (#590): migrations, frontend tests, caching, image optimisation, metrics, admin pages and upload validation now match the code; uploads backup gap (#592) and uninstalled host monitor recorded. Ratings not reviewed.
 - **2026-05-27 (updated)** — jQuery fully removed (#385): §1 jQuery note updated to "fully removed", §6 AI-readiness rating upgraded to Green, §7 opportunity #3 marked done. README, AI.md, ARCHITECTURE.md updated to remove jQuery references.
 - **2026-05-27** — Full codebase reassessment (read architecture, routes, deploy scripts, tests, security config, backups, monitoring). §1: staging resolved; backup description corrected (local daily cron exists, offsite missing); graceful shutdown + env preflight noted as strengths. §2: docs rated Green explicitly. §3: deploy pipeline complexity noted as a DX pain point. §4: host monitor.sh documented; backup status corrected; overall rating updated. §5: secret redaction noted as a strength; uploaded-file risk called out specifically. §7: improvement opportunities reordered with offsite backups as #1. Earlier: staging environment marked resolved; jQuery note scoped to non-admin; ARCHITECTURE.md friction point resolved.

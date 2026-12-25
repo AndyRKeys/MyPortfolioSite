@@ -258,3 +258,11 @@ export const AiLabResumeSchema = z.object({
 export const AiLabCloseSchema = z.object({
   window_id: z.string().regex(/^@[0-9]{1,6}$/, 'Must be a tmux window id like @3'),
 }).strict();
+
+// ── AI blog nightly drafts (#605) ─────────────────────────────────────────────
+
+// PUT /ai-blog/schedule: the switch and a daily time in UK time. No cron syntax.
+export const AiDraftsScheduleSchema = z.object({
+  enabled: z.boolean(),
+  time:    z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Must be a 24-hour time like 23:59'),
+}).strict();

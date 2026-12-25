@@ -236,7 +236,7 @@ If either fails, go to **Check logs** below.
 | Settings (env vars) | a required var is missing, no email login is set, a group is half set (Details names the vars), or `SERVICE_JWT_SECRET` equals `JWT_SECRET` | `redact_env` on the `.env` (CLAUDE.md), then the backend's `environment:` block in `docker-compose.yml`; a change needs `docker compose up -d backend`. Optional vars listed as not set are fine |
 | Dev certificate renewal (dev only) | the 04:17 renew failed (Details names the step), hasn't run for 26 hours, or under 14 days are left | `~/logs/dev-cert-renew.log`; `bash scripts/infra/dev-cert.sh status` |
 
-Grey **No information** is not a failure: there is nothing to read yet. Examples: the backup status file appears once a release puts this code in the prod checkout and the 02:00 backup has run; the dev certificate row after the next renew; **Containers** and **Log rotation** until a clean prod deploy of `main` has installed their cron lines (`[deploy:ops-crons] status=ok`), then the next 5-minute check or 03:17 run. There is no row for the old health monitor (`monitor.sh`), which targets the pre-Docker setup and is being retired (#671). **AI blog drafts** shows only its schedule, or **Off**, until #605 records results. The **Server** card shows the whole server's CPU, load, memory, swap and uptime, read live from `/proc`. The dashboard warns on Server memory (≥ 90% used: `docker stats --no-stream` for the biggest container, then restart it), Server swap (≥ 50%) or Server load (5-minute load ≥ 2 per core: `top`, `docker stats`). A boot in the last 24 hours is highlighted but doesn't warn; check `journalctl -b -1 -n 50` for why it rebooted. The route logs `[stats/system] alert` with the figures. Storage figures are cached for 5 minutes. "N unreadable, not counted" under Uploads means folders the backend couldn't read (check their ownership). The routes log `[stats/jobs] job not ok`, `[stats/jobs] certificate probe failed` and `[stats/storage] part failed`, each with the reason.
+Grey **No information** is not a failure: there is nothing to read yet. Examples: the backup status file appears once a release puts this code in the prod checkout and the 02:00 backup has run; the dev certificate row after the next renew; **Containers** and **Log rotation** until a clean prod deploy of `main` has installed their cron lines (`[deploy:ops-crons] status=ok`), then the next 5-minute check or 03:17 run. There is no health monitor row: the old `monitor.sh` cron monitor targeted the pre-Docker setup and was removed in #671. This page's Server, Storage and Containers rows, Glances with Home Assistant (#348) and Docker's restart policy cover what it did. **AI blog drafts** is grey until the first run after it was switched on, then shows the last run (see [§11](#11-nightly-ai-blog-drafts-605)). The **Server** card shows the whole server's CPU, load, memory, swap and uptime, read live from `/proc`. The dashboard warns on Server memory (≥ 90% used: `docker stats --no-stream` for the biggest container, then restart it), Server swap (≥ 50%) or Server load (5-minute load ≥ 2 per core: `top`, `docker stats`). A boot in the last 24 hours is highlighted but doesn't warn; check `journalctl -b -1 -n 50` for why it rebooted. The route logs `[stats/system] alert` with the figures. Storage figures are cached for 5 minutes. "N unreadable, not counted" under Uploads means folders the backend couldn't read (check their ownership). The routes log `[stats/jobs] job not ok`, `[stats/jobs] certificate probe failed` and `[stats/storage] part failed`, each with the reason.
 
 ---
 
@@ -270,7 +270,7 @@ If containers are not running, see **Restart services**.
 | Log | Written by | Rotated |
 |---|---|---|
 | `~/logs/dev-deploy.log`, `~/logs/prod-deploy.log` | `deploy.sh`, plus `switch-branch.sh` via the `.ps1` wrappers | At the **start of each deploy**, if over 5 MB |
-| `~/logs/monitor.log`, `~/logs/server-update.log`, `~/logs/container-check.log`, `~/backup.log`, `~/offsite-sync.log` | cron / ops scripts | Daily at 03:17 by `scripts/ops/rotate-ops-logs.sh` (cron), if over 5 MB |
+| `~/logs/server-update.log`, `~/logs/container-check.log`, `~/backup.log`, `~/offsite-sync.log` | cron / ops scripts | Daily at 03:17 by `scripts/ops/rotate-ops-logs.sh` (cron), if over 5 MB |
 | `~/logs/log-rotate.log` | the rotation cron itself | same as above |
 
 - **Kept:** 5 old copies. `<log>.1` is plain text (the admin deploy-history view reads it after a rotation); `<log>.2.gz` … `<log>.5.gz` are compressed. Nothing older is kept.
@@ -687,6 +687,38 @@ docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB
 # expect: DROP SCHEMA (the next boot logs no "v10 schema pgboss … found")
 ```
 
+### 11. Nightly AI blog drafts (#605)
+
+The backend generates an AI dev blog draft once a day (never published automatically) from the git commits and merged PRs since the last run. Control it on the admin **AI Dev Blog** page, **Nightly AI drafts** card: a switch and a daily time in UK time. Save takes effect straight away (the job is rescheduled in-process, no restart) and survives restarts and deploys. Dev and prod are set separately (each site's own database).
+
+**Which setting wins:** `AI_BLOG_SCHEDULE` in `.env` is only the starting value. Until something is saved in the portal, a once-a-day value (`59 23 * * *`) means on at 23:59 UK time, and `off`, empty, invalid or any other pattern means off. Once saved, the portal settings always win and `.env` is ignored. The card says which one is in use. To go back to the `.env` value, delete the two saved keys (below) and restart the backend.
+
+**Check it:**
+
+```bash
+# Dev (prod: cd ~/MyPortfolioSite; the DB name comes from the container env either way)
+cd ~/MyPortfolioSite-dev
+# What is saved, and how the last run ended
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT key, value, updated_at FROM app_settings WHERE key LIKE 'ai_blog_%' ORDER BY key;
+SQL
+# What the scheduler did: loaded, rescheduled, each run
+docker compose logs backend | grep '\[ai-drafts\]' | tail -20
+```
+
+**Logs to grep** (`[ai-drafts]`): `schedule loaded from db|env` and `job scheduled` (boot, with the time and next run), `setting changed by admin` and `rescheduled` (a save), `run started` (with the activity window), `activity collected`, `run finished — draft saved` / `— no git or PR activity`, `run skipped — switched off`, `run skipped — could not read settings from db`, `run failed — draft was not saved` (with the error), `could not record the run result`.
+
+**The Stats page row** reads the same settings: **Off** when switched off, grey **No information** until the first run while on, **OK** after a saved draft or a run with no activity, red **Failed** after a failed run (usually no AI provider: Ollama down and no `ANTHROPIC_API_KEY`). Switch it off in the portal if a site has no AI provider.
+
+**Reset to the `.env` value:**
+
+```bash
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+DELETE FROM app_settings WHERE key IN ('ai_blog_schedule_enabled', 'ai_blog_schedule_time');
+SQL
+docker compose restart backend
+```
+
 ---
 
 ## When Something Is Broken
@@ -703,7 +735,18 @@ This tells you whether to look at frontend files, backend logs, or the deploy sc
 
 ### 2. "Site is down" (cannot reach andykeys.me)
 
-On the server:
+Start with the one-shot report. It is read-only, needs no sudo, and ends with a list of likely problems (exit 1 if any):
+
+```bash
+# Network link (kernel link-down events), public IP vs DNS, containers and health,
+# listening ports, local requests through nginx, certificates, deploy daemon and
+# Glances, recent prod warnings/errors. Never reads .env.
+bash ~/MyPortfolioSite/scripts/infra/debug-network.sh
+```
+
+The output holds IP addresses and log lines: share it with Claude, not publicly. A link-down event points at the cable or the powered splitter (the 2026-12 outage), a DNS mismatch at DDNS; `dev.andykeys.me` on a home-network address is expected.
+
+Then, by hand:
 
 ```bash
 # Check containers

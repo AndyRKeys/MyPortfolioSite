@@ -289,6 +289,18 @@ Key–value store for small pieces of application state.
 | `value` | `TEXT NOT NULL` | |
 | `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
 
+Keys in use:
+
+| Key | Value | Written by |
+|-----|-------|------------|
+| `last_error_alert_at` | ISO time of the last client-error alert email (#371) | `routes/debug.js` |
+| `ai_blog_schedule_enabled` | `true` / `false`: nightly AI drafts on or off (#605) | `PUT /api/ai-blog/schedule` |
+| `ai_blog_schedule_time` | `HH:MM`, UK time (Europe/London), the daily run (#605) | `PUT /api/ai-blog/schedule` |
+| `ai_blog_last_run` | JSON `{ result, at, draftId?, error? }`; result is `saved`, `no-activity`, `off`, `failed` or `settings-unreadable` (#605) | `scheduler.js` |
+| `ai_blog_covered_until` | ISO time the last saved-or-empty run covered activity up to; the next run starts here (#605) | `scheduler.js` |
+
+Until `ai_blog_schedule_enabled` / `ai_blog_schedule_time` are saved, the nightly drafts follow `AI_BLOG_SCHEDULE` from `.env`.
+
 ---
 
 ### `workspace_tasks`

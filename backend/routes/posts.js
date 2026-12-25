@@ -7,7 +7,7 @@ import { rateLimiterOptions } from '../middleware/rateLimiter.js';
 import { slugify, findUniqueSlug } from '../utils/slugify.js';
 import { validate, CreatePostSchema, UpdatePostSchema } from '../middleware/validate.js';
 import { logger } from '../utils/logger.js';
-import { EXCERPT_LENGTH, POSTS_RATE_WINDOW_MS, POSTS_RATE_LIMIT } from '../utils/constants.js';
+import { EXCERPT_LENGTH, POST_LIST_ORDER, POSTS_RATE_WINDOW_MS, POSTS_RATE_LIMIT } from '../utils/constants.js';
 import { publicCache, noStore } from '../middleware/cacheHeaders.js';
 import { logAudit } from '../utils/audit.js';
 
@@ -50,7 +50,7 @@ router.get('/', postsRateLimit, resolveUser, publicCache(60), async (req, res, n
               left(body_markdown, ${EXCERPT_LENGTH}) AS excerpt
        FROM posts
        WHERE post_type = 'blog' AND published_at IS NOT NULL
-       ORDER BY COALESCE(post_date, published_at::date) DESC`
+       ORDER BY ${POST_LIST_ORDER}`
     );
     res.json(result.rows);
   } catch (err) {
@@ -67,7 +67,7 @@ router.get('/all', postsRateLimit, resolveUser, authenticate, noStore, async (re
               left(body_markdown, ${EXCERPT_LENGTH}) AS excerpt
        FROM posts
        WHERE post_type = 'blog'
-       ORDER BY created_at DESC`
+       ORDER BY ${POST_LIST_ORDER}`
     );
     res.json(result.rows);
   } catch (err) {

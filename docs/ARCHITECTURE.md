@@ -110,7 +110,7 @@ MyPortfolioSite/
 backend/
 ├── server.js               ← Startup: env validation, migrations, listen, shutdown
 ├── app.js                  ← Express app: middleware and route registration
-├── scheduler.js            ← Scheduled AI blog drafts
+├── scheduler.js            ← Nightly AI blog drafts (switch and time in app_settings, #605)
 ├── routes/
 │   ├── auth.js             ← WebAuthn, JWT, magic links (complex)
 │   ├── posts.js            ← Blog CRUD

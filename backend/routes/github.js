@@ -132,10 +132,9 @@ async function fetchActivity() {
   logger.info('[github] Fetching fresh data from GitHub API');
 
   const repo = `/repos/${GITHUB_REPO}`;
-  const [
-    commitsRaw, prsRaw,
-    commitTotal, prsOpen, prsMerged, prsTotal, issuesOpen, issuesClosed,
-  ] = await Promise.all([
+  // allSettled, not all: a failed list must not answer 502 while the other
+  // requests are still running and logging (#679 deploy)
+  const settled = await Promise.allSettled([
     // Lists the page renders: a failure here fails the request (502)
     ghFetch(`${repo}/commits?per_page=${RECENT_COMMITS}`),
     ghFetch(`${repo}/pulls?state=all&sort=created&direction=desc&per_page=${RECENT_PRS}`),
@@ -147,6 +146,12 @@ async function fetchActivity() {
     optionalCount('issues.open',    () => searchCount('is:issue is:open')),
     optionalCount('issues.closed',  () => searchCount('is:issue is:closed')),
   ]);
+  const failedList = settled.slice(0, 2).find((r) => r.status === 'rejected');
+  if (failedList) throw failedList.reason;
+  const [
+    commitsRaw, prsRaw,
+    commitTotal, prsOpen, prsMerged, prsTotal, issuesOpen, issuesClosed,
+  ] = settled.map((r) => r.value); // counts never reject: optionalCount returns null
 
   // Shape commits — pull only the fields the frontend needs
   const commits = commitsRaw.map(c => ({

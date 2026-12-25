@@ -235,6 +235,12 @@ try {
   let statsJobsReply = null;
   let statsStorageReply = null;
   let statsSystemReply = null;
+  // I5i (#605): GET /api/ai-blog/schedule is answered with this when set. PUTs to
+  // it are ALWAYS answered here, never sent: a real save would change when (and
+  // whether) the dev site generates its nightly AI drafts
+  let aiDraftsReply = null;
+  let aiDraftsPutReply = null;
+  const aiDraftsRequests = [];
   await page.setRequestInterception(true);
   page.on('request', (req) => {
     const aiLabPath = new URL(req.url()).pathname.replace(/\/+$/, '');
@@ -261,6 +267,18 @@ try {
       }
     }
     const reqPath = new URL(req.url()).pathname.replace(/\/+$/, '');
+    if (reqPath === '/api/ai-blog/schedule') {
+      if (req.method() !== 'GET') {
+        aiDraftsRequests.push({ method: req.method(), body: req.postData() || '' });
+        const reply = aiDraftsPutReply || { status: 200, body: { enabled: true, time: '23:59', timezone: 'Europe/London', source: 'db', nextRunAt: null, lastRun: null } };
+        req.respond({ status: reply.status, contentType: 'application/json', body: JSON.stringify(reply.body) });
+        return;
+      }
+      if (aiDraftsReply) {
+        req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(aiDraftsReply) });
+        return;
+      }
+    }
     if (statsJobsReply && req.method() === 'GET' && reqPath === '/api/stats/jobs') {
       req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(statsJobsReply) });
       return;
@@ -980,7 +998,7 @@ try {
     const realSystem = await page.$eval('#system-cpu', n => n.textContent);
     interact('Server card (real) — CPU, memory meter and the rest fill from /api/stats/system', /cores/.test(realSystem), realSystem);
     const realRows = await page.$$eval('#jobs-table tr[data-job]', rows => rows.map(r => r.dataset.job));
-    interact('Scheduled jobs (real) — every job has a row', ['backup', 'ai-drafts', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'settings'].every(id => realRows.includes(id)) && !realRows.includes('monitor'), JSON.stringify(realRows));
+    interact('Scheduled jobs (real) — every job has a row', ['backup', 'ai-drafts', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'settings'].every(id => realRows.includes(id)), JSON.stringify(realRows));
 
     statsJobsReply = jobsView('dev', [
       jobRow('backup', 'Prod backup', 'fail', 'failed', { failedParts: 'db', note: 'Covers prod only' }, new Date().toISOString()),
@@ -1059,6 +1077,78 @@ try {
     statsJobsReply = null;
     statsStorageReply = null;
     statsSystemReply = null;
+  }
+
+  // ── I5i: nightly AI drafts switch and time (#605) ─────────────────────────
+  // The real GET is read-only; every PUT is answered by the interceptor above,
+  // so nothing about the dev site's nightly drafts changes and nothing is generated.
+  console.log('\n🌙 I5i — nightly AI drafts card (saves intercepted)');
+  const draftsCard = () => page.evaluate(() => ({
+    enabled: document.getElementById('ai-drafts-enabled')?.checked,
+    disabled: document.getElementById('ai-drafts-enabled')?.disabled,
+    time: document.getElementById('ai-drafts-time')?.value,
+    next: document.getElementById('ai-drafts-next')?.textContent || '',
+    last: document.getElementById('ai-drafts-last')?.textContent || '',
+    source: document.getElementById('ai-drafts-source')?.textContent || '',
+    message: document.getElementById('ai-drafts-message')?.textContent || '',
+    messageColor: document.getElementById('ai-drafts-message')?.style.color || '',
+    imgs: document.querySelectorAll('#ai-drafts-card img').length,
+    genEnabled: !document.getElementById('ai-blog-gen-btn')?.disabled,
+  }));
+  try {
+    // Real data: the card fills from GET /api/ai-blog/schedule
+    consoleErrors.length = 0;
+    await page.goto(`${baseUrl}/admin/ai-blog.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForFunction(() => { const c = document.getElementById('ai-drafts-enabled'); return c && !c.disabled; }, { timeout: 10000 });
+    const real = await draftsCard();
+    interact('AI drafts (real) — the switch and a HH:MM time load from the API', /^\d{2}:\d{2}$/.test(real.time) && /Saved here|Not saved here yet/.test(real.source), JSON.stringify(real));
+    const draftsErrors = consoleErrors.filter(e => !e.includes('zlib'));
+    smoke('AI Dev Blog page — no JS console errors', draftsErrors.length === 0, draftsErrors.join('; '));
+
+    // Stubbed: on, env default, a failed last run with hostile error text
+    aiDraftsReply = {
+      enabled: true, time: '07:30', timezone: 'Europe/London', source: 'env',
+      nextRunAt: '2027-01-15T07:30:00.000Z',
+      lastRun: { result: 'failed', at: '2027-01-14T07:30:00.000Z', error: '<img src=x onerror=alert(1)>' },
+    };
+    await page.goto(`${baseUrl}/admin/ai-blog.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForFunction(() => { const c = document.getElementById('ai-drafts-enabled'); return c && !c.disabled; }, { timeout: 10000 });
+    const on = await draftsCard();
+    interact('AI drafts — saved values shown: switch on, 07:30, next run in UK time',
+      on.enabled === true && on.time === '07:30' && /Next run: .*07:30.*UK time/.test(on.next), JSON.stringify(on));
+    interact('AI drafts — a failed last run says failed, with the reason',
+      /Last run: .*failed/.test(on.last) && /<img src=x/.test(on.last), JSON.stringify(on));
+    smoke('AI drafts — a hostile error renders as text (no <img> in the card)', on.imgs === 0);
+    interact('AI drafts — says AI_BLOG_SCHEDULE is used until something is saved', /AI_BLOG_SCHEDULE/.test(on.source) && /Not saved here yet/.test(on.source), on.source);
+
+    // Turn off and move the time: the PUT carries exactly { enabled, time }
+    aiDraftsPutReply = { status: 200, body: { enabled: false, time: '21:15', timezone: 'Europe/London', source: 'db', nextRunAt: null,
+      lastRun: { result: 'no-activity', at: '2027-01-14T07:30:00.000Z' } } };
+    await page.click('#ai-drafts-enabled');
+    await page.$eval('#ai-drafts-time', (el) => { el.value = '21:15'; });
+    await page.click('#ai-drafts-save-btn');
+    await waitForText(page, '#ai-drafts-message', 'Saved');
+    const put = aiDraftsRequests.at(-1);
+    let putBody = null;
+    try { putBody = JSON.parse(put?.body || 'null'); } catch { /* reported below */ }
+    interact('AI drafts — Save sends PUT { enabled: false, time: "21:15" } (intercepted, not sent)',
+      put?.method === 'PUT' && putBody?.enabled === false && putBody?.time === '21:15' && Object.keys(putBody).length === 2, JSON.stringify(put));
+    const off = await draftsCard();
+    interact('AI drafts — switched off: says so, no next run, last run skipped for no activity',
+      off.enabled === false && /Switched off/.test(off.next) && /skipped, no git or PR activity/.test(off.last) && /Saved here/.test(off.source), JSON.stringify(off));
+    interact('AI drafts — Generate with AI still available when nightly drafts are off', off.genEnabled === true, JSON.stringify(off));
+
+    // A rejected save shows the server's reason in red
+    aiDraftsPutReply = { status: 400, body: { error: 'time: Must be a 24-hour time like 23:59' } };
+    await page.click('#ai-drafts-save-btn');
+    await waitForText(page, '#ai-drafts-message', '24-hour time');
+    const bad = await draftsCard();
+    interact('AI drafts — a 400 shows the reason as an error', /error/.test(bad.messageColor), JSON.stringify(bad));
+  } catch (e) {
+    interact('AI drafts — nightly drafts card', false, e.message);
+  } finally {
+    aiDraftsReply = null;
+    aiDraftsPutReply = null;
   }
 
   // ── I5f: AI Lab page (#642) ──────────────────────────────────────────────

@@ -34,6 +34,21 @@ const STATIC_PAGES = [
   '/admin/workspace/snippets.html', '/admin/workspace/bookmarks.html',
 ];
 
+// ── Time budget
+
+// Each page costs a navigation plus PAGE_SETTLE_MS of waiting for deferred
+// scripts. One test drives every page, so the default 30 s test timeout ran out
+// once the list reached 18 pages (#672). The timeout grows with the list instead:
+// PER_PAGE_BUDGET_MS per page (static pages plus the blog and travel post pages
+// discovered at run time), plus fixed headroom for discovery and slow starts.
+// Playwright applies it per browser project, so Chromium and Firefox each get it.
+const PAGE_SETTLE_MS = 1500;
+const PER_PAGE_BUDGET_MS = 2000;
+const HEADROOM_MS = 30_000;
+const DYNAMIC_PAGE_COUNT = 2; // /blog/post/ and /travel/post/, when content exists
+const PAGE_COUNT_MAX = STATIC_PAGES.length + DYNAMIC_PAGE_COUNT;
+const TEST_TIMEOUT_MS = HEADROOM_MS + PAGE_COUNT_MAX * PER_PAGE_BUDGET_MS;
+
 // ── Dynamic slug discovery ────────────────────────────────────────────────────
 
 // Fetch the first item from an API endpoint and return the value of `field`.
@@ -74,6 +89,9 @@ test.afterAll(() => {
 // sequential approach.
 
 test('all public pages load without unhandled JS errors', async ({ page, baseURL }) => {
+  test.setTimeout(TEST_TIMEOUT_MS);
+  console.log(`  [public-pages] timeout=${TEST_TIMEOUT_MS}ms — up to ${PAGE_COUNT_MAX} pages × ${PER_PAGE_BUDGET_MS}ms + ${HEADROOM_MS}ms headroom`);
+
   // Block POST /api/debug/errors — prevents headless-browser noise from
   // polluting the live client_errors table and triggering false alert emails.
   await page.route('**/api/debug/errors', (route) => {
@@ -145,7 +163,7 @@ test('all public pages load without unhandled JS errors', async ({ page, baseURL
     }
 
     // Allow deferred module imports and inline scripts to finish executing
-    await page.waitForTimeout(1500);
+    await page.waitForTimeout(PAGE_SETTLE_MS);
 
     page.off('pageerror', onPageError);
 
