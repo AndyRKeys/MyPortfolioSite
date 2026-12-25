@@ -170,3 +170,12 @@ export const AI_LAB_WRITE_RATE_LIMIT      = 10;
 
 // status.json older than this means the host daemon is not running
 export const AI_LAB_STATUS_MAX_AGE_MS    = 60 * 1000;      // 1 minute
+
+// GitHub card (#654): open issues and PRs read live from the REST API.
+// Cache is shorter with a token (5000 req/h) than without one (60 req/h).
+export const AI_LAB_GITHUB_CACHE_MS        = 60 * 1000;      // 1 minute
+export const AI_LAB_GITHUB_CACHE_ANON_MS   = 10 * 60 * 1000; // 10 minutes
+export const AI_LAB_GITHUB_ISSUE_LIMIT     = 50;
+export const AI_LAB_GITHUB_PR_LIMIT        = 30;
+// Only the most recently updated PRs get the 3 per-PR detail calls
+export const AI_LAB_GITHUB_PR_DETAIL_LIMIT = 10;
