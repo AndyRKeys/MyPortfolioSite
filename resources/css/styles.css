@@ -3629,6 +3629,7 @@ a.travel-card:visited {
 .workspace [hidden] { display: none; }
 
 .workspace input[type="text"],
+.workspace input[type="number"],
 .workspace input[type="date"],
 .workspace select,
 .workspace textarea {
@@ -3652,11 +3653,11 @@ a.travel-card:visited {
 .workspace .btn-primary { background: var(--color-button); }
 .workspace .btn-danger { background: var(--color-button-danger); }
 
-.workspace :is(select, textarea, input[type="text"], input[type="date"]):focus { border-color: var(--color-link); }
+.workspace :is(select, textarea, input[type="text"], input[type="number"], input[type="date"]):focus { border-color: var(--color-link); }
 .workspace ::placeholder { color: var(--color-text-secondary); opacity: 1; }
 
 /* The type selectors outrank `.admin-card input:focus`, which removes the outline */
-.workspace :is(a, button, summary, select, textarea, input[type="text"], input[type="date"], input[type="checkbox"]):focus-visible,
+.workspace :is(a, button, summary, select, textarea, input[type="text"], input[type="number"], input[type="date"], input[type="checkbox"]):focus-visible,
 .workspace input[type="date"]:focus-within {  /* also covers its calendar button too */
     outline: 2px solid var(--color-link);
     outline-offset: 2px;
@@ -3828,6 +3829,15 @@ a.travel-card:visited {
 .workspace .bookmark-link { flex: 1 1 10rem; display: flex; align-items: center; min-height: 44px; overflow-wrap: anywhere; }
 .bookmark-link.is-blocked { color: var(--color-text-secondary); }
 .bookmark-host { overflow-wrap: anywhere; }
+
+/* Routines (#552) */
+.routine-intro { margin: 0 0 1rem; line-height: 1.45; }
+.routine-paused { padding: 0.1rem 0.5rem; border: 1px solid var(--color-text-muted); border-radius: var(--radius-sm); font-size: 0.8rem; color: var(--color-text-secondary); }
+.routine-row.is-paused .routine-title { color: var(--color-text-secondary); }
+.routine-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.5rem; }
+.routine-task-link { display: flex; align-items: center; min-height: 44px; }
+.routine-badge { color: var(--color-link); text-decoration: none; }
+.routine-badge:hover { text-decoration: underline; }
 
 /* ── AI Lab admin page (#642) ───────────────────────────────────────────────── */
 

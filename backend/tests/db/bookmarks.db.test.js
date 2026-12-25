@@ -110,6 +110,7 @@ describe('summary', () => {
     await createBookmark({ title: 'a', url: 'https://a.example' });
     expect((await api('get', '/workspace/summary')).body).toEqual({
       tasks: { open: 0, overdue: 0, due_today: 0 }, notes: { total: 0 }, snippets: { total: 0 }, bookmarks: { total: 1 },
+      routines: { active: 0, paused: 0 },
     });
   });
 });

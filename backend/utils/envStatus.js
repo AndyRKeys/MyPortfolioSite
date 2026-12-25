@@ -28,6 +28,7 @@ export const OPTIONAL_ENV = [
   'GITHUB_TOKEN',        // higher GitHub API limit for the scheduler
   'GITHUB_READ_TOKEN',   // AI Lab GitHub card (#654); unset shares 60 req/h with the homepage widget
   'ALLOW_TEST_RUNNER_TOKENS', // test-runner tokens off the dev site (#615); unset = dev only
+  'WORKSPACE_ROUTINE_SCHEDULE', // Workspace routines daily job time (#552); unset runs it at 00:05 UK
   'DEPLOY_REPORT_EMAIL', // deploy report email all|failures|off, read by deploy.sh (#689); unset = all
 ];
 

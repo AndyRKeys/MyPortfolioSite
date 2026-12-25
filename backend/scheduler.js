@@ -239,3 +239,6 @@ async function runOnce(now) {
     return { result: 'failed' };
   }
 }
+
+// ── Workspace routines (#552): their own daily job, registered at boot by server.js
+export { startRoutinesJob } from './utils/routinesJob.js';

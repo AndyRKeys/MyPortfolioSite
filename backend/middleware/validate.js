@@ -234,12 +234,36 @@ export const UpdateBookmarkSchema = bookmarkFields.partial()
 
 export const ListBookmarksSchema = ListNotesSchema;
 
+// Routines (#552): recurring chores that create a task when they come due
+const workspaceDate = z.iso.date('Must be a real date, as YYYY-MM-DD')
+  .refine(v => v >= '2000-01-01' && v <= '2099-12-31', 'Must be between 2000 and 2099');
+
+const routineFields = z.object({
+  title:          itemTitle,
+  details:        text.max(10000, 'Must be 10,000 characters or fewer').nullable().optional(),
+  interval_unit:  z.enum(['day', 'week', 'month'], 'Must be day, week or month'),
+  interval_count: z.number('Must be a whole number').int('Must be a whole number')
+    .min(1, 'Must be at least 1').max(365, 'Must be 365 or fewer'),
+  next_due:       workspaceDate,
+  lead_days:      z.number('Must be a whole number').int('Must be a whole number')
+    .min(0, "Can't be negative").max(90, 'Must be 90 or fewer').optional(),
+  active:         z.boolean().optional(),
+  tags:           tagNames.optional(),
+});
+
+export const CreateRoutineSchema = routineFields;
+
+export const UpdateRoutineSchema = routineFields.partial()
+  .refine(changes => Object.keys(changes).length > 0, 'Nothing to change');
+
+export const ListRoutinesSchema = ListNotesSchema;
+
 // ── Dev sample data (#616) ────────────────────────────────────────────────────
 
 // DELETE /dev/seed/older-copies: the older copies the owner was shown and confirmed
 export const OlderCopiesDeleteSchema = z.object({
   items: z.array(z.object({
-    type: z.enum(['blog', 'travel', 'task', 'note', 'snippet', 'bookmark']),
+    type: z.enum(['blog', 'travel', 'task', 'note', 'snippet', 'bookmark', 'routine']),
     id:   z.guid('Must be an item id'),
   }).strict()).min(1, 'Nothing to remove').max(2000, 'Too many items'),
 }).strict();

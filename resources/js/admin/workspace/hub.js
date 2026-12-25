@@ -103,6 +103,7 @@ export function initHub() {
         notes: document.getElementById('workspace-note-counts'),
         snippets: document.getElementById('workspace-snippet-counts'),
         bookmarks: document.getElementById('workspace-bookmark-counts'),
+        routines: document.getElementById('workspace-routine-counts'),
     });
     load();
 }

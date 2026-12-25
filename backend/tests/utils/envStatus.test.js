@@ -12,7 +12,7 @@ import { REQUIRED_ENV } from '../../utils/validateEnv.js';
 const SECRETISH = 'sk-very-secret-value-123';
 const required = Object.fromEntries(REQUIRED_ENV.map((k) => [k, `${k}-${SECRETISH}`]));
 const outlook = { OUTLOOK_CLIENT_ID: SECRETISH, OUTLOOK_CLIENT_SECRET: SECRETISH, OUTLOOK_REFRESH_TOKEN: SECRETISH, OUTLOOK_EMAIL: 'a@b.c' };
-const optional = { ERROR_WEBHOOK_URL: SECRETISH, SERVICE_KEY: SECRETISH, SERVICE_JWT_SECRET: `other-${SECRETISH}`, ANTHROPIC_API_KEY: SECRETISH, GITHUB_TOKEN: SECRETISH, GITHUB_READ_TOKEN: SECRETISH, ALLOW_TEST_RUNNER_TOKENS: 'true', DEPLOY_REPORT_EMAIL: 'all' };
+const optional = { ERROR_WEBHOOK_URL: SECRETISH, SERVICE_KEY: SECRETISH, SERVICE_JWT_SECRET: `other-${SECRETISH}`, ANTHROPIC_API_KEY: SECRETISH, GITHUB_TOKEN: SECRETISH, GITHUB_READ_TOKEN: SECRETISH, ALLOW_TEST_RUNNER_TOKENS: 'true', WORKSPACE_ROUTINE_SCHEDULE: '5 0 * * *', DEPLOY_REPORT_EMAIL: 'all' };
 const full = (over = {}) => ({ ...required, ...outlook, ...optional, ...over });
 
 describe('envRow', () => {
@@ -71,6 +71,12 @@ describe('envRow', () => {
     const r = envRow(full({ GITHUB_TOKEN: undefined, ERROR_WEBHOOK_URL: '', ANTHROPIC_API_KEY: undefined, GITHUB_READ_TOKEN: '', ALLOW_TEST_RUNNER_TOKENS: undefined, DEPLOY_REPORT_EMAIL: undefined }));
     expect(r.state).toBe('ok');
     expect(r.details.optionalUnset).toEqual(['ERROR_WEBHOOK_URL', 'ANTHROPIC_API_KEY', 'GITHUB_TOKEN', 'GITHUB_READ_TOKEN', 'ALLOW_TEST_RUNNER_TOKENS', 'DEPLOY_REPORT_EMAIL']);
+  });
+
+  it('WORKSPACE_ROUTINE_SCHEDULE unset is listed as optional, never a failure (#552: it then runs at 00:05)', () => {
+    const r = envRow(full({ WORKSPACE_ROUTINE_SCHEDULE: undefined }));
+    expect(r.state).toBe('ok');
+    expect(r.details.optionalUnset).toEqual(['WORKSPACE_ROUTINE_SCHEDULE']);
   });
 
   it('required missing outranks the other reasons', () => {
