@@ -47,11 +47,11 @@ it('deletes a tag and keeps the tasks', async () => {
 });
 
 it('counts open, overdue and due-today tasks', async () => {
-  expect((await api('get', '/workspace/summary')).body).toEqual({ tasks: { open: 0, overdue: 0, due_today: 0 }, notes: { total: 0 } });
+  expect((await api('get', '/workspace/summary')).body).toEqual({ tasks: { open: 0, overdue: 0, due_today: 0 }, notes: { total: 0 }, snippets: { total: 0 }, bookmarks: { total: 0 } });
   await createTask({ title: 'late', due_date: addDays(today, -1) });
   await createTask({ title: 'today', due_date: today });
   await createTask({ title: 'undated' });
   const done = await createTask({ title: 'done', due_date: addDays(today, -1) });
   await api('patch', `/workspace/tasks/${done.id}`).send({ done: true });
-  expect((await api('get', '/workspace/summary')).body).toEqual({ tasks: { open: 3, overdue: 1, due_today: 1 }, notes: { total: 0 } });
+  expect((await api('get', '/workspace/summary')).body).toEqual({ tasks: { open: 3, overdue: 1, due_today: 1 }, notes: { total: 0 }, snippets: { total: 0 }, bookmarks: { total: 0 } });
 });

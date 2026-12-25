@@ -9,7 +9,7 @@ import { createMessenger } from '../utils/messenger.js';
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-// "18 posts, 8 travel memories, 14 tasks and 6 notes" (zero counts left out)
+// "18 posts, 8 travel memories, 14 tasks, 6 notes, 6 snippets and 6 bookmarks" (zero counts left out)
 function describeCounts(c) {
     const parts = [
         c.blog        && plural(c.blog, 'post'),
@@ -17,12 +17,14 @@ function describeCounts(c) {
         c.other_posts && plural(c.other_posts, 'other post'),
         c.tasks       && plural(c.tasks, 'task'),
         c.notes       && plural(c.notes, 'note'),
+        c.snippets    && plural(c.snippets, 'snippet'),
+        c.bookmarks   && plural(c.bookmarks, 'bookmark'),
     ].filter(Boolean);
     if (!parts.length) return 'nothing';
     return parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
 }
 
-const TYPE_LABEL = { blog: 'Post', travel: 'Travel memory', task: 'Task', note: 'Note' };
+const TYPE_LABEL = { blog: 'Post', travel: 'Travel memory', task: 'Task', note: 'Note', snippet: 'Snippet', bookmark: 'Bookmark' };
 
 async function readJson(res) {
     return res.json().catch(() => ({}));

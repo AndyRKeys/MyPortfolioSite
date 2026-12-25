@@ -180,12 +180,66 @@ export const ListNotesSchema = z.object({
   tag: z.guid('Must be a tag id').optional(),
 });
 
+// Snippets (#551): the body is kept exactly as typed, spaces and all
+const snippetFields = z.object({
+  title:       itemTitle,
+  body:        text.max(20000, 'Must be 20,000 characters or fewer')
+    .refine(v => v.trim().length > 0, 'Snippet text is required'),
+  // Lower-case, and a blank one means none: "Bash " and "bash" are one language
+  language:    text.trim().toLowerCase().max(30, 'Must be 30 characters or fewer')
+    .transform(v => v || null).nullable().optional(),
+  description: text.max(2000, 'Must be 2,000 characters or fewer').nullable().optional(),
+  tags:        tagNames.optional(),
+});
+
+export const CreateSnippetSchema = snippetFields;
+
+export const UpdateSnippetSchema = snippetFields.partial()
+  .refine(changes => Object.keys(changes).length > 0, 'Nothing to change');
+
+export const ListSnippetsSchema = ListNotesSchema;
+
+// Bookmarks (#551): only http and https links, so a saved link can never run
+// script (javascript:), carry a page (data:) or open a local file (file:).
+// Returns why url can't be saved, or null if it can. The browser checks again
+// before it shows a link (resources/js/admin/workspace/item-format.js).
+export function bookmarkUrlProblem(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return 'Must be a full link, starting http:// or https://';
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return 'Only http:// and https:// links can be saved';
+  return null;
+}
+
+const bookmarkUrl = text.trim().min(1, 'Link is required').max(2000, 'Must be 2,000 characters or fewer')
+  .superRefine((v, ctx) => {
+    const problem = bookmarkUrlProblem(v);
+    if (problem) ctx.addIssue({ code: 'custom', message: problem });
+  });
+
+const bookmarkFields = z.object({
+  title:       itemTitle,
+  url:         bookmarkUrl,
+  description: text.max(2000, 'Must be 2,000 characters or fewer').nullable().optional(),
+  tags:        tagNames.optional(),
+});
+
+export const CreateBookmarkSchema = bookmarkFields;
+
+export const UpdateBookmarkSchema = bookmarkFields.partial()
+  .refine(changes => Object.keys(changes).length > 0, 'Nothing to change');
+
+export const ListBookmarksSchema = ListNotesSchema;
+
 // ── Dev sample data (#616) ────────────────────────────────────────────────────
 
 // DELETE /dev/seed/older-copies: the older copies the owner was shown and confirmed
 export const OlderCopiesDeleteSchema = z.object({
   items: z.array(z.object({
-    type: z.enum(['blog', 'travel', 'task', 'note']),
+    type: z.enum(['blog', 'travel', 'task', 'note', 'snippet', 'bookmark']),
     id:   z.guid('Must be an item id'),
   }).strict()).min(1, 'Nothing to remove').max(2000, 'Too many items'),
 }).strict();

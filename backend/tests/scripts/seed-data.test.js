@@ -4,7 +4,9 @@
  * there" is decided — are unique within each type.
  */
 import { describe, it, expect } from 'vitest';
-import { BLOG_POSTS, TRAVEL_MEMORIES, WORKSPACE_TASKS, WORKSPACE_NOTES } from '../../scripts/seed-data.js';
+import {
+  BLOG_POSTS, TRAVEL_MEMORIES, WORKSPACE_TASKS, WORKSPACE_NOTES, WORKSPACE_SNIPPETS, WORKSPACE_BOOKMARKS,
+} from '../../scripts/seed-data.js';
 import { SAMPLE_KINDS, SAMPLE_TYPES } from '../../utils/devSeed.js';
 
 describe('sample data list', () => {
@@ -13,10 +15,18 @@ describe('sample data list', () => {
     expect(BLOG_POSTS.filter((p) => !p.publish)).toHaveLength(3);
     expect(TRAVEL_MEMORIES.filter((p) => !p.publish)).toHaveLength(2);
     expect(WORKSPACE_NOTES.filter((n) => n.pinned)).toHaveLength(2);
+    expect([WORKSPACE_SNIPPETS.length, WORKSPACE_BOOKMARKS.length]).toEqual([6, 6]);
+  });
+
+  it('snippets are saved exactly as listed, and one holds HTML to show it stays text (#551)', () => {
+    for (const sample of WORKSPACE_SNIPPETS) {
+      expect(SAMPLE_KINDS.snippet.schema.parse(SAMPLE_KINDS.snippet.toBody(sample)).body).toBe(sample.body);
+    }
+    expect(WORKSPACE_SNIPPETS.some((x) => x.body.includes('<script>'))).toBe(true);
   });
 
   it('devSeed covers every type, in order', () => {
-    expect(SAMPLE_TYPES).toEqual(['blog', 'travel', 'task', 'note']);
+    expect(SAMPLE_TYPES).toEqual(['blog', 'travel', 'task', 'note', 'snippet', 'bookmark']);
   });
 
   it.each(SAMPLE_TYPES)('every %s passes the create schema, as given', (type) => {
