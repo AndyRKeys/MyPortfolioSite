@@ -206,7 +206,7 @@ Co-Authored-By: <actual model name> <noreply@anthropic.com>
 This SSHs into the server (`ak-home-server`), runs `switch-branch.sh main` to update the working tree, then runs `deploy.sh --env prod`, which:
 
 1. Validates `.env` and checks prerequisites
-2. Builds and restarts containers via `docker compose up -d --build` (unified `docker-compose.yml`, project `portfolio_prod`)
+2. Builds and restarts containers via `docker compose up -d --build` (unified `docker-compose.yml`, project `portfolio_prod`), then starts or recreates the host's Ollama container if it is down (`ensure_ollama`, warning only, #651)
 3. Runs health checks and rolls back automatically on failure
 4. Runs regression smoke tests and reports the outcome
 
@@ -267,7 +267,7 @@ scripts/
 │   ├── install-deploy-daemon.sh  Installs the daemon to ~/.local/lib/deploy-daemon (systemd runs that copy)
 │   ├── check-server-ready.sh   Read-only prerequisite check for a new server
 │   └── server-setup.sh         First-time Ubuntu Server provisioning
-├── config/                     Nginx templates, security headers, systemd unit
+├── config/                     Nginx templates, security headers, systemd unit, Ollama container settings (ollama.sh, #651)
 ├── backup/
 │   ├── db-backup.sh            Daily database and uploads backup (cron)
 │   ├── db-restore.sh           Restore a database dump
@@ -276,7 +276,8 @@ scripts/
 ├── monitoring/                 monitor.sh, install-monitor.sh, watch-logs.sh
 ├── setup/                      Dev certs, systemd autostart, Claude Code session at boot (install-claude-session.sh, #641) and the AI Lab daemon (ai-lab-daemon.sh, #642), nuclear-rebuild.sh
 ├── ops/
-│   ├── server-update.ps1       Install OS updates over SSH
+│   ├── server-update.ps1       Install OS updates over SSH, then check containers came back
+│   ├── container-check.sh      Post-update check: always/unless-stopped containers running, NVIDIA reboot needed? (#651)
 │   ├── claude-session.ps1      Attach to the server's Claude Code tmux session, starting it if needed (#641)
 │   ├── generate-service-token.js  Scoped JWTs for deploy automation
 │   ├── migration-*.sh          Capture, back up and restore for a host migration
@@ -287,6 +288,7 @@ scripts/
 ├── tests/
 │   ├── test-regression.sh      Post-deploy HTTP smoke suite
 │   ├── test-deploy-rollback.sh Deploy rollback unit tests (CI)
+│   ├── test-ollama-container-safety.sh  Rollback prune stays in the project; ensure_ollama; container-check.sh (CI)
 │   ├── test-log-rotate.sh      rotate-log.sh unit tests (CI)
 │   ├── test-backup.sh          Backup and offsite sync unit tests (CI)
 │   ├── test-restore.sh         Database restore tests on real PostgreSQL (CI)

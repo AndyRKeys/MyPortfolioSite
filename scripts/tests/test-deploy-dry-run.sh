@@ -33,6 +33,9 @@ cp "$ROOT/.env.dev-server.example" "$WORK/seed/.env.dev-server.example"
 printf 'services: {}\n' > "$WORK/seed/docker-compose.yml"
 printf '.env\n.env.*\n!.env.dev-server.example\n' > "$WORK/seed/.gitignore"
 echo one > "$WORK/seed/page.html"
+# #652: the host scripts installer is in the branch, so a dry run can name it
+mkdir -p "$WORK/seed/scripts/setup"
+cp "$ROOT/scripts/setup/install-claude-session.sh" "$ROOT/scripts/setup/claude-session-launch.sh" "$ROOT/scripts/setup/ai-lab-daemon.sh" "$WORK/seed/scripts/setup/"
 git -C "$WORK/seed" add -A
 git -C "$WORK/seed" -c user.email=t@example.invalid -c user.name=t commit -qm base
 git -C "$WORK/seed" push -q origin HEAD:dev 2>/dev/null
@@ -129,6 +132,24 @@ assert_has "final summary names target and current commits" "commit: +[0-9a-f]{7
 assert_lacks "docker: no up, down, build, exec, stop, rm or restart" "docker .*( up | down| build| exec | stop| rm | restart)" "$CALLS"
 assert_has "docker: the only container is the throwaway nginx -t (run --rm)" "docker compose -f .* run --rm --no-deps nginx nginx -t" "$CALLS"
 assert_lacks "docker: no unexpected calls" "unexpected call" "$WORK/out.log"
+
+echo "── deploy.sh --dry-run --install-host-scripts (#652): reports, installs nothing"
+# An installed copy of the AI Lab scripts that a real refresh would replace
+INST="$WORK/.local/lib/claude-session"; mkdir -p "$INST"
+echo "# old launcher" > "$INST/claude-session-launch.sh"; echo "# old daemon" > "$INST/ai-lab-daemon.sh"
+inst_before=$(cat "$INST"/* | sha256sum); before=$(state); listing > "$WORK/files.before"
+HOME="$WORK" PATH="$STUB:$PATH" bash "$ROOT/scripts/deploy/deploy.sh" --env dev feature/x --dry-run --install-host-scripts --auto-yes < /dev/null > "$WORK/out.log" 2>&1
+rc=$?
+assert_eq "exits 0" "$rc" "0"
+assert_has "ends on the DRY RUN banner" "DEPLOY DRY RUN — dev —" "$LOG"
+assert_has "names the installer, the branch and the target commit, status=dry-run" "\[deploy:host-scripts\] (step=[0-9]+ )?installer=claude-session branch=feature/x sha=[0-9a-f]{7} status=dry-run$" "$LOG"
+assert_has "says what it would run" "would run scripts/setup/install-claude-session.sh --refresh from feature/x @ [0-9a-f]{7} once every check has passed \(nothing installed now\)" "$LOG"
+assert_lacks "the installer never ran" "\[claude-session-install\]" "$LOG"
+assert_eq "installed copies unchanged" "$(cat "$INST"/* | sha256sum)" "$inst_before"
+assert_eq "checkout and .env unchanged" "$(state)" "$before"
+listing > "$WORK/files.after"
+if diff "$WORK/files.before" "$WORK/files.after" > "$WORK/files.diff"; then pass "no file created or removed (no INSTALLED record)"; else fail "files created or removed:"; sed 's/^/      | /' "$WORK/files.diff"; fi
+rm -rf "$WORK/.local"
 
 echo "── deploy.sh --dry-run without origin/<branch>"
 before=$(state)

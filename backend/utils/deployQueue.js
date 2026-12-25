@@ -28,7 +28,14 @@ export const DEPLOY_OPTIONS = {
   seed:            { flag: '--seed',            envs: ['dev'] },
   dry_run:         { flag: '--dry-run',         envs: ['dev', 'prod'] },
   skip_regression: { flag: '--skip-regression', envs: ['dev'] },
+  // #652: after a clean dev deploy, refresh the sudo-free host installs
+  // (HOST_SCRIPT_INSTALLERS in deploy-lib-checks.sh) from the deployed branch
+  install_host_scripts: { flag: '--install-host-scripts', envs: ['dev'] },
 };
+
+// What a daemon from #616 applies: its features file has no options= line
+// (#652). A newer daemon lists its names, and the backend queues only those.
+export const LEGACY_DAEMON_OPTIONS = ['seed', 'dry_run', 'skip_regression'];
 
 // The options the page may offer in this env, in display order
 export function deployOptionsFor(env) {
@@ -70,8 +77,10 @@ export const DAEMON_FEATURES_MAX_AGE_MS = 60_000;
 export const OPTIONS_TRIGGER_EXT = '.opts';
 export const PLAIN_TRIGGER_EXT = '.json';
 
-// { supported, reason, ageSeconds?, instance? } — reason is ok | missing |
-// old-daemon (file without deploy_options=1 / options_queue=opts) | stale.
+// { supported, reason, ageSeconds?, instance?, options? } — reason is ok |
+// missing | old-daemon (file without deploy_options=1 / options_queue=opts) |
+// stale. options (#652): the option names this daemon applies, from its
+// options= line (known names only), or LEGACY_DAEMON_OPTIONS without one.
 // Read through a file handle: route tests mock fs/promises.stat.
 export async function daemonOptionsStatus({ now = Date.now() } = {}) {
   const queueDir = process.env.DEPLOY_QUEUE_DIR || '/deploy-queue';
@@ -88,13 +97,17 @@ export async function daemonOptionsStatus({ now = Date.now() } = {}) {
     if (!/^deploy_options=1$/m.test(text) || !/^options_queue=opts$/m.test(text) || !instance) {
       return { supported: false, reason: 'old-daemon' };
     }
+    const listed = text.match(/^options=([a-z_,]{0,200})$/m)?.[1];
+    const options = listed === undefined
+      ? [...LEGACY_DAEMON_OPTIONS]
+      : listed.split(',').filter((name) => Object.hasOwn(DEPLOY_OPTIONS, name));
     const ageMs = now - st.mtimeMs;
     const ageSeconds = Math.round(ageMs / 1000);
     // A future mtime beyond the limit is as suspect as an old one
     if (!Number.isFinite(ageMs) || Math.abs(ageMs) > DAEMON_FEATURES_MAX_AGE_MS) {
-      return { supported: false, reason: 'stale', ageSeconds, instance };
+      return { supported: false, reason: 'stale', ageSeconds, instance, options };
     }
-    return { supported: true, reason: 'ok', ageSeconds, instance };
+    return { supported: true, reason: 'ok', ageSeconds, instance, options };
   } catch {
     return { supported: false, reason: 'missing' };
   } finally {
@@ -104,6 +117,55 @@ export async function daemonOptionsStatus({ now = Date.now() } = {}) {
 
 export async function daemonSupportsOptions() {
   return (await daemonOptionsStatus()).supported;
+}
+
+// ── Host scripts install record (#652)
+// install-claude-session.sh writes where the installed host scripts came from
+// to ~/deploy-queue/.host-scripts (one host, so both sites read the same file).
+// Returns { installer, branch, commit, installed_at, state, released } or null when
+// there is no record. Every field is checked: anything else is left out, and a
+// record without a valid branch is treated as unreadable. Display only — it
+// never decides what runs. state (#652 review) is partial when the installer
+// stopped after replacing a copy: never released, whatever the branch.
+export const HOST_SCRIPTS_FILE = '.host-scripts';
+const HOST_SCRIPTS_FIELDS = {
+  installer:    /^[a-z0-9-]{1,40}$/,
+  branch:       /^[A-Za-z0-9._/-]{1,100}$/,
+  commit:       /^(?:[0-9a-f]{40}|unknown)$/,
+  installed_at: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/,
+  state:        /^(?:complete|partial)$/,
+};
+
+export async function readHostScriptsRecord() {
+  const queueDir = process.env.DEPLOY_QUEUE_DIR || '/deploy-queue';
+  let fh;
+  try {
+    fh = await fsPromises.open(path.join(queueDir, HOST_SCRIPTS_FILE), 'r');
+  } catch {
+    return null;
+  }
+  try {
+    const { buffer, bytesRead } = await fh.read({ buffer: Buffer.alloc(4096), position: 0 });
+    const text = buffer.subarray(0, bytesRead).toString('utf8');
+    const record = {};
+    for (const [key, re] of Object.entries(HOST_SCRIPTS_FIELDS)) {
+      const value = text.match(new RegExp(`^${key}=(.*)$`, 'm'))?.[1];
+      if (value !== undefined && re.test(value)) record[key] = value;
+    }
+    if (!record.branch) {
+      logger.warn({ file: HOST_SCRIPTS_FILE }, '[deploy-status] host scripts record unreadable — no valid branch=, not shown');
+      return null;
+    }
+    // Records from before the state field were only written after a full run
+    const state = record.state ?? 'complete';
+    return { installer: record.installer ?? 'unknown', branch: record.branch, commit: record.commit ?? 'unknown',
+      installed_at: record.installed_at ?? null, state, released: record.branch === 'main' && state === 'complete' };
+  } catch (err) {
+    logger.warn({ err: err.message }, '[deploy-status] host scripts record could not be read');
+    return null;
+  } finally {
+    await fh.close().catch(() => {});
+  }
 }
 
 // Run IDs (#632): the backend puts one in every trigger; the daemon writes

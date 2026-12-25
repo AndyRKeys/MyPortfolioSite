@@ -8,6 +8,9 @@
  * says it applies them (.daemon-features in the queue folder, naming the option
  * queue and refreshed by its heartbeat within a minute): an older daemon would
  * ignore them, and a ticked Dry run would deploy for real.
+ * Install host scripts (#652, --install-host-scripts): dev only, and only
+ * when the daemon lists it in its options= line (a #616 daemon has none and
+ * would refuse the run): otherwise a 409, nothing queued.
  * Prod is in deploy-options-prod.test.js.
  */
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
@@ -62,6 +65,11 @@ const deploy = (body) => request(app).post('/deploy').set('Authorization', auth(
 
 let queueDir;
 const FRESH = 'deploy_options=1\noptions_queue=opts\ninstance=0123abcd\npid=1\n';
+// A daemon from #652 on: lists the options it applies
+const FRESH_652 = `${FRESH}options=seed,dry_run,skip_regression,install_host_scripts\n`;
+const DEV_OPTIONS = ['seed', 'dry_run', 'skip_regression', 'install_host_scripts'];
+const SHA = 'abcdef0123456789abcdef0123456789abcdef01';
+const hostRecord = (text) => writeFileSync(join(queueDir, '.host-scripts'), text);
 const daemonFeatures = (text) => writeFileSync(join(queueDir, '.daemon-features'), text);
 // Backdate the features file, as a daemon that stopped beating would leave it
 const ageFeatures = (seconds) => {
@@ -117,7 +125,7 @@ describe('POST /deploy on dev — options accepted (#616)', () => {
     ['no options field', undefined],
     ['options null', null],
     ['options {}', {}],
-    ['all false', { seed: false, dry_run: false, skip_regression: false }],
+    ['all false', { seed: false, dry_run: false, skip_regression: false, install_host_scripts: false }],
   ])('%s: queues exactly as before #616 (no options in the trigger)', async (_label, options) => {
     const res = await deploy({ branch: 'dev', options });
     expect(res.status).toBe(200);
@@ -220,19 +228,107 @@ describe('POST /deploy on dev — options refused, nothing queued (#616)', () =>
 describe('GET /deploy/status — options for the page (#616)', () => {
   it('lists the dev options and says the daemon applies them', async () => {
     const res = await request(app).get('/deploy/status').set('Authorization', auth());
-    expect(res.body).toMatchObject({ env: 'dev', deploy_options: ['seed', 'dry_run', 'skip_regression'], options_supported: true, options_reason: 'ok' });
+    expect(res.body).toMatchObject({ env: 'dev', deploy_options: DEV_OPTIONS, options_supported: true, options_reason: 'ok' });
   });
 
   it('options_supported is false without the features file', async () => {
     rmSync(join(queueDir, '.daemon-features'));
     const res = await request(app).get('/deploy/status').set('Authorization', auth());
-    expect(res.body).toMatchObject({ deploy_options: ['seed', 'dry_run', 'skip_regression'], options_supported: false, options_reason: 'missing' });
+    expect(res.body).toMatchObject({ deploy_options: DEV_OPTIONS, options_supported: false, options_reason: 'missing', daemon_options: [] });
+  });
+
+  it('#652: daemon_options — a #616 daemon applies the first three only, a newer one all four', async () => {
+    let res = await request(app).get('/deploy/status').set('Authorization', auth());
+    expect(res.body.daemon_options).toEqual(['seed', 'dry_run', 'skip_regression']);
+    daemonFeatures(FRESH_652);
+    res = await request(app).get('/deploy/status').set('Authorization', auth());
+    expect(res.body.daemon_options).toEqual(DEV_OPTIONS);
   });
 
   it('options_supported is false, reason stale, when the heartbeat stopped', async () => {
     ageFeatures(90);
     const res = await request(app).get('/deploy/status').set('Authorization', auth());
     expect(res.body).toMatchObject({ options_supported: false, options_reason: 'stale' });
+  });
+});
+
+describe('Install host scripts (#652)', () => {
+  it('queued with a daemon that lists it, as a plain name (the daemon maps it to its fixed flag)', async () => {
+    daemonFeatures(FRESH_652);
+    const res = await deploy({ branch: 'feature/x', options: { install_host_scripts: true } });
+    expect(res.status).toBe(200);
+    expect(writeQueueTrigger).toHaveBeenCalledWith('dev', { rollbackSha: null, branch: 'feature/x', runId: expect.any(String), options: ['install_host_scripts'] });
+    expect(res.text).toContain('options: install host scripts');
+  });
+
+  it('appears in the audit entry with the branch', async () => {
+    daemonFeatures(FRESH_652);
+    await deploy({ branch: 'feature/x', options: { install_host_scripts: true, dry_run: true } });
+    expect(logAudit).toHaveBeenCalledWith(expect.anything(), 'deploy.start', 'deploy', null,
+      expect.objectContaining({ env: 'dev', branch: 'feature/x', options: ['dry_run', 'install_host_scripts'] }));
+  });
+
+  it('409 option-unsupported from a #616 daemon (no options= line): nothing queued, logged', async () => {
+    const warn = vi.spyOn(logger, 'warn');
+    const res = await deploy({ branch: 'dev', options: { install_host_scripts: true, seed: true } });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ reason: 'option-unsupported' });
+    expect(res.body.error).toMatch(/too old for: install host scripts/);
+    expect(writeQueueTrigger).not.toHaveBeenCalled();
+    expect(logAudit).not.toHaveBeenCalled();
+    expect(warn.mock.calls.some(([, msg]) => /^\[deploy\] options refused — daemon instance=0123abcd does not apply install_host_scripts, nothing queued/.test(msg))).toBe(true);
+  });
+
+  it('the older daemon still takes the options it knows', async () => {
+    const res = await deploy({ branch: 'dev', options: { seed: true, install_host_scripts: false } });
+    expect(res.status).toBe(200);
+    expect(writeQueueTrigger).toHaveBeenCalledWith('dev', expect.objectContaining({ options: ['seed'] }));
+  });
+
+  it.each([
+    ['a string', 'true'],
+    ['a number', 1],
+    ['null', null],
+    ['a branch name', 'feature/x'],
+  ])('%s as the value → 400, nothing queued', async (_label, value) => {
+    daemonFeatures(FRESH_652);
+    const res = await request(app).post('/deploy').set('Authorization', auth())
+      .set('Content-Type', 'application/json')
+      .send(JSON.stringify({ branch: 'dev', options: { install_host_scripts: value } }));
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/must be true or false/);
+    expect(writeQueueTrigger).not.toHaveBeenCalled();
+  });
+
+  it('401 without a login, nothing queued', async () => {
+    daemonFeatures(FRESH_652);
+    const res = await request(app).post('/deploy').send({ options: { install_host_scripts: true } });
+    expect(res.status).toBe(401);
+    expect(writeQueueTrigger).not.toHaveBeenCalled();
+  });
+
+  it('status: host_scripts is null with no install record', async () => {
+    const res = await request(app).get('/deploy/status').set('Authorization', auth());
+    expect(res.body.host_scripts).toBeNull();
+  });
+
+  it('status: host_scripts names the branch and commit, released only for main', async () => {
+    hostRecord(`installer=claude-session\nbranch=feature/x\ncommit=${SHA}\ninstalled_at=2026-12-24T10:00:00Z\n`);
+    let res = await request(app).get('/deploy/status').set('Authorization', auth());
+    expect(res.body.host_scripts).toEqual({ installer: 'claude-session', branch: 'feature/x', commit: SHA, installed_at: '2026-12-24T10:00:00Z', state: 'complete', released: false });
+    hostRecord(`installer=claude-session\nbranch=main\ncommit=${SHA}\ninstalled_at=2026-12-24T11:00:00Z\n`);
+    res = await request(app).get('/deploy/status').set('Authorization', auth());
+    expect(res.body.host_scripts).toMatchObject({ branch: 'main', released: true });
+    // #652 review: a refresh that stopped part-way is a warning even on main
+    hostRecord(`installer=claude-session\nbranch=main\ncommit=${SHA}\nstate=partial\n`);
+    res = await request(app).get('/deploy/status').set('Authorization', auth());
+    expect(res.body.host_scripts).toMatchObject({ branch: 'main', state: 'partial', released: false });
+  });
+
+  it('status: an unreadable record is left out, never passed through', async () => {
+    hostRecord('branch=<img src=x onerror=alert(1)>\n');
+    const res = await request(app).get('/deploy/status').set('Authorization', auth());
+    expect(res.body.host_scripts).toBeNull();
   });
 });
 

@@ -12,6 +12,7 @@
 #
 # Usage:
 #   deploy.sh --env dev  [branch] [--skip-regression] [--quiet] [--dry-run] [--seed]
+#                        [--install-host-scripts]
 #   deploy.sh --env prod [--rollback <sha>] [--skip-regression] [--quiet] [--dry-run]
 #
 # --seed:    dev only. After a deploy that passed every check, adds the sample
@@ -19,9 +20,17 @@
 #            list in backend/scripts/seed-data.js). Skips what's already there.
 #            A seeding failure doesn't roll back.
 #
-# The dev Deploy page can also send --seed, --dry-run and --skip-regression
-# (prod: --dry-run only) through the queued trigger; deploy-daemon.sh checks
-# them and passes these fixed flags (#616).
+# --install-host-scripts: dev only (#652). After a deploy that passed every
+#            check, runs the allowlisted sudo-free refresh installers
+#            (HOST_SCRIPT_INSTALLERS in deploy-lib-checks.sh: today only
+#            install-claude-session.sh --refresh) from this checkout at the
+#            deployed commit. The installed copies keep running after a reboot
+#            until main is reinstalled. A failure is a WARN, never a rollback;
+#            with --dry-run it only says what it would run.
+#
+# The dev Deploy page can also send --seed, --dry-run, --skip-regression and
+# --install-host-scripts (prod: --dry-run only) through the queued trigger;
+# deploy-daemon.sh checks them and passes these fixed flags (#616, #652).
 #
 # --dry-run: read-only (#616 review). Never switches or resets the checkout
 #            (the caller only fetches origin/<branch>); compares the checkout
@@ -66,9 +75,10 @@ DEPLOY_QUIET=0
 DRY_RUN=0
 AUTO_YES=0
 SEED=0
+INSTALL_HOST_SCRIPTS=0
 
 usage() {
-  echo "Usage: deploy.sh --env dev  [branch] [--skip-regression] [--quiet] [--dry-run] [--seed]" >&2
+  echo "Usage: deploy.sh --env dev  [branch] [--skip-regression] [--quiet] [--dry-run] [--seed] [--install-host-scripts]" >&2
   echo "       deploy.sh --env prod [--rollback <sha>] [--skip-regression] [--quiet] [--dry-run]" >&2
 }
 
@@ -81,6 +91,7 @@ while [[ $# -gt 0 ]]; do
     --dry-run)         DRY_RUN=1; shift ;;
     --auto-yes|--yes)  AUTO_YES=1; shift ;;
     --seed)            SEED=1; shift ;;
+    --install-host-scripts) INSTALL_HOST_SCRIPTS=1; shift ;;
     --*)               echo "[ERROR] Unknown option: $1" >&2; usage; exit 1 ;;
     *)
       # Positional arg: branch name (dev passes branch as first positional arg)
@@ -99,6 +110,16 @@ fi
 
 if [ "$SEED" = "1" ] && [ "$DEPLOY_ENV" != "dev" ]; then
   echo "[ERROR] --seed is for dev only: it adds sample posts and tasks" >&2
+  exit 1
+fi
+
+if [ "$INSTALL_HOST_SCRIPTS" = "1" ] && [ "$DEPLOY_ENV" != "dev" ]; then
+  echo "[ERROR] --install-host-scripts is for dev only: prod's host scripts are refreshed from main by every prod deploy" >&2
+  exit 1
+fi
+
+if [ "$INSTALL_HOST_SCRIPTS" = "1" ] && [ -n "$ROLLBACK_SHA" ]; then
+  echo "[ERROR] --install-host-scripts and --rollback cannot be used together" >&2
   exit 1
 fi
 
@@ -368,6 +389,7 @@ if [ -n "$ROLLBACK_SHA" ]; then
   git reset --hard "$ROLLBACK_SHA" 2>&1 | tee -a "$LOG_FILE" || ddie "git reset to rollback SHA failed"
 
   compose_up_with_rollback "$BACKEND_SERVICE"
+  ensure_ollama || true   # warning only (#651)
   POST_SHA=$(git rev-parse HEAD)
   dlog "$(date -u +'%Y-%m-%dT%H:%M:%SZ') rollback $PRE_SHA → $POST_SHA" >> "$LOG_FILE"
   dsection "Rollback complete"
@@ -445,6 +467,7 @@ if [ "$DRY_RUN" = "1" ]; then
   [ "$SKIP_REGRESSION"   = "0" ] && dinfo "  regression:    would run smoke tests"
   [ "$RUN_BACKUP_CHECK"  = "1" ] && dinfo "  backup check:  would warn if backups absent/stale"
   [ "$SEED"              = "1" ] && dinfo "  seed:          would add sample data once every check has passed"
+  [ "$INSTALL_HOST_SCRIPTS" = "1" ] && describe_host_scripts_install
   dinfo ""
   dinfo "Nothing was changed: no switch, rebuild, restart, .env edit, backup or rollback."
   dinfo "Re-run without --dry-run to perform the actual deploy."
@@ -455,6 +478,12 @@ if [ "$DRY_RUN" = "1" ]; then
 fi
 
 compose_up_with_rollback "$BACKEND_SERVICE"
+
+# ── Ollama (#651) ─────────────────────────────────────────────────────────────
+# Starts or recreates the host's Ollama container if it's down. Warning only:
+# never fails or rolls back the deploy. OLLAMA_ENSURE=0 skips it.
+
+ensure_ollama || true
 
 # ── Schema + maintenance ──────────────────────────────────────────────────────
 
@@ -514,6 +543,11 @@ fi
 # Only after a clean deploy. A failure is reported below but never rolls back.
 
 [ "$SEED" = "1" ] && run_dev_seed
+
+# ── Host scripts (dev, --install-host-scripts, #652) ──────────────────────────
+# Only after a clean deploy, from the deployed commit. A failure is a WARN.
+
+[ "$INSTALL_HOST_SCRIPTS" = "1" ] && install_host_scripts
 
 # ── Post-deploy email (prod) ──────────────────────────────────────────────────
 # Real email to ADMIN_EMAIL proving mail delivery — only after a clean deploy.

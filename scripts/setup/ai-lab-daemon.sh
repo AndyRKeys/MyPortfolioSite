@@ -12,7 +12,8 @@
 #                "env":"…","session_id":"…" (resume only), "window_id":"@<n>" (close only)}
 #   wake    claude-session-launch.sh (starts the session if absent; never replaces one)
 #   new     claude-session-launch.sh --new (a fresh conversation in the configured DIR, in its
-#           own n-<MMDD-HHMMSS> window; the trigger carries no folder, prompt or command)
+#           own n-<MMDD-HHMMSS> window; the trigger carries no folder, prompt or command. The
+#           launcher's own fixed startup prompts (#660) need nothing from here)
 #   resume  claude-session-launch.sh --resume ID --dir FOLDER. ID must be in this
 #           daemon's own fresh recent list, and FOLDER comes from that list: no prompt
 #           text, folder or command is ever taken from a trigger. A conversation that

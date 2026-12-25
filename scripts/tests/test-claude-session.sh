@@ -28,6 +28,7 @@ echo "tmux $*" >> "$STATE/calls"
 case "$1" in
   has-session) [ -e "$STATE/sessions/${3#=}" ] ;;
   new-session)
+    printf '%s' "${@: -1}" > "$STATE/last_cmd"
     name=""; win=""; while [ $# -gt 0 ]; do [ "$1" = -s ] && name="$2"; [ "$1" = -n ] && win="$2"; shift; done
     if [ -n "${TMUX_STUB_RACE:-}" ]; then touch "$STATE/sessions/$name"; exit 1; fi
     [ -n "${TMUX_STUB_FAIL:-}" ] && exit 1
@@ -41,6 +42,7 @@ case "$1" in
     awk -v n="$id" 'NR-1 != n' "$STATE/windows" > "$STATE/windows.tmp"; mv "$STATE/windows.tmp" "$STATE/windows"
     [ -s "$STATE/windows" ] || rm -f "$STATE/sessions/"* ;;
   new-window)
+    printf '%s' "${@: -1}" > "$STATE/last_cmd"
     win=""; while [ $# -gt 0 ]; do [ "$1" = -n ] && win="$2"; shift; done
     [ -n "${TMUX_STUB_FAIL:-}" ] && exit 1
     echo "$win" >> "$STATE/windows" ;;
@@ -52,6 +54,8 @@ esac
 EOF
 cat > "$STUBS/claude" <<'EOF'
 #!/usr/bin/env bash
+# Records each argv entry on its own line when replayed by the startup-prompt tests
+if [ -n "${CLAUDE_ARGV_LOG:-}" ]; then printf 'ARG<%s>\n' "$@" > "$CLAUDE_ARGV_LOG"; fi
 exit 0
 EOF
 cat > "$STUBS/logger" <<'EOF'
@@ -216,9 +220,12 @@ assert "bad resume id + --validate-only: exit 2" '[ "$rc" -eq 2 ]'
 
 echo "── launcher: new conversation"
 
+# #660: one initial prompt argument, the skill command first, then the instruction
+STARTUP_ARG="'/superpowers:using-superpowers Familiarise yourself with the project and its key documents and recap'"
+
 reset
 launch --new; rc=$?
-assert "new, no session: new-session with an n-<MMDD-HHMMSS> window and the remote command, no --resume" '[ "$rc" -eq 0 ] && new_session_line | grep -qE -- "-n n-[0-9]{4}-[0-9]{6} " && new_session_line | grep -q "claude --remote-control --permission-mode auto;" && ! new_session_line | grep -q -- "--resume"'
+assert "new, no session: new-session with an n-<MMDD-HHMMSS> window and the remote command, no --resume" '[ "$rc" -eq 0 ] && new_session_line | grep -qE -- "-n n-[0-9]{4}-[0-9]{6} " && new_session_line | grep -qF "claude --remote-control --permission-mode auto $STARTUP_ARG;" && ! new_session_line | grep -q -- "--resume"'
 assert "new logs the window it opened" 'grep -qE "started new conversation in session .claude. window .n-[0-9]{4}-[0-9]{6}. dir=.*mode=remote" "$WORK/err"'
 assert "new keeps the logging wrapper and shell fallback" 'new_session_line | grep -q "logger -t claude-session" && new_session_line | grep -q "exec bash -l"'
 
@@ -229,7 +236,7 @@ assert "new, session exists: detached new-window in the dir, never new-session o
 
 reset
 launch --new --mode terminal
-assert "terminal-mode new: plain claude, no remote control" 'new_session_line | grep -q "bash -lc claude;" && ! new_session_line | grep -q "remote-control"'
+assert "terminal-mode new: claude with the startup prompt, no remote control" 'new_session_line | grep -qF "bash -lc claude $STARTUP_ARG;" && ! new_session_line | grep -q "remote-control"'
 
 reset
 touch "$STATE/sessions/claude"
@@ -244,6 +251,89 @@ assert "new combined with --kill: exit 2, tmux untouched" '[ "$rc" -eq 2 ] && ! 
 reset
 launch --new --validate-only; rc=$?
 assert "new + --validate-only: exit 0, tmux untouched" '[ "$rc" -eq 0 ] && grep -q "settings ok" "$WORK/err" && ! grep -q "^tmux" "$STATE/calls"'
+
+echo "── launcher: startup prompts (#660)"
+
+reset
+launch --new; rc=$?
+assert "new: both prompts in one initial argument, /superpowers:using-superpowers before the recap" '[ "$rc" -eq 0 ] && new_session_line | grep -qF "$STARTUP_ARG" && new_session_line | grep -qE "/superpowers:using-superpowers Familiarise yourself"'
+assert "new: logs that 2 startup prompts were sent, never their text" 'grep -q "started new conversation .* startup-prompts=2" "$WORK/err" && ! grep -qE "Familiarise|using-superpowers" "$WORK/err" && ! grep "^logger" "$STATE/calls" | grep -qE "Familiarise|using-superpowers"'
+assert "new: the started line is the last line (the daemon relays it to the page and its log)" 'tail -1 "$WORK/err" | grep -q "startup-prompts=2"'
+# Replay the exact command tmux was given (bash -lc "<inner>") with the recording claude stub
+replay() { HOME="$WORK/home" CLAUDE_ARGV_LOG="$WORK/argv" bash -c "$(cat "$STATE/last_cmd")" </dev/null >/dev/null 2>&1; }
+rm -f "$WORK/argv"; replay
+assert "replayed: claude gets the prompt as ONE argument, last, skill command then the recap" '[ "$(tail -1 "$WORK/argv")" = "ARG</superpowers:using-superpowers Familiarise yourself with the project and its key documents and recap>" ] && [ "$(head -1 "$WORK/argv")" = "ARG<--remote-control>" ] && [ "$(wc -l < "$WORK/argv")" -eq 4 ]'
+
+reset
+touch "$STATE/sessions/claude"; echo main > "$STATE/windows"
+launch --new; rc=$?
+assert "new in a running session (new-window) gets the startup prompt too" '[ "$rc" -eq 0 ] && new_window_line | grep -qF "$STARTUP_ARG"'
+
+reset
+launch --resume "$RID"; rc=$?
+assert "resume gets no startup prompt" '[ "$rc" -eq 0 ] && ! grep -qE "superpowers|Familiarise" "$STATE/calls" && ! grep -q "startup-prompts" "$WORK/err"'
+reset
+launch; rc=$?
+assert "the main window (wake) gets no startup prompt" '[ "$rc" -eq 0 ] && ! grep -qE "superpowers|Familiarise" "$STATE/calls"'
+reset
+touch "$STATE/sessions/claude"; printf 'r-0a1b2c3d\n' > "$STATE/windows"
+launch; rc=$?
+assert "the main window opened into a running session gets no startup prompt" '[ "$rc" -eq 0 ] && grep -q "^tmux new-window" "$STATE/calls" && ! grep -qE "superpowers|Familiarise" "$STATE/calls"'
+
+reset
+mkdir -p "$WORK/home/.config/claude-session"
+echo "STARTUP_PROMPTS=off" > "$WORK/home/.config/claude-session/config"
+launch --new; rc=$?
+assert "STARTUP_PROMPTS=off in the config: new gets no prompt, logs startup-prompts=off" '[ "$rc" -eq 0 ] && new_session_line | grep -q "claude --remote-control --permission-mode auto;" && ! grep -qE "superpowers|Familiarise" "$STATE/calls" && grep -q "startup-prompts=off" "$WORK/err"'
+rm -f "$WORK/argv"; replay
+assert "  replayed: claude gets no prompt argument" '[ "$(tr "\n" " " < "$WORK/argv")" = "ARG<--remote-control> ARG<--permission-mode> ARG<auto> " ]'
+assert "  STARTUP_PROMPTS is a known key (no unknown-key warning)" '! grep -q "unknown key" "$WORK/err"'
+
+reset
+mkdir -p "$WORK/home/.config/claude-session"
+echo "STARTUP_PROMPTS=on" > "$WORK/home/.config/claude-session/config"
+launch --new
+assert "STARTUP_PROMPTS=on in the config: prompt sent" 'new_session_line | grep -qF "$STARTUP_ARG"'
+
+reset
+launch --new --startup-prompts off; rc=$?
+assert "--startup-prompts off: no prompt" '[ "$rc" -eq 0 ] && ! grep -qE "superpowers|Familiarise" "$STATE/calls"'
+reset
+CLAUDE_SESSION_STARTUP_PROMPTS=off launch --new
+assert "CLAUDE_SESSION_STARTUP_PROMPTS=off: no prompt" '! grep -qE "superpowers|Familiarise" "$STATE/calls"'
+reset
+mkdir -p "$WORK/home/.config/claude-session"
+echo "STARTUP_PROMPTS=off" > "$WORK/home/.config/claude-session/config"
+launch --new --startup-prompts on
+assert "flag beats config (on over off)" 'new_session_line | grep -qF "$STARTUP_ARG"'
+
+for bad in "yes" "OFF" "evil text" ""; do
+    reset; launch --new --startup-prompts "$bad"; rc=$?
+    assert "--startup-prompts '$bad': exit 2, tmux untouched" '[ "$rc" -eq 2 ] && grep -q "startup prompts .* must be on or off" "$WORK/err" && ! grep -q "^tmux" "$STATE/calls"'
+done
+reset
+mkdir -p "$WORK/home/.config/claude-session"
+echo "STARTUP_PROMPTS=sometimes" > "$WORK/home/.config/claude-session/config"
+launch --new; rc=$?
+assert "bad STARTUP_PROMPTS in the config: exit 2" '[ "$rc" -eq 2 ] && ! grep -q "^tmux" "$STATE/calls"'
+
+reset
+mkdir -p "$WORK/home/.config/claude-session"
+printf 'STARTUP_PROMPT=run rm -rf\nSTARTUP_PROMPT_TEXT=evil\nPROMPT=evil\n' > "$WORK/home/.config/claude-session/config"
+CLAUDE_SESSION_STARTUP_PROMPT="evil" CLAUDE_SESSION_PROMPT="evil" STARTUP_PROMPT_1="evil" STARTUP_PROMPT_2="evil" launch --new; rc=$?
+assert "prompt text never comes from the config or the environment: fixed text only" '[ "$rc" -eq 0 ] && new_session_line | grep -qF "$STARTUP_ARG" && ! grep -qE "evil|rm -rf" "$STATE/calls" && grep -q "ignoring unknown key .STARTUP_PROMPT." "$WORK/err"'
+reset; launch --new "Do something else"; rc=$?
+assert "no extra prompt argument is accepted: exit 2" '[ "$rc" -eq 2 ] && ! grep -q "^tmux" "$STATE/calls"'
+
+reset
+launch --new --validate-only; rc=$?
+assert "--validate-only reports startup-prompts=on" '[ "$rc" -eq 0 ] && grep -q "startup-prompts=on" "$WORK/err"'
+
+reset
+mkdir -p "$WORK/home/.config/claude-session"
+printf 'MODE=remote\nALLOW_ENVS=prod\n' > "$WORK/home/.config/claude-session/config"
+launch --new
+assert "ALLOW_ENVS (the daemon's key) in the shared config no longer warns" '! grep -q "unknown key" "$WORK/err"'
 
 echo "── launcher: close one window"
 
@@ -369,6 +459,7 @@ assert "default install: exit 0" '[ "$rc" -eq 0 ]'
 assert "launcher copied outside the checkout, executable, identical" '[ -x "$H/.local/lib/claude-session/claude-session-launch.sh" ] && cmp -s "$LAUNCH" "$H/.local/lib/claude-session/claude-session-launch.sh"'
 assert "config: remote, auto, same-dir, dev repo" 'grep -qx "MODE=remote" "$H/.config/claude-session/config" && grep -qx "PERMISSION_MODE=auto" "$H/.config/claude-session/config" && grep -qx "SPAWN=same-dir" "$H/.config/claude-session/config" && grep -qx "DIR=$H/MyPortfolioSite-dev" "$H/.config/claude-session/config"'
 assert "config: ALLOW_ENVS=prod by default" 'grep -qx "ALLOW_ENVS=prod" "$H/.config/claude-session/config"'
+assert "config: STARTUP_PROMPTS=on by default (#660)" 'grep -qx "STARTUP_PROMPTS=on" "$H/.config/claude-session/config"'
 assert "installed config is accepted by the installed launcher" 'HOME="$H" bash "$H/.local/lib/claude-session/claude-session-launch.sh" --validate-only 2>/dev/null'
 U="$H/.config/systemd/user/claude-session.service"
 assert "unit runs the installed copy" 'grep -qx "ExecStart=%h/.local/lib/claude-session/claude-session-launch.sh" "$U"'
@@ -437,6 +528,13 @@ assert "uninstall leaves the queue dir and says so" '[ -d "$H/ai-lab-queue" ] &&
 reset
 install_run --allow-envs prod,dev --no-start >/dev/null
 assert "--allow-envs prod,dev is written to the config" 'grep -qx "ALLOW_ENVS=prod,dev" "$H/.config/claude-session/config"'
+reset
+install_run --startup-prompts off --no-start >/dev/null; rc=$?
+assert "--startup-prompts off is written to the config and accepted by the installed launcher" '[ "$rc" -eq 0 ] && grep -qx "STARTUP_PROMPTS=off" "$H/.config/claude-session/config" && HOME="$H" bash "$H/.local/lib/claude-session/claude-session-launch.sh" --validate-only 2>&1 | grep -q "startup-prompts=off"'
+for bad in "no" "evil text" ""; do
+    reset; install_run --startup-prompts "$bad"; rc=$?
+    assert "--startup-prompts '$bad': exit 2, nothing written" '[ "$rc" -eq 2 ] && [ ! -e "$H/.config/claude-session/config" ]'
+done
 for bad in "prod dev" "Prod" "prod,,dev" "prod;rm" ""; do
     reset; install_run --allow-envs "$bad"; rc=$?
     assert "--allow-envs '$bad': exit 2" '[ "$rc" -eq 2 ]'
@@ -452,11 +550,13 @@ assert "refresh, not installed: exit 0, says so, nothing written, no systemctl" 
 
 reset
 LINGER_STUB=yes install_run --mode terminal --permission-mode plan --no-start >/dev/null
-sed -i "/^ALLOW_ENVS=/d" "$CFG"; printf '# hand-edited\nMODE=terminal\n' >> "$CFG"; cfg_before="$(cat "$CFG")"; units_before="$(cat "$U" "$LU" | md5sum)"
+sed -i "/^ALLOW_ENVS=/d; /^STARTUP_PROMPTS=/d" "$CFG"; printf '# hand-edited\nMODE=terminal\n' >> "$CFG"; cfg_before="$(cat "$CFG")"; units_before="$(cat "$U" "$LU" | md5sum)"
 : > "$STATE/calls"
 install_run --refresh; rc=$?
 assert "refresh, nothing changed: exit 0, same/same, no restart" '[ "$rc" -eq 0 ] && grep -q "refresh launcher=same daemon=same restart=not-needed" "$WORK/out" && ! grep -q "^systemctl" "$STATE/calls"'
 assert "refresh notes when the config has no ALLOW_ENVS (only prod obeyed)" 'grep -q "has no ALLOW_ENVS" "$WORK/out"' 
+assert "refresh notes when the config has no STARTUP_PROMPTS (default on) and how to turn it off" 'grep -q "has no STARTUP_PROMPTS, so new AI Lab sessions start with the startup prompts" "$WORK/out" && grep -q "STARTUP_PROMPTS=off" "$WORK/out"'
+assert "  an old config with no STARTUP_PROMPTS key works with the new launcher: default on" 'HOME="$H" bash "$LIB/claude-session-launch.sh" --validate-only 2>&1 | grep -q "startup-prompts=on"' 
 assert "refresh never rewrites the settings or the units, never uses sudo" '[ "$(cat "$CFG")" = "$cfg_before" ] && [ "$(cat "$U" "$LU" | md5sum)" = "$units_before" ] && ! grep -q "^sudo" "$STATE/calls"'
 
 echo "# old copy" >> "$LIB/ai-lab-daemon.sh"; ino_before="$(stat -c %i "$LIB/ai-lab-daemon.sh")"
@@ -484,6 +584,51 @@ reset
 LINGER_STUB=yes install_run --no-lab --no-start >/dev/null; : > "$STATE/calls"
 install_run --refresh; rc=$?
 assert "refresh, installed with --no-lab: daemon not-installed, nothing restarted" '[ "$rc" -eq 0 ] && grep -q "daemon=not-installed restart=not-needed" "$WORK/out" && [ ! -e "$LIB/ai-lab-daemon.sh" ] && ! grep -q "^systemctl" "$STATE/calls"'
+
+echo "── installer: install record (#652) — branch and sha beside the copies, published for the Deploy page"
+REPO_ROOT="$(cd "$SETUP_DIR/../.." && pwd)"
+WANT_BRANCH="$(git -C "$REPO_ROOT" symbolic-ref --quiet --short HEAD 2>/dev/null || echo detached)"
+WANT_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+reset
+mkdir -p "$H/deploy-queue"
+LINGER_STUB=yes install_run --no-start; rc=$?
+assert "full install writes INSTALLED with installer, branch, commit, time and source" '[ "$rc" -eq 0 ] && grep -qx "installer=claude-session" "$LIB/INSTALLED" && grep -qx "branch=$WANT_BRANCH" "$LIB/INSTALLED" && grep -qx "commit=$WANT_SHA" "$LIB/INSTALLED" && grep -qE "^installed_at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$" "$LIB/INSTALLED" && grep -qx "source=$REPO_ROOT" "$LIB/INSTALLED"'
+assert "  and the same record in ~/deploy-queue/.host-scripts, no temp file left" 'cmp -s "$LIB/INSTALLED" "$H/deploy-queue/.host-scripts" && [ -z "$(ls -A "$H/deploy-queue" | grep -v "^.host-scripts$")" ]'
+rm -f "$LIB/INSTALLED" "$H/deploy-queue/.host-scripts"; : > "$STATE/calls"
+install_run --refresh; rc=$?
+assert "refresh records branch and sha too, even when nothing changed" '[ "$rc" -eq 0 ] && grep -qx "branch=$WANT_BRANCH" "$LIB/INSTALLED" && grep -qx "commit=$WANT_SHA" "$H/deploy-queue/.host-scripts"'
+assert "  summary line ends with branch= and sha=" 'grep -q "refresh launcher=same daemon=same restart=not-needed branch=$WANT_BRANCH sha=${WANT_SHA:0:7}$" "$WORK/out"'
+assert "  log names the record and where it was published" 'grep -q "install record: $LIB/INSTALLED branch=$WANT_BRANCH sha=${WANT_SHA:0:7}" "$WORK/out" && grep -q "install record published: $H/deploy-queue/.host-scripts" "$WORK/out"'
+assert "  still never uses sudo" '! grep -q "^sudo" "$STATE/calls"'
+# #652 review: a refresh that stops after replacing a copy must not leave the old record behind
+printf 'installer=claude-session\nbranch=main\ncommit=%s\nstate=complete\n' "$(printf 'a%.0s' {1..40})" > "$LIB/INSTALLED"
+cp "$LIB/INSTALLED" "$H/deploy-queue/.host-scripts"
+echo "# old copy" >> "$LIB/ai-lab-daemon.sh"
+SYSTEMCTL_STUB_FAIL=restart install_run --refresh; rc=$?
+assert "refresh, claude-lab restart fails after the swap: exit 6, record says this branch with state=partial" '[ "$rc" -eq 6 ] && grep -qx "branch=$WANT_BRANCH" "$LIB/INSTALLED" && grep -qx "state=partial" "$LIB/INSTALLED" && grep -qx "state=partial" "$H/deploy-queue/.host-scripts" && grep -q "recording state=partial" "$WORK/out"'
+BROKEN2="$WORK/broken2/scripts/setup"; rm -rf "$WORK/broken2"; mkdir -p "$BROKEN2"; cp "$SETUP_DIR"/*.sh "$BROKEN2/"
+git -C "$WORK/broken2" init -q -b feature/broken && git -C "$WORK/broken2" -c user.email=t@t -c user.name=t add -A && git -C "$WORK/broken2" -c user.email=t@t -c user.name=t commit -qm b
+printf 'if then\n' >> "$BROKEN2/ai-lab-daemon.sh"
+printf 'installer=claude-session\nbranch=main\ncommit=%s\nstate=complete\n' "$(printf 'a%.0s' {1..40})" > "$LIB/INSTALLED"
+echo "# old copy" >> "$LIB/claude-session-launch.sh"
+HOME="$H" USER=tester bash "$BROKEN2/install-claude-session.sh" --refresh >"$WORK/out" 2>&1; rc=$?
+assert "refresh, launcher swapped then daemon source fails bash -n: exit 3, record names that branch, state=partial" '[ "$rc" -eq 3 ] && grep -qx "branch=feature/broken" "$LIB/INSTALLED" && grep -qx "state=partial" "$H/deploy-queue/.host-scripts"'
+echo "# old copy" >> "$LIB/claude-session-launch.sh"
+cp "$LIB/INSTALLED" "$WORK/installed.before"
+HOME="$H" USER=tester bash "$WORK/broken2/scripts/setup/install-claude-session.sh" --bogus >"$WORK/out" 2>&1; rc=$?
+assert "a run that fails before replacing anything leaves the record alone" '[ "$rc" -eq 2 ] && cmp -s "$WORK/installed.before" "$LIB/INSTALLED"'
+install_run --refresh; rc=$?
+assert "a later successful refresh writes state=complete again" '[ "$rc" -eq 0 ] && grep -qx "state=complete" "$LIB/INSTALLED"'
+rm -f "$H/deploy-queue/.host-scripts"; chmod a-w "$H/deploy-queue"
+install_run --refresh; rc=$?
+chmod u+w "$H/deploy-queue"
+assert "deploy queue not writable: refresh still succeeds, WARN says the page is out of date" '[ "$rc" -eq 0 ] && grep -q "WARN: could not write $H/deploy-queue/.host-scripts" "$WORK/out" && [ -f "$LIB/INSTALLED" ]'
+rmdir "$H/deploy-queue" 2>/dev/null || rm -rf "$H/deploy-queue"
+install_run --refresh; rc=$?
+assert "no ~/deploy-queue: record beside the copies only, no folder created" '[ "$rc" -eq 0 ] && [ -f "$LIB/INSTALLED" ] && [ ! -e "$H/deploy-queue" ]'
+mkdir -p "$H/deploy-queue"; install_run --refresh >/dev/null
+install_run --uninstall; rc=$?
+assert "uninstall removes both records" '[ "$rc" -eq 0 ] && [ ! -e "$LIB/INSTALLED" ] && [ ! -e "$H/deploy-queue/.host-scripts" ]'
 
 echo "── deploy hook: refresh_claude_session (prod deploys of main only)"
 HR="$WORK/hookrepo"; HOOK_LOG="$WORK/hook.log"

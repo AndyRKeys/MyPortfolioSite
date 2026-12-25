@@ -1,6 +1,6 @@
 // Markdown to safe HTML, for notes (#550). The page loads marked's UMD build,
 // which sets the global `marked`, before this module.
-import DOMPurify from '/resources/vendor/dompurify@3.5.1/purify.es.js';
+import DOMPurify from '/resources/vendor/dompurify@3.5.2/purify.es.js';
 
 const OPTIONS = {
     // Controls that could submit or change the page's own forms, styles that could cover it,

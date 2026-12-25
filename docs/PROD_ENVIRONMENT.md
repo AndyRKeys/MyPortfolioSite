@@ -74,7 +74,7 @@ The prod deploy script validates required variables (including length and obviou
 - Connects to the server via SSH.
 - Switches to `main` via `switch-branch.sh`, then runs `deploy.sh --env prod`.
 - After a clean deploy, refreshes the deploy daemon's installed copy in `~/.local/lib/deploy-daemon/` from `main` (`[deploy:daemon-install] status=installed restart=needed | up-to-date`). If the daemon code changed, restart it: `sudo systemctl restart deploy-daemon`. See [RUNBOOK.md §0](RUNBOOK.md#0-deploy-daemon-first-time-setup-and-management).
-- After a clean deploy of `main`, also refreshes the Claude session launcher and AI Lab daemon copies in `~/.local/lib/claude-session/` (`install-claude-session.sh --refresh`; restarts `claude-lab` only if the daemon changed, never the Claude session; skipped if not installed) (#642).
+- After a clean deploy of `main`, also refreshes the Claude session launcher and AI Lab daemon copies in `~/.local/lib/claude-session/` (`install-claude-session.sh --refresh`; restarts `claude-lab` only if the daemon changed, never the Claude session; skipped if not installed) (#642). This also reverts copies installed from a feature branch by a dev deploy with *Install host scripts* (#652): the Deploy page's "Host scripts: installed from …" line goes back to `main`. Prod has no such option.
 - Optional rollback:
 
   ```powershell
