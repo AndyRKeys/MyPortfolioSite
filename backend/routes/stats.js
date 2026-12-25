@@ -7,7 +7,8 @@ import { getMetrics } from '../utils/metrics.js';
 import { noStore } from '../middleware/cacheHeaders.js';
 import { logger } from '../utils/logger.js';
 import { readJobStatuses } from '../utils/jobStatus.js';
-import { STATS_RATE_WINDOW_MS, STATS_RATE_LIMIT } from '../utils/constants.js';
+import { readStorage } from '../utils/storageStatus.js';
+import { STATS_RATE_WINDOW_MS, STATS_RATE_LIMIT, STORAGE_CACHE_MS } from '../utils/constants.js';
 
 const router = Router();
 
@@ -77,6 +78,29 @@ router.get('/jobs', statsRateLimit, authenticate, noStore, async (_req, res) => 
   } catch (err) {
     logger.error({ err: err.message }, '[stats/jobs] failed');
     res.status(500).json({ error: 'Could not read job status' });
+  }
+});
+
+// ── GET /stats/storage (#534)
+// Disk, database, uploads and backups. Cached STORAGE_CACHE_MS: walking the
+// uploads folder is slow. A failed part is null and listed in errors.
+let storageCache = null; // { at, view }
+export function resetStorageCache() { storageCache = null; }
+
+router.get('/storage', statsRateLimit, authenticate, noStore, async (_req, res) => {
+  try {
+    const now = Date.now();
+    const cached = Boolean(storageCache && now - storageCache.at < STORAGE_CACHE_MS);
+    if (!cached) storageCache = { at: now, view: await readStorage() };
+    const view = storageCache.view;
+    logger.info(
+      { errors: view.errors, cached, uploadsFiles: view.uploads?.files ?? null, skipped: view.uploads?.skipped ?? null },
+      '[stats/storage] served',
+    );
+    res.json({ ...view, cached });
+  } catch (err) {
+    logger.error({ err: err.message }, '[stats/storage] failed');
+    res.status(500).json({ error: 'Could not read storage' });
   }
 });
 
