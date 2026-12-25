@@ -288,6 +288,8 @@ Full steps, including uploads: [BACKUP.md](./BACKUP.md).
 
 A separate Raspberry Pi running Home Assistant OS (HAOS) monitors `ak-home-server` using the **Glances** integration. When fully configured this will provide a lightweight health dashboard (CPU, memory, disk, uptime, Docker load) and basic alerts when the host goes offline or reboots unexpectedly.
 
+There is no cron health monitor on the server. The old `scripts/monitoring/monitor.sh` targeted PM2 and host `postgresql`/`nginx` units, was never installed here, and was removed in #671. On-site, the admin **Stats** page shows server CPU, memory, swap, disk and storage, and whether the containers and scheduled jobs last ran and worked (#534, #606). Docker's restart policy restarts a crashed container, and the deploy and `server-update.ps1` container checks catch one that stays down (#651).
+
 ### Glances on ak-home-server
 
 On the Ubuntu server, install Glances and configure the systemd service via the helper script in this repo:
