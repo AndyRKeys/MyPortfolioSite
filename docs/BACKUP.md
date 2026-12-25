@@ -48,7 +48,27 @@ grep '\[db-backup\] ERROR' ~/backup.log
 - Nothing is deleted after a failed run, so old backups build up until a run succeeds.
 - An empty uploads volume is not an error. It is logged as `NOTE uploads: the volume is empty`, and older uploads archives are kept.
 - If a file changes while it is being archived, `tar` reports an error and the uploads backup fails. Run the script again.
-- Failures only reach the log. Nothing sends an alert yet.
+- Failures reach the log and the admin Stats page (see below). Nothing sends an alert.
+
+### Status on the admin Stats page
+
+At the end of every run, good or failed, the script writes `~/logs/backup-status.json` (#606). The backend reads it through its read-only `~/logs` mount and shows the **Prod backup** row on the admin Stats page, with a warning on the dashboard when it is red.
+
+| Field | Meaning |
+|---|---|
+| `finished_at` | When the run ended (UTC) |
+| `result` | `ok` or `failed` |
+| `failed_parts` | `db`, `uploads`, both, or `setup` when it failed before backing anything up |
+| `exit_code` | The script's exit code |
+| `db_bytes`, `uploads_bytes` | Size of this run's dump and archive, `null` for a part that failed |
+| `uploads_files` | Files in this run's uploads archive |
+| `backup_dir_bytes`, `backup_files`, `disk_free_bytes` | Size of `~/backups/prod`, how many backups it holds, and free space on its disk |
+
+- The row is red when the last run failed, or when it finished more than 26 hours ago, even if it worked. A missing or unreadable file shows "No information", never success.
+- The file holds only numbers, a time and part names, never `.env` values. It is written to a temporary file and renamed, so a half-written file is never read.
+- If the file can't be written, the backup carries on and logs `WARN status file not written`.
+- Dev and prod share `~/logs`, so the dev Stats page shows the prod backup too, marked "Covers prod only".
+- The script runs from the prod checkout, so the file only appears once this is released and the 02:00 backup has run.
 
 ### Disk use
 

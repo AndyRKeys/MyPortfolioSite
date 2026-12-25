@@ -38,6 +38,8 @@ DEV_CERT_DOMAIN="${DEV_CERT_DOMAIN:-dev.andykeys.me}"
 DEV_CERT_HOME="${DEV_CERT_HOME:-$HOME/dev-certs}"
 DEV_CERT_DEST="${DEV_CERT_DEST:-$REPO_DIR/scripts/config/certs}"
 DEV_CERT_LOG="${DEV_CERT_LOG:-$HOME/logs/dev-cert-renew.log}"
+# Read by the admin Stats page (#606): next to the renew log, in ~/logs by default
+DEV_CERT_STATUS_FILE="${DEV_CERT_STATUS_FILE:-$(dirname "$DEV_CERT_LOG")/dev-cert-status.json}"
 DEV_NGINX_CONTAINER="${DEV_NGINX_CONTAINER:-portfolio_dev-nginx-1}"
 DEV_NGINX_PORT="${DEV_NGINX_PORT:-3001}"
 ACME_DNS_SERVER="${ACME_DNS_SERVER:-https://auth.acme-dns.io}"
@@ -290,25 +292,54 @@ cmd_setup() {
   log "setup status=ok domain=$DEV_CERT_DOMAIN"
 }
 
+# ── Renew status file (#606)
+# Written on every renew, good or failed: the step that failed is the reason.
+RENEW_STAGE=""
+write_renew_status() {
+  local rc=$1 result=ok reason="" days=null end tmp="$DEV_CERT_STATUS_FILE.tmp"
+  if [ "$rc" -ne 0 ]; then result=failed; reason="${RENEW_STAGE:-unknown}"; fi
+  # A missing or unreadable cert must not stop the write (set -euo pipefail)
+  end="$(cert_end_date "$DEST_CRT" || true)"
+  if [ -n "$end" ]; then days="$(days_until "$end" 2>/dev/null || echo null)"; fi
+  [[ "$days" =~ ^-?[0-9]+$ ]] || days=null
+  if mkdir -p "$(dirname "$DEV_CERT_STATUS_FILE")" 2>/dev/null \
+      && printf '{"version":1,"job":"dev-cert-renew","finished_at":"%s","result":"%s","days_left":%s,"reason":"%s"}\n' \
+           "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$result" "$days" "$reason" > "$tmp" 2>/dev/null \
+      && mv -f "$tmp" "$DEV_CERT_STATUS_FILE" 2>/dev/null; then
+    log "status-file status=written result=$result file=$DEV_CERT_STATUS_FILE"
+  else
+    rm -f "$tmp" 2>/dev/null
+    log "status-file status=failed WARN status file not written file=$DEV_CERT_STATUS_FILE" >&2
+  fi
+}
+
 cmd_renew() {
+  trap 'write_renew_status $?' EXIT
+  RENEW_STAGE=setup
   mkdir -p "$(dirname "$DEV_CERT_LOG")"
   # shellcheck source=/dev/null
   . "$REPO_DIR/scripts/ops/rotate-log.sh"
   rotate_log "$DEV_CERT_LOG"
+  RENEW_STAGE=not-set-up
   if [ ! -f "$LIVE/fullchain.pem" ]; then
     fail "renew status=failed reason=not-set-up fix='bash scripts/infra/dev-cert.sh setup'"
     return 1
   fi
   local rc=0
+  RENEW_STAGE=certbot
   run_certbot renew --cert-name "$DEV_CERT_DOMAIN" --non-interactive || rc=$?
   if [ "$rc" -ne 0 ]; then
     log "renew status=failed reason=certbot exit=$rc see=$DEV_CERT_HOME/logs/letsencrypt.log" >&2
     report_expiry || true
     return 1
   fi
+  RENEW_STAGE=install
   install_cert
+  RENEW_STAGE=reload
   if [ "$INSTALLED" = 1 ]; then reload_nginx; fi
+  RENEW_STAGE=served
   verify_served
+  RENEW_STAGE=expiry
   report_expiry
   log "renew status=ok domain=$DEV_CERT_DOMAIN installed=$INSTALLED"
 }
