@@ -31,6 +31,8 @@ import {
 const DEFAULT_LOGS_DIR = '/app/logs';
 const defaultQueueDir = () => process.env.DEPLOY_QUEUE_DIR || '/deploy-queue';
 const TRIGGER_RE = /^(\d{10,16})-[a-z]+\.(json|opts)$/;
+// Left by deploy-daemon.sh on a clean stop, removed when it starts
+const DAEMON_STOPPED_FILE = '.daemon-stopped';
 
 const jobRow = (id, label, state, reason, lastRunAt = null, details = {}) =>
   ({ id, label, state, reason, lastRunAt, details });
@@ -190,7 +192,8 @@ async function tlsCertRow({ env, certProbe }) {
  * fs/promises.stat.
  * { running, heartbeatAgeSeconds, queued, oldestQueuedSeconds, reason }
  * reason: ok | not-running (heartbeat stale: the daemon stopped) |
- *         no-heartbeat (no file: never started, too old, or can't write it) |
+ *         no-heartbeat (no file and no .daemon-stopped marker: never started,
+ *         too old, or running but can't write it) |
  *         clock-skew | no-queue
  */
 export async function readDaemonLiveness({ now = Date.now(), queueDir = defaultQueueDir() } = {}) {
@@ -212,7 +215,13 @@ export async function readDaemonLiveness({ now = Date.now(), queueDir = defaultQ
   }
   const heartbeatAgeSeconds = ageMs === null ? null : Math.round(ageMs / 1000);
   let reason = 'ok';
-  if (ageMs === null) reason = 'no-heartbeat';
+  // A clean stop deletes the features file and leaves .daemon-stopped, so
+  // no file + marker means stopped; no file alone may be a write failure
+  let stoppedMarker = false;
+  if (ageMs === null) {
+    try { await (await fsPromises.open(path.join(queueDir, DAEMON_STOPPED_FILE), 'r')).close(); stoppedMarker = true; } catch { /* no marker */ }
+  }
+  if (ageMs === null) reason = stoppedMarker ? 'not-running' : 'no-heartbeat';
   else if (ageMs > JOB_DAEMON_STALE_MS) reason = 'not-running';
   else if (ageMs < -JOB_CLOCK_SKEW_MS) reason = 'clock-skew';
   return { running: reason === 'ok', heartbeatAgeSeconds, queued, oldestQueuedSeconds, reason };

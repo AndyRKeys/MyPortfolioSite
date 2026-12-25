@@ -323,7 +323,14 @@ new_instance_id() {
 # killed), then writes this one's, atomically. A failure only means the
 # dashboard won't offer options.
 write_daemon_features() {
-  local f="$FEATURES_FILE" old
+  local f="$FEATURES_FILE" old stopped="${FEATURES_FILE%/*}/.daemon-stopped"
+  # Running again: drop the clean-stop marker first, so even if the features
+  # file can't be written below, the backend lets plain deploys through (#606)
+  if [ -e "$stopped" ]; then
+    rm -f "$stopped" 2>/dev/null \
+      && echo "[deploy-daemon] stopped marker removed at start file=$stopped" \
+      || echo "[deploy-daemon] WARN: could not remove $stopped — the backend will refuse deploys as if this daemon were stopped" >&2
+  fi
   if [ -e "$f" ]; then
     old=$(grep -E '^(instance|pid|started)=' "$f" 2>/dev/null | tr '\n' ' ' || true)
     if rm -f "$f" 2>/dev/null; then
@@ -369,12 +376,19 @@ start_heartbeat() {
 
 # On exit (systemctl stop/restart, crash under set -e): stop the heartbeat and
 # delete the features file if it is still this instance's, so a daemon
-# installed next — possibly an older one — inherits nothing.
+# installed next — possibly an older one — inherits nothing. Then leave a
+# .daemon-stopped marker: with no features file, it tells the backend this
+# daemon stopped (refuse deploys) rather than can't write its file (#606).
+# A fresh features file from another daemon always wins over the marker.
 remove_daemon_features() {
   if [ -n "$HEARTBEAT_PID" ]; then
     kill "$HEARTBEAT_PID" 2>/dev/null || true
     HEARTBEAT_PID=""
   fi
+  local stopped="${FEATURES_FILE%/*}/.daemon-stopped"
+  printf 'stopped=%s\npid=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$$" > "$stopped" 2>/dev/null \
+    && echo "[deploy-daemon] stopped marker written file=$stopped" \
+    || echo "[deploy-daemon] WARN: could not write $stopped — the backend may let deploys queue to this stopped daemon" >&2
   [ -n "$DAEMON_INSTANCE" ] || return 0
   if grep -qx "instance=$DAEMON_INSTANCE" "$FEATURES_FILE" 2>/dev/null; then
     rm -f "$FEATURES_FILE" 2>/dev/null \

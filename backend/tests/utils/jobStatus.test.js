@@ -271,6 +271,11 @@ describe('deploy-daemon row and readDaemonLiveness', () => {
     expect(row(await read(), 'deploy-daemon')).toMatchObject({ state: 'ok' });
     expect(await readDaemonLiveness({ now: NOW, queueDir })).toMatchObject({ running: true, heartbeatAgeSeconds: 5, queued: 0, oldestQueuedSeconds: null, reason: 'ok' });
   });
+  it('no heartbeat file but a .daemon-stopped marker → fail not-running', async () => {
+    writeFileSync(join(queueDir, '.daemon-stopped'), 'stopped=x\n');
+    expect(row(await read(), 'deploy-daemon')).toMatchObject({ state: 'fail', reason: 'not-running' });
+    expect(await readDaemonLiveness({ now: NOW, queueDir })).toMatchObject({ running: false, heartbeatAgeSeconds: null, reason: 'not-running', queued: 0 });
+  });
   it('no heartbeat file → fail no-heartbeat (still red on Stats)', async () => {
     expect(row(await read(), 'deploy-daemon')).toMatchObject({ state: 'fail', reason: 'no-heartbeat' });
     expect(await readDaemonLiveness({ now: NOW, queueDir })).toMatchObject({ running: false, heartbeatAgeSeconds: null, reason: 'no-heartbeat' });

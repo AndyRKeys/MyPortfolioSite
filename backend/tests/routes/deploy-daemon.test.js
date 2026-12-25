@@ -93,6 +93,27 @@ describe('no heartbeat file → plain deploy and rollback still queue', () => {
   });
 });
 
+describe('daemon stopped cleanly (no heartbeat file, .daemon-stopped marker) → 503, nothing queued', () => {
+  it('deploy and rollback are refused', async () => {
+    writeFileSync(join(queueDir, '.daemon-stopped'), 'stopped=2026-12-25T12:00:00Z\npid=1\n');
+    const warn = vi.spyOn(logger, 'warn');
+    const res = await request(app).post('/deploy').set('Authorization', auth()).send({ branch: 'dev' });
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({ error: ERROR, reason: 'not-running' });
+    const rb = await request(app).post('/deploy/rollback').set('Authorization', auth()).send({ sha: SHA });
+    expect(rb.status).toBe(503);
+    expect(writeQueueTrigger).not.toHaveBeenCalled();
+    expect(warn.mock.calls.some(([, msg]) => /reason=daemon-not-running heartbeat_age=missing/.test(msg))).toBe(true);
+  });
+
+  it('a fresh heartbeat wins over a leftover marker', async () => {
+    writeFileSync(join(queueDir, '.daemon-stopped'), 'stopped=x\n');
+    heartbeat(5);
+    const res = await request(app).post('/deploy').set('Authorization', auth()).send({ branch: 'dev' });
+    expect(res.status).toBe(200);
+  });
+});
+
 describe('daemon stopped (stale heartbeat) → 503, nothing queued', () => {
   it('rollback with a 6-minute-old heartbeat', async () => {
     heartbeat(360);
