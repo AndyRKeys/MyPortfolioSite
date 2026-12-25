@@ -20,7 +20,7 @@ import cron from 'node-cron';
 import { logger } from './logger.js';
 import { DAEMON_FEATURES_FILE, MARKER_WAIT_MS } from './deployQueue.js';
 import {
-  JOB_BACKUP_MAX_AGE_MS, JOB_DEV_CERT_MAX_AGE_MS, JOB_MONITOR_MAX_AGE_MS,
+  JOB_BACKUP_MAX_AGE_MS, JOB_DEV_CERT_MAX_AGE_MS,
   JOB_CERT_WARN_DAYS, JOB_DAEMON_STALE_MS,
   JOB_CLOCK_SKEW_MS, JOB_CERT_PROBE_TIMEOUT_MS,
 } from './constants.js';
@@ -130,19 +130,6 @@ async function tlsCertRow({ env, certProbe }) {
   }
 }
 
-// ── Server health monitor
-
-async function monitorRow({ logsDir, now }) {
-  const label = 'Server health monitor';
-  let st;
-  try { st = await fsPromises.stat(path.join(logsDir, 'monitor.log')); } catch {
-    return jobRow('monitor', label, 'unknown', 'not-installed');
-  }
-  const lastRunAt = new Date(st.mtimeMs).toISOString();
-  if (now - st.mtimeMs > JOB_MONITOR_MAX_AGE_MS) return jobRow('monitor', label, 'unknown', 'stale', lastRunAt);
-  return jobRow('monitor', label, 'ok', 'ok', lastRunAt);
-}
-
 // ── Deploy daemon
 
 /**
@@ -199,7 +186,7 @@ export async function readJobStatuses({
   certProbe = probeServedCert, env = process.env,
 } = {}) {
   const ctx = { now, logsDir, queueDir, certProbe, env };
-  const tasks = [backupRow(ctx), aiDraftsRow(ctx), tlsCertRow(ctx), monitorRow(ctx), daemonRow(ctx)];
+  const tasks = [backupRow(ctx), aiDraftsRow(ctx), tlsCertRow(ctx), daemonRow(ctx)];
   if (env.DEPLOY_ENV === 'dev') tasks.push(devCertRow(ctx));
   const jobs = await Promise.all(tasks);
   for (const j of jobs) {

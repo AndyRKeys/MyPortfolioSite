@@ -924,14 +924,14 @@ try {
     await page.waitForSelector('#jobs-table tr[data-job="backup"]', { timeout: 10000 });
     await page.waitForSelector('#storage-disk', { timeout: 10000 });
     const realRows = await page.$$eval('#jobs-table tr[data-job]', rows => rows.map(r => r.dataset.job));
-    interact('Scheduled jobs (real) — every job has a row', ['backup', 'ai-drafts', 'tls-cert', 'monitor', 'deploy-daemon'].every(id => realRows.includes(id)), JSON.stringify(realRows));
+    interact('Scheduled jobs (real) — every job has a row', ['backup', 'ai-drafts', 'tls-cert', 'deploy-daemon'].every(id => realRows.includes(id)) && !realRows.includes('monitor'), JSON.stringify(realRows));
 
     statsJobsReply = jobsView('dev', [
       jobRow('backup', 'Prod backup', 'fail', 'failed', { failedParts: 'db', note: 'Covers prod only' }, new Date().toISOString()),
       jobRow('ai-drafts', 'AI blog drafts', 'off', 'off'),
       jobRow('tls-cert', '<img src=x onerror=alert(1)>', 'ok', 'ok', { daysLeft: 74 }),
-      jobRow('monitor', 'Server health monitor', 'unknown', 'missing'),
       jobRow('deploy-daemon', 'Deploy daemon', 'ok', 'ok', { heartbeatAgeSeconds: 8, queued: 0, oldestQueuedSeconds: null }),
+      jobRow('dev-cert', 'Dev certificate renewal', 'unknown', 'missing'),
     ]);
     statsStorageReply = storageView;
     await page.goto(`${baseUrl}/admin/stats.html`, { waitUntil: 'networkidle0', timeout: 20000 });
@@ -944,7 +944,7 @@ try {
     interact('Scheduled jobs — a failed backup shows Failed, which parts and Covers prod only',
       rows.backup?.badge === 'Failed' && /job-state-fail/.test(rows.backup.cls) && /db/.test(rows.backup.text) && /Covers prod only/.test(rows.backup.text), JSON.stringify(rows.backup));
     interact('Scheduled jobs — a missing status shows No information, never OK',
-      rows.monitor?.badge === 'No information' && /No status file yet/.test(rows.monitor.text), JSON.stringify(rows.monitor));
+      rows['dev-cert']?.badge === 'No information' && /No status file yet/.test(rows['dev-cert'].text), JSON.stringify(rows['dev-cert']));
     interact('Scheduled jobs — AI drafts switched off shows Off', rows['ai-drafts']?.badge === 'Off', JSON.stringify(rows['ai-drafts']));
     const imgs = await page.$$eval('#jobs-card img', els => els.length);
     smoke('Scheduled jobs — a hostile label renders as text (no <img> in the card)', imgs === 0 && /<img src=x/.test(rows['tls-cert']?.text || ''));

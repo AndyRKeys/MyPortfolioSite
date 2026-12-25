@@ -17,7 +17,6 @@ const REASON_TEXT = {
     'unreadable':         'Status file unreadable',
     'unreachable':        'Could not read the certificate',
     'expiring':           'Under 14 days left',
-    'not-installed':      'Not installed',
     'no-result-recorded': 'Result not recorded yet',
     'clock-skew':         'Clock mismatch',
     'no-queue':           'Deploy queue folder not mounted',

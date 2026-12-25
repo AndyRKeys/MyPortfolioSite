@@ -85,15 +85,15 @@ describe('readStatusFile', () => {
 });
 
 describe('rows and their order', () => {
-  it('prod: backup, ai-drafts, tls-cert, monitor, deploy-daemon (no dev-cert)', async () => {
+  it('prod: backup, ai-drafts, tls-cert, deploy-daemon (no dev-cert)', async () => {
     const res = await read();
-    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'tls-cert', 'monitor', 'deploy-daemon']);
+    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'tls-cert', 'deploy-daemon']);
     expect(res.env).toBe('prod');
     expect(res.generatedAt).toBe(new Date(NOW).toISOString());
   });
   it('dev adds dev-cert last', async () => {
     const res = await read({ env: env({ DEPLOY_ENV: 'dev' }) });
-    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'tls-cert', 'monitor', 'deploy-daemon', 'dev-cert']);
+    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'tls-cert', 'deploy-daemon', 'dev-cert']);
   });
   it('every row has id, label, state, reason, lastRunAt and details', async () => {
     for (const j of (await read()).jobs) {
@@ -157,7 +157,7 @@ describe('tls-cert row', () => {
   it('probe fails → unknown unreachable, other rows still present', async () => {
     const res = await read({ certProbe: async () => { throw new Error('timeout'); } });
     expect(row(res, 'tls-cert')).toMatchObject({ state: 'unknown', reason: 'unreachable' });
-    expect(res.jobs).toHaveLength(5);
+    expect(res.jobs).toHaveLength(4);
   });
   it('probes nginx on 443 for prod and 3001 for dev, with the site name', async () => {
     const calls = [];
@@ -169,17 +169,11 @@ describe('tls-cert row', () => {
   });
 });
 
-describe('monitor row', () => {
-  it('log written an hour ago → ok', async () => {
+describe('no health monitor row', () => {
+  // monitor.sh targets the pre-Docker setup and is being retired (#671)
+  it('a monitor.log on disk adds no row', async () => {
     monitorLog(H);
-    expect(row(await read(), 'monitor')).toMatchObject({ state: 'ok', label: 'Server health monitor' });
-  });
-  it('no log → unknown not-installed (grey, not red)', async () => {
-    expect(row(await read(), 'monitor')).toMatchObject({ state: 'unknown', reason: 'not-installed' });
-  });
-  it('log older than 26 hours → unknown stale', async () => {
-    monitorLog(27 * H);
-    expect(row(await read(), 'monitor')).toMatchObject({ state: 'unknown', reason: 'stale' });
+    expect((await read()).jobs.map((j) => j.id)).not.toContain('monitor');
   });
 });
 
@@ -251,7 +245,7 @@ describe('dev-cert row (dev only)', () => {
 
 describe('anyFailed', () => {
   it('false when nothing is red (unknown and off do not count)', async () => {
-    heartbeat(5000); monitorLog(H); writeJson('backup-status.json', backup());
+    heartbeat(5000); writeJson('backup-status.json', backup());
     expect((await read({ env: env({ AI_BLOG_SCHEDULE: 'off' }) })).anyFailed).toBe(false);
   });
   it('true when any row failed', async () => {
