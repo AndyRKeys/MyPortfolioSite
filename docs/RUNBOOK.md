@@ -236,7 +236,7 @@ If either fails, go to **Check logs** below.
 | Settings (env vars) | a required var is missing, no email login is set, a group is half set (Details names the vars), or `SERVICE_JWT_SECRET` equals `JWT_SECRET` | `redact_env` on the `.env` (CLAUDE.md), then the backend's `environment:` block in `docker-compose.yml`; a change needs `docker compose up -d backend`. Optional vars listed as not set are fine |
 | Dev certificate renewal (dev only) | the 04:17 renew failed (Details names the step), hasn't run for 26 hours, or under 14 days are left | `~/logs/dev-cert-renew.log`; `bash scripts/infra/dev-cert.sh status` |
 
-Grey **No information** is not a failure: there is nothing to read yet. Examples: the backup status file appears once a release puts this code in the prod checkout and the 02:00 backup has run; the dev certificate row after the next renew; **Containers** and **Log rotation** until a clean prod deploy of `main` has installed their cron lines (`[deploy:ops-crons] status=ok`), then the next 5-minute check or 03:17 run. There is no health monitor row: the old `monitor.sh` cron monitor targeted the pre-Docker setup and was removed in #671. This page's Server, Storage and Containers rows, Glances with Home Assistant (#348) and Docker's restart policy cover what it did. **AI blog drafts** is grey until the first run after it was switched on, then shows the last run (see [§11](#11-nightly-ai-blog-drafts-605)). The **Server** card shows the whole server's CPU, load, memory, swap and uptime, read live from `/proc`. The dashboard warns on Server memory (≥ 90% used: `docker stats --no-stream` for the biggest container, then restart it), Server swap (≥ 50%) or Server load (5-minute load ≥ 2 per core: `top`, `docker stats`). A boot in the last 24 hours is highlighted but doesn't warn; check `journalctl -b -1 -n 50` for why it rebooted. The route logs `[stats/system] alert` with the figures. Storage figures are cached for 5 minutes. "N unreadable, not counted" under Uploads means folders the backend couldn't read (check their ownership). The routes log `[stats/jobs] job not ok`, `[stats/jobs] certificate probe failed` and `[stats/storage] part failed`, each with the reason.
+Grey **No information** is not a failure: there is nothing to read yet. Examples: the backup status file appears once a release puts this code in the prod checkout and the 02:00 backup has run; the dev certificate row after the next renew; **Containers** and **Log rotation** until a clean prod deploy of `main` has installed their cron lines (`[deploy:ops-crons] status=ok`), then the next 5-minute check or 03:17 run. There is no health monitor row: the old `monitor.sh` cron monitor targeted the pre-Docker setup and was removed in #671. This page's Server, Storage and Containers rows, Glances with Home Assistant (#348) and Docker's restart policy cover what it did. **AI blog drafts** is grey until the first run after it was switched on, then shows the last run (see [§11](#11-nightly-ai-blog-drafts-605)). **Workspace routines** shows the routines job's last run: it also runs at every backend start, so it fills in after a deploy (see [§12](#12-workspace-routines-552)). The **Server** card shows the whole server's CPU, load, memory, swap and uptime, read live from `/proc`. The dashboard warns on Server memory (≥ 90% used: `docker stats --no-stream` for the biggest container, then restart it), Server swap (≥ 50%) or Server load (5-minute load ≥ 2 per core: `top`, `docker stats`). A boot in the last 24 hours is highlighted but doesn't warn; check `journalctl -b -1 -n 50` for why it rebooted. The route logs `[stats/system] alert` with the figures. Storage figures are cached for 5 minutes. "N unreadable, not counted" under Uploads means folders the backend couldn't read (check their ownership). The routes log `[stats/jobs] job not ok`, `[stats/jobs] certificate probe failed` and `[stats/storage] part failed`, each with the reason.
 
 ---
 
@@ -735,6 +735,33 @@ DELETE FROM app_settings WHERE key IN ('ai_blog_schedule_enabled', 'ai_blog_sche
 SQL
 docker compose restart backend
 ```
+
+### 12. Workspace routines (#552)
+
+A routine on the admin **Workspace → Routines** page is a recurring chore (every N days, weeks or months). When it comes due (its next due date, less its lead days) the backend adds it to **Tasks**, with the routine's title, details and tags and a **↻ Routine** badge. Ticking that task moves the routine on to its next due date, counted from the due date, not the day it was done. A paused routine makes no tasks; **Run now** adds the task for the next due date straight away, paused or not.
+
+**How it runs:** one job in the backend (`backend/utils/routinesJob.js`, registered at boot through `scheduler.js`), daily at 00:05 UK time, and once more each time the backend starts, so a day the server was down is caught up. Each routine gets at most one task per due date: the database refuses a second (unique `routine_id, routine_due` index), so running the job twice, two runs at once, or a restart half way through never makes a duplicate. Change the time with `WORKSPACE_ROUTINE_SCHEDULE` in `.env` (a once-a-day cron `M H * * *`, UK time; `off` stops the daily job, Run now still works; anything else logs a warning and uses 00:05), then `docker compose up -d backend` (a `restart` doesn't reload `.env`).
+
+**Reminders:** none yet. Push reminders when a routine's task is made come with #549 (push notifications); the place they go is marked `TODO(#549)` in `routinesJob.js`. Until then the task appears in Tasks and the dashboard's **Due now** list.
+
+**Did the job run?** The Stats page **Workspace routines** row: **OK** with how many tasks the last run made and how many active routines it checked, red **Failed** with the error, red after 26 hours without a run, **Off** when `WORKSPACE_ROUTINE_SCHEDULE=off`. From the server:
+
+```bash
+# Dev (prod: cd ~/MyPortfolioSite)
+cd ~/MyPortfolioSite-dev
+# Each run: started, a line per task made, finished with the counts (or failed with the error)
+docker compose logs backend | grep '\[scheduler/routines\]' | tail -20
+# expect after a boot: "job scheduled" (time, nextRunAt), "run started" trigger=boot, "run finished — N active routine(s) checked, M task(s) created"
+# The last run as the Stats page sees it, and the routines with their next due dates
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT value, updated_at FROM app_settings WHERE key = 'workspace_routines_last_run';
+SELECT title, interval_count, interval_unit, next_due, lead_days, active FROM workspace_routines ORDER BY next_due;
+SQL
+```
+
+**Logs to grep** (`[scheduler/routines]`): `job scheduled`, `run started` (trigger `schedule` or `boot`, UK date), `task created` (routine and task ids, due date; never details), `run finished` (checked, due, created, alreadyThere), `run skipped — the previous run is still going`, `run failed — no tasks were created by this run` (with the error), `could not record the run result`, `WORKSPACE_ROUTINE_SCHEDULE is not a once-a-day …`, `daily job switched off`. The routes log `[workspace/routines] Created|Updated|Deleted`, `Run now — task created|task already there`, and `Task done — next due date moved on` (from, to). The activity log has `workspace.routine.*` rows with titles only, including `workspace.routine.task` (actor `routines-job`) for each task the job made.
+
+**A routine's task was deleted, not ticked:** the routine still has the same next due date, so the next run makes the task again. To skip a due date, tick the task (or edit the routine's next due date).
 
 ---
 

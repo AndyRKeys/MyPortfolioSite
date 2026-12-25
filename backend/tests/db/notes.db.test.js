@@ -183,6 +183,7 @@ describe('summary', () => {
     await createNote({ title: 'b', pinned: true });
     expect((await api('get', '/workspace/summary')).body).toEqual({
       tasks: { open: 0, overdue: 0, due_today: 0 }, notes: { total: 2 }, snippets: { total: 0 }, bookmarks: { total: 0 },
+      routines: { active: 0, paused: 0 },
     });
   });
 });

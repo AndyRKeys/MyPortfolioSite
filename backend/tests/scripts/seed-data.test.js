@@ -6,6 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   BLOG_POSTS, TRAVEL_MEMORIES, WORKSPACE_TASKS, WORKSPACE_NOTES, WORKSPACE_SNIPPETS, WORKSPACE_BOOKMARKS,
+  WORKSPACE_ROUTINES,
 } from '../../scripts/seed-data.js';
 import { SAMPLE_KINDS, SAMPLE_TYPES } from '../../utils/devSeed.js';
 
@@ -16,6 +17,13 @@ describe('sample data list', () => {
     expect(TRAVEL_MEMORIES.filter((p) => !p.publish)).toHaveLength(2);
     expect(WORKSPACE_NOTES.filter((n) => n.pinned)).toHaveLength(2);
     expect([WORKSPACE_SNIPPETS.length, WORKSPACE_BOOKMARKS.length]).toEqual([6, 6]);
+    expect(WORKSPACE_ROUTINES).toHaveLength(4);
+    expect(WORKSPACE_ROUTINES.filter((r) => r.active === false)).toHaveLength(1);
+  });
+
+  it('no routine shares a title with a sample task: its task takes the routine\'s title (#552)', () => {
+    const taskTitles = new Set(WORKSPACE_TASKS.map((t) => t.title));
+    for (const r of WORKSPACE_ROUTINES) expect(taskTitles.has(r.title), r.title).toBe(false);
   });
 
   it('snippets are saved exactly as listed, and one holds HTML to show it stays text (#551)', () => {
@@ -26,7 +34,7 @@ describe('sample data list', () => {
   });
 
   it('devSeed covers every type, in order', () => {
-    expect(SAMPLE_TYPES).toEqual(['blog', 'travel', 'task', 'note', 'snippet', 'bookmark']);
+    expect(SAMPLE_TYPES).toEqual(['blog', 'travel', 'task', 'note', 'snippet', 'bookmark', 'routine']);
   });
 
   it.each(SAMPLE_TYPES)('every %s passes the create schema, as given', (type) => {

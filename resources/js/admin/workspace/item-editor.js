@@ -1,17 +1,36 @@
-// The form for adding or editing a snippet or bookmark, shown above the list
-// (#551). Each page says which fields it has; everything typed is sent as
-// typed and every value from the server is written with .value or textContent.
+// The form for adding or editing a snippet, bookmark or routine, shown above
+// the list (#551, #552). Each page says which fields it has; everything typed
+// is sent as typed and every value from the server is written with .value or
+// textContent.
 import { el } from '../../utils/dom.js';
 import { api, showError } from './api.js';
 import { buildTagInput } from './tag-input.js';
 import { formatDay } from './task-format.js';
 
-// field: { key, label, multiline?, rows?, maxlength, required?, code?, inputmode?, placeholder?, hint? }
+// field: { key, label, multiline?, rows?, maxlength, required?, code?, inputmode?, placeholder?, hint?,
+//          type?: 'number' | 'date' | 'select', min?, max?, blank? (what an empty number box sends; else null),
+//          options?: [{ value, label }],
+//          default? (a value, or a function giving one, for a new item) }
+function buildInput(field) {
+    if (field.multiline) return el('textarea', { rows: String(field.rows || 4), spellcheck: field.code ? 'false' : 'true' });
+    if (field.type === 'select') {
+        const select = el('select');
+        select.append(...field.options.map(o => el('option', { value: o.value, textContent: o.label })));
+        return select;
+    }
+    if (field.type === 'number') {
+        const input = el('input', { type: 'number', inputmode: 'numeric', step: '1' });
+        if (field.min !== undefined) input.setAttribute('min', String(field.min));
+        if (field.max !== undefined) input.setAttribute('max', String(field.max));
+        return input;
+    }
+    if (field.type === 'date') return el('input', { type: 'date' });
+    return el('input', { type: 'text', autocomplete: 'off' });
+}
+
 function buildField(field, value) {
-    const input = field.multiline
-        ? el('textarea', { rows: String(field.rows || 4), spellcheck: field.code ? 'false' : 'true' })
-        : el('input', { type: 'text', autocomplete: 'off' });
-    input.setAttribute('maxlength', String(field.maxlength));
+    const input = buildInput(field);
+    if (field.maxlength) input.setAttribute('maxlength', String(field.maxlength));
     input.dataset.field = field.key;
     if (field.placeholder) input.setAttribute('placeholder', field.placeholder);
     if (field.inputmode) input.setAttribute('inputmode', field.inputmode);
@@ -34,8 +53,10 @@ export function buildItemEditor(item, config, { existingTags, onSaved, onDeleted
     const root = el('div', { className: 'item-editor' });
     const form = el('form', { novalidate: '' });
     const inputs = {};
+    const startValue = field => (item ? item[field.key]
+        : (typeof field.default === 'function' ? field.default() : field.default));
     const labels = fields.map(field => {
-        const { label, input } = buildField(field, item?.[field.key]);
+        const { label, input } = buildField(field, startValue(field));
         inputs[field.key] = input;
         return label;
     });
@@ -52,9 +73,15 @@ export function buildItemEditor(item, config, { existingTags, onSaved, onDeleted
     form.append(...labels, tags.root, dates, message, actions);
     root.append(form);
 
-    // Titles and links lose their outer spaces, as the server does; code keeps every character
+    // Titles and links lose their outer spaces, as the server does; code keeps every
+    // character. A number box gives a number (the server refuses one that isn't whole).
+    function readField(f) {
+        const value = inputs[f.key].value;
+        if (f.type === 'number') return value.trim() === '' ? (f.blank ?? null) : Number(value);
+        return f.code ? value : value.trim();
+    }
     const read = () => ({
-        ...Object.fromEntries(fields.map(f => [f.key, f.code ? inputs[f.key].value : inputs[f.key].value.trim()])),
+        ...Object.fromEntries(fields.map(f => [f.key, readField(f)])),
         tags: tags.read(),
     });
     let before = read();
@@ -95,7 +122,7 @@ export function buildItemEditor(item, config, { existingTags, onSaved, onDeleted
     }
 
     // The first required field left blank, if any
-    const missing = values => fields.find(f => f.required && !values[f.key].trim());
+    const missing = values => fields.find(f => f.required && (values[f.key] === null || !String(values[f.key]).trim()));
 
     form.addEventListener('submit', event => {
         event.preventDefault();

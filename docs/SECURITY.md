@@ -128,7 +128,7 @@ Every other protected route refuses both scopes with 403: deploys (for `test-run
 | Other `/api/cv` routes | Yes | Upload, versions, delete |
 | `/api/deploy/*` | Yes | Admin JWT or a `deploy-webhook` service token |
 | `/api/dev/seed`, `/api/dev/seed/older-copies` | Yes | **Dev only (#616):** 404 for every request unless `DEPLOY_ENV=dev`, checked on each request before the login. Adds, counts and removes sample data. `Cache-Control: no-store` |
-| `/api/workspace/*` | Yes | Admin Workspace: tasks, notes, snippets, bookmarks, tags, summary. Rate limited, `Cache-Control: no-store`, never in `/api/search`. Bookmark links must be `http:` or `https:` (400 otherwise) and are never fetched by the server (#551) |
+| `/api/workspace/*` | Yes | Admin Workspace: tasks, notes, snippets, bookmarks, routines, tags, summary. Rate limited, `Cache-Control: no-store`, never in `/api/search`. Bookmark links must be `http:` or `https:` (400 otherwise) and are never fetched by the server (#551). Routines (#552) also have `POST /api/workspace/routines/:id/run-now`; the daily routines job makes tasks with no request and audits each as `workspace.routine.task` with actor `routines-job` (titles only, never details) |
 | `GET /api/audit` | Yes | Admin activity log |
 | `GET /api/search`, `GET /api/github/activity` | No | Published content; public GitHub activity |
 | `POST /api/stats/visit` | No | Records a page visit |

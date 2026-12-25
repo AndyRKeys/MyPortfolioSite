@@ -12,7 +12,7 @@ export const api = (method, path) => request(app)[method](path).set('Authorizati
 
 export async function resetWorkspace() {
   await pool.query(await readFile(new URL('../../db/schema.sql', import.meta.url), 'utf8'));
-  await pool.query('TRUNCATE workspace_tasks, workspace_notes, workspace_snippets, workspace_bookmarks, workspace_tags, workspace_item_tags, audit_log CASCADE');
+  await pool.query('TRUNCATE workspace_tasks, workspace_notes, workspace_snippets, workspace_bookmarks, workspace_routines, workspace_tags, workspace_item_tags, audit_log CASCADE');
 }
 
 export async function createTask(body) {
@@ -35,6 +35,12 @@ export async function createSnippet(body) {
 
 export async function createBookmark(body) {
   const res = await api('post', '/workspace/bookmarks').send(body);
+  if (res.status !== 201) throw new Error(`create failed: ${res.status} ${JSON.stringify(res.body)}`);
+  return res.body;
+}
+
+export async function createRoutine(body) {
+  const res = await api('post', '/workspace/routines').send(body);
   if (res.status !== 201) throw new Error(`create failed: ${res.status} ${JSON.stringify(res.body)}`);
   return res.body;
 }

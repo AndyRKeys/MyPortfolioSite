@@ -10,6 +10,7 @@
 #   - 14 Workspace tasks with tags, dated from today
 #   - 6 Workspace notes in Markdown, 2 pinned
 #   - 6 Workspace snippets (bash, sql, powershell, html) and 6 bookmarks
+#   - 4 Workspace routines (1 paused); the daily job makes their tasks when due
 # The same list and code as "Add sample data" on the dev Deploy page, so
 # "Remove sample data" there removes exactly what this adds (is_sample).
 #
@@ -19,8 +20,8 @@
 #
 # Safe to run multiple times: anything whose title is already there is skipped,
 # so nothing is added twice. Then each item is read back (tasks for their
-# group, notes for their tags and pinned state, snippets and bookmarks for
-# their tags). Exits 1 if anything couldn't
+# group, notes for their tags and pinned state, snippets, bookmarks and
+# routines for their tags). Exits 1 if anything couldn't
 # be added or checked.
 #
 # Usage (from the dev-branch checkout, e.g. ~/MyPortfolioSite-dev):

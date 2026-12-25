@@ -65,6 +65,13 @@ function jobDetails(job) {
             if (typeof d.time === 'string') parts.push(`Daily at ${d.time} UK`);
             if (d.source === 'env') parts.push('from AI_BLOG_SCHEDULE (not saved in the portal)');
             break;
+        case 'routines':
+            if (Number.isInteger(d.created)) parts.push(`${d.created} task${d.created === 1 ? '' : 's'} created`);
+            if (Number.isInteger(d.checked)) parts.push(`${d.checked} active routine${d.checked === 1 ? '' : 's'} checked`);
+            if (d.error) parts.push(String(d.error));
+            if (typeof d.time === 'string') parts.push(`Daily at ${d.time} UK`);
+            if (d.source === 'invalid') parts.push('WORKSPACE_ROUTINE_SCHEDULE not understood, using the default');
+            break;
         case 'tls-cert':
         case 'dev-cert':
             if (d.step) parts.push(`failed at: ${d.step}`);

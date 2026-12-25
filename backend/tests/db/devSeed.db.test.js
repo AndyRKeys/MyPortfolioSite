@@ -7,17 +7,21 @@
 import { describe, it, expect, beforeEach, afterAll, afterEach } from 'vitest';
 import { readFile } from 'fs/promises';
 import {
-  api, pool, resetWorkspace, createTask, createNote, createSnippet, createBookmark, auditRows,
+  api, pool, resetWorkspace, createTask, createNote, createSnippet, createBookmark, createRoutine, auditRows,
 } from './helpers.js';
+import { makeDueTasks } from '../../utils/workspaceRoutines.js';
+import { ukDate } from '../../utils/ukDate.js';
 import {
   addSampleData, removeSampleData, countSampleData, listOlderCopies, removeOlderCopies, SeedBusyError,
 } from '../../utils/devSeed.js';
 import {
   BLOG_POSTS, TRAVEL_MEMORIES, WORKSPACE_TASKS, WORKSPACE_NOTES, WORKSPACE_SNIPPETS, WORKSPACE_BOOKMARKS,
+  WORKSPACE_ROUTINES,
 } from '../../scripts/seed-data.js';
 
 const TOTAL = BLOG_POSTS.length + TRAVEL_MEMORIES.length + WORKSPACE_TASKS.length + WORKSPACE_NOTES.length
-  + WORKSPACE_SNIPPETS.length + WORKSPACE_BOOKMARKS.length;
+  + WORKSPACE_SNIPPETS.length + WORKSPACE_BOOKMARKS.length + WORKSPACE_ROUTINES.length;
+const ROUTINE_SAMPLE = { interval_unit: 'week', interval_count: 1, next_due: '2027-01-01' };
 const one = async (sql, params = []) => (await pool.query(sql, params)).rows[0];
 const count = async (sql, params = []) => (await one(sql, params)).n;
 
@@ -47,8 +51,8 @@ describe('migration 006', () => {
     await pool.query(sql);
     const cols = (await pool.query(`SELECT table_name, data_type, is_nullable, column_default
       FROM information_schema.columns WHERE column_name = 'is_sample' ORDER BY table_name`)).rows;
-    // The snippet and bookmark tables have it from the start (migration 007)
-    expect(cols).toEqual(['posts', 'workspace_bookmarks', 'workspace_notes', 'workspace_snippets', 'workspace_tags', 'workspace_tasks'].map((table_name) => ({
+    // The snippet, bookmark (migration 007) and routine (008) tables have it from the start
+    expect(cols).toEqual(['posts', 'workspace_bookmarks', 'workspace_notes', 'workspace_routines', 'workspace_snippets', 'workspace_tags', 'workspace_tasks'].map((table_name) => ({
       table_name, data_type: 'boolean', is_nullable: 'NO', column_default: 'false',
     })));
     expect(await count('SELECT count(*)::int AS n FROM posts WHERE is_sample')).toBe(0);
@@ -68,10 +72,11 @@ describe('adding', () => {
       note:   { added: WORKSPACE_NOTES.length, skipped: 0, failed: 0 },
       snippet:  { added: WORKSPACE_SNIPPETS.length, skipped: 0, failed: 0 },
       bookmark: { added: WORKSPACE_BOOKMARKS.length, skipped: 0, failed: 0 },
+      routine:  { added: WORKSPACE_ROUTINES.length, skipped: 0, failed: 0 },
     });
     expect(await count('SELECT count(*)::int AS n FROM posts WHERE NOT is_sample')).toBe(0);
     expect(await countSampleData()).toEqual({
-      blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, snippets: 6, bookmarks: 6, tags: 4, total: TOTAL,
+      blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, snippets: 6, bookmarks: 6, routines: 4, tags: 4, total: TOTAL,
     });
     // Snippet bodies are saved exactly as listed, HTML included
     const html = WORKSPACE_SNIPPETS.find((x) => x.body.includes('<script>'));
@@ -150,16 +155,18 @@ describe('removing', () => {
     const ownNote   = await createNote({ title: WORKSPACE_NOTES[0].title, tags: ['mine'] });
     const ownSnippet  = await createSnippet({ title: WORKSPACE_SNIPPETS[0].title, body: 'mine' });
     const ownBookmark = await createBookmark({ title: WORKSPACE_BOOKMARKS[0].title, url: 'https://mine.example' });
+    const ownRoutine  = await createRoutine({ ...ROUTINE_SAMPLE, title: WORKSPACE_ROUTINES[0].title });
 
-    expect(await countSampleData()).toMatchObject({ blog: 18, travel: 8, tasks: 14, notes: 6, snippets: 6, bookmarks: 6, tags: 3, total: TOTAL });
+    expect(await countSampleData()).toMatchObject({ blog: 18, travel: 8, tasks: 14, notes: 6, snippets: 6, bookmarks: 6, routines: 4, tags: 3, total: TOTAL });
     const removed = await removeSampleData();
-    expect(removed).toEqual({ blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, snippets: 6, bookmarks: 6, tags: 3, total: TOTAL });
+    expect(removed).toEqual({ blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, snippets: 6, bookmarks: 6, routines: 4, tags: 3, total: TOTAL });
 
     expect((await pool.query('SELECT id FROM posts ORDER BY post_type')).rows.map((r) => r.id)).toEqual([ownBlog.id, ownTravel.id]);
     expect((await pool.query('SELECT id FROM workspace_tasks')).rows).toEqual([{ id: ownTask.id }]);
     expect((await pool.query('SELECT id FROM workspace_notes')).rows).toEqual([{ id: ownNote.id }]);
     expect((await pool.query('SELECT id FROM workspace_snippets')).rows).toEqual([{ id: ownSnippet.id }]);
     expect((await pool.query('SELECT id FROM workspace_bookmarks')).rows).toEqual([{ id: ownBookmark.id }]);
+    expect((await pool.query('SELECT id FROM workspace_routines')).rows).toEqual([{ id: ownRoutine.id }]);
     // 'server' is a sample tag still used by the owner's task: it stays, linked
     const tags = (await pool.query('SELECT name FROM workspace_tags ORDER BY name')).rows.map((r) => r.name);
     expect(tags).toEqual(['mine', 'server']);
@@ -169,8 +176,20 @@ describe('removing', () => {
       WHERE NOT EXISTS (SELECT 1 FROM workspace_tasks WHERE id = l.item_id)
         AND NOT EXISTS (SELECT 1 FROM workspace_notes WHERE id = l.item_id)
         AND NOT EXISTS (SELECT 1 FROM workspace_snippets WHERE id = l.item_id)
-        AND NOT EXISTS (SELECT 1 FROM workspace_bookmarks WHERE id = l.item_id)`)).toBe(0);
+        AND NOT EXISTS (SELECT 1 FROM workspace_bookmarks WHERE id = l.item_id)
+        AND NOT EXISTS (SELECT 1 FROM workspace_routines WHERE id = l.item_id)`)).toBe(0);
     expect(await countSampleData()).toMatchObject({ total: 0, tags: 0 });
+  });
+
+  it('takes the tasks a sample routine made with it, but not those of the owner\'s routines (#552)', async () => {
+    await addSampleData();
+    const own = await createRoutine({ ...ROUTINE_SAMPLE, title: 'My own routine', next_due: ukDate() });
+    const made = await makeDueTasks(ukDate());   // the sample due today, and the owner's
+    expect(made.created).toHaveLength(2);
+    expect(await count('SELECT count(*)::int AS n FROM workspace_tasks WHERE routine_id IS NOT NULL AND is_sample')).toBe(1);
+    expect((await countSampleData()).tasks).toBe(15);
+    await removeSampleData();
+    expect((await pool.query('SELECT routine_id FROM workspace_tasks')).rows).toEqual([{ routine_id: own.id }]);
   });
 
   it('removes nothing when there is nothing flagged', async () => {
@@ -189,14 +208,15 @@ describe('older copies (seeded before #616)', () => {
     const note = await createNote({ title: WORKSPACE_NOTES[0].title });
     const snippet = await createSnippet({ title: WORKSPACE_SNIPPETS[0].title, body: 'x', tags: ['home'] });
     const bookmark = await createBookmark({ title: WORKSPACE_BOOKMARKS[0].title, url: 'https://x.example' });
+    const routine = await createRoutine({ ...ROUTINE_SAMPLE, title: WORKSPACE_ROUTINES[0].title, tags: ['home'] });
     const mine = await ownPost('blog', 'My own post');
     const myTrip = await ownPost('travel', 'My Trip');
     await addSampleData();                                                   // flagged ones aren't older copies
     const flagged = await one('SELECT id FROM posts WHERE is_sample LIMIT 1');
 
     const listed = await listOlderCopies();
-    expect(listed.counts).toEqual({ blog: 2, travel: 1, task: 1, note: 1, snippet: 1, bookmark: 1, total: 7 });
-    expect(listed.items.map((i) => i.id).sort()).toEqual([a.id, a2.id, t.id, task.id, note.id, snippet.id, bookmark.id].sort());
+    expect(listed.counts).toEqual({ blog: 2, travel: 1, task: 1, note: 1, snippet: 1, bookmark: 1, routine: 1, total: 8 });
+    expect(listed.items.map((i) => i.id).sort()).toEqual([a.id, a2.id, t.id, task.id, note.id, snippet.id, bookmark.id, routine.id].sort());
 
     const res = await removeOlderCopies([
       ...listed.items.map(({ type, id }) => ({ type, id })),
@@ -205,9 +225,9 @@ describe('older copies (seeded before #616)', () => {
       { type: 'blog', id: flagged.id },       // flagged: Remove's job, not this one's
       { type: 'note', id: a.id },             // wrong type for that id
     ]);
-    expect(res).toEqual({ removed: { blog: 2, travel: 1, task: 1, note: 1, snippet: 1, bookmark: 1, total: 7 }, ignored: 4 });
+    expect(res).toEqual({ removed: { blog: 2, travel: 1, task: 1, note: 1, snippet: 1, bookmark: 1, routine: 1, total: 8 }, ignored: 4 });
     expect(await count('SELECT count(*)::int AS n FROM posts WHERE id = ANY($1)', [[mine.id, myTrip.id, flagged.id]])).toBe(3);
-    expect(await count(`SELECT count(*)::int AS n FROM workspace_item_tags WHERE item_id = ANY($1)`, [[task.id, snippet.id]])).toBe(0);
+    expect(await count(`SELECT count(*)::int AS n FROM workspace_item_tags WHERE item_id = ANY($1)`, [[task.id, snippet.id, routine.id]])).toBe(0);
     expect((await listOlderCopies()).counts.total).toBe(0);
   });
 });
@@ -256,8 +276,8 @@ describe('routes on real PostgreSQL', () => {
     const counts = await api('get', '/dev/seed');
     expect(counts.body).toEqual({
       env: 'dev',
-      sample: { blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, snippets: 6, bookmarks: 6, tags: 4, total: TOTAL },
-      older_copies: { blog: 0, travel: 0, task: 0, note: 0, snippet: 0, bookmark: 0, total: 0 },
+      sample: { blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, snippets: 6, bookmarks: 6, routines: 4, tags: 4, total: TOTAL },
+      older_copies: { blog: 0, travel: 0, task: 0, note: 0, snippet: 0, bookmark: 0, routine: 0, total: 0 },
     });
     const removed = await api('delete', '/dev/seed');
     expect(removed.body.removed).toMatchObject({ total: TOTAL, tags: 4 });
@@ -271,7 +291,7 @@ describe('routes on real PostgreSQL', () => {
     const listed = await api('get', '/dev/seed/older-copies');
     expect(listed.body.items).toEqual([{ type: 'travel', id: old.id, title: TRAVEL_MEMORIES[1].title, slug: expect.any(String) }]);
     const res = await api('delete', '/dev/seed/older-copies').send({ items: [{ type: 'travel', id: old.id }] });
-    expect(res.body).toEqual({ removed: { blog: 0, travel: 1, task: 0, note: 0, snippet: 0, bookmark: 0, total: 1 }, ignored: 0 });
+    expect(res.body).toEqual({ removed: { blog: 0, travel: 1, task: 0, note: 0, snippet: 0, bookmark: 0, routine: 0, total: 1 }, ignored: 0 });
     expect((await auditRows()).at(-1)).toMatchObject({ action: 'seed.remove', detail: { kind: 'older-copies', ignored: 0 } });
   });
 

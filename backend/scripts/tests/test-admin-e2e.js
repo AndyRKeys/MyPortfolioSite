@@ -10,7 +10,9 @@
  *                 edit, filter and delete a Workspace task; write, preview,
  *                 pin, search, filter and delete a Workspace note; add,
  *                 copy, search, filter and delete a Workspace snippet; add,
- *                 open, search and delete a Workspace bookmark.
+ *                 open, search and delete a Workspace bookmark; add a
+ *                 Workspace routine, run it now, tick its task (the routine
+ *                 moves on), pause, resume and delete it.
  *
  * Auth: mints a short-lived admin JWT from JWT_SECRET and injects it into
  * localStorage.adminToken — no passkey ceremony needed. This is a listed
@@ -68,6 +70,7 @@ const TEST_SNIPPET = `${TEST_PREFIX} Workspace snippet`;
 const TEST_SNIPPET_BODY = '  docker compose ps\n<script>window.e2eXss=1</script><img src=x onerror="window.e2eXss=1">\n\tdone';
 const TEST_BOOKMARK = `${TEST_PREFIX} Workspace bookmark`;
 const TEST_BOOKMARK_URL = 'https://example.com/e2e-bookmark';
+const TEST_ROUTINE = `${TEST_PREFIX} Workspace routine`;
 
 const testToken = jwt.sign({ userId: 'e2e-test' }, JWT_SECRET, { expiresIn: '5m' });
 
@@ -178,6 +181,7 @@ async function deleteTestData(browser) {
   await checkAndDelete(`${baseUrl}/api/workspace/notes`, `${baseUrl}/api/workspace/notes`);
   await checkAndDelete(`${baseUrl}/api/workspace/snippets`, `${baseUrl}/api/workspace/snippets`);
   await checkAndDelete(`${baseUrl}/api/workspace/bookmarks`, `${baseUrl}/api/workspace/bookmarks`);
+  await checkAndDelete(`${baseUrl}/api/workspace/routines`, `${baseUrl}/api/workspace/routines`);
   await checkAndDelete(`${baseUrl}/api/workspace/tags`, `${baseUrl}/api/workspace/tags`);
   await cleanupPage.close();
 }
@@ -482,6 +486,7 @@ try {
     ['Notes page', '/admin/workspace/notes.html', '#note-search'],
     ['Snippets page', '/admin/workspace/snippets.html', '#snippet-search'],
     ['Bookmarks page', '/admin/workspace/bookmarks.html', '#bookmark-search'],
+    ['Routines page', '/admin/workspace/routines.html', '#routine-search'],
   ]) {
     consoleErrors.length = 0;
     await page.goto(`${baseUrl}${path}`, { waitUntil: 'networkidle0', timeout: 20000 });
@@ -1013,11 +1018,12 @@ try {
     const realSystem = await page.$eval('#system-cpu', n => n.textContent);
     interact('Server card (real) — CPU, memory meter and the rest fill from /api/stats/system', /cores/.test(realSystem), realSystem);
     const realRows = await page.$$eval('#jobs-table tr[data-job]', rows => rows.map(r => r.dataset.job));
-    interact('Scheduled jobs (real) — every job has a row', ['backup', 'ai-drafts', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'settings'].every(id => realRows.includes(id)), JSON.stringify(realRows));
+    interact('Scheduled jobs (real) — every job has a row', ['backup', 'ai-drafts', 'routines', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'settings'].every(id => realRows.includes(id)), JSON.stringify(realRows));
 
     statsJobsReply = jobsView('dev', [
       jobRow('backup', 'Prod backup', 'fail', 'failed', { failedParts: 'db', note: 'Covers prod only' }, new Date().toISOString()),
       jobRow('ai-drafts', 'AI blog drafts', 'off', 'off'),
+      jobRow('routines', 'Workspace routines', 'ok', 'ok', { time: '00:05', source: 'default', created: 2, checked: 5 }, new Date().toISOString()),
       jobRow('tls-cert', '<img src=x onerror=alert(1)>', 'ok', 'ok', { daysLeft: 74 }),
       jobRow('deploy-daemon', 'Deploy daemon', 'ok', 'ok', { heartbeatAgeSeconds: 8, queued: 0, oldestQueuedSeconds: null }),
       jobRow('containers', 'Containers', 'fail', 'containers-down', { total: 7, running: 6, problems: 'ollama:exited' }, new Date().toISOString()),
@@ -1046,6 +1052,9 @@ try {
       rows.settings?.badge === 'Failed' && /not set: OUTLOOK_REFRESH_TOKEN/.test(rows.settings.text) && /email via SMTP/.test(rows.settings.text)
         && /optional, not set: GITHUB_TOKEN/.test(rows.settings.text), JSON.stringify(rows.settings));
     interact('Scheduled jobs — AI drafts switched off shows Off', rows['ai-drafts']?.badge === 'Off', JSON.stringify(rows['ai-drafts']));
+    interact('Scheduled jobs — Workspace routines shows OK, what the last run did and its time (#552)',
+      rows.routines?.badge === 'OK' && /2 tasks created/.test(rows.routines.text) && /5 active routines checked/.test(rows.routines.text)
+        && /Daily at 00:05 UK/.test(rows.routines.text), JSON.stringify(rows.routines));
     const imgs = await page.$$eval('#jobs-card img', els => els.length);
     smoke('Scheduled jobs — a hostile label renders as text (no <img> in the card)', imgs === 0 && /<img src=x/.test(rows['tls-cert']?.text || ''));
     const storage = await page.evaluate(() => ({
@@ -1860,6 +1869,116 @@ try {
     interact('Workspace bookmark — deleted', true);
   } catch (e) {
     interact('Workspace bookmark', false, e.message);
+  }
+
+  // ── I12: a Workspace routine from start to finish (#552) ─────────────────
+  // Create → Run now → the task appears in Tasks with a routine badge → tick
+  // it → next due moves on a month (from the due date, clamped to month end)
+  // → pause and resume → delete. Run now is used rather than the daily job,
+  // so the test doesn't depend on the time of day.
+  console.log('\n↻ I12 — Workspace routine');
+  try {
+    const ukDay = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+    const today = ukDay(new Date());
+    // The next due date a month on, as routineSchedule.js works it out
+    const [y, m, d] = today.split('-').map(Number);
+    const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+    const nextMonth = new Date(Date.UTC(y, m, Math.min(d, lastDay)));
+    const expectedNext = nextMonth.toISOString().slice(0, 10);
+    const readRoutine = (title) => page.evaluate(async (token, t) => {
+      const r = await fetch('/api/workspace/routines', { headers: { Authorization: `Bearer ${token}` } });
+      return (await r.json()).find(x => x.title === t) || null;
+    }, testToken, title);
+
+    await page.goto(`${baseUrl}/admin/workspace/routines.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.click('#new-routine');
+    await page.waitForSelector('.item-editor [data-field="interval_unit"]', { timeout: 5000 });
+    await fillItemEditor({ title: TEST_ROUTINE, interval_count: '1', next_due: today, lead_days: '0' }, TEST_TAG);
+    await page.select('.item-editor [data-field="interval_unit"]', 'month');
+    const created = awaitItemRequest('POST', 'routines');
+    await page.click('.item-editor button[type=submit]');
+    const createRes = await created;
+    if (!createRes.ok()) throw new Error(`create failed: HTTP ${createRes.status()} ${await createRes.text()}`);
+    await waitForRow('.routine-title', TEST_ROUTINE);
+    const shown = await page.evaluate((t) => {
+      const row = [...document.querySelectorAll('.routine-row')].find(r => r.querySelector('.routine-title')?.textContent === t);
+      return { interval: row.querySelector('.routine-interval')?.textContent, run: !!row.querySelector('.routine-run') };
+    }, TEST_ROUTINE);
+    interact('Workspace routine — created, shown as "Every month" with Run now', shown.interval === 'Every month' && shown.run, JSON.stringify(shown));
+
+    const ran = awaitItemRequest('POST', 'routines/');
+    await page.evaluate((t) => {
+      const row = [...document.querySelectorAll('.routine-row')].find(r => r.querySelector('.routine-title')?.textContent === t);
+      row.querySelector('.routine-run').click();
+    }, TEST_ROUTINE);
+    const runRes = await ran;
+    const runBody = await runRes.json();
+    interact('Workspace routine — Run now creates the task', runRes.status() === 201 && runBody.created === true
+      && runBody.task?.due_date === today, `HTTP ${runRes.status()} ${JSON.stringify(runBody)}`);
+    await page.waitForFunction((t) => {
+      const row = [...document.querySelectorAll('.routine-row')].find(r => r.querySelector('.routine-title')?.textContent === t);
+      return row && row.querySelector('.routine-task-link') && !row.querySelector('.routine-run');
+    }, { timeout: 10000 }, TEST_ROUTINE);
+    // A second Run now (straight to the API) must not make a second task
+    const again = await page.evaluate(async (token, id) => {
+      const r = await fetch(`/api/workspace/routines/${id}/run-now`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+      return { status: r.status, created: (await r.json()).created };
+    }, testToken, runBody.routine.id);
+    interact('Workspace routine — Run now again makes no second task', again.status === 200 && again.created === false, JSON.stringify(again));
+
+    // The task is on the Tasks page, due today, with a routine badge
+    await page.goto(`${baseUrl}/admin/workspace/tasks.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForFunction((t) => [...document.querySelectorAll('.task-title')].filter(el => el.textContent === t).length === 1,
+      { timeout: 10000 }, TEST_ROUTINE);
+    const task = await page.evaluate((t) => {
+      const title = [...document.querySelectorAll('.task-title')].find(el => el.textContent === t);
+      const row = title.closest('li');
+      return { group: title.closest('ul').previousElementSibling?.textContent, badge: row.querySelector('.routine-badge')?.textContent };
+    }, TEST_ROUTINE);
+    interact('Workspace routine — its task is in Tasks under Today, with a routine badge',
+      task.group === 'Today' && task.badge === '↻ Routine', JSON.stringify(task));
+
+    const ticked = page.waitForResponse(r => r.request().method() === 'PATCH' && r.url().includes('/api/workspace/tasks/'), { timeout: 10000 });
+    await page.click(`input[aria-label="Done: ${TEST_ROUTINE}"]`);
+    const tickRes = await ticked;
+    if (!tickRes.ok()) throw new Error(`tick failed: HTTP ${tickRes.status()}`);
+    const after = await readRoutine(TEST_ROUTINE);
+    interact('Workspace routine — ticking the task moves next due on a month', after?.next_due === expectedNext
+      && after.last_done_at && !after.open_task_id, `next_due ${after?.next_due}, expected ${expectedNext}`);
+
+    await page.goto(`${baseUrl}/admin/workspace/routines.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await waitForRow('.routine-title', TEST_ROUTINE);
+    const paused = awaitItemRequest('PATCH', 'routines/');
+    await page.evaluate((t) => {
+      const row = [...document.querySelectorAll('.routine-row')].find(r => r.querySelector('.routine-title')?.textContent === t);
+      row.querySelector('.routine-toggle').click();
+    }, TEST_ROUTINE);
+    if ((await (await paused).json()).active !== false) throw new Error('pause did not save');
+    await page.waitForFunction((t) => {
+      const row = [...document.querySelectorAll('.routine-row')].find(r => r.querySelector('.routine-title')?.textContent === t);
+      return row?.classList.contains('is-paused') && row.querySelector('.routine-toggle')?.textContent === 'Resume';
+    }, { timeout: 10000 }, TEST_ROUTINE);
+    const resumed = awaitItemRequest('PATCH', 'routines/');
+    await page.evaluate((t) => {
+      const row = [...document.querySelectorAll('.routine-row')].find(r => r.querySelector('.routine-title')?.textContent === t);
+      row.querySelector('.routine-toggle').click();
+    }, TEST_ROUTINE);
+    if ((await (await resumed).json()).active !== true) throw new Error('resume did not save');
+    interact('Workspace routine — paused and resumed', true);
+
+    await page.evaluate((t) => {
+      const row = [...document.querySelectorAll('.routine-row')].find(r => r.querySelector('.routine-title')?.textContent === t);
+      row.querySelector('.routine-title').click();
+    }, TEST_ROUTINE);
+    await page.waitForSelector('.item-editor .btn-delete', { timeout: 5000 });
+    const deleted = awaitItemRequest('DELETE', 'routines');
+    await page.click('.item-editor .btn-delete');   // the confirm() is accepted above
+    const deleteRes = await deleted;
+    if (!deleteRes.ok()) throw new Error(`delete failed: HTTP ${deleteRes.status()}`);
+    await waitForRow('.routine-title', TEST_ROUTINE, false);
+    interact('Workspace routine — deleted', true);
+  } catch (e) {
+    interact('Workspace routine', false, e.message);
   }
 
   // S-final: no unhandled JS exceptions fired during interactions (#397)
