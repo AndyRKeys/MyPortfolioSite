@@ -1,5 +1,5 @@
 import { API_BASE } from './config.js';
-import DOMPurify from '/resources/vendor/dompurify@3.5.1/purify.es.js';
+import DOMPurify from '/resources/vendor/dompurify@3.5.2/purify.es.js';
 
 function getSlug() {
     var params = new URLSearchParams(window.location.search);

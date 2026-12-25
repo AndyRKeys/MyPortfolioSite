@@ -337,7 +337,7 @@ say "${C_CYAN}${C_BOLD}🔷 ── Vendored libraries + CSP ──────�
 
 for path in /resources/vendor/leaflet@1.9.4/leaflet.js /resources/vendor/leaflet@1.9.4/leaflet.css \
             /resources/vendor/leaflet@1.9.4/images/marker-icon.png \
-            /resources/vendor/marked@9.1.6/marked.min.js /resources/vendor/dompurify@3.5.1/purify.es.js \
+            /resources/vendor/marked@9.1.6/marked.min.js /resources/vendor/dompurify@3.5.2/purify.es.js \
             /resources/vendor/simplewebauthn-browser@7.4.0/index.js /resources/vendor/exifr@7.1.3/full.esm.js; do
   check "HEAD $path served (200)" HEAD "$BASE_URL$path" 200 "" -I
 done

@@ -22,7 +22,7 @@
 - Failures log through the shared logger as `[workspace/notes]`, with the operation and ID, never a title or body.
 - Notes are for the logged-in admin only. They never appear on public pages or in `/api/search`: that endpoint is publicly cached (`publicCache(60)`), so it must not change at all. Every notes response sends `Cache-Control: no-store`. The Notes page's own `?q=` search is the only search for now; admin-wide search, and keeping `/admin/` and `/api/` out of search engines, are #621.
 - The old private notes box is removed with no import: the owner confirmed nothing in it is worth keeping.
-- Markdown: `marked` v9 (UMD, global `marked`, `resources/vendor/marked@9.1.6/marked.min.js`) and DOMPurify (ESM, `resources/vendor/dompurify@3.5.1/purify.es.js`). Every rendered string goes through `DOMPurify.sanitize` before it reaches `innerHTML`. Links open with `rel="noopener noreferrer"`. No new vendored files, so no CSP change.
+- Markdown: `marked` v9 (UMD, global `marked`, `resources/vendor/marked@9.1.6/marked.min.js`) and DOMPurify (ESM, `resources/vendor/dompurify@3.5.2/purify.es.js`). Every rendered string goes through `DOMPurify.sanitize` before it reaches `innerHTML`. Links open with `rel="noopener noreferrer"`. No new vendored files, so no CSP change.
 - CSP: no inline scripts or handlers. Database text is written with `textContent` or `escapeHtml`, except sanitised Markdown output.
 - Touch areas at least 44px, visible focus, light and dark mode, and no meaning carried by colour alone.
 - Code style: 2 spaces in `backend/`, 4 in `resources/js/`. Section comments are `// ── Name`.
