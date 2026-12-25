@@ -46,6 +46,26 @@
                     <p class="hint">Loading…</p>
                 </div>
             </div>
+            <div class="admin-card" id="jobs-card">
+                <h2 class="admin-card-title">Scheduled jobs</h2>
+                <p class="hint">Whether each job last ran and worked. Red means it failed or stopped running; "No information" means there is nothing to read yet.</p>
+                <div class="jobs-table-wrap">
+                    <table id="jobs-table" class="jobs-table">
+                        <thead><tr><th scope="col">Job</th><th scope="col">Status</th><th scope="col">Details</th><th scope="col">Last run</th></tr></thead>
+                        <tbody><tr><td colspan="4" class="hint">Loading…</td></tr></tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="admin-card" id="storage-card">
+                <h2 class="admin-card-title">Storage</h2>
+                <dl class="storage-list">
+                    <dt>Server disk</dt><dd id="storage-disk" class="hint">Loading…</dd>
+                    <dt>Database</dt><dd id="storage-database" class="hint">Loading…</dd>
+                    <dt>Uploads</dt><dd id="storage-uploads" class="hint">Loading…</dd>
+                    <dt>Backups (prod)</dt><dd id="storage-backups" class="hint">Loading…</dd>
+                </dl>
+                <p id="storage-note" class="hint"></p>
+            </div>
         </section>
     </main>
 

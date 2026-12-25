@@ -216,6 +216,10 @@ try {
   // are ALWAYS answered here, never sent: a real wake would start Claude on the server
   let aiLabStatusReply = null;
   const aiLabRequests = [];
+  // I5h (#606, #534): GET /api/stats/jobs and /api/stats/storage are answered
+  // with these when set (read-only routes; real data is used otherwise)
+  let statsJobsReply = null;
+  let statsStorageReply = null;
   await page.setRequestInterception(true);
   page.on('request', (req) => {
     const aiLabPath = new URL(req.url()).pathname.replace(/\/+$/, '');
@@ -235,6 +239,14 @@ try {
       }
     }
     const reqPath = new URL(req.url()).pathname.replace(/\/+$/, '');
+    if (statsJobsReply && req.method() === 'GET' && reqPath === '/api/stats/jobs') {
+      req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(statsJobsReply) });
+      return;
+    }
+    if (statsStorageReply && req.method() === 'GET' && reqPath === '/api/stats/storage') {
+      req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(statsStorageReply) });
+      return;
+    }
     if (branchesReply && req.method() === 'GET' && reqPath === '/api/deploy/branches') {
       req.respond(branchesReply);
       return;
@@ -893,6 +905,80 @@ try {
     interact('Deploy daemon — refusal shown on the page', false, e.message);
   } finally {
     statusReply = null;
+  }
+
+  // ── I5h: scheduled jobs and storage panels, dashboard warning (#606, #534) ─
+  // Both routes are read-only; the stubs pin every state the page must show.
+  console.log('\n🩺 I5h — scheduled jobs and storage (status intercepted)');
+  const jobRow = (id, label, state, reason, details = {}, lastRunAt = null) => ({ id, label, state, reason, lastRunAt, details });
+  const jobsView = (env, jobs) => ({ env, generatedAt: new Date().toISOString(), anyFailed: jobs.some(j => j.state === 'fail'), jobs });
+  const storageView = {
+    env: 'dev', generatedAt: new Date().toISOString(), cached: false, errors: [],
+    disk: { totalBytes: 2e12, usedBytes: 8e11, freeBytes: 1.2e12, usedPercent: 40 },
+    database: { name: 'portfolio_dev', bytes: 48e6 }, uploads: { bytes: 1.4e9, files: 3120, skipped: 0 },
+    backups: { bytes: 9.6e9, files: 21, latestAt: new Date().toISOString(), diskFreeBytes: 1.2e12, ageSeconds: 3600 },
+  };
+  try {
+    // Real data first: the routes answer and the panels fill, with no console errors
+    await page.goto(`${baseUrl}/admin/stats.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#jobs-table tr[data-job="backup"]', { timeout: 10000 });
+    await page.waitForSelector('#storage-disk', { timeout: 10000 });
+    const realRows = await page.$$eval('#jobs-table tr[data-job]', rows => rows.map(r => r.dataset.job));
+    interact('Scheduled jobs (real) — every job has a row', ['backup', 'ai-drafts', 'tls-cert', 'monitor', 'deploy-daemon'].every(id => realRows.includes(id)), JSON.stringify(realRows));
+
+    statsJobsReply = jobsView('dev', [
+      jobRow('backup', 'Prod backup', 'fail', 'failed', { failedParts: 'db', note: 'Covers prod only' }, new Date().toISOString()),
+      jobRow('ai-drafts', 'AI blog drafts', 'off', 'off'),
+      jobRow('tls-cert', '<img src=x onerror=alert(1)>', 'ok', 'ok', { daysLeft: 74 }),
+      jobRow('monitor', 'Server health monitor', 'unknown', 'missing'),
+      jobRow('deploy-daemon', 'Deploy daemon', 'ok', 'ok', { heartbeatAgeSeconds: 8, queued: 0, oldestQueuedSeconds: null }),
+    ]);
+    statsStorageReply = storageView;
+    await page.goto(`${baseUrl}/admin/stats.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#jobs-table tr[data-job="backup"]', { timeout: 10000 });
+    const rows = await page.$$eval('#jobs-table tr[data-job]', trs => Object.fromEntries(trs.map(tr => [tr.dataset.job, {
+      badge: tr.querySelector('[class*="job-state-"]')?.textContent.trim(),
+      cls: tr.querySelector('[class*="job-state-"]')?.className,
+      text: tr.textContent,
+    }])));
+    interact('Scheduled jobs — a failed backup shows Failed, which parts and Covers prod only',
+      rows.backup?.badge === 'Failed' && /job-state-fail/.test(rows.backup.cls) && /db/.test(rows.backup.text) && /Covers prod only/.test(rows.backup.text), JSON.stringify(rows.backup));
+    interact('Scheduled jobs — a missing status shows No information, never OK',
+      rows.monitor?.badge === 'No information' && /No status file yet/.test(rows.monitor.text), JSON.stringify(rows.monitor));
+    interact('Scheduled jobs — AI drafts switched off shows Off', rows['ai-drafts']?.badge === 'Off', JSON.stringify(rows['ai-drafts']));
+    const imgs = await page.$$eval('#jobs-card img', els => els.length);
+    smoke('Scheduled jobs — a hostile label renders as text (no <img> in the card)', imgs === 0 && /<img src=x/.test(rows['tls-cert']?.text || ''));
+    const storage = await page.evaluate(() => ({
+      meter: !!document.querySelector('#storage-disk meter'),
+      disk: document.getElementById('storage-disk')?.textContent || '',
+      db: document.getElementById('storage-database')?.textContent || '',
+      uploads: document.getElementById('storage-uploads')?.textContent || '',
+      backups: document.getElementById('storage-backups')?.textContent || '',
+    }));
+    interact('Storage — disk meter, database, uploads and backups shown in readable units',
+      storage.meter && /40% used/.test(storage.disk) && /portfolio_dev/.test(storage.db) && /48\.0 MB/.test(storage.db)
+        && /1\.4 GB/.test(storage.uploads) && /3,120 files/.test(storage.uploads) && /9\.6 GB/.test(storage.backups), JSON.stringify(storage));
+
+    // Dashboard warning: shown with the failed label, linking to the Stats page
+    await page.goto(`${baseUrl}/admin/index.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForFunction(() => { const a = document.getElementById('server-status-alert'); return a && !a.hidden; }, { timeout: 8000 });
+    const alertInfo = await page.$eval('#server-status-alert', a => ({ text: a.textContent, href: a.querySelector('a')?.getAttribute('href') }));
+    interact('Dashboard — a failed job shows "Something needs attention" with its name and a link to Stats',
+      /Something needs attention: Prod backup/.test(alertInfo.text) && alertInfo.href === '/admin/stats.html', JSON.stringify(alertInfo));
+
+    statsJobsReply = jobsView('dev', [
+      jobRow('backup', 'Prod backup', 'unknown', 'missing'),
+      jobRow('ai-drafts', 'AI blog drafts', 'off', 'off'),
+      jobRow('deploy-daemon', 'Deploy daemon', 'ok', 'ok', { heartbeatAgeSeconds: 2, queued: 0, oldestQueuedSeconds: null }),
+    ]);
+    await page.goto(`${baseUrl}/admin/index.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    const hiddenOk = await page.$eval('#server-status-alert', a => a.hidden);
+    interact('Dashboard — no warning when nothing failed (unknown and off do not count)', hiddenOk, `hidden: ${hiddenOk}`);
+  } catch (e) {
+    interact('Scheduled jobs and storage — panels and dashboard warning', false, e.message);
+  } finally {
+    statsJobsReply = null;
+    statsStorageReply = null;
   }
 
   // ── I5f: AI Lab page (#642) ──────────────────────────────────────────────

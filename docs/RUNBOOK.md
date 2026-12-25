@@ -223,6 +223,17 @@ Expected:
 
 If either fails, go to **Check logs** below.
 
+**Scheduled jobs and storage (#606, #534).** Admin → **Stats** shows a **Scheduled jobs** card and a **Storage** card. The admin dashboard shows "Something needs attention: …" whenever a job is red. What each red means and where to look:
+
+| Row | Red when | Look at |
+|---|---|---|
+| Prod backup | the last run failed (Details names `db`, `uploads` or `setup`), or the last run was over 26 hours ago | [BACKUP.md](BACKUP.md) → If a backup fails; `~/logs/db-backup.log`; `crontab -l` for the 02:00 line |
+| TLS certificate | the certificate nginx serves has under 14 days left | prod: certbot renewal and `docker compose logs nginx`; dev: the Dev certificate row below |
+| Deploy daemon | its heartbeat is missing or over 5 minutes old, or a deploy request has waited over 30 minutes | **0. Deploy daemon** above ("Deploy refused") |
+| Dev certificate renewal (dev only) | the 04:17 renew failed (Details names the step), hasn't run for 26 hours, or under 14 days are left | `~/logs/dev-cert-renew.log`; `bash scripts/infra/dev-cert.sh status` |
+
+Grey **No information** is not a failure: there is nothing to read yet. Examples: the backup status file appears once a release puts this code in the prod checkout and the 02:00 backup has run; the dev certificate row after the next renew; **Server health monitor** says "Not installed" until `monitor.sh` is installed (#348). **AI blog drafts** shows only its schedule, or **Off**, until #605 records results. Storage figures are cached for 5 minutes. "N unreadable, not counted" under Uploads means folders the backend couldn't read (check their ownership). The routes log `[stats/jobs] job not ok`, `[stats/jobs] certificate probe failed` and `[stats/storage] part failed`, each with the reason.
+
 ---
 
 ### 2. Check logs
