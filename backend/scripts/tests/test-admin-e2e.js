@@ -216,10 +216,21 @@ try {
   // are ALWAYS answered here, never sent: a real wake would start Claude on the server
   let aiLabStatusReply = null;
   const aiLabRequests = [];
+  // I5f (#654): GET /api/ai-lab/github is answered with this { status, body } when set,
+  // so the card does not depend on GitHub; every request to it is recorded
+  let aiLabGithubReply = null;
+  const aiLabGithubRequests = [];
   await page.setRequestInterception(true);
   page.on('request', (req) => {
     const aiLabPath = new URL(req.url()).pathname.replace(/\/+$/, '');
     if (aiLabPath.startsWith('/api/ai-lab/')) {
+      if (aiLabPath === '/api/ai-lab/github') {
+        aiLabGithubRequests.push({ method: req.method(), url: req.url(), body: req.postData() || '' });
+        if (aiLabGithubReply) {
+          req.respond({ status: aiLabGithubReply.status, contentType: 'application/json', body: JSON.stringify(aiLabGithubReply.body) });
+          return;
+        }
+      }
       if (req.method() === 'POST') {
         aiLabRequests.push({ path: aiLabPath, body: req.postData() || '' });
         req.respond({ status: 202, contentType: 'application/json', body: '{"run_id":"e2e-run-0001"}' });
@@ -880,6 +891,36 @@ try {
         open: false,
       }],
     };
+    // #654: the GitHub card, stubbed — hostile issue text, a draft PR still being checked,
+    // a PR with conflicts, failing checks and changes requested, and no server token
+    const githubView = {
+      repo: 'AndyRKeys/MyPortfolioSite',
+      authenticated: false,
+      fetchedAt: new Date(Date.now() - 2 * 60000).toISOString(),
+      partial: false,
+      detailsLimited: false,
+      cached: false,
+      issues: [{
+        number: 9001,
+        title: '<img src=x onerror=alert(1)>',
+        url: 'https://github.com/AndyRKeys/MyPortfolioSite/issues/9001',
+        labels: ['bug', '"><script>x</script>'],
+        assignee: null,
+        author: 'AndyRKeys',
+        updatedAt: new Date().toISOString(),
+      }],
+      pulls: [{
+        number: 9002, title: 'Draft work', url: 'https://github.com/AndyRKeys/MyPortfolioSite/pull/9002',
+        branch: 'feature/issue-9002-draft', draft: true, author: 'AndyRKeys', updatedAt: new Date().toISOString(),
+        checks: 'pending', review: 'none', mergeable: null, mergeableState: null,
+      }, {
+        number: 9003, title: 'Conflicted work', url: 'https://github.com/AndyRKeys/MyPortfolioSite/pull/9003',
+        branch: 'feature/issue-9003-conflict', draft: false, author: 'AndyRKeys', updatedAt: new Date().toISOString(),
+        checks: 'failure', review: 'changes_requested', mergeable: false, mergeableState: 'dirty',
+      }],
+    };
+    aiLabGithubReply = { status: 200, body: githubView };
+    aiLabGithubRequests.length = 0;
     consoleErrors.length = 0;
     aiLabRequests.length = 0;
     await page.goto(`${baseUrl}/admin/ai-lab.html`, { waitUntil: 'networkidle0', timeout: 20000 });
@@ -901,6 +942,59 @@ try {
     interact('AI Lab — daemon online, New session enabled', lab.newBtn === false, JSON.stringify(lab));
     const labErrors = consoleErrors.filter(e => !e.includes('zlib'));
     interact('AI Lab — no console errors on load', labErrors.length === 0, labErrors.join('; '));
+
+    // ── GitHub card (#654): escaped, linked to GitHub only, PR states in words
+    await page.waitForSelector('#ai-lab-github-pulls tbody tr', { timeout: 8000 });
+    const gh = await page.evaluate(() => {
+      const card  = document.getElementById('ai-lab-github-card');
+      const issue = document.querySelector('#ai-lab-github-issues tbody tr');
+      const link  = issue?.cells[0].querySelector('a');
+      const pulls = [...document.querySelectorAll('#ai-lab-github-pulls tbody tr')].map(tr => [...tr.cells].map(td => td.textContent.trim()));
+      return {
+        imgs:    card.querySelectorAll('img').length,
+        scripts: card.querySelectorAll('script').length,
+        title:   issue?.cells[1].textContent,
+        labels:  issue?.cells[2].textContent,
+        href:    link?.getAttribute('href'),
+        rel:     link?.getAttribute('rel'),
+        target:  link?.getAttribute('target'),
+        pulls,
+        meta:    document.getElementById('ai-lab-github-meta').textContent,
+      };
+    });
+    interact('AI Lab GitHub — issue title and labels are escaped (no element created)',
+      gh.imgs === 0 && gh.scripts === 0 && gh.title === '<img src=x onerror=alert(1)>' && gh.labels === 'bug, "><script>x</script>', JSON.stringify(gh));
+    interact('AI Lab GitHub — issue # links to its GitHub page in a new tab with noopener',
+      gh.href === githubView.issues[0].url && (gh.rel || '').includes('noopener') && gh.target === '_blank', JSON.stringify(gh));
+    const [draftRow, conflictRow] = gh.pulls;
+    interact('AI Lab GitHub — draft PR: title ends (draft), merge state Checking…',
+      draftRow?.[1].endsWith('(draft)') && draftRow?.[5] === 'Checking…', JSON.stringify(draftRow));
+    interact('AI Lab GitHub — PR with conflicts: Failing, Changes requested, Conflicts',
+      conflictRow?.[3] === 'Failing' && conflictRow?.[4] === 'Changes requested' && conflictRow?.[5] === 'Conflicts', JSON.stringify(conflictRow));
+    interact('AI Lab GitHub — no server token: the meta line says to set GITHUB_READ_TOKEN',
+      gh.meta.includes('AndyRKeys/MyPortfolioSite') && gh.meta.includes('set GITHUB_READ_TOKEN'), gh.meta);
+    const ghReq = aiLabGithubRequests[0];
+    interact('AI Lab GitHub — the page sends a plain GET with no body or query string',
+      aiLabGithubRequests.length >= 1 && ghReq.method === 'GET' && ghReq.body === '' && new URL(ghReq.url).search === '', JSON.stringify(aiLabGithubRequests));
+
+    // GitHub unavailable: Refresh shows the server's message and the rest of the page still works
+    aiLabGithubReply = { status: 502, body: { error: 'GitHub rate limit reached — set GITHUB_READ_TOKEN' } };
+    const ghBefore = aiLabGithubRequests.length;
+    await page.click('#ai-lab-github-refresh');
+    await page.waitForFunction(
+      () => document.getElementById('ai-lab-github-error').textContent.includes('rate limit'),
+      { timeout: 8000 },
+    ).catch(() => {});
+    const ghFail = await page.evaluate(() => ({
+      error: document.getElementById('ai-lab-github-error').textContent,
+      wake:  Boolean(document.getElementById('ai-lab-wake-btn')?.offsetParent),
+      daemon: document.getElementById('ai-lab-daemon').textContent,
+    }));
+    interact('AI Lab GitHub — 502: Refresh re-requests and shows the error; Wake Claude still renders',
+      aiLabGithubRequests.length > ghBefore && ghFail.error === 'GitHub rate limit reached — set GITHUB_READ_TOKEN' && ghFail.wake && ghFail.daemon === 'Online',
+      JSON.stringify(ghFail));
+    aiLabGithubReply = { status: 200, body: githubView };
+
     await page.click('#ai-lab-wake-btn');
     // The POST is recorded Node-side when intercepted; poll for it rather than trusting the message
     const waitUntil = Date.now() + 5000;
@@ -994,6 +1088,7 @@ try {
     interact('AI Lab — page works', false, e.message);
   } finally {
     aiLabStatusReply = null;
+    aiLabGithubReply = null;
   }
 
   // ── I6: full-text search returns results (#157) ──────────────────────────
