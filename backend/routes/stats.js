@@ -8,6 +8,7 @@ import { noStore } from '../middleware/cacheHeaders.js';
 import { logger } from '../utils/logger.js';
 import { readJobStatuses } from '../utils/jobStatus.js';
 import { readStorage } from '../utils/storageStatus.js';
+import { readSystem } from '../utils/systemStatus.js';
 import { STATS_RATE_WINDOW_MS, STATS_RATE_LIMIT, STORAGE_CACHE_MS } from '../utils/constants.js';
 
 const router = Router();
@@ -101,6 +102,23 @@ router.get('/storage', statsRateLimit, authenticate, noStore, async (_req, res) 
   } catch (err) {
     logger.error({ err: err.message }, '[stats/storage] failed');
     res.status(500).json({ error: 'Could not read storage' });
+  }
+});
+
+// ── GET /stats/system
+// CPU, load, memory, swap and uptime of the whole server, from /proc (shared
+// with the host). Not cached: one read takes a quarter-second CPU sample.
+router.get('/system', statsRateLimit, authenticate, noStore, async (_req, res) => {
+  try {
+    const view = await readSystem();
+    if (view.alerts.length) {
+      logger.warn({ alerts: view.alerts, memoryPercent: view.memory?.usedPercent ?? null, swapPercent: view.swap?.usedPercent ?? null, loadPerCore: view.load?.perCore ?? null }, '[stats/system] alert');
+    }
+    if (view.errors.length) logger.warn({ errors: view.errors }, '[stats/system] part failed');
+    res.json(view);
+  } catch (err) {
+    logger.error({ err: err.message }, '[stats/system] failed');
+    res.status(500).json({ error: 'Could not read server resources' });
   }
 });
 

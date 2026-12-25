@@ -220,6 +220,7 @@ try {
   // with these when set (read-only routes; real data is used otherwise)
   let statsJobsReply = null;
   let statsStorageReply = null;
+  let statsSystemReply = null;
   await page.setRequestInterception(true);
   page.on('request', (req) => {
     const aiLabPath = new URL(req.url()).pathname.replace(/\/+$/, '');
@@ -245,6 +246,10 @@ try {
     }
     if (statsStorageReply && req.method() === 'GET' && reqPath === '/api/stats/storage') {
       req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(statsStorageReply) });
+      return;
+    }
+    if (statsSystemReply && req.method() === 'GET' && reqPath === '/api/stats/system') {
+      req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(statsSystemReply) });
       return;
     }
     if (branchesReply && req.method() === 'GET' && reqPath === '/api/deploy/branches') {
@@ -923,8 +928,11 @@ try {
     await page.goto(`${baseUrl}/admin/stats.html`, { waitUntil: 'networkidle0', timeout: 20000 });
     await page.waitForSelector('#jobs-table tr[data-job="backup"]', { timeout: 10000 });
     await page.waitForSelector('#storage-disk', { timeout: 10000 });
+    await page.waitForSelector('#system-memory meter', { timeout: 10000 });
+    const realSystem = await page.$eval('#system-cpu', n => n.textContent);
+    interact('Server card (real) — CPU, memory meter and the rest fill from /api/stats/system', /cores/.test(realSystem), realSystem);
     const realRows = await page.$$eval('#jobs-table tr[data-job]', rows => rows.map(r => r.dataset.job));
-    interact('Scheduled jobs (real) — every job has a row', ['backup', 'ai-drafts', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate'].every(id => realRows.includes(id)) && !realRows.includes('monitor'), JSON.stringify(realRows));
+    interact('Scheduled jobs (real) — every job has a row', ['backup', 'ai-drafts', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'settings'].every(id => realRows.includes(id)) && !realRows.includes('monitor'), JSON.stringify(realRows));
 
     statsJobsReply = jobsView('dev', [
       jobRow('backup', 'Prod backup', 'fail', 'failed', { failedParts: 'db', note: 'Covers prod only' }, new Date().toISOString()),
@@ -934,6 +942,7 @@ try {
       jobRow('containers', 'Containers', 'fail', 'containers-down', { total: 7, running: 6, problems: 'ollama:exited' }, new Date().toISOString()),
       jobRow('ai-lab', 'AI Lab daemon', 'ok', 'ok', { heartbeatAgeSeconds: 12, sessionRunning: false, windows: 0 }),
       jobRow('log-rotate', 'Log rotation', 'ok', 'ok', {}, new Date().toISOString()),
+      jobRow('settings', 'Settings (env vars)', 'fail', 'partial', { missing: [], partial: ['OUTLOOK_REFRESH_TOKEN'], optionalUnset: ['GITHUB_TOKEN'], email: 'smtp', serviceSecretReused: false }),
       jobRow('dev-cert', 'Dev certificate renewal', 'unknown', 'missing'),
     ]);
     statsStorageReply = storageView;
@@ -952,6 +961,9 @@ try {
       rows.containers?.badge === 'Failed' && /6 of 7 running and healthy/.test(rows.containers.text) && /ollama:exited/.test(rows.containers.text), JSON.stringify(rows.containers));
     interact('Scheduled jobs — AI Lab daemon OK, Claude stopped',
       rows['ai-lab']?.badge === 'OK' && /Checked in 12 s ago/.test(rows['ai-lab'].text) && /Claude stopped/.test(rows['ai-lab'].text), JSON.stringify(rows['ai-lab']));
+    interact('Scheduled jobs — Settings names the unset vars (names only) and the email route',
+      rows.settings?.badge === 'Failed' && /not set: OUTLOOK_REFRESH_TOKEN/.test(rows.settings.text) && /email via SMTP/.test(rows.settings.text)
+        && /optional, not set: GITHUB_TOKEN/.test(rows.settings.text), JSON.stringify(rows.settings));
     interact('Scheduled jobs — AI drafts switched off shows Off', rows['ai-drafts']?.badge === 'Off', JSON.stringify(rows['ai-drafts']));
     const imgs = await page.$$eval('#jobs-card img', els => els.length);
     smoke('Scheduled jobs — a hostile label renders as text (no <img> in the card)', imgs === 0 && /<img src=x/.test(rows['tls-cert']?.text || ''));
@@ -973,6 +985,18 @@ try {
     interact('Dashboard — a failed job shows "Something needs attention" with its name and a link to Stats',
       /Something needs attention: Prod backup/.test(alertInfo.text) && alertInfo.href === '/admin/stats.html', JSON.stringify(alertInfo));
 
+    // A server alert warns on its own, with every job fine
+    statsJobsReply = jobsView('dev', [jobRow('deploy-daemon', 'Deploy daemon', 'ok', 'ok', { heartbeatAgeSeconds: 2, queued: 0, oldestQueuedSeconds: null })]);
+    statsSystemReply = { generatedAt: new Date().toISOString(), cpu: { cores: 4, usedPercent: 97 }, load: { one: 9, five: 8.4, fifteen: 6, perCore: 2.1 },
+      memory: { totalBytes: 32e9, availableBytes: 1e9, usedBytes: 31e9, usedPercent: 97 }, swap: { totalBytes: 8e9, usedBytes: 0, usedPercent: 0 },
+      uptime: { seconds: 3600, bootedAt: new Date(Date.now() - 3600e3).toISOString(), recentBoot: true }, alerts: ['memory', 'load'], errors: [] };
+    await page.goto(`${baseUrl}/admin/index.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForFunction(() => { const a = document.getElementById('server-status-alert'); return a && !a.hidden; }, { timeout: 8000 });
+    const sysAlert = await page.$eval('#server-status-alert', a => a.textContent);
+    interact('Dashboard — a server alert (memory, load) warns even when every job is fine',
+      /Something needs attention: Server memory, Server load/.test(sysAlert), sysAlert);
+    statsSystemReply = { ...statsSystemReply, alerts: [] };
+
     statsJobsReply = jobsView('dev', [
       jobRow('backup', 'Prod backup', 'unknown', 'missing'),
       jobRow('ai-drafts', 'AI blog drafts', 'off', 'off'),
@@ -986,6 +1010,7 @@ try {
   } finally {
     statsJobsReply = null;
     statsStorageReply = null;
+    statsSystemReply = null;
   }
 
   // ── I5f: AI Lab page (#642) ──────────────────────────────────────────────

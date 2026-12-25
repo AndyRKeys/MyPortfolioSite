@@ -179,6 +179,14 @@ export const JOB_DEV_CERT_MAX_AGE_MS  = 26 * 60 * 60 * 1000; // 26 hours
 export const JOB_LOG_ROTATE_MAX_AGE_MS = 26 * 60 * 60 * 1000; // 26 hours (cron 03:17)
 export const JOB_CONTAINERS_MAX_AGE_MS = 15 * 60 * 1000;      // 15 minutes (cron every 5)
 export const JOB_CERT_WARN_DAYS       = 14;
+
+// Server resources on the Stats page (systemStatus.js): the dashboard warns at
+// these. A recent boot is only shown, never an alert (Home Assistant alerts on reboots).
+export const SYSTEM_CPU_SAMPLE_MS        = 250;                 // CPU use measured over this
+export const SYSTEM_MEMORY_ALERT_PERCENT = 90;
+export const SYSTEM_SWAP_ALERT_PERCENT   = 50;
+export const SYSTEM_LOAD_ALERT_PER_CORE  = 2;                   // 5-minute load ÷ cores
+export const SYSTEM_RECENT_BOOT_MS       = 24 * 60 * 60 * 1000; // 24 hours
 export const JOB_DAEMON_STALE_MS      = 5 * 60 * 1000;       // 5 minutes
 export const JOB_CLOCK_SKEW_MS        = 60 * 1000;           // a time this far ahead is not trusted
 export const JOB_CERT_PROBE_TIMEOUT_MS = 5 * 1000;

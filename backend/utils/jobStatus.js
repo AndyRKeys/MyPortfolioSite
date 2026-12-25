@@ -21,6 +21,7 @@ import cron from 'node-cron';
 import { logger } from './logger.js';
 import { DAEMON_FEATURES_FILE, MARKER_WAIT_MS } from './deployQueue.js';
 import { readStatus as readAiLabStatus, queueDir as aiLabQueueDir } from './aiLabQueue.js';
+import { envRow } from './envStatus.js';
 import {
   JOB_BACKUP_MAX_AGE_MS, JOB_DEV_CERT_MAX_AGE_MS, JOB_LOG_ROTATE_MAX_AGE_MS, JOB_CONTAINERS_MAX_AGE_MS,
   JOB_CERT_WARN_DAYS, JOB_DAEMON_STALE_MS,
@@ -236,11 +237,15 @@ export async function readJobStatuses({
   certProbe = probeServedCert, env = process.env,
 } = {}) {
   const ctx = { now, logsDir, queueDir, aiLabDir, certProbe, env };
-  const tasks = [backupRow(ctx), aiDraftsRow(ctx), tlsCertRow(ctx), daemonRow(ctx), containersRow(ctx), aiLabRow(ctx), logRotateRow(ctx)];
+  const tasks = [backupRow(ctx), aiDraftsRow(ctx), tlsCertRow(ctx), daemonRow(ctx), containersRow(ctx), aiLabRow(ctx), logRotateRow(ctx), envRow(env)];
   if (env.DEPLOY_ENV === 'dev') tasks.push(devCertRow(ctx));
   const jobs = await Promise.all(tasks);
   for (const j of jobs) {
-    if (j.state === 'fail' || j.state === 'unknown') logger.warn({ job: j.id, state: j.state, reason: j.reason }, '[stats/jobs] job not ok');
+    if (j.state === 'fail' || j.state === 'unknown') {
+      // settings: names only (details never hold values), so which vars is safe to log
+      const names = j.id === 'settings' ? { missing: j.details.missing, partial: j.details.partial } : {};
+      logger.warn({ job: j.id, state: j.state, reason: j.reason, ...names }, '[stats/jobs] job not ok');
+    }
   }
   return { env: env.DEPLOY_ENV || 'unknown', generatedAt: new Date(now).toISOString(), anyFailed: jobs.some((j) => j.state === 'fail'), jobs };
 }

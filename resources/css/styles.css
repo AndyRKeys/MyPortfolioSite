@@ -1132,6 +1132,7 @@ footer {
 .storage-list { display: grid; grid-template-columns: max-content 1fr; gap: 0.4rem 1rem; font-size: 0.9rem; }
 .storage-list dt { font-weight: 600; }
 .storage-list meter { width: 10rem; vertical-align: middle; }
+.system-recent-boot { color: var(--color-warning, #b26a00); font-weight: 600; }
 .server-status-alert { color: var(--color-error-text); border-left: 4px solid var(--color-error); font-weight: 600; }
 .server-status-alert[hidden] { display: none; }
 

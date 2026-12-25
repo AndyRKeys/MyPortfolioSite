@@ -1,6 +1,6 @@
 import { authFetch } from './auth.js';
 import { escapeHtml } from '../utils/html.js';
-import { loadJobs, loadStorage } from './server-status.js';
+import { loadJobs, loadStorage, loadSystem } from './server-status.js';
 
 export async function initStats() {
     const list = document.getElementById('stats-list');
@@ -8,6 +8,7 @@ export async function initStats() {
     // #606, #534: independent of visits and metrics, so start them now
     loadJobs();
     loadStorage();
+    loadSystem();
     try {
         const res = await authFetch('/stats/visits');
         if (!res.ok) throw new Error();

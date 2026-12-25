@@ -1,5 +1,5 @@
 // ── Server status: scheduled jobs and storage (#606, #534)
-// Stats page panels (loadJobs, loadStorage) and the dashboard warning
+// Stats page panels (loadJobs, loadStorage, loadSystem) and the dashboard warning
 // (initServerStatusAlert). Every value from the API is set as text, never HTML.
 import { authFetch } from './auth.js';
 import { el } from '../utils/dom.js';
@@ -25,6 +25,10 @@ const REASON_TEXT = {
     'clock-skew':         'Clock mismatch',
     'no-queue':           'Deploy queue folder not mounted',
     'off':                'Switched off',
+    'required-missing':   'A required setting is missing',
+    'email-not-set':      'No email login set: login links cannot be sent',
+    'partial':            'Some settings in a group are missing',
+    'service-secret-reused': 'SERVICE_JWT_SECRET is the same as JWT_SECRET, so service tokens are refused',
 };
 
 function formatWhen(iso) {
@@ -75,6 +79,14 @@ function jobDetails(job) {
                 parts.push(d.sessionRunning ? `Claude running (${d.windows ?? 0} windows)` : 'Claude stopped');
             }
             break;
+        case 'settings': {
+            const names = (list) => (Array.isArray(list) ? list.map(String).join(', ') : '');
+            if (d.missing?.length) parts.push(`missing: ${names(d.missing)}`);
+            if (d.partial?.length) parts.push(`not set: ${names(d.partial)}`);
+            if (d.email) parts.push(`email via ${d.email === 'outlook' ? 'Outlook' : 'SMTP'}`);
+            if (d.optionalUnset?.length) parts.push(`optional, not set: ${names(d.optionalUnset)}`);
+            break;
+        }
         default:
             break;
     }
@@ -169,14 +181,69 @@ export async function loadStorage() {
     if (note) note.textContent = view.cached ? `Figures from ${formatWhen(view.generatedAt)}; refreshed every 5 minutes.` : '';
 }
 
-// ── Dashboard: warning when any job failed
-// Never breaks the dashboard: a failed fetch leaves the warning hidden.
+// ── Stats page: Server (CPU, load, memory, swap, uptime)
+function formatUptime(s) {
+    const days = Math.floor(s / 86400);
+    const hours = Math.floor((s % 86400) / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    if (days) return `${days} day${days === 1 ? '' : 's'} ${hours} h`;
+    if (hours) return `${hours} h ${mins} min`;
+    return `${mins} min`;
+}
+
+function renderMemory(memory) {
+    const node = document.getElementById('system-memory');
+    if (!node) return;
+    if (!memory) { setText('system-memory', 'Could not read', true); return; }
+    const meter = el('meter', {
+        min: '0', max: '100', low: '80', high: '90', optimum: '0', value: String(memory.usedPercent),
+        'aria-label': 'Server memory used',
+    });
+    node.classList.remove('hint');
+    node.replaceChildren(meter, document.createTextNode(
+        ` ${memory.usedPercent}% used · ${formatBytes(memory.availableBytes)} free of ${formatBytes(memory.totalBytes)}`));
+}
+
+export async function loadSystem() {
+    if (!document.getElementById('system-card')) return;
+    let v;
+    try {
+        v = await fetchJson('/stats/system');
+    } catch {
+        ['system-cpu', 'system-load', 'system-memory', 'system-swap', 'system-uptime'].forEach(id => setText(id, 'Failed to load', true));
+        return;
+    }
+    const cpu = v.cpu;
+    setText('system-cpu', cpu
+        ? `${Number.isFinite(cpu.usedPercent) ? `${cpu.usedPercent}%` : '—'} · ${cpu.cores} cores` : 'Could not read', !cpu);
+    const load = v.load;
+    setText('system-load', load
+        ? `${load.one} · ${load.five} · ${load.fifteen} (${load.perCore} per core)` : 'Could not read', !load);
+    renderMemory(v.memory);
+    const swap = v.swap;
+    setText('system-swap', swap
+        ? (swap.totalBytes ? `${swap.usedPercent}% used of ${formatBytes(swap.totalBytes)}` : 'None') : 'Could not read', !swap);
+    const up = v.uptime;
+    setText('system-uptime', up
+        ? `${formatUptime(up.seconds)} · since ${formatWhen(up.bootedAt)}${up.recentBoot ? ' · restarted in the last 24 hours' : ''}`
+        : 'Could not read', !up);
+    document.getElementById('system-uptime')?.classList.toggle('system-recent-boot', Boolean(up?.recentBoot));
+}
+
+// ── Dashboard: warning when any job failed or the server is past a limit
+// Never breaks the dashboard: a failed fetch leaves its part out.
+const SYSTEM_ALERT_TEXT = { memory: 'Server memory', swap: 'Server swap', load: 'Server load' };
+
 export async function initServerStatusAlert() {
     const box = document.getElementById('server-status-alert');
     if (!box) return;
     try {
-        const view = await fetchJson('/stats/jobs');
-        const failed = (view.jobs || []).filter(j => j.state === 'fail').map(j => String(j.label ?? j.id));
+        const [jobsView, systemView] = await Promise.all([
+            fetchJson('/stats/jobs').catch(() => null),
+            fetchJson('/stats/system').catch(() => null),
+        ]);
+        const failed = (jobsView?.jobs || []).filter(j => j.state === 'fail').map(j => String(j.label ?? j.id));
+        for (const a of systemView?.alerts || []) if (SYSTEM_ALERT_TEXT[a]) failed.push(SYSTEM_ALERT_TEXT[a]);
         if (!failed.length) { box.hidden = true; return; }
         box.replaceChildren(
             document.createTextNode(`Something needs attention: ${failed.join(', ')}. `),

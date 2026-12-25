@@ -12,6 +12,7 @@ import { join } from 'path';
 import net from 'net';
 
 import { readJobStatuses, readDaemonLiveness, readStatusFile, probeServedCert } from '../../utils/jobStatus.js';
+import { REQUIRED_ENV } from '../../utils/validateEnv.js';
 
 const NOW = Date.parse('2026-12-25T12:00:00Z');
 const H = 60 * 60 * 1000;
@@ -60,7 +61,9 @@ function monitorLog(ageMs) {
   touchAt(f, NOW - ageMs);
 }
 
-const env = (over = {}) => ({ DEPLOY_ENV: 'prod', SITE_HOST: 'andykeys.me', AI_BLOG_SCHEDULE: '59 23 * * *', ...over });
+// A complete environment, so the Settings row is green unless a test changes it
+const fullEnv = () => ({ ...Object.fromEntries(REQUIRED_ENV.map((k) => [k, 'x'])), SMTP_HOST: 'h', SMTP_USER: 'u', SMTP_PASS: 'p' });
+const env = (over = {}) => ({ ...fullEnv(), DEPLOY_ENV: 'prod', SITE_HOST: 'andykeys.me', AI_BLOG_SCHEDULE: '59 23 * * *', ...over });
 const read = (over = {}) => readJobStatuses({ now: NOW, logsDir, queueDir, aiLabDir, certProbe: certOk, env: env(), ...over });
 const row = (res, id) => res.jobs.find((j) => j.id === id);
 
@@ -101,13 +104,13 @@ describe('readStatusFile', () => {
 describe('rows and their order', () => {
   it('prod: backup, ai-drafts, tls-cert, deploy-daemon, containers, ai-lab, log-rotate (no dev-cert)', async () => {
     const res = await read();
-    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate']);
+    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'settings']);
     expect(res.env).toBe('prod');
     expect(res.generatedAt).toBe(new Date(NOW).toISOString());
   });
   it('dev adds dev-cert last', async () => {
     const res = await read({ env: env({ DEPLOY_ENV: 'dev' }) });
-    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'dev-cert']);
+    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'settings', 'dev-cert']);
   });
   it('every row has id, label, state, reason, lastRunAt and details', async () => {
     for (const j of (await read()).jobs) {
@@ -171,7 +174,7 @@ describe('tls-cert row', () => {
   it('probe fails → unknown unreachable, other rows still present', async () => {
     const res = await read({ certProbe: async () => { throw new Error('timeout'); } });
     expect(row(res, 'tls-cert')).toMatchObject({ state: 'unknown', reason: 'unreachable' });
-    expect(res.jobs).toHaveLength(7);
+    expect(res.jobs).toHaveLength(8);
   });
   it('probes nginx on 443 for prod and 3001 for dev, with the site name', async () => {
     const calls = [];
@@ -325,6 +328,18 @@ describe('dev-cert row (dev only)', () => {
   });
   it('missing → unknown missing', async () => {
     expect(row(await dev(), 'dev-cert')).toMatchObject({ state: 'unknown', reason: 'missing' });
+  });
+});
+
+describe('settings row', () => {
+  it('a complete environment → ok', async () => {
+    expect(row(await read(), 'settings')).toMatchObject({ state: 'ok', label: 'Settings (env vars)' });
+  });
+  it('no way to send email → fail, and counts towards anyFailed', async () => {
+    heartbeat(5000); writeJson('backup-status.json', backup()); writeJson('containers-status.json', containers()); aiLabStatus(5000);
+    const res = await read({ env: env({ AI_BLOG_SCHEDULE: 'off', SMTP_USER: '', SMTP_PASS: '' }) });
+    expect(row(res, 'settings')).toMatchObject({ state: 'fail', reason: 'email-not-set' });
+    expect(res.anyFailed).toBe(true);
   });
 });
 

@@ -5,9 +5,9 @@
 
 .DESCRIPTION
     Read-only: nothing is deployed, queued or changed.
-    - GET /api/stats/jobs and GET /api/stats/storage need a login (401)
+    - GET /api/stats/jobs, /api/stats/storage and /api/stats/system need a login (401)
     - with -Token: /api/stats/jobs lists backup, ai-drafts, tls-cert, deploy-daemon,
-      containers, ai-lab and log-rotate (plus dev-cert on dev), each with a known state, no-store
+      containers, ai-lab, log-rotate and settings (plus dev-cert on dev), each with a known state, no-store
     - with -Token: /api/stats/storage has disk, database, uploads, backups and
       errors; a second call within 5 minutes says cached; no-store
     - with -Token: GET /api/deploy/status carries daemon.running, and the
@@ -59,7 +59,7 @@ function NoStore($label, $r) {
 }
 
 Write-Host "`n== Login required"
-foreach ($path in '/api/stats/jobs', '/api/stats/storage') {
+foreach ($path in '/api/stats/jobs', '/api/stats/storage', '/api/stats/system') {
     $r = Invoke-Api $path
     if ($r.StatusCode -eq 401) { Pass "GET $path without a login -> 401" } else { Fail "GET $path without a login -> $($r.StatusCode) (expected 401)" }
 }
@@ -74,7 +74,7 @@ if (-not $Token) {
         NoStore 'GET /api/stats/jobs' $r
         $v = $r.Content | ConvertFrom-Json
         $ids = @($v.jobs | ForEach-Object { $_.id })
-        $want = @('backup', 'ai-drafts', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate')
+        $want = @('backup', 'ai-drafts', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'settings')
         if ($Env -eq 'dev') { $want += 'dev-cert' }
         if (($ids -join ',') -eq ($want -join ',')) { Pass "job rows: $($ids -join ', ')" } else { Fail "job rows: $($ids -join ', ') (expected $($want -join ', '))" }
         $bad = @($v.jobs | Where-Object { $_.state -notin @('ok', 'fail', 'unknown', 'off') })
@@ -83,6 +83,12 @@ if (-not $Token) {
         if ($v.anyFailed -eq $anyFailed) { Pass "anyFailed=$($v.anyFailed) matches the rows" } else { Fail "anyFailed=$($v.anyFailed) but rows say $anyFailed" }
         foreach ($j in $v.jobs) { Write-Host ("     {0,-14} {1,-8} {2}" -f $j.id, $j.state, $j.reason) }
         $daemonRow = $v.jobs | Where-Object { $_.id -eq 'deploy-daemon' }
+        # Settings row: only env var NAMES (capitals, digits, _) and fixed words, never a value
+        $set = $v.jobs | Where-Object { $_.id -eq 'settings' }
+        $names = @($set.details.missing) + @($set.details.partial) + @($set.details.optionalUnset) | Where-Object { $_ }
+        $leak = @($names | Where-Object { $_ -cnotmatch '^[A-Z][A-Z0-9_]*$' })
+        if ($set -and $leak.Count -eq 0 -and $set.details.email -in @($null, 'outlook', 'smtp')) { Pass "settings row holds names only: $($names -join ', ')" }
+        else { Fail "settings row has something other than names: $($set.details | ConvertTo-Json -Compress)" }
 
         Write-Host "`n== Deploy daemon"
         $s = (Invoke-Api '/api/deploy/status' -Auth).Content | ConvertFrom-Json
@@ -107,6 +113,18 @@ if (-not $Token) {
         if ($v.uploads) { Write-Host "     uploads $($v.uploads.files) files, skipped $($v.uploads.skipped)" }
         $again = (Invoke-Api '/api/stats/storage' -Auth).Content | ConvertFrom-Json
         if ($again.cached -eq $true) { Pass "second call within 5 minutes is cached" } else { Fail "second call cached=$($again.cached) (expected true)" }
+    }
+
+    Write-Host "`n== Server (CPU, load, memory, swap, uptime)"
+    $r = Invoke-Api '/api/stats/system' -Auth
+    if ($r.StatusCode -ne 200) { Fail "GET /api/stats/system -> $($r.StatusCode) $($r.Content)" }
+    else {
+        NoStore 'GET /api/stats/system' $r
+        $v = $r.Content | ConvertFrom-Json
+        $missing = @('cpu', 'load', 'memory', 'swap', 'uptime', 'alerts', 'errors') | Where-Object { $_ -notin $v.PSObject.Properties.Name }
+        if (-not $missing) { Pass "system keys present; errors=[$(@($v.errors) -join ',')] alerts=[$(@($v.alerts) -join ',')]" } else { Fail "system keys missing: $($missing -join ', ')" }
+        if ($v.memory -and $v.memory.totalBytes -gt 1GB) { Pass "memory is the whole server's ($([math]::Round($v.memory.totalBytes / 1GB)) GiB), not a container limit" } else { Fail "memory total looks wrong: $($v.memory.totalBytes)" }
+        if ($v.cpu) { Write-Host "     CPU $($v.cpu.usedPercent)% of $($v.cpu.cores) cores, load $($v.load.five), memory $($v.memory.usedPercent)%, up $([math]::Round($v.uptime.seconds / 3600)) h" }
     }
 }
 
