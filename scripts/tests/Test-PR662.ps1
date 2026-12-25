@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Smoke tests for #654 (PR 661): the read-only GitHub card on the AI Lab page.
+    Smoke tests for #654 (PR 662): the read-only GitHub card on the AI Lab page.
 
 .DESCRIPTION
     Read-only checks only: GET /api/ai-lab/github reads GitHub and changes nothing.
@@ -11,9 +11,9 @@
     - a 502 (GitHub unreachable or rate limited) is reported, not passed: the card
       shows the same message
 
-        .\scripts\tests\Test-PR661.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure
-        .\scripts\tests\Test-PR661.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure -Token $token
-        .\scripts\tests\Test-PR661.ps1 -BaseUrl https://andykeys.me -Token $token
+        .\scripts\tests\Test-PR662.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure
+        .\scripts\tests\Test-PR662.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure -Token $token
+        .\scripts\tests\Test-PR662.ps1 -BaseUrl https://andykeys.me -Token $token
 
 .PARAMETER BaseUrl
     Base URL of the site (no trailing slash).
