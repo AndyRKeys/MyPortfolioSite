@@ -284,7 +284,7 @@ Full steps, including uploads: [BACKUP.md](./BACKUP.md).
 
 ## Server health monitoring with Home Assistant
 
-> **Status:** Glances is installed on `ak-home-server` and the Home Assistant Glances integration is connected. The dashboard and automation alerts below are **not yet configured** — see #370 to track completion.
+> **Status:** Glances is installed on `ak-home-server` and the Home Assistant Glances integration is connected. From 2026-12-20 to 2026-12-25 the service crash-looped after the upgrade to Glances 4.x (#668), so there are no metrics for that period. The dashboard and automation alerts below are **not yet configured** — see #370 to track completion.
 
 A separate Raspberry Pi running Home Assistant OS (HAOS) monitors `ak-home-server` using the **Glances** integration. When fully configured this will provide a lightweight health dashboard (CPU, memory, disk, uptime, Docker load) and basic alerts when the host goes offline or reboots unexpectedly.
 
@@ -302,10 +302,13 @@ sudo bash scripts/ops/setup-glances-monitoring.sh
 This script:
 
 - Detects the `glances` binary on the host.
-- Writes `/etc/systemd/system/glances.service` with `glances -w` in web server mode.
+- Writes `/etc/systemd/system/glances.service` with `glances -w --disable-webui`: the REST API on port 61208, without the browser UI. Ubuntu's Glances 4.x package leaves out the built web UI, and plain `glances -w` crashes at startup with `Directory '…/glances/outputs/static/public' does not exist` (#668). Home Assistant only uses the API.
 - Reloads systemd, enables the service, and restarts it so it runs at boot.
+- Waits 10 seconds, then checks that the service is still `active` and `http://localhost:61208/api/4/status` answers 200. It prints `[setup-glances-monitoring] check status=ok …`, or exits 1 with `check status=failed reason=not-active|api …` and the last journal lines.
 
-Once this is done, Glances should be reachable on `http://<ak-home-server-ip>:61208` from the HAOS Pi.
+**If Home Assistant shows the Glances sensors as unavailable:** `systemctl status glances` on the server. A climbing `restart counter` means a crash loop: `journalctl -u glances -n 30 --no-pager` shows why. Re-run the script above, then reload the integration in Home Assistant.
+
+Once this is done, the Glances API should be reachable on `http://<ak-home-server-ip>:61208/api/4/` from the HAOS Pi. There is no web page at `/`.
 
 ### Home Assistant integration
 
