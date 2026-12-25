@@ -35,8 +35,8 @@ assert "a misspelt flag is refused, not ignored" '[ "$RC" -eq 1 ] && [[ "$OUT" =
 echo "── the allowlist"
 # shellcheck source=/dev/null
 . "$CHECKS"
-assert "exactly one installer today: install-claude-session.sh --refresh" \
-  '[ "${#HOST_SCRIPT_INSTALLERS[@]}" -eq 1 ] && [ "${HOST_SCRIPT_INSTALLERS[0]}" = "claude-session|scripts/setup/install-claude-session.sh|--refresh" ]'
+assert "contains install-claude-session.sh --refresh" \
+  'printf "%s\n" "${HOST_SCRIPT_INSTALLERS[@]}" | grep -qxF "claude-session|scripts/setup/install-claude-session.sh|--refresh"'
 assert "never the deploy daemon installer (dev/main only, needs sudo to restart)" \
   '! printf "%s\n" "${HOST_SCRIPT_INSTALLERS[@]}" | grep -q "install-deploy-daemon"'
 missing=""
@@ -47,6 +47,49 @@ for entry in "${HOST_SCRIPT_INSTALLERS[@]}"; do
 done
 OUT="$missing"
 assert "every entry's installer is in the repo and runs in refresh mode" '[ -z "$missing" ]'
+
+echo "── every install-*.sh is allowlisted or excluded (#665)"
+# The rule: an installer that can refresh its copies without sudo belongs on
+# HOST_SCRIPT_INSTALLERS; any other goes on HOST_SCRIPT_EXCLUDED with a reason.
+# Prints each path in the given list that is on neither list.
+unlisted_installers() { # file with one repo path per line
+  local p listed entry
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    listed=0
+    for entry in "${HOST_SCRIPT_INSTALLERS[@]}"; do [ "$(cut -d'|' -f2 <<<"$entry")" = "$p" ] && listed=1; done
+    for entry in "${HOST_SCRIPT_EXCLUDED[@]}"; do [ "${entry%%|*}" = "$p" ] && listed=1; done
+    [ "$listed" = 1 ] || echo "$p"
+  done < "$1"
+}
+bad=""
+for entry in "${HOST_SCRIPT_EXCLUDED[@]}"; do
+  case "${entry#*|}" in needs-root|dev-or-main-only) ;; *) bad="$bad $entry" ;; esac
+done
+OUT="unknown reasons:$bad"
+assert "every exclusion has a known reason (needs-root | dev-or-main-only)" '[ "${#HOST_SCRIPT_EXCLUDED[@]}" -gt 0 ] && [ -z "$bad" ]'
+missing=""
+for entry in "${HOST_SCRIPT_EXCLUDED[@]}"; do [ -f "$ROOT/${entry%%|*}" ] || missing="$missing ${entry%%|*}"; done
+OUT="listed but not in the repo:$missing"
+assert "every excluded installer is in the repo" '[ -z "$missing" ]'
+both=""
+for entry in "${HOST_SCRIPT_EXCLUDED[@]}"; do
+  printf "%s\n" "${HOST_SCRIPT_INSTALLERS[@]}" | cut -d'|' -f2 | grep -qxF "${entry%%|*}" && both="$both ${entry%%|*}"
+done
+OUT="on both lists:$both"
+assert "no installer is both allowlisted and excluded" '[ -z "$both" ]'
+INSTALLERS="$WORK/installers"
+if git -C "$ROOT" ls-files ':(glob)scripts/**/install-*.sh' > "$INSTALLERS" 2>/dev/null && [ -s "$INSTALLERS" ]; then
+  unlisted=$(unlisted_installers "$INSTALLERS")
+  OUT=$(while IFS= read -r p; do [ -n "$p" ] && echo "$p is on neither list: add a --refresh mode that needs no sudo and an entry in HOST_SCRIPT_INSTALLERS, or add \"$p|needs-root\" (or dev-or-main-only) to HOST_SCRIPT_EXCLUDED in scripts/deploy/deploy-lib-checks.sh"; done <<<"$unlisted")
+  assert "every install-*.sh is allowlisted or excluded" '[ -z "$unlisted" ]'
+else
+  OUT="git ls-files found no installers under $ROOT/scripts (not a git checkout?)"
+  assert "could not list installers" 'false'
+fi
+printf '%s\n' scripts/setup/install-claude-session.sh scripts/x/install-new.sh > "$WORK/fake-installers"
+OUT=$(unlisted_installers "$WORK/fake-installers")
+assert "self-check: an unlisted installer is caught, a listed one is not" '[ "$OUT" = "scripts/x/install-new.sh" ]'
 
 echo "── each allowlisted installer, for real: no sudo, refresh only"
 STUBS="$WORK/stubs"; mkdir -p "$STUBS"; CALLS="$WORK/calls"

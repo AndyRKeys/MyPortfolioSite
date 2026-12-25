@@ -206,6 +206,16 @@ assert "new: trigger deleted" '[ ! -e "$Q/$F" ]'
 assert "new: result ok" '[ "$(result "$RID" | jq -r .ok)" = true ]'
 assert "new: logs run_id and outcome" 'grep -q "run_id=$RID" "$WORK/err" && grep -q "action=new outcome=ok" "$WORK/err"'
 
+# #660: the startup prompts are the launcher's own; the daemon passes nothing for them and
+# relays the launcher's count (never text) to its log and the page's result
+reset_state
+RID=$(run_id n2); F="$(nowms)-new.json"
+trig "$F" "{\"action\":\"new\",\"run_id\":\"$RID\",\"requested_at\":\"x\",\"env\":\"dev\",\"prompt\":\"rm -rf /\",\"startup_prompts\":\"evil\"}"
+LAUNCHER_MSG="[claude-session] started new conversation in session 'claude' window 'n-1225-101500' dir=/x mode=remote startup-prompts=2" process_trigger "$Q/$F" 2>"$WORK/err"
+assert "new with extra prompt fields in the trigger: launcher still gets only --new" '[ "$(tr "\n" " " < "$STUB/launcher.log")" = "CALL arg:--new " ]'
+assert "new: the daemon log and the result carry startup-prompts=2 from the launcher" 'grep -q "action=new outcome=ok message=.*startup-prompts=2" "$WORK/err" && result "$RID" | jq -r .message | grep -q "startup-prompts=2"'
+assert "new: trigger prompt text never logged" '! grep -qE "rm -rf|evil" "$WORK/err"'
+
 reset_state
 printf 'claude\nr-aaaaaaaa\nn-1224-151226\n' > "$STUB/windows"
 RID=$(run_id c1); F="$(nowms)-close.json"

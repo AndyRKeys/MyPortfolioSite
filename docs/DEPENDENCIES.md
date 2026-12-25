@@ -148,7 +148,7 @@ The frontend has no build step and **loads no third-party script from a CDN**. C
 |---------|------|---------|
 | Leaflet (JS, CSS, marker images) | `resources/vendor/leaflet@1.9.4/` | `travel/`, `travel/post/`, `admin/travel.html` |
 | marked (UMD, global `marked`), held on v9 | `resources/vendor/marked@9.1.6/marked.min.js` | `blog/post/`, `ai-blog/post/`, `admin/workspace/notes.html` |
-| DOMPurify (ESM) | `resources/vendor/dompurify@3.5.1/purify.es.js` | `blog-post.js`, `ai-blog-post.js`, `admin/workspace/markdown.js` (Notes page) |
+| DOMPurify (ESM) | `resources/vendor/dompurify@3.5.2/purify.es.js` | `blog-post.js`, `ai-blog-post.js`, `admin/workspace/markdown.js` (Notes page) |
 | @simplewebauthn/browser (ESM), held on v7 | `resources/vendor/simplewebauthn-browser@7.4.0/index.js` | `login.js`, `admin/passkeys.js` |
 | exifr (full ESM build) | `resources/vendor/exifr@7.1.3/full.esm.js` | `admin/travel.js` |
 
