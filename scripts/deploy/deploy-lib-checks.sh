@@ -595,14 +595,32 @@ refresh_claude_session() {
 # reboot and later deploys until main is reinstalled (the next prod deploy of
 # main, refresh_claude_session, or a dev deploy of dev with this option).
 #
-# The allowlist. Each entry is name|installer path in the repo|refresh flag,
-# and must be an installer that needs no sudo and whose refresh mode only
-# swaps script copies (test-deploy-host-scripts.sh runs each one with a sudo
-# that fails). Never install-deploy-daemon.sh: it installs only from dev or
-# main (#629 review), a deploy can't restart its own daemon, and that needs
-# sudo. Nothing from the trigger or the browser chooses what runs here.
+# Every scripts/**/install-*.sh goes on exactly one of the two lists below
+# (#665; test-deploy-host-scripts.sh fails otherwise). Nothing from the
+# trigger or the browser chooses what runs here.
+#
+# The allowlist. Each entry is name|installer path in the repo|refresh flag.
+# Every installer that can refresh its copies without sudo belongs here: give
+# it a --refresh mode that only swaps script copies, and a case in
+# _host_script_result. test-deploy-host-scripts.sh runs each one with a sudo
+# that fails.
 HOST_SCRIPT_INSTALLERS=(
   "claude-session|scripts/setup/install-claude-session.sh|--refresh"
+)
+
+# Installers a deploy never runs. Each entry is path|reason, and the reason is
+# one of:
+#   needs-root        installing needs sudo or root (sudoers, systemd units,
+#                     certbot hooks), which a deploy never has
+#   dev-or-main-only  install-deploy-daemon.sh: it installs only from dev or
+#                     main (#629 review), and a deploy can't restart its own
+#                     daemon
+HOST_SCRIPT_EXCLUDED=(
+  "scripts/deploy/install-deploy-daemon.sh|dev-or-main-only"
+  "scripts/infra/install-certbot-hooks.sh|needs-root"
+  "scripts/monitoring/install-monitor.sh|needs-root"
+  "scripts/setup/install-dev-autostart.sh|needs-root"
+  "scripts/setup/install-prod-autostart.sh|needs-root"
 )
 
 # Reads one installer's run into REFRESH_STATUS / REFRESH_DETAIL
