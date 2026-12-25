@@ -239,6 +239,22 @@ rm -f "$WORK/NGINX_DOWN"
 out=$(DEV_CERT_HOME="$WORK/empty" bash "$DC" renew 2>&1); rc=$?
 assert "not set up: renew fails loudly with the fix" '[ $rc -eq 1 ] && [[ "$out" == *"reason=not-set-up"* ]]'
 
+echo "── dev-cert.sh: renew status file (#606)"
+ST="$WORK/logs/dev-cert-status.json"
+sget() { python3 -c 'import json,sys; v=json.load(open(sys.argv[1])).get(sys.argv[2]); print("null" if v is None else v)' "$ST" "$1"; }
+rm -f "$ST"; echo issue > "$WORK/CERTBOT"; : > "$WORK/docker.log"
+out=$(bash -c ". '$DC'; $SERVED_OVERRIDE; set -e; cmd_renew" 2>&1); rc=$?
+assert "renew ok: status file next to the renew log, result ok, days_left a number" '[ $rc -eq 0 ] && [ "$(sget result)" = ok ] && [ "$(sget job)" = dev-cert-renew ] && [[ "$(sget days_left)" =~ ^[0-9]+$ ]] && [ "$(sget reason)" = "" ]'
+assert "renew ok: finished_at is ISO UTC, no temporary file left" '[[ "$(sget finished_at)" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && [ ! -e "$ST.tmp" ]'
+echo fail > "$WORK/CERTBOT"
+out=$(bash -c ". '$DC'; $SERVED_OVERRIDE; set -e; cmd_renew" 2>&1); rc=$?
+assert "certbot failure: status says failed, reason certbot" '[ $rc -eq 1 ] && [ "$(sget result)" = failed ] && [ "$(sget reason)" = certbot ]'
+echo issue > "$WORK/CERTBOT"
+out=$(bash -c ". '$DC'; served_fingerprint() { echo AA:BB; }; set -e; cmd_renew" 2>&1); rc=$?
+assert "served cert mismatch: status failed, reason served" '[ $rc -ne 0 ] && [ "$(sget result)" = failed ] && [ "$(sget reason)" = served ]'
+out=$(DEV_CERT_HOME="$WORK/empty" bash "$DC" renew 2>&1); rc=$?
+assert "not set up: status failed, reason not-set-up" '[ $rc -eq 1 ] && [ "$(sget result)" = failed ] && [ "$(sget reason)" = not-set-up ]'
+
 echo "── dev-cert.sh: served cert and expiry checks"
 out=$(bash -c ". '$DC'; served_fingerprint() { echo AA:BB; }; set -e; verify_served" 2>&1); rc=$?
 assert "nginx serving a different cert is a failure" '[ $rc -ne 0 ] && [[ "$out" == *"reason=fingerprint-mismatch"* ]]'
