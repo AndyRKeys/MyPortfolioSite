@@ -12,7 +12,7 @@ afterAll(() => pool.end());
 
 describe('Workspace tables', () => {
   beforeAll(async () => {
-    await pool.query('DROP TABLE IF EXISTS workspace_item_tags, workspace_tags, workspace_tasks, workspace_notes CASCADE');
+    await pool.query('DROP TABLE IF EXISTS workspace_item_tags, workspace_tags, workspace_tasks, workspace_notes, workspace_snippets, workspace_bookmarks CASCADE');
   });
 
   it('applies schema.sql and all migrations twice without error', async () => {
@@ -23,6 +23,7 @@ describe('Workspace tables', () => {
     await pool.query(await sqlFile('migrations/004_workspace_tasks.sql'));
     await pool.query(await sqlFile('migrations/005_workspace_notes.sql'));
     await pool.query(await sqlFile('migrations/006_sample_data_flag.sql'));
+    await pool.query(await sqlFile('migrations/007_workspace_snippets_bookmarks.sql'));
     const { rows } = await pool.query('SELECT count(*)::int AS n FROM workspace_tasks');
     expect(rows[0].n).toBe(0);
   });
@@ -33,12 +34,21 @@ describe('Workspace tables', () => {
        FROM information_schema.columns WHERE table_name LIKE 'workspace%' ORDER BY 1, 2`,
     )).rows;
     const fromSchema = await columns();
-    await pool.query('DROP TABLE workspace_item_tags, workspace_tags, workspace_tasks, workspace_notes CASCADE');
+    await pool.query('DROP TABLE workspace_item_tags, workspace_tags, workspace_tasks, workspace_notes, workspace_snippets, workspace_bookmarks CASCADE');
     await pool.query(await sqlFile('migrations/004_workspace_tasks.sql'));
     await pool.query(await sqlFile('migrations/005_workspace_notes.sql'));
     await pool.query(await sqlFile('migrations/006_sample_data_flag.sql'));
+    await pool.query(await sqlFile('migrations/007_workspace_snippets_bookmarks.sql'));
     expect(fromSchema.length).toBeGreaterThan(0);
     expect(await columns()).toEqual(fromSchema);
+  });
+
+  it('creates the snippet and bookmark tables', async () => {
+    const { rows } = await pool.query(
+      `SELECT table_name FROM information_schema.tables
+       WHERE table_name IN ('workspace_snippets', 'workspace_bookmarks') ORDER BY 1`,
+    );
+    expect(rows.map((r) => r.table_name)).toEqual(['workspace_bookmarks', 'workspace_snippets']);
   });
 
   it('rejects a priority outside low, normal, high', async () => {

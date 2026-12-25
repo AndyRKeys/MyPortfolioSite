@@ -342,3 +342,26 @@ ALTER TABLE posts           ADD COLUMN IF NOT EXISTS is_sample BOOLEAN NOT NULL 
 ALTER TABLE workspace_tasks ADD COLUMN IF NOT EXISTS is_sample BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE workspace_notes ADD COLUMN IF NOT EXISTS is_sample BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE workspace_tags  ADD COLUMN IF NOT EXISTS is_sample BOOLEAN NOT NULL DEFAULT false;
+
+-- Workspace snippets and bookmarks, tagged with the shared tags (#551).
+-- Bookmark links are http or https only (checked by the API).
+CREATE TABLE IF NOT EXISTS workspace_snippets (
+  id          UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  title       TEXT        NOT NULL,
+  body        TEXT        NOT NULL,
+  language    TEXT,
+  description TEXT,
+  is_sample   BOOLEAN     NOT NULL DEFAULT false,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS workspace_bookmarks (
+  id          UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  title       TEXT        NOT NULL,
+  url         TEXT        NOT NULL,
+  description TEXT,
+  is_sample   BOOLEAN     NOT NULL DEFAULT false,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

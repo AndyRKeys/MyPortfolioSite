@@ -1,6 +1,7 @@
 /**
  * Dev sample data (#616): add, count and remove the sample posts, travel
- * memories, Workspace tasks and notes listed in scripts/seed-data.js.
+ * memories, Workspace tasks, notes, snippets and bookmarks listed in
+ * scripts/seed-data.js.
  *
  * Used by the dev-only routes in routes/dev-seed.js (the Deploy page) and by
  * scripts/seed-dev.js (seed-dev-data.sh, Seed-DevData.ps1, deploy.sh --seed),
@@ -27,13 +28,16 @@ import { pool } from '../db/pool.js';
 import { withTransaction } from '../db/transaction.js';
 import {
   CreatePostSchema, CreateTravelSchema, CreateTaskSchema, CreateNoteSchema,
+  CreateSnippetSchema, CreateBookmarkSchema,
 } from '../middleware/validate.js';
 import { insertPost } from '../routes/posts.js';
 import { insertTravel } from '../routes/travel.js';
 import { insertTask, getTask, findDueTasks } from '../routes/workspace/tasks.js';
 import { insertNote, getNote } from '../routes/workspace/notes.js';
+import { insertSnippet, getSnippet } from '../routes/workspace/snippets.js';
+import { insertBookmark, getBookmark } from '../routes/workspace/bookmarks.js';
 import {
-  BLOG_POSTS, TRAVEL_MEMORIES, WORKSPACE_TASKS, WORKSPACE_NOTES,
+  BLOG_POSTS, TRAVEL_MEMORIES, WORKSPACE_TASKS, WORKSPACE_NOTES, WORKSPACE_SNIPPETS, WORKSPACE_BOOKMARKS,
 } from '../scripts/seed-data.js';
 import { ukDate } from './ukDate.js';
 
@@ -83,7 +87,27 @@ export const SAMPLE_KINDS = {
     toBody: ({ title, body_md, tags, pinned }) => ({ title, body_md, tags, pinned }),
     save: (body) => withTransaction((client) => insertNote(client, body, { isSample: true })),
   },
+  snippet: {
+    label: 'Snippet',
+    items: WORKSPACE_SNIPPETS,
+    schema: CreateSnippetSchema,
+    titlesSql: 'SELECT title, count(*)::int AS n FROM workspace_snippets WHERE title = ANY($1) GROUP BY title',
+    toBody: ({ title, body, language, description, tags }) => ({ title, body, language, description, tags }),
+    save: (body) => withTransaction((client) => insertSnippet(client, body, { isSample: true })),
+  },
+  bookmark: {
+    label: 'Bookmark',
+    items: WORKSPACE_BOOKMARKS,
+    schema: CreateBookmarkSchema,
+    titlesSql: 'SELECT title, count(*)::int AS n FROM workspace_bookmarks WHERE title = ANY($1) GROUP BY title',
+    toBody: ({ title, url, description, tags }) => ({ title, url, description, tags }),
+    save: (body) => withTransaction((client) => insertBookmark(client, body, { isSample: true })),
+  },
 };
+
+// Workspace kinds: each must be there exactly once after adding, with its tags
+const WORKSPACE_TYPES = new Set(['task', 'note', 'snippet', 'bookmark']);
+const GET_ITEM = { note: getNote, snippet: getSnippet, bookmark: getBookmark };
 
 export const SAMPLE_TYPES = Object.keys(SAMPLE_KINDS);
 
@@ -120,8 +144,8 @@ async function withSeedLock(fn) {
 const sortedNames = (names) => names.map((n) => n.toLowerCase()).sort().join(',');
 const groupOf = (task) => (task.done ? 'done' : task.due_state);
 
-// Read-back after adding: each task and note once; the ones added now in the
-// right group / pinned state / tags (#548, #550). Posts and memories only need
+// Read-back after adding: each task, note, snippet and bookmark once; the ones
+// added now in the right group / pinned state / tags (#548, #550, #551). Posts and memories only need
 // to be there: dev may still hold older copies (see listOlderCopies), which
 // are reported, not failed, so a deploy's --seed isn't red because of them.
 async function checkAfterAdd(addedNow) {
@@ -132,7 +156,7 @@ async function checkAfterAdd(addedNow) {
     for (const sample of kind.items) {
       const n = counts.get(sample.title) || 0;
       if (n === 0) problems.push(`${kind.label} "${sample.title}" is missing`);
-      else if (n > 1 && (type === 'task' || type === 'note')) problems.push(`${kind.label} "${sample.title}" is there ${n} times, expected once`);
+      else if (n > 1 && WORKSPACE_TYPES.has(type)) problems.push(`${kind.label} "${sample.title}" is there ${n} times, expected once`);
       else if (n > 1) warnings.push(`${kind.label} "${sample.title}" is there ${n} times`);
     }
   }
@@ -140,12 +164,13 @@ async function checkAfterAdd(addedNow) {
     if (type === 'task') {
       const task = await getTask(id);
       if (task && groupOf(task) !== sample.group) problems.push(`Task "${sample.title}" shows as ${groupOf(task)}, expected ${sample.group}`);
-    } else if (type === 'note') {
-      const note = await getNote(id);
+    } else if (GET_ITEM[type]) {
+      const item = await GET_ITEM[type](id);
+      const { label } = SAMPLE_KINDS[type];
       const pinned = Boolean(sample.pinned);
-      if (note && note.pinned !== pinned) problems.push(`Note "${sample.title}" is ${note.pinned ? 'pinned' : 'not pinned'}, expected ${pinned ? 'pinned' : 'not pinned'}`);
-      else if (note && sortedNames(note.tags.map((t) => t.name)) !== sortedNames(sample.tags || [])) {
-        problems.push(`Note "${sample.title}" has tags [${note.tags.map((t) => t.name).join(', ')}], expected [${(sample.tags || []).join(', ')}]`);
+      if (type === 'note' && item && item.pinned !== pinned) problems.push(`Note "${sample.title}" is ${item.pinned ? 'pinned' : 'not pinned'}, expected ${pinned ? 'pinned' : 'not pinned'}`);
+      else if (item && sortedNames(item.tags.map((t) => t.name)) !== sortedNames(sample.tags || [])) {
+        problems.push(`${label} "${sample.title}" has tags [${item.tags.map((t) => t.name).join(', ')}], expected [${(sample.tags || []).join(', ')}]`);
       }
     }
   }
@@ -208,11 +233,13 @@ const REMOVABLE_TAGS = `
     SELECT 1 FROM workspace_item_tags l
     WHERE l.tag_id = g.id AND NOT (
       (l.item_type = 'task' AND l.item_id IN (SELECT id FROM workspace_tasks WHERE is_sample)) OR
-      (l.item_type = 'note' AND l.item_id IN (SELECT id FROM workspace_notes WHERE is_sample))))`;
+      (l.item_type = 'note' AND l.item_id IN (SELECT id FROM workspace_notes WHERE is_sample)) OR
+      (l.item_type = 'snippet' AND l.item_id IN (SELECT id FROM workspace_snippets WHERE is_sample)) OR
+      (l.item_type = 'bookmark' AND l.item_id IN (SELECT id FROM workspace_bookmarks WHERE is_sample))))`;
 
 /**
  * How many sample items there are now: what Remove would delete.
- * Returns { blog, travel, other_posts, tasks, notes, tags, total }
+ * Returns { blog, travel, other_posts, tasks, notes, snippets, bookmarks, tags, total }
  */
 export async function countSampleData() {
   const { rows } = await pool.query(`
@@ -222,15 +249,17 @@ export async function countSampleData() {
       (SELECT count(*) FROM posts WHERE is_sample AND post_type NOT IN ('blog', 'travel'))::int AS other_posts,
       (SELECT count(*) FROM workspace_tasks WHERE is_sample)::int AS tasks,
       (SELECT count(*) FROM workspace_notes WHERE is_sample)::int AS notes,
+      (SELECT count(*) FROM workspace_snippets WHERE is_sample)::int AS snippets,
+      (SELECT count(*) FROM workspace_bookmarks WHERE is_sample)::int AS bookmarks,
       (SELECT count(*) ${REMOVABLE_TAGS})::int AS tags`);
   const c = rows[0];
-  return { ...c, total: c.blog + c.travel + c.other_posts + c.tasks + c.notes };
+  return { ...c, total: c.blog + c.travel + c.other_posts + c.tasks + c.notes + c.snippets + c.bookmarks };
 }
 
 /**
  * Deletes every sample item (is_sample), their tag links, and sample tags
  * nothing else uses. One transaction: all or nothing.
- * Returns { blog, travel, other_posts, tasks, notes, tags, total }
+ * Returns { blog, travel, other_posts, tasks, notes, snippets, bookmarks, tags, total }
  */
 export async function removeSampleData() {
   return withSeedLock(() => withTransaction(async (client) => {
@@ -238,16 +267,20 @@ export async function removeSampleData() {
     const taskIds = (await client.query('DELETE FROM workspace_tasks WHERE is_sample RETURNING id')).rows.map((r) => r.id);
     const noteIds = (await client.query('DELETE FROM workspace_notes WHERE is_sample RETURNING id')).rows.map((r) => r.id);
     await client.query(`DELETE FROM workspace_item_tags WHERE item_type = 'task' AND item_id = ANY($1::uuid[])`, [taskIds]);
+    const snippetIds = (await client.query('DELETE FROM workspace_snippets WHERE is_sample RETURNING id')).rows.map((r) => r.id);
+    const bookmarkIds = (await client.query('DELETE FROM workspace_bookmarks WHERE is_sample RETURNING id')).rows.map((r) => r.id);
     await client.query(`DELETE FROM workspace_item_tags WHERE item_type = 'note' AND item_id = ANY($1::uuid[])`, [noteIds]);
+    await client.query(`DELETE FROM workspace_item_tags WHERE item_type = 'snippet' AND item_id = ANY($1::uuid[])`, [snippetIds]);
+    await client.query(`DELETE FROM workspace_item_tags WHERE item_type = 'bookmark' AND item_id = ANY($1::uuid[])`, [bookmarkIds]);
     const tags = (await client.query(`DELETE FROM workspace_tags g
       WHERE g.is_sample AND NOT EXISTS (SELECT 1 FROM workspace_item_tags l WHERE l.tag_id = g.id) RETURNING id`)).rowCount;
     const blog   = posts.filter((p) => p.post_type === 'blog').length;
     const travel = posts.filter((p) => p.post_type === 'travel').length;
     const removed = {
       blog, travel, other_posts: posts.length - blog - travel,
-      tasks: taskIds.length, notes: noteIds.length, tags,
+      tasks: taskIds.length, notes: noteIds.length, snippets: snippetIds.length, bookmarks: bookmarkIds.length, tags,
     };
-    removed.total = posts.length + taskIds.length + noteIds.length;
+    removed.total = posts.length + taskIds.length + noteIds.length + snippetIds.length + bookmarkIds.length;
     return removed;
   }));
 }
@@ -259,6 +292,8 @@ const OLDER = {
   travel: { table: 'posts', cols: 'id, title, slug, created_at', extra: `AND post_type = 'travel'`, tagType: null },
   task:   { table: 'workspace_tasks', cols: 'id, title, NULL AS slug, created_at', extra: '', tagType: 'task' },
   note:   { table: 'workspace_notes', cols: 'id, title, NULL AS slug, created_at', extra: '', tagType: 'note' },
+  snippet:  { table: 'workspace_snippets', cols: 'id, title, NULL AS slug, created_at', extra: '', tagType: 'snippet' },
+  bookmark: { table: 'workspace_bookmarks', cols: 'id, title, NULL AS slug, created_at', extra: '', tagType: 'bookmark' },
 };
 
 /**
@@ -285,7 +320,7 @@ export async function listOlderCopies() {
  * Deletes the given older copies, but only those that are still unflagged and
  * still have a sample's title: an id the owner wasn't shown, or one whose item
  * was renamed since, is left alone. items: [{ type, id }] (validated by the route).
- * Returns { removed: { blog, travel, task, note, total }, ignored }
+ * Returns { removed: { blog, travel, task, note, snippet, bookmark, total }, ignored }
  */
 export async function removeOlderCopies(items) {
   return withSeedLock(() => withTransaction(async (client) => {
