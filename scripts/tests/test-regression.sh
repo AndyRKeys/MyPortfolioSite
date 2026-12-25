@@ -10,8 +10,9 @@
 #     [--insecure]
 #
 # --insecure   Pass -k to curl (required for self-signed dev certs).
-# --token      JWT to use directly (skips auto-generation).
-# --service    Docker Compose service name to generate JWT from (default: backend).
+# --token      Token to use directly (skips minting; the test-runner scope
+#              checks are skipped, as the token's scope is unknown).
+# --service    Docker Compose service name to mint the token in (default: backend).
 
 set -euo pipefail
 
@@ -71,18 +72,34 @@ if [ -z "$BASE_URL" ]; then
   exit 1
 fi
 
-# ── JWT auto-generation ──────────────────────────────────────────────────────────
+# ── Test-runner token (#615) ─────────────────────────────────────────────────────
+# Minted inside the backend container by backend/scripts/mint-test-token.js,
+# signed with SERVICE_JWT_SECRET: scope test-runner, 30 min. It can manage
+# posts and travel memories only. This script never sees a secret and no
+# longer signs admin tokens with JWT_SECRET.
+#
+# TOKEN_ENABLED is what the backend said: true = it accepts the token here,
+# false = test-runner tokens are off here (prod, unless ALLOW_TEST_RUNNER_TOKENS=true),
+# so the auth checks are skipped and the token is checked to be refused instead.
+# Empty when --token was given or nothing could be minted.
 
+TOKEN_ENABLED=""
 if [ -z "$TOKEN" ] && [ -n "$COMPOSE_FILE" ]; then
-  TOKEN=$(docker compose -f "$COMPOSE_FILE" exec -T "$SERVICE" node --input-type=module -e "
-    import jwt from 'jsonwebtoken';
-    if (!process.env.JWT_SECRET) { process.stderr.write('NO_SECRET\n'); process.exit(1); }
-    console.log(jwt.sign({ userId: 'regression-test' }, process.env.JWT_SECRET, { expiresIn: '1h' }));
-  " 2>/dev/null | grep '^eyJ' | tail -1 || true)
+  _mint_out=$(docker compose -f "$COMPOSE_FILE" exec -T "$SERVICE" \
+    node scripts/mint-test-token.js 2>&1 || true)
+  TOKEN=$(printf '%s\n' "$_mint_out" | grep '^eyJ' | tail -1 || true)
   if [ -n "$TOKEN" ]; then
-    say "  ${C_CYAN}${C_BOLD}ℹ  [INFO]${C_RESET}  JWT generated from $SERVICE container (1h expiry)"
+    TOKEN_ENABLED=$(printf '%s\n' "$_mint_out" | grep -E '^enabled=(true|false)$' | tail -1 | cut -d= -f2 || true)
+    [ -z "$TOKEN_ENABLED" ] && TOKEN_ENABLED="false"
+    if [ "$TOKEN_ENABLED" = "true" ]; then
+      say "  ${C_CYAN}${C_BOLD}ℹ  [INFO]${C_RESET}  test-runner token minted in $SERVICE container (30 min)"
+    else
+      say "  ${C_CYAN}${C_BOLD}ℹ  [INFO]${C_RESET}  test-runner tokens are off on this site — auth tests skipped, checking the token is refused"
+    fi
   else
-    echo -e "  ${C_YELLOW}${C_BOLD}⚠️  [WARN]${C_RESET}  Could not generate JWT — auth tests will be skipped"
+    # The mint script's own line says why (never a secret); docker's errors are kept short
+    _mint_why=$(printf '%s\n' "$_mint_out" | grep -m1 '\[mint-test-token\]' || printf '%s\n' "$_mint_out" | head -1)
+    echo -e "  ${C_YELLOW}${C_BOLD}⚠️  [WARN]${C_RESET}  Could not mint a test-runner token — auth tests will be skipped (${_mint_why:-no output})"
   fi
 fi
 
@@ -201,8 +218,10 @@ check_auth() {
   shift $(( $# >= 5 ? 5 : $# ))
   local extra=("$@")
 
-  if [ -z "$TOKEN" ]; then
-    say "  ${C_YELLOW}${C_DIM}⏭  [SKIP]${C_RESET}  $name ${C_DIM}(no token)${C_RESET}"
+  if [ -z "$TOKEN" ] || [ "$TOKEN_ENABLED" = "false" ]; then
+    local why="no token"
+    [ "$TOKEN_ENABLED" = "false" ] && why="test-runner tokens off on this site"
+    say "  ${C_YELLOW}${C_DIM}⏭  [SKIP]${C_RESET}  $name ${C_DIM}(${why})${C_RESET}"
     SKIP=$((SKIP + 1))
     return
   fi
@@ -211,10 +230,26 @@ check_auth() {
     -H "Authorization: Bearer $TOKEN" "${extra[@]}"
 }
 
+# Like check_auth, but only with a token minted here and accepted by this site:
+# these check what the test-runner scope must NOT reach (#615).
+check_runner_refused() {
+  local name="$1" method="$2" url="$3"
+  if [ "$TOKEN_ENABLED" != "true" ]; then
+    say "  ${C_YELLOW}${C_DIM}⏭  [SKIP]${C_RESET}  $name ${C_DIM}(no minted test-runner token in use)${C_RESET}"
+    SKIP=$((SKIP + 1))
+    return
+  fi
+  check "$name" "$method" "$url" 403 "scope" -H "Authorization: Bearer $TOKEN"
+}
+
 # ── Header ───────────────────────────────────────────────────────────────────────
 
 if [ "$QUIET" != "1" ]; then
-  _reg_token_text=$([ -n "$TOKEN" ] && echo 'auto-generated from container' || echo 'not provided — auth tests skipped')
+  case "$TOKEN_ENABLED" in
+    true)  _reg_token_text='test-runner, minted in container' ;;
+    false) _reg_token_text='test-runner off here — auth tests skipped' ;;
+    *)     _reg_token_text=$([ -n "$TOKEN" ] && echo 'given with --token' || echo 'not available — auth tests skipped') ;;
+  esac
   _reg_skey_text=$([ -n "$SERVICE_KEY" ] && echo 'loaded from container' || echo 'not set — contact tests may be flaky')
   _reg_gw_text=$([ -n "$DOCKER_GW" ] && echo "$DOCKER_GW" || echo 'not detected — reset may be incomplete')
   _print_multi_box "${C_CYAN}${C_BOLD}" 60 \
@@ -407,11 +442,25 @@ check_auth "POST /api/travel missing title returns 400" \
   -H "Content-Type: application/json" \
   -d '{"location":"Test","visit_date":"2026-01-01"}'
 
-check_auth "GET /api/stats/visits with auth returns 200" \
-  GET "$BASE_URL/api/stats/visits" 200 "["
-
 check "GET /api/stats/visits without auth returns 401" \
   GET "$BASE_URL/api/stats/visits" 401
+
+# The test-runner token may manage posts and travel only (#615)
+check_runner_refused "GET /api/stats/visits with the test-runner token returns 403" \
+  GET "$BASE_URL/api/stats/visits"
+
+check_runner_refused "GET /api/deploy/status with the test-runner token returns 403" \
+  GET "$BASE_URL/api/deploy/status"
+
+check_runner_refused "GET /api/auth/passkeys with the test-runner token returns 403" \
+  GET "$BASE_URL/api/auth/passkeys"
+
+# Off on this site (prod default): the backend must refuse the token outright
+if [ "$TOKEN_ENABLED" = "false" ]; then
+  check "POST /api/posts with a test-runner token is refused where they are off (403)" \
+    POST "$BASE_URL/api/posts" 403 "not enabled" \
+    -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{}'
+fi
 
 say ""
 

@@ -135,6 +135,13 @@ function detailSummary(detail) {
   return '';
 }
 
+// A script's service token has no user: name its scope (service:test-runner, #615)
+function actorLabel(r) {
+  if (r.username) return r.username;
+  if (typeof r.detail?.actor === 'string' && r.detail.actor) return r.detail.actor;
+  return '—';
+}
+
 // ── Render ────────────────────────────────────────────────────────────────────
 
 function renderRows(rows) {
@@ -153,7 +160,7 @@ function renderRows(rows) {
       <td class="activity-action"><span class="activity-badge ${escapeHtml(cls)}" title="${escapeHtml(r.action)}"><span aria-hidden="true">${escapeHtml(icon)}</span>${escapeHtml(r.action)}</span></td>
       <td class="activity-entity">${entity}</td>
       <td class="activity-detail">${detail}</td>
-      <td class="activity-user">${escapeHtml(r.username || '—')}</td>
+      <td class="activity-user">${escapeHtml(actorLabel(r))}</td>
     </tr>`;
   }).join('');
 }

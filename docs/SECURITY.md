@@ -65,9 +65,40 @@ Two independent methods are supported. Either can be used to obtain a JWT.
 - Signed with `JWT_SECRET` (env var — must be set at startup or the server exits)
 - Expiry controlled by `JWT_EXPIRY` (default `1h`)
 - Carried only in an `Authorization: Bearer <token>` header; cookies are not accepted. The browser keeps it in `localStorage`
-- Validated by the `authenticate` middleware (`backend/middleware/authenticate.js`) on all protected routes. Deploy routes use `authenticateDeploy`, which also accepts a scoped service JWT signed with `SERVICE_JWT_SECRET` (#275)
+- Validated by `backend/middleware/authenticate.js` on all protected routes: HS256 only, signature and expiry checked. A JWT signed with `JWT_SECRET` that carries `role: 'service'` is refused (403) everywhere
+- A few routes also accept a scoped **service token** signed with `SERVICE_JWT_SECRET` (below). Everywhere else a service token gets 403
 
 **No refresh tokens.** Expired JWTs require re-authentication.
+
+### Service tokens (#275, #615)
+
+Scripts use service tokens instead of admin JWTs, so a script's token can do only its job. A service token is a JWT signed with `SERVICE_JWT_SECRET` (HS256) carrying `role: 'service'` and one scope in `service`. Routes accept it through `authenticateAllowing(<scope>)` in `middleware/authenticate.js`; `authenticateDeploy` is `authenticateAllowing('deploy-webhook')`. The checks are shared, in this order, and each refusal logs `[auth/service] service token rejected — scope=<scope> route=<path> reason=<reason>` (never the token or the query string):
+
+| Check | Refusal |
+|---|---|
+| Signed with `JWT_SECRET` but carries `role: 'service'` | 403 `service_claims_signed_with_admin_secret` |
+| `SERVICE_JWT_SECRET` unset, blank or equal to `JWT_SECRET` | 401: the service path is off |
+| Bad signature, wrong algorithm | 401 (logged at debug, as `[auth] token rejected`) |
+| Expired | 401 `expired` |
+| No `exp` | 403 `no_expiry` |
+| `role` is not `service` | 403 `wrong_role` |
+| Scope unknown, or not accepted by this route | 403 `scope_not_allowed` |
+| Scope's own limits (below) | 403 `lifetime_too_long` / `disabled_in_env` |
+
+An accepted token logs `[auth/service] service token accepted — scope=<scope> route=<path>`. `req.user` is rebuilt from the scope as `{ role, service, sub: 'service:<scope>', iat, exp }`: any `id`, `userId` or `email` claim is dropped, so a script can't act as the admin user. The activity log stores the action with no user and `actor: 'service:<scope>'` in its detail, and the Activity page shows that actor in the User column.
+
+| Scope | Minted by | Accepted on | Limits |
+|---|---|---|---|
+| `deploy-webhook` | `scripts/ops/generate-service-token.js` (by hand) | `/api/deploy/*` | `exp` required |
+| `test-runner` | `backend/scripts/mint-test-token.js`, run in the backend container by `test-regression.sh` | `GET /api/posts/all`, `GET /api/posts/admin/:id`, `POST`/`PUT`/`DELETE /api/posts[/:id]`, and the same five travel routes (`/api/travel/all`, `/api/travel/admin/:id`, `POST`/`PUT`/`DELETE /api/travel[/:id]`) | Lifetime (`exp − iat`) at most 1 hour (minted for 30 min). Accepted only where `DEPLOY_ENV=dev`, unless `ALLOW_TEST_RUNNER_TOKENS=true` (`false` turns it off on dev too); an unknown or unset `DEPLOY_ENV` refuses it |
+
+Every other protected route refuses both scopes with 403: deploys (for `test-runner`), stats (including the Settings row), `/api/auth/*` (session and passkeys), CV, uploads, travel bulk photos, import and media delete, the activity log, AI Blog, AI Lab, Workspace, `/api/debug/errors` and sample data. The `test-runner` list is what the regression run uses; widen it only route by route, here and in code.
+
+**Rate limits.** Service tokens are **not** exempt: `exemptIfTrusted` checks admin JWTs and `SERVICE_KEY` only, so a leaked service token is still capped per IP.
+
+**Prod.** `ALLOW_TEST_RUNNER_TOKENS` is left unset on prod: nothing there needs a `test-runner` token, because the admin browser tests keep an admin token (below). The prod regression run mints one anyway and checks that `POST /api/posts` refuses it with 403, so each prod deploy proves the switch is off.
+
+**Exceptions: scripts that still sign admin JWTs with `JWT_SECRET`.** `backend/scripts/tests/test-admin-e2e.js` and `test-admin-e2e-csp.js` drive the whole admin UI in a browser — Deploy, Stats, AI Lab, CV and the dashboard call admin-only routes — so a scoped token would either fail them or need every scope, which defeats the point. They run inside the backend container, which already holds `JWT_SECRET`, and mint a 5-minute token. Dev seeding no longer needs a token at all (#616). Vitest tests sign test tokens with a fixed test secret, never a real one.
 
 ---
 
@@ -79,7 +110,7 @@ Two independent methods are supported. Either can be used to obtain a JWT.
 | `GET /api/posts/:slug` | No | Published only |
 | `GET /api/travel` | No | Published travel memories only |
 | `GET /api/travel/:id` | No | Published only |
-| `GET /api/posts/all` | Yes | All posts including drafts |
+| `GET /api/posts/all` | Yes | All posts including drafts. This row and the next seven also accept a `test-runner` service token (see Service tokens) |
 | `GET /api/travel/all` | Yes | All memories including drafts |
 | `GET /api/posts/admin/:id`, `GET /api/travel/admin/:id` | Yes | Includes drafts |
 | `POST /api/posts` | Yes | Create post |
@@ -94,7 +125,7 @@ Two independent methods are supported. Either can be used to obtain a JWT.
 | `/api/upload/*` | Yes | Media upload and processing status |
 | `GET /api/cv`, `GET /api/cv/exists` | No | Current CV download |
 | Other `/api/cv` routes | Yes | Upload, versions, delete |
-| `/api/deploy/*` | Yes | Admin JWT or scoped service JWT |
+| `/api/deploy/*` | Yes | Admin JWT or a `deploy-webhook` service token |
 | `/api/dev/seed`, `/api/dev/seed/older-copies` | Yes | **Dev only (#616):** 404 for every request unless `DEPLOY_ENV=dev`, checked on each request before the login. Adds, counts and removes sample data. `Cache-Control: no-store` |
 | `/api/workspace/*` | Yes | Admin Workspace: tasks, notes, snippets, bookmarks, tags, summary. Rate limited, `Cache-Control: no-store`, never in `/api/search`. Bookmark links must be `http:` or `https:` (400 otherwise) and are never fetched by the server (#551) |
 | `GET /api/audit` | Yes | Admin activity log |
@@ -163,7 +194,7 @@ The following routes are rate-limited using the `rate_limits` table (DB-backed �
 | `/api/debug` reports and error list | 50/min |
 | `/api/stats`, `/api/search`, `/api/health` | 60/min each |
 
-Limits live in `backend/utils/constants.js`. Each limiter is built with `rateLimit(rateLimiterOptions({...}))` from `backend/middleware/rateLimiter.js` and must come before the auth middleware. A logged-in admin is exempt, except on the email, passkey and health routes. If the database is unavailable, requests are allowed and the error is logged.
+Limits live in `backend/utils/constants.js`. Each limiter is built with `rateLimit(rateLimiterOptions({...}))` from `backend/middleware/rateLimiter.js` and must come before the auth middleware. A logged-in admin is exempt, except on the email, passkey and health routes. Service tokens are never exempt (#615). If the database is unavailable, requests are allowed and the error is logged.
 
 The debug endpoints were previously in-memory only (reset on container restart); migrated to DB-backed in #337.
 
@@ -249,6 +280,7 @@ All response security headers come from one snippet, `scripts/config/nginx-secur
 | Refresh token | Outlook refresh token in `.env` is long-lived; if leaked it allows sending mail as the admin until revoked in Azure |
 | Passkey-only deployment | WebAuthn requires HTTPS on a real hostname, or `localhost` — IP addresses and other origins will fail |
 | Single user | No multi-user, role-based access control, or public signup — intentional |
+| Script tokens | The regression run uses a scoped `test-runner` token (posts and travel only, dev only by default). The admin browser tests still mint a 5-minute admin JWT inside the backend container, because they drive admin-only pages (#615). Anyone who can run commands in the backend container already holds both secrets |
 
 ---
 
@@ -258,7 +290,8 @@ All response security headers come from one snippet, `scripts/config/nginx-secur
 |----------|---------|
 | `JWT_SECRET` | Signs all JWTs. Must be a long random string. Server exits on startup if missing. |
 | `JWT_EXPIRY` | Token lifetime (default `1h`) |
-| `SERVICE_JWT_SECRET` | Signs scoped service JWTs for deploy routes. Must differ from `JWT_SECRET` |
+| `SERVICE_JWT_SECRET` | Signs scoped service tokens (`deploy-webhook`, `test-runner`). Must differ from `JWT_SECRET`; unset or equal turns service tokens off |
+| `ALLOW_TEST_RUNNER_TOKENS` | `true` accepts `test-runner` tokens off the dev site, `false` refuses them on dev too. Unset (the default, and right for prod): dev only |
 | `SERVICE_KEY` | Lets internal checks such as the regression run skip rate limits |
 | `WEBAUTHN_RP_ID` | Relying Party ID — must match the domain exactly (`andykeys.me` in prod, `dev.andykeys.me` on the dev server, `localhost` locally) |
 | `WEBAUTHN_ORIGIN` | Full origin — must match exactly (`https://andykeys.me`, `https://dev.andykeys.me:3001` or `http://localhost`) |
