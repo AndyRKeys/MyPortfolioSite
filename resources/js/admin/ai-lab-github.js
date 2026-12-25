@@ -5,7 +5,9 @@ import { formatRelativeDate } from '../utils/date.js';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-const NO_TOKEN_NOTE = 'no token: 60 requests an hour, refreshed every 10 minutes (set GITHUB_READ_TOKEN)';
+const NO_TOKEN_NOTE = 'no token: 60 requests an hour shared with the homepage widget, refreshed every 10 minutes (set GITHUB_READ_TOKEN)';
+
+const ISSUE_PAGE = 50; // AI_LAB_GITHUB_ISSUE_LIMIT on the server
 
 const CHECKS_TEXT = { success: 'Passing', failure: 'Failing', pending: 'Running', none: 'No checks' };
 const REVIEW_TEXT = { approved: 'Approved', changes_requested: 'Changes requested', commented: 'Commented', none: 'No review' };
@@ -36,8 +38,10 @@ function githubLink(url, text) {
 function mergeText(pr) {
     // Past the detail limit nothing was asked, so there is nothing to wait for
     if (pr.checks === null && pr.review === null && pr.mergeable === null) return '—';
+    // GitHub reports branch protection as mergeable: true with state 'blocked'
+    if (pr.mergeableState === 'blocked') return 'Blocked';
     if (pr.mergeable === true) return 'Ready';
-    if (pr.mergeable === false) return pr.mergeableState === 'blocked' ? 'Blocked' : 'Conflicts';
+    if (pr.mergeable === false) return 'Conflicts';
     return 'Checking…';
 }
 
@@ -59,8 +63,9 @@ export function initAiLabGithub() {
     const limitedEl    = document.getElementById('ai-lab-github-limited');
     if (!metaEl || !refreshBtn || !issuesTable || !pullsTable) return;
 
-    function renderIssues(issues) {
-        issuesTitle.textContent = `Open issues (${issues.length})`;
+    // A full page from GitHub is the newest 50, not the total
+    function renderIssues(issues, limited) {
+        issuesTitle.textContent = limited ? `Open issues (latest ${ISSUE_PAGE})` : `Open issues (${issues.length})`;
         issuesTable.classList.toggle('hidden', issues.length === 0);
         issuesEmpty.classList.toggle('hidden', issues.length !== 0);
         issuesTable.tBodies[0].innerHTML = issues.map(i => `
@@ -96,7 +101,7 @@ export function initAiLabGithub() {
             age ? `updated ${age}` : '',
             data.authenticated ? '' : NO_TOKEN_NOTE,
         ].filter(Boolean).join(' · ');
-        renderIssues(Array.isArray(data.issues) ? data.issues : []);
+        renderIssues(Array.isArray(data.issues) ? data.issues : [], Boolean(data.issuesLimited));
         renderPulls(Array.isArray(data.pulls) ? data.pulls : []);
         limitedEl.classList.toggle('hidden', !data.detailsLimited);
     }

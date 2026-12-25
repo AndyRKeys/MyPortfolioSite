@@ -891,8 +891,9 @@ try {
         open: false,
       }],
     };
-    // #654: the GitHub card, stubbed — hostile issue text, a draft PR still being checked,
-    // a PR with conflicts, failing checks and changes requested, and no server token
+    // #654: the GitHub card, stubbed — hostile issue text, an issue whose url is not GitHub,
+    // a draft PR still being checked, a PR with conflicts, failing checks and changes
+    // requested, a PR blocked by branch protection, and no server token
     const githubView = {
       repo: 'AndyRKeys/MyPortfolioSite',
       authenticated: false,
@@ -908,6 +909,14 @@ try {
         assignee: null,
         author: 'AndyRKeys',
         updatedAt: new Date().toISOString(),
+      }, {
+        number: 9004,
+        title: 'Not a GitHub link',
+        url: 'javascript:alert(1)',
+        labels: [],
+        assignee: null,
+        author: 'AndyRKeys',
+        updatedAt: new Date().toISOString(),
       }],
       pulls: [{
         number: 9002, title: 'Draft work', url: 'https://github.com/AndyRKeys/MyPortfolioSite/pull/9002',
@@ -917,6 +926,10 @@ try {
         number: 9003, title: 'Conflicted work', url: 'https://github.com/AndyRKeys/MyPortfolioSite/pull/9003',
         branch: 'feature/issue-9003-conflict', draft: false, author: 'AndyRKeys', updatedAt: new Date().toISOString(),
         checks: 'failure', review: 'changes_requested', mergeable: false, mergeableState: 'dirty',
+      }, {
+        number: 9005, title: 'Blocked work', url: 'https://github.com/AndyRKeys/MyPortfolioSite/pull/9005',
+        branch: 'feature/issue-9005-blocked', draft: false, author: 'AndyRKeys', updatedAt: new Date().toISOString(),
+        checks: 'success', review: 'approved', mergeable: true, mergeableState: 'blocked',
       }],
     };
     aiLabGithubReply = { status: 200, body: githubView };
@@ -950,7 +963,11 @@ try {
       const issue = document.querySelector('#ai-lab-github-issues tbody tr');
       const link  = issue?.cells[0].querySelector('a');
       const pulls = [...document.querySelectorAll('#ai-lab-github-pulls tbody tr')].map(tr => [...tr.cells].map(td => td.textContent.trim()));
+      const plain = document.querySelectorAll('#ai-lab-github-issues tbody tr')[1];
       return {
+        heading:    document.getElementById('ai-lab-github-issues-title').textContent,
+        plainTitle: plain?.cells[1].textContent.trim(),
+        plainLinks: plain ? plain.querySelectorAll('a').length : -1,
         imgs:    card.querySelectorAll('img').length,
         scripts: card.querySelectorAll('script').length,
         title:   issue?.cells[1].textContent,
@@ -966,11 +983,17 @@ try {
       gh.imgs === 0 && gh.scripts === 0 && gh.title === '<img src=x onerror=alert(1)>' && gh.labels === 'bug, "><script>x</script>', JSON.stringify(gh));
     interact('AI Lab GitHub — issue # links to its GitHub page in a new tab with noopener',
       gh.href === githubView.issues[0].url && (gh.rel || '').includes('noopener') && gh.target === '_blank', JSON.stringify(gh));
-    const [draftRow, conflictRow] = gh.pulls;
+    interact('AI Lab GitHub — a non-GitHub url is shown as plain text, never a link',
+      gh.plainLinks === 0 && gh.plainTitle === 'Not a GitHub link', JSON.stringify(gh));
+    interact('AI Lab GitHub — issues heading shows the count when under the page limit',
+      gh.heading === 'Open issues (2)', gh.heading);
+    const [draftRow, conflictRow, blockedRow] = gh.pulls;
     interact('AI Lab GitHub — draft PR: title ends (draft), merge state Checking…',
       draftRow?.[1].endsWith('(draft)') && draftRow?.[5] === 'Checking…', JSON.stringify(draftRow));
     interact('AI Lab GitHub — PR with conflicts: Failing, Changes requested, Conflicts',
       conflictRow?.[3] === 'Failing' && conflictRow?.[4] === 'Changes requested' && conflictRow?.[5] === 'Conflicts', JSON.stringify(conflictRow));
+    interact('AI Lab GitHub — mergeable but blocked by branch protection: Blocked, not Ready',
+      blockedRow?.[5] === 'Blocked', JSON.stringify(blockedRow));
     interact('AI Lab GitHub — no server token: the meta line says to set GITHUB_READ_TOKEN',
       gh.meta.includes('AndyRKeys/MyPortfolioSite') && gh.meta.includes('set GITHUB_READ_TOKEN'), gh.meta);
     const ghReq = aiLabGithubRequests[0];
@@ -993,6 +1016,17 @@ try {
     interact('AI Lab GitHub — 502: Refresh re-requests and shows the error; Wake Claude still renders',
       aiLabGithubRequests.length > ghBefore && ghFail.error === 'GitHub rate limit reached — set GITHUB_READ_TOKEN' && ghFail.wake && ghFail.daemon === 'Online',
       JSON.stringify(ghFail));
+
+    // A full page of issues: the heading says latest 50, not a total
+    aiLabGithubReply = { status: 200, body: { ...githubView, issuesLimited: true } };
+    await page.click('#ai-lab-github-refresh');
+    await page.waitForFunction(
+      () => document.getElementById('ai-lab-github-issues-title').textContent.includes('latest'),
+      { timeout: 8000 },
+    ).catch(() => {});
+    const ghHeading = await page.evaluate(() => document.getElementById('ai-lab-github-issues-title').textContent);
+    interact('AI Lab GitHub — a full page of issues reads Open issues (latest 50)',
+      ghHeading === 'Open issues (latest 50)', ghHeading);
     aiLabGithubReply = { status: 200, body: githubView };
 
     await page.click('#ai-lab-wake-btn');

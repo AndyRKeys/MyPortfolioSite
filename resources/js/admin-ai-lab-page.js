@@ -4,5 +4,6 @@ import { initAiLabGithub }        from './admin/ai-lab-github.js';
 
 requireAuth();
 setLogout();
-initAiLab();
+// The card first: a throw in initAiLab cannot then stop it
 initAiLabGithub();
+initAiLab();
