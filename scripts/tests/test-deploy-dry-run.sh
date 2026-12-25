@@ -18,9 +18,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-PASS=0; FAIL=0
-pass() { PASS=$((PASS+1)); echo "  ✅ $1"; }
-fail() { FAIL=$((FAIL+1)); echo "  ❌ $1"; }
+# shellcheck source=scripts/tests/lib-common.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-common.sh"
 assert_eq() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 (expected '$3', got '$2')"; fi; }
 assert_has() { if grep -qE -- "$2" "$3"; then pass "$1"; else fail "$1 (no /$2/ in $3)"; tail -n 20 "$3" | sed 's/^/      | /'; fi; }
 assert_lacks() { if grep -qE -- "$2" "$3"; then fail "$1 (unexpected /$2/ in $3)"; grep -E -- "$2" "$3" | head -5 | sed 's/^/      | /'; else pass "$1"; fi; }
@@ -169,5 +168,4 @@ assert_has "  says a real deploy would copy the template" "Dry run: .env not fou
 mv "$WORK/env.saved" "$REPO/.env"
 
 echo ""
-echo "Passed: $PASS  Failed: $FAIL"
-[ "$FAIL" -eq 0 ]
+test_summary

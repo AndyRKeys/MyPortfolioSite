@@ -20,9 +20,8 @@ done
 WORK=$(mktemp -d)
 stop_nginx() { [ -f "$WORK/nginx.pid" ] && kill "$(cat "$WORK/nginx.pid")" 2>/dev/null; rm -f "$WORK/nginx.pid"; }
 trap 'stop_nginx; rm -rf "$WORK"' EXIT
-PASS=0; FAIL=0
-pass() { PASS=$((PASS+1)); echo "  ✅ $1"; }
-fail() { FAIL=$((FAIL+1)); echo "  ❌ $1"; }
+# shellcheck source=scripts/tests/lib-common.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-common.sh"
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
   -keyout "$WORK/key.pem" -out "$WORK/cert.pem" 2>/dev/null
@@ -103,5 +102,5 @@ test_template nginx-portfolio.conf.template  docker-compose.yml       abc1234
 test_template nginx-dev-server.conf.template docker-compose.yml       def5678
 test_template nginx-local.conf.template      docker-compose.local.yml dev
 
-echo; echo "Passed: $PASS  Failed: $FAIL"
-[ "$FAIL" -eq 0 ]
+echo
+test_summary
