@@ -136,6 +136,8 @@ The #642 smoke test is `scripts/tests/Test-PR643.ps1`; add `-Wake` to really que
 bash scripts/tests/test-deploy-seed.sh   # expect: Passed: 13  Failed: 0
 ```
 
+`scripts/tests/Test-PR677.ps1` (#615) checks the deployed routes from Windows: no token or a junk one is 401; with `-RunnerToken` (minted on the server with `docker compose exec -T backend node scripts/mint-test-token.js`, see the script's help) the posts and travel lists are 200 and `POST /api/posts` without a title is 400, while stats, deploy, `auth/me`, passkeys, Workspace, the activity log, CV history and AI Blog answer 403; with `-ExpectRunnerOff` (prod) the token gets 403 `not enabled`; with `-Token` the admin JWT still reads posts, stats and deploy status. It saves nothing. Expect 17 passes on dev with both tokens (3 with none).
+
 `scripts/tests/test-regression-token.sh` (#615) runs the real `test-regression.sh` with stub `docker` and `curl`. It checks that the script has no `jwt.sign` or `JWT_SECRET` use and mints its token with `node scripts/mint-test-token.js` in the backend service; that with test-runner tokens on, the auth checks send the minted token and the scope checks (stats, deploy, passkeys → 403) run; that with them off (prod) the auth checks are skipped and the refusal check runs; that a failed mint warns with the mint script's reason and sends no token; that `--token` skips minting and the scope checks; and that the token is never printed. Same workflow; it needs only bash.
 
 ```bash
