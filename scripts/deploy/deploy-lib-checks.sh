@@ -653,7 +653,6 @@ HOST_SCRIPT_INSTALLERS=(
 HOST_SCRIPT_EXCLUDED=(
   "scripts/deploy/install-deploy-daemon.sh|dev-or-main-only"
   "scripts/infra/install-certbot-hooks.sh|needs-root"
-  "scripts/monitoring/install-monitor.sh|needs-root"
   "scripts/setup/install-dev-autostart.sh|needs-root"
   "scripts/setup/install-prod-autostart.sh|needs-root"
 )

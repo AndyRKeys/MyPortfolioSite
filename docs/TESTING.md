@@ -130,10 +130,10 @@ The #642 smoke test is `scripts/tests/Test-PR643.ps1`; add `-Wake` to really que
 
 `scripts/tests/Test-PR662.ps1` (#654) checks the deployed route from Windows: `GET /api/ai-lab/github` is 401 without a login; with `-Token` it is 200 with `issues` and `pulls` arrays, a boolean `authenticated` and `Cache-Control: no-store`, and a second call straight after is `cached: true`. A 502 (GitHub unreachable or rate limited) is reported as a failure with the server's message. It only reads. Expect 6 passes with `-Token` (1 without).
 
-`scripts/tests/test-deploy-seed.sh` (#548, #616) checks that `deploy.sh --seed` is refused on prod, that seeding runs only after a clean deploy and never rolls one back, and that `seed-dev-data.sh` runs `node scripts/seed-dev.js` in the backend container (compose file and service from `.env` or the environment), passes its lines through to `run_dev_seed` and fails when it fails. What adding does (skipping what's there, the read-back, `is_sample`) is tested on real PostgreSQL in `backend/tests/db/devSeed.db.test.js`. Same workflow; it needs only bash.
+`scripts/tests/test-deploy-seed.sh` (#548, #616) checks that `deploy.sh --seed` is refused on prod, that seeding runs only after a clean deploy and never rolls one back, and that `seed-dev-data.sh` runs `node scripts/seed-dev.js` in the backend container (compose file and service from `.env` or the environment), passes its lines through to `run_dev_seed` and fails when it fails. What adding does (skipping what's there, the read-back, `is_sample`) is tested on real PostgreSQL in `backend/tests/db/devSeed.db.test.js`. It also runs `check_public_page_js` against stubbed Playwright output (#672): a clean run is `status=ok`; a run that hit Playwright's `Test timeout` with no failed page is `status=timeout` with a "timed out" warning, not "JS runtime errors detected"; a page that threw is still `status=failed`, even when the run also timed out. Same workflow; it needs only bash.
 
 ```bash
-bash scripts/tests/test-deploy-seed.sh   # expect: Passed: 13  Failed: 0
+bash scripts/tests/test-deploy-seed.sh   # expect: Passed: 18  Failed: 0
 ```
 
 `scripts/tests/test-deploy-host-scripts.sh` (#652) covers `deploy.sh --install-host-scripts`. It checks that the flag is refused on prod and with `--rollback` before anything runs, and that a misspelt flag is refused. **Allowlist:** `HOST_SCRIPT_INSTALLERS` holds `install-claude-session.sh --refresh` and never `install-deploy-daemon.sh`. **Every installer listed (#665):** each tracked `scripts/**/install-*.sh` must be on `HOST_SCRIPT_INSTALLERS` or on `HOST_SCRIPT_EXCLUDED` with a reason (`needs-root` or `dev-or-main-only`), never both, and every listed path must exist; the failure names the file and what to do. Outside a git checkout the installers can't be listed, and that is a failure, not a pass. Each entry is run for real in a temp `HOME` over an older install, with a `sudo` and a `loginctl` that fail and record: exit 0, no `sudo` or `loginctl` call, only `claude-lab` restarted, the settings left alone. **`install_host_scripts`**, against a throwaway repo with a stub installer: it runs the installer with `--refresh` from the repo after a clean deploy, with the `[deploy:host-scripts] installer= branch= sha= status=installed …` line and a WARN while the branch isn't `main`. It is skipped, with the reason, after a rollback, after failed regression tests, or when the checkout isn't at the deployed commit, and refused on prod. A failed installer is a WARN and the function still returns 0. "Not installed" is a skip, a branch named `…updated…` is not read as a changed copy, and an installer missing from the branch is skipped. **Dry run:** `describe_host_scripts_install` reports `status=dry-run` and what it would run, or `reason=no-installer`, and runs nothing. Same workflow; it needs bash and git.
@@ -197,6 +197,18 @@ bash scripts/tests/test-ssl-cert-names.sh    # expect: Passed: 15  Failed: 0
 
 ```bash
 bash scripts/tests/test-certbot-hooks.sh     # expect: Passed: 13  Failed: 0
+```
+
+`scripts/tests/test-glances-setup.sh` (#668) runs the real `setup-glances-monitoring.sh` with `GLANCES_UNIT_PATH` in a temp folder and `glances`, `systemctl`, `journalctl` and `curl` stubbed. It checks that the unit runs `glances -w --disable-webui`, that the service is reloaded, enabled and restarted, and that `http://localhost:61208/api/4/status` is checked. When the service isn't `active` after the wait, or the API doesn't answer 200, the script exits 1 with `check status=failed reason=not-active state=…` or `reason=api http=…` plus the journal. A missing `glances` binary exits 1 with the install hint. Deploy scripts workflow.
+
+```bash
+bash scripts/tests/test-glances-setup.sh     # expect: Passed: 10  Failed: 0
+```
+
+`scripts/tests/test-debug-network.sh` (#676) runs `scripts/infra/debug-network.sh` with only basic utilities on `PATH` and `ip`, `journalctl`, `curl`, `getent`, `docker`, `ss`, `systemctl` and `openssl` stubbed. A healthy server gives "No problems found" and exit 0. Each problem is named in the summary with exit 1: a kernel link-down event, prod DNS not matching the public IP or on a home-network address (dev on one is expected), an exited or unhealthy container, a bad local response, a port not listening, the deploy daemon down, Docker unreachable. It also checks that a `.env` value is never printed, that ordinary request log lines (visitor IPs) are left out while warnings and errors are shown, and that a missing tool is reported without stopping the report. Deploy scripts workflow.
+
+```bash
+bash scripts/tests/test-debug-network.sh     # expect: Passed: 27  Failed: 0
 ```
 
 `scripts/tests/test-nginx-versions.sh` (#612) runs nginx with each of the three templates and checks that every page links to styles and scripts with a `?v=<commit>` version, so browsers fetch new ones after a deploy. For the prod template it also checks the `www` → `andykeys.me` redirect (#608): HTTPS and HTTP, path and query kept, one hop, security headers sent, and requests by IP still served. Same workflow; it needs `nginx`, `envsubst`, `openssl` and `curl`. Without nginx locally, run it in the prod image: `docker run --rm -v "$PWD":/repo -w /repo nginx:alpine sh -c 'apk add -q bash curl git openssl; git config --global --add safe.directory /repo; bash scripts/tests/test-nginx-versions.sh'`.
@@ -315,6 +327,8 @@ Two scripts have been migrated from Puppeteer to **Playwright** (#527 — proof-
 | `test:csp-violations` | Puppeteer | `scripts/tests/test-csp-violations.js` | No first-party CSP violations on any page — catches missing allowlist entries (#341) |
 | `test:admin-e2e-csp` | Puppeteer | `scripts/tests/test-admin-e2e-csp.js` | Authenticated admin interactions (Nominatim geocoding etc.) produce no CSP violations (#342) |
 | `test:admin-e2e` | Puppeteer | `scripts/tests/test-admin-e2e.js` | Full admin CRUD E2E — blog create/delete, travel create/delete, deploy panel smoke (#175); also checks for unhandled JS exceptions on load and during interactions (#397) |
+
+**Public pages time budget (#672).** `public-pages.spec.js` checks every page in one test, so its timeout is set from the page list: 2 s per page (the static list plus the two discovered post pages) plus 30 s headroom, per browser. It prints `[public-pages] timeout=…ms` at the start. Adding a page raises the budget by itself; don't lower the settle wait or loosen the error filter to make it fit. If the deploy still shows `[deploy:public-pages] … status=timeout`, no page threw: the run ran out of time (a slow server or a hung page), and the Playwright output above it says where.
 
 **Christmas theme (#664).** `christmas-theme.spec.js` uses `?christmas=1` / `?christmas=0` to force the theme on or off, so it passes in any month. To see it by hand outside December, open any public page with `?christmas=1`.
 

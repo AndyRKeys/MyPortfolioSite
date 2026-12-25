@@ -273,7 +273,6 @@ scripts/
 │   ├── db-restore.sh           Restore a database dump
 │   └── offsite-sync.sh         Offsite copy via rclone (not configured)
 ├── infra/                      Certbot hooks, DDNS setup, dev Let's Encrypt cert, network diagnostics
-├── monitoring/                 monitor.sh, install-monitor.sh, watch-logs.sh
 ├── setup/                      Dev certs, systemd autostart, Claude Code session at boot (install-claude-session.sh, #641) and the AI Lab daemon (ai-lab-daemon.sh, #642), nuclear-rebuild.sh
 ├── ops/
 │   ├── server-update.ps1       Install OS updates over SSH, then check containers came back
@@ -282,7 +281,7 @@ scripts/
 │   ├── generate-service-token.js  Scoped JWTs for deploy automation
 │   ├── migration-*.sh          Capture, back up and restore for a host migration
 │   ├── rotate-log.sh           Size-based log rotation helper (>5 MB, keep 5) — #559
-│   └── rotate-ops-logs.sh      Daily cron rotating monitor/update/backup logs (--install-cron)
+│   └── rotate-ops-logs.sh      Daily cron rotating update/container-check/backup logs (--install-cron)
 ├── tools/                      Photo geotag extraction (see its README)
 ├── vendor/                     Syncs self-hosted frontend libraries
 ├── tests/

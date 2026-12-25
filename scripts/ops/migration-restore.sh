@@ -155,7 +155,8 @@ if ! command -v glances &>/dev/null; then
   log "Installing glances..."
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y glances
 fi
-sudo bash "$DEV_REPO_DIR/scripts/ops/setup-glances-monitoring.sh"
+sudo bash "$DEV_REPO_DIR/scripts/ops/setup-glances-monitoring.sh" \
+  || log "WARN: Glances is not running (see the check above); the restore carries on. Fix it later with: sudo bash scripts/ops/setup-glances-monitoring.sh (#668)"
 
 # ── 6. ddclient (DDNS) ─────────────────────────────────────────────────────────
 section "6. ddclient (DDNS)"
