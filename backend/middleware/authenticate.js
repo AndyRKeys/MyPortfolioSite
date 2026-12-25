@@ -1,5 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { logger } from '../utils/logger.js';
+import { extractBearerToken, verifyAdminToken } from '../utils/adminToken.js';
 import {
   SERVICE_SCOPES, TEST_RUNNER_MAX_TTL_SEC, serviceSecretProblem, testRunnerEnabled,
 } from '../utils/serviceToken.js';
@@ -43,27 +44,23 @@ function rejectInvalid(req, res, reason) {
 }
 
 function checkBearer(req, res, next, allowed) {
-  const authHeader = req.headers.authorization;
-  if (!authHeader?.startsWith('Bearer ')) {
+  const token = extractBearerToken(req);
+  if (token === null) {
     return res.status(401).json({ error: NOT_AUTHENTICATED });
   }
-  const token = authHeader.slice(7);
 
-  // Admin path
-  let adminErr;
-  try {
-    const payload = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
-    // The admin path has no scope checks, so service claims must never pass it
-    if (payload.role === 'service') {
-      return rejectService(req, res, 403, INVALID_SCOPE, 'service_claims_signed_with_admin_secret', payload.service);
-    }
-    req.user = payload;
+  // Admin path: the same check resolveUser and exemptIfTrusted use (#681)
+  const admin = verifyAdminToken(token);
+  if (admin.ok) {
+    req.user = admin.payload;
     return next();
-  } catch (err) {
-    adminErr = err;
+  }
+  // The admin path has no scope checks, so service claims must never pass it
+  if (admin.reason === 'service_claims_signed_with_admin_secret') {
+    return rejectService(req, res, 403, INVALID_SCOPE, admin.reason, admin.service);
   }
   // Expiry is only checked after the signature matched: it is an admin token
-  if (adminErr.name === 'TokenExpiredError') return rejectInvalid(req, res, 'expired');
+  if (admin.reason === 'expired') return rejectInvalid(req, res, 'expired');
 
   // Service path: off when SERVICE_JWT_SECRET is missing or equals JWT_SECRET
   if (serviceSecretProblem(process.env)) return rejectInvalid(req, res, 'invalid');

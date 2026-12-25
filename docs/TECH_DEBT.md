@@ -100,7 +100,6 @@ These are the highest-impact fixes. Address these before any cosmetic debt.
 
 - `[QUICK-FIX]` `backend/server.js:57-61` — forced `process.exit(1)` after 10 s on graceful-shutdown timeout; `10000` is a magic number with no env override
 - `[QUICK-FIX]` `backend/utils/email.js:63` — `res.json().catch(()=>({}))` swallows JSON-parse errors of Graph API error responses; surfaces as "Graph API error 400" with no payload
-- `[QUICK-FIX]` `backend/middleware/resolveUser.js:14-16` — bare `} catch {` consumes JWT verification errors; malformed tokens never log
 
 ### Hardcoding
 
