@@ -10,18 +10,19 @@
  *
  * Sources (no new mounts): status files the host jobs write to ~/logs
  * (/app/logs, read-only), the deploy daemon's heartbeat and queue in
- * /deploy-queue, the certificate nginx is serving, AI_BLOG_SCHEDULE, and the
- * AI Lab daemon's status.json in /ai-lab-queue (#642).
+ * /deploy-queue, the certificate nginx is serving, the AI drafts settings and
+ * last run in app_settings (#605), and the AI Lab daemon's status.json in
+ * /ai-lab-queue (#642).
  */
 import fsPromises from 'fs/promises';
 import path from 'path';
 import tls from 'tls';
-import cron from 'node-cron';
 
 import { logger } from './logger.js';
 import { DAEMON_FEATURES_FILE, MARKER_WAIT_MS } from './deployQueue.js';
 import { readStatus as readAiLabStatus, queueDir as aiLabQueueDir } from './aiLabQueue.js';
 import { envRow } from './envStatus.js';
+import { readDraftSettings } from './aiDraftsSettings.js';
 import {
   JOB_BACKUP_MAX_AGE_MS, JOB_DEV_CERT_MAX_AGE_MS, JOB_LOG_ROTATE_MAX_AGE_MS, JOB_CONTAINERS_MAX_AGE_MS,
   JOB_CERT_WARN_DAYS, JOB_DAEMON_STALE_MS,
@@ -143,14 +144,29 @@ async function aiLabRow({ now, aiLabDir }) {
   return jobRow('ai-lab', label, 'ok', 'ok', null, details);
 }
 
-// ── AI drafts (configuration only until #605 records results)
+// ── AI drafts (#605): the portal switch and time, and the last run's result
+// Read from app_settings; AI_BLOG_SCHEDULE only matters until the admin saves.
 
-function aiDraftsRow({ env }) {
-  const schedule = (env.AI_BLOG_SCHEDULE || '').trim();
-  if (!schedule || schedule === 'off' || !cron.validate(schedule)) {
-    return jobRow('ai-drafts', 'AI blog drafts', 'off', 'off');
+const DRAFT_RESULT_REASON = { 'saved': 'ok', 'no-activity': 'no-activity' };
+
+async function aiDraftsRow({ aiDrafts }) {
+  const label = 'AI blog drafts';
+  let s;
+  try {
+    s = await aiDrafts();
+  } catch (err) {
+    logger.warn({ err: err.message }, '[stats/jobs] could not read the AI drafts settings');
+    return jobRow('ai-drafts', label, 'unknown', 'settings-unreadable');
   }
-  return jobRow('ai-drafts', 'AI blog drafts', 'unknown', 'no-result-recorded', null, { schedule });
+  const details = { time: s.time, source: s.source };
+  if (!s.enabled) return jobRow('ai-drafts', label, 'off', 'off', null, details);
+  const run = s.lastRun;
+  if (!run || run.result === 'off') return jobRow('ai-drafts', label, 'unknown', 'no-result-recorded', null, details);
+  details.lastResult = run.result;
+  if (DRAFT_RESULT_REASON[run.result]) return jobRow('ai-drafts', label, 'ok', DRAFT_RESULT_REASON[run.result], run.at, details);
+  if (run.error) details.error = String(run.error).slice(0, 200);
+  const reason = run.result === 'settings-unreadable' ? 'settings-unreadable' : 'failed';
+  return jobRow('ai-drafts', label, 'fail', reason, run.at, details);
 }
 
 // ── TLS certificate
@@ -259,9 +275,9 @@ async function daemonRow({ now, queueDir }) {
 /** { env, generatedAt, anyFailed, jobs } — rows in a fixed order; dev-cert on dev only. */
 export async function readJobStatuses({
   now = Date.now(), logsDir = DEFAULT_LOGS_DIR, queueDir = defaultQueueDir(), aiLabDir = aiLabQueueDir(),
-  certProbe = probeServedCert, env = process.env,
+  certProbe = probeServedCert, env = process.env, aiDrafts = () => readDraftSettings({ env }),
 } = {}) {
-  const ctx = { now, logsDir, queueDir, aiLabDir, certProbe, env };
+  const ctx = { now, logsDir, queueDir, aiLabDir, certProbe, env, aiDrafts };
   const tasks = [backupRow(ctx), aiDraftsRow(ctx), tlsCertRow(ctx), daemonRow(ctx), containersRow(ctx), aiLabRow(ctx), logRotateRow(ctx), envRow(env)];
   if (env.DEPLOY_ENV === 'dev') tasks.push(devCertRow(ctx));
   const jobs = await Promise.all(tasks);
