@@ -8,14 +8,18 @@
 # one. `-e NAME` with no value is refused too: it copies the caller's value, or
 # an empty string when the caller has none, over the container's own.
 #
-# Two checks:
+# Three checks:
 #   1. Static: no scripts/deploy/*.sh passes -e/--env NAME (with or without
 #      =value) where NAME looks like a secret (SECRET|TOKEN|PASS|KEY).
 #   2. Behaviour: the real check_admin_e2e_csp / check_admin_e2e run with a
 #      stub `docker` that records its arguments; a sentinel JWT_SECRET must not
 #      appear in them, and the tests must still run in the backend service.
+#   3. Behaviour (#690): the real scripts/tests/test-regression.sh runs with
+#      every command it starts logged; a sentinel SERVICE_KEY and test-runner
+#      token must appear in no process's arguments, yet still reach curl
+#      (through -H @file) on the same requests as before.
 #
-# Usage:  bash scripts/tests/test-deploy-no-secret-argv.sh   (needs bash, grep)
+# Usage:  bash scripts/tests/test-deploy-no-secret-argv.sh   (needs bash, grep, coreutils)
 
 set -uo pipefail
 
@@ -75,6 +79,113 @@ assert "both ran npm in the backend service" \
 assert "the JWT_SECRET value is in no docker argument" '! grep -qF "$SENTINEL" "$DOCKER_ARGS"'
 assert "no -e JWT_SECRET (a bare name overwrites the container value with the caller's)" \
   '! grep -qE -- "(-e|--env)[ =]JWT_SECRET" "$DOCKER_ARGS"'
+
+echo "── behaviour: the regression run keeps SERVICE_KEY and the test-runner token off every command line (#690)"
+# The real test-regression.sh runs with a PATH that holds only wrappers: each
+# logs its arguments, then runs the real command. `docker` and `curl` are
+# stubs. A command the script runs that is not wrapped fails with "command not
+# found", which is asserted below, so no process escapes the argument log.
+SKEY_SENTINEL="sentinel-service-key-$$-do-not-leak-ABCDEF"
+TOKEN_SENTINEL="eyJsentinel.test-runner-token-$$.do-not-leak"
+WRAP="$WORK/bin"; ARGV_LOG="$WORK/argv.log"; CURL_REQ="$WORK/curl-requests.log"
+mkdir -p "$WRAP"
+REAL_BASH=$(command -v bash)
+REAL_PATH="$PATH"
+for cmd in grep tail cut tr head cat mktemp rm rmdir date seq dirname basename sed wc chmod mkdir stat tee sleep env ls touch id; do
+  real=$(PATH=/usr/local/bin:/usr/bin:/bin command -v "$cmd" || true)
+  [ -n "$real" ] || continue
+  printf '#!%s\nprintf "%%s " %q "$@" >> "$ARGV_LOG"; printf "\\n" >> "$ARGV_LOG"\nexec %q "$@"\n' \
+    "$REAL_BASH" "$cmd" "$real" > "$WRAP/$cmd"
+  chmod +x "$WRAP/$cmd"
+done
+# The stubs log their own arguments, then use the real PATH for their helpers
+# (stat, dirname), so those helpers don't land in the log.
+{
+  printf '#!%s\nPATH=%q\n' "$REAL_BASH" "$REAL_PATH"
+  cat <<'STUB'
+printf '%s ' docker "$@" >> "$ARGV_LOG"; printf '\n' >> "$ARGV_LOG"
+case "$*" in
+  *mint-test-token.js*)     printf 'enabled=%s\n%s\n' "$MINT_ENABLED" "$TOKEN_SENTINEL" ;;
+  *"printenv SERVICE_KEY"*) printf '%s\n' "$SKEY_SENTINEL" ;;
+  *" ps -q "*)              echo cid123 ;;
+  inspect*)                 echo 172.20.0.1 ;;
+esac
+exit 0
+STUB
+} > "$WRAP/docker"
+{
+  printf '#!%s\nPATH=%q\n' "$REAL_BASH" "$REAL_PATH"
+  cat <<'STUB'
+printf '%s ' curl "$@" >> "$ARGV_LOG"; printf '\n' >> "$ARGV_LOG"
+out=""; method=GET; url=""; prev=""; headers=()
+for a in "$@"; do
+  case "$prev" in
+    -o) out="$a" ;;
+    -X) method="$a" ;;
+    -H) if [[ "$a" == @* ]]; then
+          f="${a#@}"
+          printf 'HFILE %s dir=%s file=%s\n' "$f" "$(stat -c %a "$(dirname "$f")")" "$(stat -c %a "$f")" >> "$CURL_REQ"
+          while IFS= read -r line || [ -n "$line" ]; do headers+=("$line"); done < "$f"
+        else
+          headers+=("$a")
+        fi ;;
+  esac
+  prev="$a"
+  [[ "$a" == http* ]] && url="$a"
+done
+skey=no; auth=none
+for h in "${headers[@]}"; do
+  [ "$h" = "X-Service-Key: $SKEY_SENTINEL" ] && skey=yes
+  [ "$h" = "Authorization: Bearer $TOKEN_SENTINEL" ] && auth=token
+done
+printf 'REQ %s %s skey=%s auth=%s\n' "$method" "${url#https://site.test}" "$skey" "$auth" >> "$CURL_REQ"
+[ -n "$out" ] && : > "$out"
+printf '000'
+STUB
+} > "$WRAP/curl"
+chmod +x "$WRAP/docker" "$WRAP/curl"
+export ARGV_LOG CURL_REQ SKEY_SENTINEL TOKEN_SENTINEL
+
+run_regression() {
+  : > "$ARGV_LOG"; : > "$CURL_REQ"
+  OUT=$(cd "$WORK" && MINT_ENABLED="$1" PATH="$WRAP" "$REAL_BASH" "$ROOT/scripts/tests/test-regression.sh" \
+    --base-url https://site.test --compose-file c.yml --service backend 2>&1)
+}
+header_files_cleaned() {
+  local tag f dir file n=0
+  while read -r tag f dir file; do
+    [ "$tag" = HFILE ] || continue
+    n=$((n + 1))
+    [ "$dir $file" = "dir=700 file=600" ] || return 1
+    [ -e "$f" ] && return 1        # file removed
+    [ -e "${f%/*}" ] && return 1   # and its folder
+  done < "$CURL_REQ"
+  [ "$n" -gt 0 ]
+}
+leak_checks() {
+  local label="$1"
+  assert "$label: every command the script ran was wrapped (no \"command not found\")" \
+    '[[ "$OUT" != *"command not found"* ]]'
+  assert "$label: SERVICE_KEY is in no process's arguments" '! grep -qF "$SKEY_SENTINEL" "$ARGV_LOG"'
+  assert "$label: the test-runner token is in no process's arguments" '! grep -qF "$TOKEN_SENTINEL" "$ARGV_LOG"'
+  assert "$label: neither secret is printed" '[[ "$OUT" != *"$SKEY_SENTINEL"* ]] && [[ "$OUT" != *"$TOKEN_SENTINEL"* ]]'
+  assert "$label: curl reads the secret headers from 0600 files in a 0700 folder, removed after the run" \
+    'header_files_cleaned'
+  assert "$label: the 4 rate-limit contact requests carry no service key; the 2 baseline ones do" \
+    '[ "$(grep -c "^REQ POST /api/contact skey=no" "$CURL_REQ")" -eq 4 ] && [ "$(grep -c "^REQ POST /api/contact skey=yes" "$CURL_REQ")" -eq 2 ]'
+}
+
+run_regression true
+leak_checks "dev (tokens on)"
+assert "dev (tokens on): the 6 auth and scope checks send the minted token" \
+  '[ "$(grep -c "^REQ .* auth=token$" "$CURL_REQ")" -eq 6 ]'
+assert "dev (tokens on): same test count as before (48)" '[[ "$OUT" == *"[regression] status="*" total=48 "* ]]'
+
+run_regression false
+leak_checks "prod (tokens off)"
+assert "prod (tokens off): the refusal check sends the minted token" \
+  '[ "$(grep -c "^REQ POST /api/posts skey=no auth=token$" "$CURL_REQ")" -eq 1 ]'
+assert "prod (tokens off): same test count as before (49)" '[[ "$OUT" == *"[regression] status="*" total=49 "* ]]'
 
 echo
 echo "Passed: $PASS  Failed: $FAIL"
