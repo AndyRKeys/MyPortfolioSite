@@ -8,7 +8,9 @@
  *   Interaction — create/delete a blog post; create/delete a travel memory;
  *                 trigger a git fetch and verify streaming output; add, tick,
  *                 edit, filter and delete a Workspace task; write, preview,
- *                 pin, search, filter and delete a Workspace note.
+ *                 pin, search, filter and delete a Workspace note; add,
+ *                 copy, search, filter and delete a Workspace snippet; add,
+ *                 open, search and delete a Workspace bookmark.
  *
  * Auth: mints a short-lived JWT from JWT_SECRET (same technique as the
  * regression suite) and injects it into localStorage.adminToken — no passkey
@@ -58,6 +60,12 @@ const TEST_NOTE    = `${TEST_PREFIX} Workspace note`;
 // The links get a paragraph of their own: on the <script> line they'd be raw HTML.
 const TEST_NOTE_BODY = '# Heading\n\n<script>window.e2eXss=1</script><img src=x onerror="window.e2eXss=1">\n\n'
   + '[bad](javascript:window.e2eXss=1) [good](https://example.com)';
+
+// A snippet holding HTML and leading spaces: shown literally, copied exactly (#551)
+const TEST_SNIPPET = `${TEST_PREFIX} Workspace snippet`;
+const TEST_SNIPPET_BODY = '  docker compose ps\n<script>window.e2eXss=1</script><img src=x onerror="window.e2eXss=1">\n\tdone';
+const TEST_BOOKMARK = `${TEST_PREFIX} Workspace bookmark`;
+const TEST_BOOKMARK_URL = 'https://example.com/e2e-bookmark';
 
 const testToken = jwt.sign({ userId: 'e2e-test' }, JWT_SECRET, { expiresIn: '5m' });
 
@@ -166,6 +174,8 @@ async function deleteTestData(browser) {
   await checkAndDelete(`${baseUrl}/api/travel/all`, `${baseUrl}/api/travel`);
   await checkAndDelete(`${baseUrl}/api/workspace/tasks?status=all`, `${baseUrl}/api/workspace/tasks`);
   await checkAndDelete(`${baseUrl}/api/workspace/notes`, `${baseUrl}/api/workspace/notes`);
+  await checkAndDelete(`${baseUrl}/api/workspace/snippets`, `${baseUrl}/api/workspace/snippets`);
+  await checkAndDelete(`${baseUrl}/api/workspace/bookmarks`, `${baseUrl}/api/workspace/bookmarks`);
   await checkAndDelete(`${baseUrl}/api/workspace/tags`, `${baseUrl}/api/workspace/tags`);
   await cleanupPage.close();
 }
@@ -423,6 +433,8 @@ try {
     ['Workspace page', '/admin/workspace/', '#tag-list'],
     ['Tasks page', '/admin/workspace/tasks.html', '#new-task-title'],
     ['Notes page', '/admin/workspace/notes.html', '#note-search'],
+    ['Snippets page', '/admin/workspace/snippets.html', '#snippet-search'],
+    ['Bookmarks page', '/admin/workspace/bookmarks.html', '#bookmark-search'],
   ]) {
     consoleErrors.length = 0;
     await page.goto(`${baseUrl}${path}`, { waitUntil: 'networkidle0', timeout: 20000 });
@@ -1500,6 +1512,170 @@ try {
     interact('Workspace note — deleted', true);
   } catch (e) {
     interact('Workspace note', false, e.message);
+  }
+
+  // ── Shared by I10 and I11: the Snippets and Bookmarks pages (#551) ──────
+  const waitForRow = (selector, text, present = true) => page.waitForFunction(
+    (sel, t, want) => [...document.querySelectorAll(sel)].some(el => el.textContent === t) === want,
+    { timeout: 10000 }, selector, text, present,
+  );
+  const markList = (id) => page.evaluate((listId) => {
+    window.e2eOldRows = [...document.getElementById(listId).children];
+  }, id);
+  const waitForListRedraw = () => page.waitForFunction(
+    () => window.e2eOldRows.every(row => !row.isConnected), { timeout: 10000 });
+  const awaitItemRequest = (method, path) => page.waitForResponse(
+    r => r.request().method() === method && r.url().includes(`/api/workspace/${path}`), { timeout: 10000 });
+  // Fills the editor's fields (by data-field) and its tags box
+  const fillItemEditor = (values, tag) => page.evaluate((v, t) => {
+    for (const [key, value] of Object.entries(v)) {
+      const input = document.querySelector(`.item-editor [data-field="${key}"]`);
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+    }
+    if (t) document.querySelector('.item-editor input[type=text]:not([data-field])').value = t;
+  }, values, tag);
+  const chooseOption = (selectId, text) => page.evaluate((id, t) => {
+    const select = document.getElementById(id);
+    select.value = [...select.options].find(o => o.textContent === t).value;
+    select.dispatchEvent(new Event('change'));
+  }, selectId, text);
+
+  // ── I10: a Workspace snippet from start to finish (#551) ─────────────────
+  console.log('\n⌨ I10 — Workspace snippet');
+  try {
+    // Copy writes to the real clipboard; the test reads it back
+    await browser.defaultBrowserContext().overridePermissions(new URL(baseUrl).origin, ['clipboard-read', 'clipboard-write', 'clipboard-sanitized-write']);
+    await page.goto(`${baseUrl}/admin/workspace/snippets.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.bringToFront();
+    await page.click('#new-snippet');
+    await page.waitForSelector('.item-editor [data-field="title"]', { timeout: 5000 });
+    await fillItemEditor({ title: TEST_SNIPPET, body: TEST_SNIPPET_BODY, language: 'bash' }, TEST_TAG);
+    const created = awaitItemRequest('POST', 'snippets');
+    await page.click('.item-editor button[type=submit]');
+    const createRes = await created;
+    if (!createRes.ok()) throw new Error(`create failed: HTTP ${createRes.status()}`);
+    await waitForRow('.snippet-title', TEST_SNIPPET);
+    interact('Workspace snippet — created', true);
+
+    await new Promise(r => setTimeout(r, 500));   // time for a broken image's onerror to fire, were it kept
+    const shown = await page.evaluate((t) => {
+      const row = [...document.querySelectorAll('.snippet-row')].find(r => r.querySelector('.snippet-title').textContent === t);
+      const pre = row.querySelector('pre.snippet-body');
+      return {
+        text:     pre.textContent,
+        elements: pre.querySelectorAll('script, img').length,
+        badge:    row.querySelector('.language-badge')?.textContent,
+        xss:      window.e2eXss,
+      };
+    }, TEST_SNIPPET);
+    interact('Workspace snippet — HTML shown literally, never run',
+      shown.text === TEST_SNIPPET_BODY && shown.elements === 0 && shown.xss === undefined,
+      JSON.stringify(shown));
+    interact('Workspace snippet — language badge', shown.badge === 'bash', `badge is "${shown.badge}"`);
+
+    await page.evaluate((t) => {
+      [...document.querySelectorAll('.snippet-row')].find(r => r.querySelector('.snippet-title').textContent === t)
+        .querySelector('.snippet-copy').click();
+    }, TEST_SNIPPET);
+    await waitForText(page, '#snippet-status', 'Copied');
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    interact('Workspace snippet — Copy puts the exact text on the clipboard', copied === TEST_SNIPPET_BODY,
+      `clipboard has ${JSON.stringify(copied)}`);
+
+    await markList('snippet-list');
+    await page.type('#snippet-search', 'Workspace snippet');
+    await waitForListRedraw();
+    await waitForRow('.snippet-title', TEST_SNIPPET);
+    interact('Workspace snippet — found by search', true);
+
+    await chooseOption('snippet-language-filter', 'bash');
+    const allBash = await page.evaluate(() => [...document.querySelectorAll('.snippet-row')]
+      .every(row => row.querySelector('.language-badge')?.textContent === 'bash'));
+    await waitForRow('.snippet-title', TEST_SNIPPET);
+    interact('Workspace snippet — filtered by language', allBash, 'a snippet in another language is listed');
+    await chooseOption('snippet-language-filter', 'All languages');
+
+    await markList('snippet-list');
+    await page.$eval('#snippet-search', el => { el.value = ''; el.dispatchEvent(new Event('input')); });
+    await waitForListRedraw();
+    await markList('snippet-list');
+    await chooseOption('snippet-tag-filter', TEST_TAG);
+    await waitForListRedraw();
+    await waitForRow('.snippet-title', TEST_SNIPPET);
+    const allTagged = await page.evaluate((tag) => [...document.querySelectorAll('.snippet-row')]
+      .every(row => [...row.querySelectorAll('.tag-chip')].some(c => c.textContent === tag)), TEST_TAG);
+    interact('Workspace snippet — filtered by tag', allTagged, 'a snippet without the tag is listed');
+
+    // The editor is still open from saving
+    const deleted = awaitItemRequest('DELETE', 'snippets');
+    await page.click('.item-editor .btn-delete');   // the confirm() is accepted above
+    const deleteRes = await deleted;
+    if (!deleteRes.ok()) throw new Error(`delete failed: HTTP ${deleteRes.status()}`);
+    await waitForRow('.snippet-title', TEST_SNIPPET, false);
+    interact('Workspace snippet — deleted', true);
+  } catch (e) {
+    interact('Workspace snippet', false, e.message);
+  }
+
+  // ── I11: a Workspace bookmark from start to finish (#551) ────────────────
+  console.log('\n🔖 I11 — Workspace bookmark');
+  try {
+    await page.goto(`${baseUrl}/admin/workspace/bookmarks.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+
+    // The API refuses a javascript: link outright
+    const refused = await page.evaluate(async (token, title) => {
+      const r = await fetch('/api/workspace/bookmarks', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, url: 'javascript:window.e2eXss=1' }),
+      });
+      return r.status;
+    }, testToken, TEST_BOOKMARK);
+    interact('Workspace bookmark — javascript: link refused with 400', refused === 400, `HTTP ${refused}`);
+
+    await page.click('#new-bookmark');
+    await page.waitForSelector('.item-editor [data-field="url"]', { timeout: 5000 });
+    // The page says so too, before sending anything
+    await fillItemEditor({ title: TEST_BOOKMARK, url: 'javascript:window.e2eXss=1' }, TEST_TAG);
+    await page.click('.item-editor button[type=submit]');
+    await waitForText(page, '.item-editor .form-error', 'http');
+    interact('Workspace bookmark — page refuses a javascript: link', true);
+
+    await fillItemEditor({ url: TEST_BOOKMARK_URL });
+    const created = awaitItemRequest('POST', 'bookmarks');
+    await page.click('.item-editor button[type=submit]');
+    const createRes = await created;
+    if (!createRes.ok()) throw new Error(`create failed: HTTP ${createRes.status()}`);
+    await waitForRow('.bookmark-link', TEST_BOOKMARK);
+    const link = await page.evaluate((t) => {
+      const a = [...document.querySelectorAll('a.bookmark-link')].find(el => el.textContent === t);
+      return {
+        href:   a.getAttribute('href'),
+        target: a.getAttribute('target'),
+        rel:    a.getAttribute('rel'),
+        group:  a.closest('ul').previousElementSibling?.textContent,
+      };
+    }, TEST_BOOKMARK);
+    interact('Workspace bookmark — created under its tag', link.group === TEST_TAG, `under "${link.group}"`);
+    interact('Workspace bookmark — opens in a new tab with rel="noopener noreferrer"',
+      link.href === TEST_BOOKMARK_URL && link.target === '_blank' && link.rel === 'noopener noreferrer',
+      JSON.stringify(link));
+
+    await markList('bookmark-list');
+    await page.type('#bookmark-search', 'e2e-bookmark');   // matches the link, not the title
+    await waitForListRedraw();
+    await waitForRow('.bookmark-link', TEST_BOOKMARK);
+    interact('Workspace bookmark — found by search', true);
+
+    const deleted = awaitItemRequest('DELETE', 'bookmarks');
+    await page.click('.item-editor .btn-delete');
+    const deleteRes = await deleted;
+    if (!deleteRes.ok()) throw new Error(`delete failed: HTTP ${deleteRes.status()}`);
+    await waitForRow('.bookmark-link', TEST_BOOKMARK, false);
+    interact('Workspace bookmark — deleted', true);
+  } catch (e) {
+    interact('Workspace bookmark', false, e.message);
   }
 
   // S-final: no unhandled JS exceptions fired during interactions (#397)

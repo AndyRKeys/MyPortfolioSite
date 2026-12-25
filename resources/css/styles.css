@@ -3760,6 +3760,36 @@ a.travel-card:visited {
 .note-editor .task-dates,
 .note-editor .task-actions { margin-top: 0; }
 
+/* Snippets and bookmarks (#551) */
+.item-editor { padding: 1rem; margin: 0.5rem 0; border: 1px solid var(--color-text-muted); border-radius: var(--radius-md); }
+.item-editor form { display: grid; gap: 0.75rem; }
+.item-editor .task-dates,
+.item-editor .task-actions { margin-top: 0; }
+.workspace .item-editor textarea { resize: vertical; line-height: 1.5; }
+.workspace .item-editor .item-code-input { font-family: 'Courier New', ui-monospace, monospace; tab-size: 4; white-space: pre; overflow-x: auto; }
+.item-hint { display: block; margin-top: 0.25rem; font-size: 0.83rem; color: var(--color-text-secondary); }
+.snippet-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.workspace .snippet-head .note-title { flex: 1 1 10rem; width: auto; }
+.language-badge { padding: 0.1rem 0.5rem; border: 1px solid var(--color-text-muted); border-radius: var(--radius-sm); font-family: 'Courier New', ui-monospace, monospace; font-size: 0.8rem; color: var(--color-text-secondary); }
+.snippet-body {
+    margin: 0 0 0.5rem;
+    padding: 0.75rem 1rem;
+    max-height: 20rem;
+    overflow: auto;
+    background: var(--color-surface-alt);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    font-family: 'Courier New', ui-monospace, monospace;
+    font-size: 0.88rem;
+    line-height: 1.45;
+    tab-size: 4;
+    white-space: pre;
+    text-align: left;
+}
+.workspace .bookmark-link { flex: 1 1 10rem; display: flex; align-items: center; min-height: 44px; overflow-wrap: anywhere; }
+.bookmark-link.is-blocked { color: var(--color-text-secondary); }
+.bookmark-host { overflow-wrap: anywhere; }
+
 /* ── AI Lab admin page (#642) ───────────────────────────────────────────────── */
 
 .ai-lab-status {
