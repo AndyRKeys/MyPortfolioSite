@@ -31,6 +31,7 @@ Schema changes are managed by a lightweight migration runner (`backend/db/migrat
 - `backend/db/migrations/004_workspace_tasks.sql` — Workspace tasks, shared tags and item-tag links (#548).
 - `backend/db/migrations/005_workspace_notes.sql` — Workspace notes table (#550).
 - `backend/db/migrations/006_sample_data_flag.sql` — `is_sample` on `posts`, `workspace_tasks`, `workspace_notes` and `workspace_tags` (#616). No backfill.
+- `backend/db/migrations/007_workspace_snippets_bookmarks.sql` — Workspace snippets and bookmarks tables, each with `is_sample` from the start (#551).
 - `backend/db/migrate.js` — migration runner; call `runMigrations(pool)` on startup.
 - `backend/tests/utils/migrate.test.js` — Vitest suite for the runner.
 
@@ -323,6 +324,37 @@ Markdown notes in the admin Workspace (#550). Admin-only: they never appear on p
 
 ---
 
+### `workspace_snippets`
+
+Commands and code to copy, in the admin Workspace (#551). Admin-only: never on public pages or in `/api/search`. Listed by title (ignoring case); `?q=` searches title, body, description and language.
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | `UUID PK` | |
+| `title` | `TEXT NOT NULL` | Up to 200 characters, checked by the API. The only part of a snippet written to the audit log |
+| `body` | `TEXT NOT NULL` | Up to 20,000 characters and not blank, checked by the API. Saved exactly as typed (spaces, tabs, HTML); shown as text, never run or rendered. Never logged |
+| `language` | `TEXT` | e.g. `bash`, `sql`. Lower-cased and trimmed by the API, up to 30 characters; blank is saved as `NULL` |
+| `description` | `TEXT` | Up to 2,000 characters, checked by the API. Never logged |
+| `is_sample` | `BOOLEAN NOT NULL DEFAULT false` | Dev sample data (#616) |
+| `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+
+---
+
+### `workspace_bookmarks`
+
+Saved links in the admin Workspace (#551). Admin-only: never on public pages or in `/api/search`. Listed by title (ignoring case); `?q=` searches title, link and description. The server never fetches a bookmarked link (no previews, favicons or link checks).
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | `UUID PK` | |
+| `title` | `TEXT NOT NULL` | Up to 200 characters, checked by the API. The only part of a bookmark written to the audit log |
+| `url` | `TEXT NOT NULL` | Up to 2,000 characters. The API saves it only if it parses as a URL with scheme `http:` or `https:` (no `javascript:`, `data:`, `file:` …); the page checks again before making it a link. Trimmed, otherwise as typed. Never logged (a link can hold a token) |
+| `description` | `TEXT` | Up to 2,000 characters, checked by the API. Never logged |
+| `is_sample` | `BOOLEAN NOT NULL DEFAULT false` | Dev sample data (#616) |
+| `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+
+---
+
 ### `workspace_tags`
 
 Tags shared by every Workspace app. A unique index on `lower(name)` makes "Server" and "server" one tag.
@@ -338,7 +370,7 @@ Tags shared by every Workspace app. A unique index on `lower(name)` makes "Serve
 
 ### Sample data flag (`is_sample`)
 
-Marks the dev sample data (#616), so **Remove sample data** on the dev Deploy page deletes exactly what seeding added. On `posts` (blog, travel and AI blog), `workspace_tasks`, `workspace_notes` and `workspace_tags`.
+Marks the dev sample data (#616), so **Remove sample data** on the dev Deploy page deletes exactly what seeding added. On `posts` (blog, travel and AI blog), `workspace_tasks`, `workspace_notes`, `workspace_snippets`, `workspace_bookmarks` and `workspace_tags`.
 
 - **Only the seeding code sets it:** `backend/utils/devSeed.js`, which saves each item from the sample list (`backend/scripts/seed-data.js`) with the route's own insert function and `{ isSample: true }`. No create or update schema in `middleware/validate.js` has the field, so the normal API can't set or clear it.
 - **Remove** deletes `WHERE is_sample` (and those items' tag links), so your own items stay, even one with a sample's title. A sample tag is deleted only once no other item uses it.
@@ -354,7 +386,7 @@ Which items have which tags. `item_id` points at a different table for each `ite
 | Column | Type | Notes |
 |--------|------|-------|
 | `tag_id` | `UUID FK → workspace_tags(id)` | `ON DELETE CASCADE` |
-| `item_type` | `TEXT NOT NULL` | `task`, `note`, `snippet`, `bookmark` or `routine`. Only `task` and `note` are used so far |
+| `item_type` | `TEXT NOT NULL` | `task`, `note`, `snippet`, `bookmark` or `routine`. `routine` isn't used yet |
 | `item_id` | `UUID NOT NULL` | |
 
 Primary key on all three columns.

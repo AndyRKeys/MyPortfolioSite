@@ -209,22 +209,22 @@ bash scripts/tests/test-glances-setup.sh     # expect: Passed: 10  Failed: 0
 bash scripts/tests/test-nginx-versions.sh   # expect: Passed: 14  Failed: 0
 ```
 
-### Workspace tests (#548, #550)
+### Workspace tests (#548, #550, #551)
 
 The main backend tests fake the database, so they can't check ordering, dates or transactions. Two extra suites run on GitHub for every PR that touches the backend or the Workspace pages (`.github/workflows/workspace.yml`):
 
 ```bash
 # Tables and API on a throwaway PostgreSQL. Needs its server programs, and `npm ci` in backend/.
 # Never uses a real site database.
-bash scripts/tests/test-workspace-db.sh            # expect: 8 test files passed, 0 failed
+bash scripts/tests/test-workspace-db.sh            # expect: 10 test files passed, 0 failed
 
 # Text and grouping used by the Workspace pages. Needs Node 22 or later.
-node --test scripts/tests/test-workspace-format.mjs   # expect: pass 6, fail 0
+node --test scripts/tests/test-workspace-format.mjs   # expect: pass 10, fail 0
 ```
 
-The database suite covers tasks, tags, notes (search, tag filter, pinned-first order, and a note's tags going when it's deleted) and the schema. The route tests in `tests/routes/workspace-notes.test.js` cover the notes API's validation, login and `Cache-Control: no-store`, and `tests/routes/search.test.js` checks that `/api/search` never queries a `workspace_` table, so notes stay out of public search.
+The database suite covers tasks, tags, notes (search, tag filter, pinned-first order, and a note's tags going when it's deleted), snippets and bookmarks (body kept exactly as typed, search with `%`, `_` and `\` taken literally, tag filter, title order, a `javascript:` or `data:` link refused and the old link kept, audit rows with the title only, a save racing a delete) and the schema. The route tests in `tests/routes/workspace-notes.test.js`, `workspace-snippets.test.js` and `workspace-bookmarks.test.js` cover each API's validation, login and `Cache-Control: no-store`; the bookmark tests refuse `javascript:` (any case, with spaces or a tab inside), `data:`, `vbscript:`, `file:`, `ftp:`, `mailto:`, `ssh:` and relative or schemeless links with 400, and check the server never fetches a bookmarked page. `tests/routes/search.test.js` checks that `/api/search` never queries a `workspace_` table, so no Workspace item reaches public search. The format tests cover the browser's own http/https check before a bookmark becomes a link, and grouping bookmarks by tag.
 
-Put new database tests in `backend/tests/db/*.db.test.js`. The admin browser tests also take one task and one note from adding to deleting on every deploy (flows I8 and I9 in `test-admin-e2e.js`).
+Put new database tests in `backend/tests/db/*.db.test.js`. The admin browser tests also take one task, one note, one snippet and one bookmark from adding to deleting on every deploy (flows I8 to I11 in `test-admin-e2e.js`).
 
 **Dev sample data (#616).** `tests/db/devSeed.db.test.js` runs on the same throwaway PostgreSQL: migration `006` applies twice and marks no existing row; adding adds every sample flagged `is_sample` and passes its read-back, and adding again adds nothing; a title already there is skipped; only tags the seeding creates are flagged; add and remove refuse to run alongside each other (advisory lock); removing deletes only sample rows while one of your own items of each type with a sample's title stays, with a sample tag you still use; the older-copies step lists unflagged items with sample titles and deletes only confirmed ids that still match; the normal create and update APIs can't set or clear `is_sample`; and the `/dev/seed` routes add, count, remove and write `seed.add` / `seed.remove` on real data, and are 404 off dev. `tests/routes/dev-seed.test.js` covers the routes with the database faked: 404 for every route on prod, another env or none (even logged in, and checked per request), 401 without a login, validation of the older-copies confirm (400, nothing removed), 409 when another add/remove runs, the audit rows and the `[dev-seed]` log lines. `tests/scripts/seed-data.test.js` checks every sample passes the API's create schema and titles are unique. The admin E2E I5e checks the Sample data section is hidden on prod (and `/api/dev/seed` is 404 there) and shown on dev, then, with every change answered by the test so nothing is added or removed, that Add and Remove send the right requests and say what they did, that Remove's confirm gives the counts, and that older copies are listed as text and only the listed ids are sent.
 
@@ -417,6 +417,8 @@ Runs a full authenticated Puppeteer session against the admin panel and exercise
 | 5 | Deploy panel smoke | Deploy section renders and shows environment label |
 | I8 | Workspace task (#548) | Add a tagged task due today → listed under Today and on the dashboard → tick, untick, edit, filter by tag, delete |
 | I9 | Workspace note (#550) | Write a note tagged `[E2E] tag` with hostile Markdown → preview shows the heading but no `<script>`, `onerror` or `javascript:` link, nothing ran, and the safe link has `rel="noopener noreferrer"` → pin (listed under Pinned) → found by search → filtered by tag → delete |
+| I10 | Workspace snippet (#551) | Add a `bash` snippet tagged `[E2E] tag` whose body holds `<script>`, `<img onerror>`, leading spaces and a tab → shown literally in the `<pre>` with no elements made and nothing ran → language badge → **Copy** says "Copied" and the clipboard holds exactly the body → found by search → filtered by language → filtered by tag → delete |
+| I11 | Workspace bookmark (#551) | `POST` a `javascript:` link → 400 → the page refuses one too before sending → save `https://example.com/e2e-bookmark` → listed under its tag, opening in a new tab with `rel="noopener noreferrer"` → found by searching its link → delete |
 
 Test records are prefixed `[E2E]` (tags included) and cleaned up through the API at the start and end of each run. Cleanup is also attempted on failure to avoid data pollution.
 

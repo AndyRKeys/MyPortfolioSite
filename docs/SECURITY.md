@@ -96,6 +96,7 @@ Two independent methods are supported. Either can be used to obtain a JWT.
 | Other `/api/cv` routes | Yes | Upload, versions, delete |
 | `/api/deploy/*` | Yes | Admin JWT or scoped service JWT |
 | `/api/dev/seed`, `/api/dev/seed/older-copies` | Yes | **Dev only (#616):** 404 for every request unless `DEPLOY_ENV=dev`, checked on each request before the login. Adds, counts and removes sample data. `Cache-Control: no-store` |
+| `/api/workspace/*` | Yes | Admin Workspace: tasks, notes, snippets, bookmarks, tags, summary. Rate limited, `Cache-Control: no-store`, never in `/api/search`. Bookmark links must be `http:` or `https:` (400 otherwise) and are never fetched by the server (#551) |
 | `GET /api/audit` | Yes | Admin activity log |
 | `GET /api/search`, `GET /api/github/activity` | No | Published content; public GitHub activity |
 | `POST /api/stats/visit` | No | Records a page visit |
