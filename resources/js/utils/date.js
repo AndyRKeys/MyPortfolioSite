@@ -19,14 +19,16 @@ export function formatVisitDate(dateStr) {
 /**
  * Formats a post's date field to a human-readable en-GB string.
  * Handles both post_date (YYYY-MM-DD or ISO) and published_at fields.
- * Returns empty string if neither field is present.
+ * Returns empty string if neither field is present or the date is unreadable.
  */
 export function formatPostDate(post) {
     var rawDate = post.post_date
         ? String(post.post_date).slice(0, 10) + 'T00:00:00'
         : post.published_at;
     if (!rawDate) return '';
-    return new Date(rawDate).toLocaleDateString('en-GB', { year: 'numeric', month: 'long', day: 'numeric' });
+    var d = new Date(rawDate);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleDateString('en-GB', { year: 'numeric', month: 'long', day: 'numeric' });
 }
 
 /**
