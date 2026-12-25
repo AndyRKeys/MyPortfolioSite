@@ -14,6 +14,7 @@
  *     a database error, a generation failure
  *   - The activity window: since the last run, 24 h on the first run, 7-day cap
  *   - A run at a stale time reschedules itself; overlapping runs are skipped
+ *   - Commits come from origin/dev, or the local log when the fetch fails (#682)
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -48,7 +49,10 @@ vi.mock('../../utils/logger.js', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn() },
 }));
 
-vi.mock('child_process', () => ({ execFileSync: vi.fn(() => 'abc1234 feat: test commit') }));
+// git (#682): `git fetch` prints nothing; `git log` gives one commit
+vi.mock('child_process', () => ({
+  execFileSync: vi.fn((cmd, args) => (args[0] === 'fetch' ? '' : 'abc1234 feat: test commit')),
+}));
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -73,6 +77,10 @@ async function load() {
   return import('../../scheduler.js');
 }
 
+// The next fetch and git log both print nothing: no commits in the window
+const noCommits = (execFileSync) => execFileSync.mockReturnValueOnce('').mockReturnValueOnce('');
+// Arguments of the first git log call (the fetch comes before it)
+const logArgs = (execFileSync) => execFileSync.mock.calls.find(([, args]) => args[0] === 'log')[1];
 const lastRun = () => JSON.parse(db.settings[KEYS.lastRun] || 'null');
 const logged = (logger, level, text) => logger[level].mock.calls.some((c) => c.some((a) => typeof a === 'string' && a.includes(text)));
 
@@ -243,7 +251,7 @@ describe('runScheduledDraft', () => {
     const { runScheduledDraft } = await ready();
     const { execFileSync } = await import('child_process');
     const { generateAiBlogPost } = await import('../../utils/aiGenerate.js');
-    execFileSync.mockReturnValueOnce('');
+    noCommits(execFileSync);
 
     const out = await runScheduledDraft({ now: NOW });
 
@@ -273,12 +281,12 @@ describe('runScheduledDraft', () => {
     const covered = '2026-12-24T23:59:00.000Z';
     const { runScheduledDraft } = await ready({ [KEYS.enabled]: 'true', [KEYS.time]: '09:00', [KEYS.coveredUntil]: covered });
     const { execFileSync } = await import('child_process');
-    execFileSync.mockReturnValueOnce('');
+    noCommits(execFileSync);
     const now = new Date('2026-12-26T09:00:00Z');
 
     await runScheduledDraft({ now });
 
-    const args = execFileSync.mock.calls[0][1];
+    const args = logArgs(execFileSync);
     expect(args).toContain(`--since=${covered}`);
     expect(args).toContain(`--until=${now.toISOString()}`);
   });
@@ -286,24 +294,24 @@ describe('runScheduledDraft', () => {
   it('first run ever covers the last 24 hours', async () => {
     const { runScheduledDraft } = await ready();
     const { execFileSync } = await import('child_process');
-    execFileSync.mockReturnValueOnce('');
+    noCommits(execFileSync);
     await runScheduledDraft({ now: NOW });
-    expect(execFileSync.mock.calls[0][1]).toContain('--since=2026-12-24T23:59:00.000Z');
+    expect(logArgs(execFileSync)).toContain('--since=2026-12-24T23:59:00.000Z');
   });
 
   it('a long gap is capped at 7 days', async () => {
     const { runScheduledDraft } = await ready({ [KEYS.enabled]: 'true', [KEYS.time]: '23:59', [KEYS.coveredUntil]: '2026-10-01T00:00:00.000Z' });
     const { execFileSync } = await import('child_process');
-    execFileSync.mockReturnValueOnce('');
+    noCommits(execFileSync);
     await runScheduledDraft({ now: NOW });
-    expect(execFileSync.mock.calls[0][1]).toContain('--since=2026-12-18T23:59:00.000Z');
+    expect(logArgs(execFileSync)).toContain('--since=2026-12-18T23:59:00.000Z');
   });
 
   it('only PRs merged inside the window count', async () => {
     const { runScheduledDraft } = await ready({ [KEYS.enabled]: 'true', [KEYS.time]: '23:59', [KEYS.coveredUntil]: '2026-12-25T09:00:00.000Z' });
     const { execFileSync } = await import('child_process');
     const { generateAiBlogPost } = await import('../../utils/aiGenerate.js');
-    execFileSync.mockReturnValueOnce('');
+    noCommits(execFileSync);
     fetch.mockResolvedValueOnce({ ok: true, json: async () => ([
       { number: 1, title: 'before window', merged_at: '2026-12-25T08:59:59Z' },
       { number: 2, title: 'inside window', merged_at: '2026-12-25T12:00:00Z' },
@@ -317,6 +325,40 @@ describe('runScheduledDraft', () => {
     expect(context).toContain('#2: inside window');
     expect(context).not.toContain('before window');
     expect(context).not.toContain('closed unmerged');
+  });
+
+  it('reads commits from origin/dev and logs the source and count (#682)', async () => {
+    const { runScheduledDraft } = await ready();
+    const { execFileSync } = await import('child_process');
+    const { generateAiBlogPost } = await import('../../utils/aiGenerate.js');
+    const { logger } = await import('../../utils/logger.js');
+    generateAiBlogPost.mockResolvedValueOnce({ title: 'T', body_markdown: 'b' });
+
+    await runScheduledDraft({ now: NOW });
+
+    expect(execFileSync.mock.calls[0][1]).toEqual(['fetch', '--quiet', '--no-tags', 'origin', '+refs/heads/dev:refs/remotes/origin/dev']);
+    expect(logArgs(execFileSync)[1]).toBe('origin/dev');
+    expect(logger.info).toHaveBeenCalledWith(expect.objectContaining({ commitSource: 'origin/dev', commitCount: 1, prCount: 0 }),
+      expect.stringContaining('[ai-drafts] activity collected — 1 commit(s) from origin/dev'));
+  });
+
+  it('a failed fetch still makes a draft from the local log, with a [ai-drafts] warning (#682)', async () => {
+    const { runScheduledDraft } = await ready();
+    const { execFileSync } = await import('child_process');
+    const { generateAiBlogPost } = await import('../../utils/aiGenerate.js');
+    const { logger } = await import('../../utils/logger.js');
+    execFileSync.mockImplementationOnce(() => { throw Object.assign(new Error('Command failed: git fetch'), { status: 128, stderr: 'fatal: Could not resolve host: github.com' }); });
+    generateAiBlogPost.mockResolvedValueOnce({ title: 'Day 43', body_markdown: 'b' });
+
+    const out = await runScheduledDraft({ now: NOW });
+
+    expect(out.result).toBe('saved');
+    expect(logArgs(execFileSync)[1]).toBe('HEAD');
+    expect(generateAiBlogPost).toHaveBeenCalledWith(expect.stringContaining('abc1234 feat: test commit'), 'scheduler');
+    expect(logger.warn).toHaveBeenCalledWith(expect.objectContaining({ step: 'fetch', reason: expect.stringContaining('Could not resolve host') }),
+      expect.stringContaining('[ai-drafts] could not read origin/dev — falling back to the local checkout'));
+    expect(logger.info).toHaveBeenCalledWith(expect.objectContaining({ commitSource: 'local', commitCount: 1 }),
+      expect.stringContaining('[ai-drafts] activity collected'));
   });
 
   it('a run at a time that no longer matches the saved one reschedules itself and skips', async () => {

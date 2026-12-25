@@ -17,7 +17,6 @@
  * Log prefix: [ai-drafts]
  */
 
-import { execFileSync }        from 'child_process';
 import cron from 'node-cron';
 import { pool }                from './db/pool.js';
 import { logger }              from './utils/logger.js';
@@ -27,6 +26,7 @@ import { GITHUB_REPO }         from './utils/constants.js';
 import {
   readDraftSettings, recordDraftRun, envDefault, timeToCron, DRAFTS_TIMEZONE,
 } from './utils/aiDraftsSettings.js';
+import { collectDraftCommits }  from './utils/aiDraftsCommits.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const FIRST_RUN_WINDOW_MS = DAY_MS;
@@ -35,7 +35,8 @@ const MAX_WINDOW_MS = 7 * DAY_MS;
 // ── Activity context
 
 /**
- * Collect git commits and merged GitHub PRs between since and until.
+ * Collect git commits (origin/dev, else the local checkout — see
+ * utils/aiDraftsCommits.js) and merged GitHub PRs between since and until.
  * Returns a formatted context string, or null if there was no activity.
  * Failures are non-fatal: log a warning and carry on with what was found.
  */
@@ -43,16 +44,8 @@ async function buildActivityContext(since, until) {
   const sinceIso = since.toISOString();
   const untilIso = until.toISOString();
 
-  let commits = '';
-  try {
-    commits = execFileSync('git', ['log', '--oneline', `--since=${sinceIso}`, `--until=${untilIso}`, '--format=%h %s'], {
-      encoding: 'utf8',
-      timeout: 10_000,
-      cwd: process.env.REPO_DIR || '/repo',
-    }).trim();
-  } catch (err) {
-    logger.warn({ err: err.message }, '[ai-drafts] git log failed — skipping commit context');
-  }
+  // Commits from origin/dev (fetched), else the local checkout (#682)
+  const { commits, source: commitSource } = await collectDraftCommits(since, until);
 
   let mergedPrs = [];
   try {
@@ -76,7 +69,8 @@ async function buildActivityContext(since, until) {
 
   const commitCount = commits ? commits.split('\n').length : 0;
   const prCount     = mergedPrs.length;
-  logger.info({ commitCount, prCount, since: sinceIso, until: untilIso }, '[ai-drafts] activity collected');
+  logger.info({ commitSource, commitCount, prCount, since: sinceIso, until: untilIso },
+    `[ai-drafts] activity collected — ${commitCount} commit(s) from ${commitSource}, ${prCount} merged PR(s)`);
 
   if (!commits && prCount === 0) return null;
 
