@@ -397,13 +397,22 @@ remove_daemon_features > "$WORK/rm.log" 2>&1
 [ -e "$FEATURES_FILE" ] && fail "exit cleanup did not remove this instance's file" || pass "exit cleanup removes this instance's file"
 assert_grep "  and says so" "features file removed on exit instance=" "$WORK/rm.log"
 sleep 0.5; kill -0 "$hb" 2>/dev/null && fail "  heartbeat still running after exit cleanup" || pass "  and stops the heartbeat"
+STOPPED_MARK="${FEATURES_FILE%/*}/.daemon-stopped"
+[ -e "$STOPPED_MARK" ] && pass "  a clean stop leaves the .daemon-stopped marker (the backend refuses deploys)" || fail "  no .daemon-stopped marker after a clean stop"
+grep -q '^stopped=' "$STOPPED_MARK" 2>/dev/null && pass "  marker records when it stopped" || fail "  marker has no stopped= line"
+write_daemon_features > "$WORK/start.log" 2>&1
+[ -e "$STOPPED_MARK" ] && fail "  start left the .daemon-stopped marker" || pass "  start removes the .daemon-stopped marker"
+assert_grep "  and says so" "stopped marker removed at start" "$WORK/start.log"
+DAEMON_INSTANCE=""; remove_daemon_features > /dev/null 2>&1
+[ -e "$STOPPED_MARK" ] && pass "  a stop with no features file of its own still leaves the marker" || fail "  no marker when the daemon had no features file"
 HEARTBEAT_SECONDS=10
 
-rm -f "$FEATURES_FILE"; chmod a-w "$QUEUE_DIR"
+rm -f "$FEATURES_FILE" "$QUEUE_DIR/.daemon-stopped"; chmod a-w "$QUEUE_DIR"
 if [ "$(id -u)" -ne 0 ]; then
   write_daemon_features > "$WORK/features.log" 2>&1; rc=$?
   assert_eq "  unwritable queue dir: no failure (daemon keeps running)" "$rc" "0"
   assert_grep "  and a WARN that options will be refused" "WARN: could not write .*refuse deploy options" "$WORK/features.log"
+  [ -e "$QUEUE_DIR/.daemon-stopped" ] && fail "  a stopped marker is left (deploys would be refused while it runs)" || pass "  no stopped marker while it runs (deploys still queue)"
   start_heartbeat > "$WORK/hb.log" 2>&1
   assert_eq "  and no heartbeat without a file" "$HEARTBEAT_PID" ""
 fi

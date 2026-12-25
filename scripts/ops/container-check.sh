@@ -11,6 +11,9 @@
 #
 # Usage:
 #   bash container-check.sh containers   # exit 1 if any always/unless-stopped container isn't running
+#   bash container-check.sh status-file  # write ~/logs/containers-status.json for the admin
+#                                        # Stats page (#606); exit 1 if any isn't running and healthy
+#   bash container-check.sh --install-cron  # run status-file every 5 minutes (idempotent)
 #   bash container-check.sh nvidia       # exit 2 if GPU containers need a reboot, else 0
 #                                        # (a missing persistenced socket counts only if
 #                                        # the service is enabled/active or nvidia was upgraded)
@@ -20,8 +23,11 @@
 #   NVIDIA_UPGRADED=1     nvidia-* packages were upgraded in this run (adds context to the hint)
 #   NVIDIA_PROC_VERSION   file with the loaded module's version (default /proc/driver/nvidia/version)
 #   NVIDIA_SOCKET         persistenced socket (default /run/nvidia-persistenced/socket)
+#   CONTAINER_STATUS_FILE status-file output (default ~/logs/containers-status.json)
 #
 # Read-only: never starts, stops or removes anything; never needs sudo.
+# (status-file writes only its own status file; --install-cron edits only the
+# user's crontab.)
 
 set -uo pipefail
 
@@ -87,6 +93,62 @@ check_containers() {
   return 1
 }
 
+# ── Status file for the admin Stats page (#606) ──────────────────────────────
+# One snapshot, no waiting: every always/unless-stopped container on the host
+# (dev, prod, ollama) must be running, and healthy when it has a health check
+# ("starting" counts as fine). Written atomically to ~/logs, which the backend
+# mounts read-only. Only names, states and counts go in the file: never the
+# containers' error text (that stays in this script's log line).
+CONTAINER_STATUS_FILE="${CONTAINER_STATUS_FILE:-$HOME/logs/containers-status.json}"
+
+_status_log() { echo "[container-check] $*"; }
+
+write_container_status() {
+  local list total=0 running=0 problems="" result=ok name policy state err health tmp
+  if ! command -v docker >/dev/null 2>&1; then
+    problems="docker-not-found"; result=failed
+  elif ! list=$(_restart_policy_containers); then
+    problems="docker-unreachable"; result=failed
+  else
+    while IFS='|' read -r name policy state err; do
+      [ -z "$name" ] && continue
+      # Names go into JSON: keep only characters Docker allows in names
+      name=$(tr -cd 'A-Za-z0-9_.-' <<< "$name")
+      total=$((total + 1))
+      if [ "$state" != "running" ]; then
+        problems+="${problems:+ }${name}:$(tr -cd 'a-z' <<< "$state")"; continue
+      fi
+      health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$name" 2>/dev/null || true)
+      if [ "$health" = "unhealthy" ]; then
+        problems+="${problems:+ }${name}:unhealthy"; continue
+      fi
+      running=$((running + 1))
+    done <<< "$list"
+    [ -n "$problems" ] && result=failed
+  fi
+  tmp="$CONTAINER_STATUS_FILE.tmp.$$"
+  if mkdir -p "$(dirname "$CONTAINER_STATUS_FILE")" 2>/dev/null \
+     && printf '{"version":1,"job":"containers","finished_at":"%s","result":"%s","total":%d,"running":%d,"problems":"%s"}\n' \
+          "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$result" "$total" "$running" "$problems" > "$tmp" 2>/dev/null \
+     && mv -f "$tmp" "$CONTAINER_STATUS_FILE" 2>/dev/null; then
+    _status_log "status result=${result} total=${total} running=${running}${problems:+ problems=$problems}"
+  else
+    rm -f "$tmp" 2>/dev/null
+    _status_log "WARN status file not written: $CONTAINER_STATUS_FILE (the admin Stats page will show no information)"
+    return 1
+  fi
+  [ "$result" = ok ]
+}
+
+install_status_cron() {
+  local dir line
+  dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  line="*/5 * * * * /bin/bash $dir/container-check.sh status-file >> $HOME/logs/container-check.log 2>&1"
+  mkdir -p "$HOME/logs"
+  ( crontab -l 2>/dev/null | grep -v 'container-check.sh status-file'; echo "$line" ) | crontab -
+  _status_log "cron installed: $line"
+}
+
 # check_nvidia — return 2 (and say why) when GPU containers need a reboot:
 # the loaded kernel module's version differs from the installed driver's, or
 # the nvidia-persistenced socket is missing. 0 otherwise (also on hosts
@@ -147,6 +209,8 @@ check_nvidia() {
 
 case "${1:-}" in
   containers) check_containers ;;
+  status-file) write_container_status ;;
+  --install-cron) install_status_cron ;;
   nvidia)     check_nvidia ;;
-  *) echo "usage: container-check.sh containers|nvidia" >&2; exit 64 ;;
+  *) echo "usage: container-check.sh containers|status-file|--install-cron|nvidia" >&2; exit 64 ;;
 esac

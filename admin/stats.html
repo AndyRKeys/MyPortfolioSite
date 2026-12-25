@@ -46,6 +46,37 @@
                     <p class="hint">Loading…</p>
                 </div>
             </div>
+            <div class="admin-card" id="jobs-card">
+                <h2 class="admin-card-title">Scheduled jobs</h2>
+                <p class="hint">Whether each job last ran and worked. Red means it failed or stopped running; "No information" means there is nothing to read yet.</p>
+                <div class="jobs-table-wrap">
+                    <table id="jobs-table" class="jobs-table">
+                        <thead><tr><th scope="col">Job</th><th scope="col">Status</th><th scope="col">Details</th><th scope="col">Last run</th></tr></thead>
+                        <tbody><tr><td colspan="4" class="hint">Loading…</td></tr></tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="admin-card" id="storage-card">
+                <h2 class="admin-card-title">Storage</h2>
+                <dl class="storage-list">
+                    <dt>Server disk</dt><dd id="storage-disk" class="hint">Loading…</dd>
+                    <dt>Database</dt><dd id="storage-database" class="hint">Loading…</dd>
+                    <dt>Uploads</dt><dd id="storage-uploads" class="hint">Loading…</dd>
+                    <dt>Backups (prod)</dt><dd id="storage-backups" class="hint">Loading…</dd>
+                </dl>
+                <p id="storage-note" class="hint"></p>
+            </div>
+            <div class="admin-card" id="system-card">
+                <h2 class="admin-card-title">Server</h2>
+                <p class="hint">The whole server, live. The dashboard warns at 90% memory, 50% swap, or a 5-minute load of 2 per core.</p>
+                <dl class="storage-list">
+                    <dt>CPU</dt><dd id="system-cpu" class="hint">Loading…</dd>
+                    <dt>Load (1 · 5 · 15 min)</dt><dd id="system-load" class="hint">Loading…</dd>
+                    <dt>Memory</dt><dd id="system-memory" class="hint">Loading…</dd>
+                    <dt>Swap</dt><dd id="system-swap" class="hint">Loading…</dd>
+                    <dt>Up</dt><dd id="system-uptime" class="hint">Loading…</dd>
+                </dl>
+            </div>
         </section>
     </main>
 
