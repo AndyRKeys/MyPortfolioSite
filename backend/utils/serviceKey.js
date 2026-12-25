@@ -1,4 +1,5 @@
-import jwt from 'jsonwebtoken';
+import { logger } from './logger.js';
+import { extractBearerToken, verifyAdminToken } from './adminToken.js';
 
 // Returns true when the request carries a valid X-Service-Key header matching
 // the SERVICE_KEY env var. Used as the `skip` function in rateLimit() to
@@ -19,14 +20,20 @@ export const exemptIfServiceAccount = (req) => {
 // Auth endpoints with email/passkey ceremonies must keep exemptIfServiceAccount
 // instead — JWT exemption is inappropriate there (a stolen JWT must not bypass
 // magic-link or passkey rate limits). See: issues #415, #453.
+//
+// The JWT must pass the same check authenticate uses for admin tokens
+// (verifyAdminToken, #681): HS256 only, and never a token carrying service
+// claims. Service tokens (SERVICE_JWT_SECRET) are not exempted. A refusal is
+// logged at debug only (this runs on every rate-limited request), never with
+// the token.
 export const exemptIfTrusted = (req) => {
   if (exemptIfServiceAccount(req)) return true;
-  const authHeader = req.headers.authorization;
-  if (!authHeader?.startsWith('Bearer ')) return false;
-  try {
-    jwt.verify(authHeader.slice(7), process.env.JWT_SECRET);
-    return true;
-  } catch {
-    return false;
+  const token = extractBearerToken(req);
+  if (token === null) return false;
+  const admin = verifyAdminToken(token);
+  if (!admin.ok) {
+    logger.debug({ reason: admin.reason, method: req.method },
+      `[auth/rate-limit] no rate-limit exemption for bearer token — reason=${admin.reason}`);
   }
+  return admin.ok;
 };

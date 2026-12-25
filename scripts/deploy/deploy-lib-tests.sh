@@ -202,7 +202,10 @@ check_csp_violations() {
 # Mints an admin JWT from JWT_SECRET (a listed exception to #615's scoped
 # test-runner token: the admin pages call admin-only routes) and injects it
 # into localStorage.adminToken so the admin page is fully authed without a
-# passkey ceremony. Listens for securitypolicyviolation events and
+# passkey ceremony. The test reads JWT_SECRET from the backend container's own
+# environment, which `docker compose exec` passes on: never add
+# `-e JWT_SECRET=…` (puts the secret in the host's process list) or a bare
+# `-e JWT_SECRET` (replaces it with the caller's value, or "" if unset) (#681). Listens for securitypolicyviolation events and
 # fails if any first-party violation fires.
 # Warn-only — a failure is surfaced in the deploy report but does not roll back.
 check_admin_e2e_csp() {
@@ -219,7 +222,7 @@ check_admin_e2e_csp() {
 
   # Scan metric is interactions/violations — report those native counts.
   local interactions violations
-  _run_browser_test "test:admin-e2e-csp" "admin-e2e-csp" -e "JWT_SECRET=${JWT_SECRET:-}" || true
+  _run_browser_test "test:admin-e2e-csp" "admin-e2e-csp" || true
   interactions=$(_kv_num "$BROWSER_TEST_SLINE" interactions); violations=$(_kv_num "$BROWSER_TEST_SLINE" violations)
   if [ "$BROWSER_TEST_RC" -eq 0 ]; then
     dstatus admin-e2e-csp suite=frontend engine=puppeteer status=ok interactions="${interactions:-0}" violations="${violations:-0}"
@@ -244,7 +247,7 @@ check_admin_e2e() {
   dinfo "Running admin E2E smoke and interaction tests..."
 
   local smoke interactions
-  _run_browser_test "test:admin-e2e" "admin-e2e" -e "JWT_SECRET=${JWT_SECRET:-}" || true
+  _run_browser_test "test:admin-e2e" "admin-e2e" || true
   smoke=$(_kv_str "$BROWSER_TEST_SLINE" smoke); interactions=$(_kv_str "$BROWSER_TEST_SLINE" interactions)
   if [ "$BROWSER_TEST_RC" -eq 0 ]; then
     dstatus admin-e2e suite=frontend engine=puppeteer status=ok smoke="${smoke:-?}" interactions="${interactions:-?}"

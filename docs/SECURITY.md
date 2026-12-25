@@ -66,6 +66,7 @@ Two independent methods are supported. Either can be used to obtain a JWT.
 - Expiry controlled by `JWT_EXPIRY` (default `1h`)
 - Carried only in an `Authorization: Bearer <token>` header; cookies are not accepted. The browser keeps it in `localStorage`
 - Validated by `backend/middleware/authenticate.js` on all protected routes: HS256 only, signature and expiry checked. A JWT signed with `JWT_SECRET` that carries `role: 'service'` is refused (403) everywhere
+- **One definition of a valid admin token (#681).** `verifyAdminToken` in `backend/utils/adminToken.js` (HS256 only, signature and expiry, no `role: 'service'`) is used by `authenticate`, by `resolveUser` (sets `req.user`) and by `exemptIfTrusted` (the rate limiters' owner exemption). So a token `authenticate` would refuse (`alg: none`, HS512, expired, service claims, another secret) never sets `req.user` and never skips a rate limit. All three read the header through `extractBearerToken(req)` in the same file; don't parse `Authorization` anywhere else. `resolveUser` and `exemptIfTrusted` log refusals at debug (`[auth/resolveUser] bearer token not used — reason=…`, `[auth/rate-limit] no rate-limit exemption for bearer token — reason=…`), never the token
 - A few routes also accept a scoped **service token** signed with `SERVICE_JWT_SECRET` (below). Everywhere else a service token gets 403
 
 **No refresh tokens.** Expired JWTs require re-authentication.
@@ -94,11 +95,11 @@ An accepted token logs `[auth/service] service token accepted — scope=<scope> 
 
 Every other protected route refuses both scopes with 403: deploys (for `test-runner`), stats (including the Settings row), `/api/auth/*` (session and passkeys), CV, uploads, travel bulk photos, import and media delete, the activity log, AI Blog, AI Lab, Workspace, `/api/debug/errors` and sample data. The `test-runner` list is what the regression run uses; widen it only route by route, here and in code.
 
-**Rate limits.** Service tokens are **not** exempt: `exemptIfTrusted` checks admin JWTs and `SERVICE_KEY` only, so a leaked service token is still capped per IP.
+**Rate limits.** Service tokens are **not** exempt: `exemptIfTrusted` checks admin JWTs (through `verifyAdminToken`, so service claims signed with `JWT_SECRET` don't count either, #681) and `SERVICE_KEY` only, so a leaked service token is still capped per IP.
 
 **Prod.** `ALLOW_TEST_RUNNER_TOKENS` is left unset on prod: nothing there needs a `test-runner` token, because the admin browser tests keep an admin token (below). The prod regression run mints one anyway and checks that `POST /api/posts` refuses it with 403, so each prod deploy proves the switch is off.
 
-**Exceptions: scripts that still sign admin JWTs with `JWT_SECRET`.** `backend/scripts/tests/test-admin-e2e.js` and `test-admin-e2e-csp.js` drive the whole admin UI in a browser — Deploy, Stats, AI Lab, CV and the dashboard call admin-only routes — so a scoped token would either fail them or need every scope, which defeats the point. They run inside the backend container, which already holds `JWT_SECRET`, and mint a 5-minute token. Dev seeding no longer needs a token at all (#616). Vitest tests sign test tokens with a fixed test secret, never a real one.
+**Exceptions: scripts that still sign admin JWTs with `JWT_SECRET`.** `backend/scripts/tests/test-admin-e2e.js` and `test-admin-e2e-csp.js` drive the whole admin UI in a browser — Deploy, Stats, AI Lab, CV and the dashboard call admin-only routes — so a scoped token would either fail them or need every scope, which defeats the point. They run inside the backend container and mint a 5-minute token from the `JWT_SECRET` the container already holds: the deploy starts them with plain `docker compose exec` and never passes the secret on the command line, where any host process could read it through `ps` or `/proc` (#681; `scripts/tests/test-deploy-no-secret-argv.sh` enforces this for every `scripts/deploy/*.sh`). Dev seeding no longer needs a token at all (#616). Vitest tests sign test tokens with a fixed test secret, never a real one.
 
 ---
 
