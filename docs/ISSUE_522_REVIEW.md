@@ -105,7 +105,7 @@ Reviewed on branch `dev` (up to date with origin). Scope: all HTML pages, `resou
 - `resources/js/travel-post.js:12-17` duplicates `resources/js/utils/date.js:formatVisitDate` with slightly different month formatting. Import the shared one (accepting the format difference, or add an options arg).
 
 ### L4. Docs drift: jQuery and sessionStorage claims
-- CLAUDE.md says "jQuery for legacy compatibility / $.ajax for API calls" — there is no jQuery anywhere in the codebase. `backend/scripts/seed-blog-posts.js` (published blog content) claims the JWT lives in `sessionStorage`; it's actually `localStorage` (`admin/auth.js:4`). Fix the docs (and consider whether localStorage vs sessionStorage is still the intended trade-off).
+- CLAUDE.md says "jQuery for legacy compatibility / $.ajax for API calls" — there is no jQuery anywhere in the codebase. `backend/scripts/seed-blog-posts.js` (published blog content; the script was removed in #648, the posts stay in the database) claims the JWT lives in `sessionStorage`; it's actually `localStorage` (`admin/auth.js:4`). Fix the docs (and consider whether localStorage vs sessionStorage is still the intended trade-off).
 
 ### L5. Admin subnav omits AI Blog
 - `resources/js/admin-subnav.js:4-13` lists 8 sections; `admin/ai-blog.html` exists and is reachable only via a dashboard card (`admin/index.html:69`). Add it to `NAV_ITEMS` or note the omission as deliberate.
