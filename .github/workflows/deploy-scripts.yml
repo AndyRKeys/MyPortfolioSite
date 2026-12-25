@@ -92,7 +92,7 @@ jobs:
         run: bash scripts/tests/test-prune-client-errors.sh
       - name: Deploy messages (#610)
         run: bash scripts/tests/test-deploy-messages.sh
-      - name: Seeding dev from the deploy (#548)
+      - name: Seeding dev from the deploy (#548), public pages status line (#672)
         run: bash scripts/tests/test-deploy-seed.sh
       # Real deploy.sh checks and install_host_scripts; stub installer, real allowlisted installers with a failing sudo
       - name: Install host scripts from a dev deploy (#652)
