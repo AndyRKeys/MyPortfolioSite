@@ -410,6 +410,7 @@ Runs a full authenticated Puppeteer session against the admin panel and exercise
 | 4 | Travel memory delete | Delete the test record → record removed from list |
 | 5 | Deploy panel smoke | Deploy section renders and shows environment label |
 | I8 | Workspace task (#548) | Add a tagged task due today → listed under Today and on the dashboard → tick, untick, edit, filter by tag, delete |
+| I5i | Nightly AI drafts (#605) | The AI Dev Blog card loads the real switch and time; with a stubbed view it shows the saved values, the next run in UK time, a failed last run with its reason (hostile text rendered as text) and which setting is in use; turning off and moving the time sends `PUT /api/ai-blog/schedule` with exactly `{ enabled, time }` (answered by the test, never sent); a 400 shows the reason in red; Generate with AI stays available while off |
 | I9 | Workspace note (#550) | Write a note tagged `[E2E] tag` with hostile Markdown → preview shows the heading but no `<script>`, `onerror` or `javascript:` link, nothing ran, and the safe link has `rel="noopener noreferrer"` → pin (listed under Pinned) → found by search → filtered by tag → delete |
 
 Test records are prefixed `[E2E]` (tags included) and cleaned up through the API at the start and end of each run. Cleanup is also attempted on failure to avoid data pollution.
