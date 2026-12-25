@@ -674,14 +674,14 @@ try {
       return r.json();
     }, testToken);
     const isProd = realStatus.env === 'prod';
-    const expectedOptions = isProd ? ['dry_run'] : ['seed', 'dry_run', 'skip_regression'];
+    const expectedOptions = isProd ? ['dry_run'] : ['seed', 'dry_run', 'skip_regression', 'install_host_scripts'];
     interact(`Deploy options — the backend offers ${expectedOptions.join(', ')} on ${realStatus.env}, and says whether the daemon applies them`,
       JSON.stringify(realStatus.deploy_options) === JSON.stringify(expectedOptions)
         && ['ok', 'missing', 'old-daemon', 'stale'].includes(realStatus.options_reason),
       JSON.stringify({ options: realStatus.deploy_options, reason: realStatus.options_reason }));
 
     // A daemon that applies options: tick every one shown and check what Deploy sends
-    statusReply = { ...realStatus, can_deploy: true, options_supported: true, options_reason: 'ok' };
+    statusReply = { ...realStatus, can_deploy: true, options_supported: true, options_reason: 'ok', daemon_options: expectedOptions };
     await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
     await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
     const shown = await page.$$eval('#deploy-options .deploy-option:not(.hidden) input', els => els.map(e => ({ name: e.name, disabled: e.disabled })));
@@ -701,11 +701,69 @@ try {
     // #616 review: a dry run never switches the checkout, so the confirm says exactly that
     interact('Deploy options — the confirm names the options and says what a dry run does and does not change',
       /Options: .*dry run/.test(lastDialog) && /fetches the branch/.test(lastDialog) && /Nothing is switched, rebuilt or restarted/.test(lastDialog), lastDialog);
+    if (!isProd) {
+      // #652: with a dry run, the host scripts line says nothing is installed
+      interact('Install host scripts — a dry run\'s confirm says it only reports what it would install',
+        /Host scripts: the dry run only reports what it would install from \S+; nothing is installed/.test(lastDialog), lastDialog);
+    }
     const after = await page.evaluate(() => ({
       message: document.getElementById('deploy-message').textContent,
       ticked:  document.querySelectorAll('#deploy-options input:checked').length,
     }));
     interact('Deploy options — a dry run is reported as one, and the options are cleared', /Dry run complete — the branch was fetched; the site, checkout/.test(after.message) && after.ticked === 0, JSON.stringify(after));
+
+    if (!isProd) {
+      // #652: Install host scripts alone — the confirm names the branch, and the request carries only the boolean
+      await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
+      const branchShown = await page.$eval('#deploy-branch-select', el => el.value);
+      await page.click('#deploy-options input[name="install_host_scripts"]');
+      deployRequests.length = 0;
+      lastDialog = '';
+      deployReply = sse({ type: 'started', fromByte: 0, runId: '00000000-0000-4000-8000-0000000000e4' }, { type: 'done', status: 'ok' });
+      await page.$eval('#deploy-message', el => { el.textContent = ''; });
+      await page.click('#deploy-btn');
+      await page.waitForFunction(() => document.getElementById('deploy-message')?.textContent.trim().length > 0, { timeout: 10000 });
+      const hostSent = deployRequests[0] ? JSON.parse(deployRequests[0]) : {};
+      interact('Install host scripts — the confirm names the branch and says the scripts outlive the deploy',
+        lastDialog.includes(`Host scripts will be installed from ${branchShown} and keep running after a reboot until main is reinstalled`)
+          && /Options: install host scripts\./.test(lastDialog), lastDialog);
+      interact('Install host scripts — the request carries only the branch and { install_host_scripts: true }',
+        JSON.stringify(hostSent) === JSON.stringify({ branch: branchShown, options: { install_host_scripts: true } }), JSON.stringify(hostSent));
+
+      // A #616 daemon (no options= line) knows only the first three: just this toggle is greyed out, with why
+      statusReply = { ...realStatus, can_deploy: true, options_supported: true, options_reason: 'ok', daemon_options: ['seed', 'dry_run', 'skip_regression'] };
+      await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
+      const legacy = await page.evaluate(() => ({
+        host:   document.querySelector('#deploy-options input[name="install_host_scripts"]').disabled,
+        others: ['seed', 'dry_run', 'skip_regression'].every(n => !document.querySelector(`#deploy-options input[name="${n}"]`).disabled),
+        hint:   document.getElementById('deploy-options-hint').textContent,
+      }));
+      interact('Install host scripts — an older daemon greys out only this toggle, and says why',
+        legacy.host && legacy.others && /too old for: install host scripts/.test(legacy.hint), JSON.stringify(legacy));
+    }
+
+    // #652: the host scripts install record — a warning while it isn't main
+    statusReply = { ...realStatus, can_deploy: true, host_scripts: { installer: 'claude-session', branch: 'feature/x', commit: 'a'.repeat(40), installed_at: '2026-12-24T10:00:00Z', released: false } };
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
+    const unreleased = await page.$eval('#host-scripts-status', el => ({ text: el.textContent, hidden: el.classList.contains('hidden'), warn: el.classList.contains('host-scripts-unreleased') }));
+    interact('Host scripts — installed from a feature branch: shown with a warning until main is reinstalled',
+      !unreleased.hidden && unreleased.warn && unreleased.text.startsWith('Host scripts: installed from feature/x @ aaaaaaa') && /until main is reinstalled/.test(unreleased.text),
+      JSON.stringify(unreleased));
+    statusReply = { ...realStatus, can_deploy: true, host_scripts: { installer: 'claude-session', branch: 'main', commit: 'b'.repeat(40), installed_at: '2026-12-24T10:00:00Z', released: true } };
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
+    const released = await page.$eval('#host-scripts-status', el => ({ text: el.textContent, hidden: el.classList.contains('hidden'), warn: el.classList.contains('host-scripts-unreleased') }));
+    interact('Host scripts — installed from main: shown, no warning',
+      !released.hidden && !released.warn && released.text === 'Host scripts: installed from main @ bbbbbbb', JSON.stringify(released));
+    // #652 review: an install that stopped part-way is a warning even from main
+    statusReply = { ...realStatus, can_deploy: true, host_scripts: { installer: 'claude-session', branch: 'main', commit: 'c'.repeat(40), installed_at: '2026-12-24T10:00:00Z', state: 'partial', released: false } };
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
+    const partial = await page.$eval('#host-scripts-status', el => ({ text: el.textContent, warn: el.classList.contains('host-scripts-unreleased') }));
+    interact('Host scripts — partly installed (state=partial): a warning even from main',
+      partial.warn && partial.text.startsWith('Host scripts: partly installed from main @ ccccccc') && /stopped part-way/.test(partial.text), JSON.stringify(partial));
 
     // A daemon whose heartbeat stopped (or an older one): shown but disabled, with why; Deploy sends no options
     statusReply = { ...realStatus, can_deploy: true, options_supported: false, options_reason: 'stale' };

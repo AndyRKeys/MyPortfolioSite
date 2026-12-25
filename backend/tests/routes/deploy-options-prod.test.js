@@ -1,6 +1,7 @@
 /**
- * Deploy options on prod (#616): only Dry run. Add sample data and Skip
- * regression tests are dev only: a 400, and nothing queued.
+ * Deploy options on prod (#616): only Dry run. Add sample data, Skip
+ * regression tests and Install host scripts (#652) are dev only: a 400, and
+ * nothing queued.
  */
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
 import request from 'supertest';
@@ -69,7 +70,7 @@ describe('POST /deploy on prod — options (#616)', () => {
     expect(writeQueueTrigger).toHaveBeenCalledWith('prod', { rollbackSha: null, branch: 'main', runId: expect.any(String), options: ['dry_run'] });
   });
 
-  it.each(['seed', 'skip_regression'])('refuses %s with 400 and queues nothing', async (name) => {
+  it.each(['seed', 'skip_regression', 'install_host_scripts'])('refuses %s with 400 and queues nothing', async (name) => {
     const res = await deploy({ options: { [name]: true } });
     expect(res.status).toBe(400);
     expect(res.body.error).toBe(`Deploy option '${name}' is not available on prod`);
@@ -78,6 +79,17 @@ describe('POST /deploy on prod — options (#616)', () => {
 
   it('refuses a dev-only option even when false (it is not an option here)', async () => {
     expect((await deploy({ options: { seed: false } })).status).toBe(400);
+    expect(writeQueueTrigger).not.toHaveBeenCalled();
+  });
+
+  it('#652: refuses install_host_scripts even from a daemon that applies it, true or false', async () => {
+    writeFileSync(join(queueDir, '.daemon-features'),
+      'deploy_options=1\noptions_queue=opts\noptions=seed,dry_run,skip_regression,install_host_scripts\ninstance=0123abcd\n');
+    for (const value of [true, false]) {
+      const res = await deploy({ options: { install_host_scripts: value } });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe("Deploy option 'install_host_scripts' is not available on prod");
+    }
     expect(writeQueueTrigger).not.toHaveBeenCalled();
   });
 

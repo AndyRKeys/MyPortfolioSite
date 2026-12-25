@@ -12,7 +12,7 @@ import { logger }        from '../utils/logger.js';
 import { logAudit }      from '../utils/audit.js';
 import {
   writeQueueTrigger, tailLogFile, newRunId, RUN_ID_RE, MAX_WAIT_MS, MARKER_WAIT_MS,
-  parseDeployOptions, deployOptionsFor, daemonOptionsStatus,
+  parseDeployOptions, deployOptionsFor, daemonOptionsStatus, readHostScriptsRecord,
 } from '../utils/deployQueue.js';
 import {
   DEPLOY_READ_RATE_WINDOW_MS,  DEPLOY_READ_RATE_LIMIT,
@@ -250,9 +250,16 @@ router.get('/branches', deployReadLimit, authenticateDeploy, async (req, res) =>
 // running daemon applies them: .daemon-features present, naming the option
 // queue, and refreshed by the daemon's heartbeat within the last minute.
 // options_reason (ok | missing | old-daemon | stale) lets the page say why not.
+// daemon_options (#652): which of them this daemon applies (an older one
+// knows fewer); the page greys out the rest. host_scripts (#652): where the
+// installed host scripts came from (null when there is no record).
 async function optionsStatus() {
-  const daemon = await daemonOptionsStatus();
-  return { deploy_options: deployOptionsFor(DEPLOY_ENV), options_supported: daemon.supported, options_reason: daemon.reason };
+  const [daemon, hostScripts] = await Promise.all([daemonOptionsStatus(), readHostScriptsRecord()]);
+  return {
+    deploy_options: deployOptionsFor(DEPLOY_ENV), options_supported: daemon.supported, options_reason: daemon.reason,
+    daemon_options: daemon.supported ? daemon.options : [],
+    host_scripts: hostScripts,
+  };
 }
 
 // The 409 text for each reason options can't be queued
@@ -421,7 +428,7 @@ async function resolveDeployBranch(requested) {
 }
 
 // Body: { branch?, options? } — options (#616) is { seed?, dry_run?,
-// skip_regression? }, each true/false. Only known options, allowed in this env
+// skip_regression?, install_host_scripts? (#652) }, each true/false. Only known options, allowed in this env
 // (DEPLOY_OPTIONS in deployQueue.js): anything else is a 400 and nothing is
 // queued. The daemon checks them again before passing any flag to deploy.sh.
 router.post('/', deployWriteLimit, authenticateDeploy, async (req, res) => {
@@ -439,6 +446,16 @@ router.post('/', deployWriteLimit, authenticateDeploy, async (req, res) => {
       return res.status(409).json({
         error: `${OPTIONS_REFUSED[daemon.reason] || OPTIONS_REFUSED.missing} Untick the options to deploy without them, or check the daemon (docs/RUNBOOK.md, Deploy daemon).`,
         reason: daemon.reason,
+      });
+    }
+    // #652: a daemon older than an option would refuse the whole run; say so now
+    const unsupported = options.filter((name) => !daemon.options.includes(name));
+    if (unsupported.length) {
+      logger.warn({ env: DEPLOY_ENV, options, unsupported, instance: daemon.instance, daemonOptions: daemon.options },
+        `[deploy] options refused — daemon instance=${daemon.instance} does not apply ${unsupported.join(',')}, nothing queued`);
+      return res.status(409).json({
+        error: `The deploy daemon on the server is too old for: ${unsupported.join(', ').replaceAll('_', ' ')}, so nothing was queued. Untick it, or install the newer daemon (docs/RUNBOOK.md, Deploy daemon).`,
+        reason: 'option-unsupported',
       });
     }
     logger.info({ env: DEPLOY_ENV, options, instance: daemon.instance, ageSeconds: daemon.ageSeconds },

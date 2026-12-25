@@ -1,5 +1,6 @@
 /**
- * tailLogFile outcomes and run IDs, writeQueueTrigger run_id (#632), deploy options (#616).
+ * tailLogFile outcomes and run IDs, writeQueueTrigger run_id (#632), deploy options (#616),
+ * the daemon's options= list and the host scripts install record (#652).
  *
  * Real temp files: what matters is what the tail sees as the daemon appends.
  *  - with a runId, lines and banners before "[deploy-daemon] run=<id>" are
@@ -14,6 +15,7 @@ import path from 'path';
 import {
   tailLogFile, writeQueueTrigger, newRunId, RUN_ID_RE, parseDeployOptions, deployOptionsFor,
   daemonOptionsStatus, daemonSupportsOptions, DAEMON_FEATURES_FILE, DAEMON_FEATURES_MAX_AGE_MS,
+  readHostScriptsRecord, HOST_SCRIPTS_FILE, LEGACY_DAEMON_OPTIONS,
 } from '../../utils/deployQueue.js';
 
 let dir;
@@ -253,6 +255,51 @@ describe('deploy options (#616)', () => {
       await write('deploy_options=1\npid=7\nstarted=2026-12-22T00:00:00Z\n');
       expect(await daemonOptionsStatus()).toEqual({ supported: false, reason: 'old-daemon' });
     });
+    it('#652: a #616 daemon (no options= line) applies only seed, dry_run and skip_regression', async () => {
+      await write(FRESH, 5);
+      expect((await daemonOptionsStatus()).options).toEqual(['seed', 'dry_run', 'skip_regression']);
+      expect(LEGACY_DAEMON_OPTIONS).not.toContain('install_host_scripts');
+    });
+    it('#652: options= lists what a newer daemon applies; unknown names are dropped', async () => {
+      await write(`${FRESH}options=seed,dry_run,skip_regression,install_host_scripts,reboot\n`, 5);
+      expect((await daemonOptionsStatus()).options).toEqual(['seed', 'dry_run', 'skip_regression', 'install_host_scripts']);
+      await write(`${FRESH}options=\n`, 5);
+      expect((await daemonOptionsStatus()).options).toEqual([]);
+    });
+  });
+
+  describe('readHostScriptsRecord: where the installed host scripts came from (#652)', () => {
+    const SHA = 'abcdef0123456789abcdef0123456789abcdef01';
+    const write = (text) => fs.writeFile(path.join(dir, HOST_SCRIPTS_FILE), text);
+    beforeEach(() => { process.env.DEPLOY_QUEUE_DIR = dir; });
+
+    it('no file → null', async () => {
+      expect(await readHostScriptsRecord()).toBeNull();
+    });
+    it('a feature branch install → its branch and commit, released false', async () => {
+      await write(`installer=claude-session\nbranch=feature/x\ncommit=${SHA}\ninstalled_at=2026-12-24T10:00:00Z\nsource=/home/u/MyPortfolioSite-dev\n`);
+      expect(await readHostScriptsRecord()).toEqual({
+        installer: 'claude-session', branch: 'feature/x', commit: SHA, installed_at: '2026-12-24T10:00:00Z', state: 'complete', released: false,
+      });
+    });
+    it('#652 review: state=partial is never released, even from main; an unknown state is treated as complete only if absent', async () => {
+      await write(`installer=claude-session\nbranch=main\ncommit=${SHA}\nstate=partial\n`);
+      expect(await readHostScriptsRecord()).toMatchObject({ branch: 'main', state: 'partial', released: false });
+      await write(`installer=claude-session\nbranch=main\ncommit=${SHA}\nstate=complete\n`);
+      expect(await readHostScriptsRecord()).toMatchObject({ state: 'complete', released: true });
+    });
+    it('main → released true', async () => {
+      await write(`installer=claude-session\nbranch=main\ncommit=${SHA}\n`);
+      expect(await readHostScriptsRecord()).toMatchObject({ branch: 'main', released: true, installed_at: null });
+    });
+    it('fields that fail their check are left out; no valid branch → null', async () => {
+      await write('installer=claude-session\nbranch=feature/x\ncommit=<script>\ninstalled_at=yesterday\n');
+      expect(await readHostScriptsRecord()).toMatchObject({ branch: 'feature/x', commit: 'unknown', installed_at: null });
+      await write(`branch=feat x; rm -rf /\ncommit=${SHA}\n`);
+      expect(await readHostScriptsRecord()).toBeNull();
+      await write('');
+      expect(await readHostScriptsRecord()).toBeNull();
+    });
   });
 
   it('parseDeployOptions: only known booleans, allowed in the env, in a fixed order', () => {
@@ -263,7 +310,9 @@ describe('deploy options (#616)', () => {
     expect(parseDeployOptions({ nope: true }, 'dev').error).toMatch(/Unknown deploy option/);
     expect(parseDeployOptions({ seed: 'yes' }, 'dev').error).toMatch(/true or false/);
     expect(parseDeployOptions([], 'dev').error).toMatch(/object/);
-    expect(deployOptionsFor('dev')).toEqual(['seed', 'dry_run', 'skip_regression']);
+    expect(deployOptionsFor('dev')).toEqual(['seed', 'dry_run', 'skip_regression', 'install_host_scripts']);
+    expect(parseDeployOptions({ install_host_scripts: true }, 'dev')).toEqual({ options: ['install_host_scripts'] });
+    expect(parseDeployOptions({ install_host_scripts: true }, 'prod').error).toMatch(/not available on prod/);
     expect(deployOptionsFor('prod')).toEqual(['dry_run']);
   });
 });

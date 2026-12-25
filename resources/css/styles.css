@@ -1233,6 +1233,18 @@ footer {
     color: var(--color-text-muted);
 }
 
+/* Host scripts install record (#652): a warning while not installed from main */
+.host-scripts-status {
+    margin: 0.5rem 0 0;
+    font-size: 0.9rem;
+    color: var(--color-text-muted);
+}
+
+.host-scripts-status.host-scripts-unreleased {
+    color: var(--color-error-text);
+    font-weight: 500;
+}
+
 .sample-data-counts {
     margin: 0.5rem 0;
     font-size: 0.9rem;
