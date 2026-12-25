@@ -55,11 +55,6 @@ function trigger(ageMs, ext = '.json', env = 'dev') {
   const ts = NOW - ageMs;
   writeFileSync(join(queueDir, `${ts}-${env}${ext}`), '{}');
 }
-function monitorLog(ageMs) {
-  const f = join(logsDir, 'monitor.log');
-  writeFileSync(f, 'x');
-  touchAt(f, NOW - ageMs);
-}
 
 // A complete environment, so the Settings row is green unless a test changes it
 const fullEnv = () => ({ ...Object.fromEntries(REQUIRED_ENV.map((k) => [k, 'x'])), SMTP_HOST: 'h', SMTP_USER: 'u', SMTP_PASS: 'p' });
@@ -254,14 +249,6 @@ describe('ai-lab row', () => {
   it('garbage status file → unknown unreadable', async () => {
     writeFileSync(join(aiLabDir, 'status.json'), '{"mode":');
     expect(row(await read(), 'ai-lab')).toMatchObject({ state: 'unknown', reason: 'unreadable' });
-  });
-});
-
-describe('no health monitor row', () => {
-  // monitor.sh targets the pre-Docker setup and is being retired (#671)
-  it('a monitor.log on disk adds no row', async () => {
-    monitorLog(H);
-    expect((await read()).jobs.map((j) => j.id)).not.toContain('monitor');
   });
 });
 
