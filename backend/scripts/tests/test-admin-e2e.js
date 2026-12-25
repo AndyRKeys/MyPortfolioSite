@@ -241,6 +241,9 @@ try {
   let aiDraftsReply = null;
   let aiDraftsPutReply = null;
   const aiDraftsRequests = [];
+  // I5j (#682): GET /api/ai-blog/all (the admin AI Dev Blog list) is answered
+  // with this when set (read-only route; real data is used otherwise)
+  let aiBlogAllReply = null;
   await page.setRequestInterception(true);
   page.on('request', (req) => {
     const aiLabPath = new URL(req.url()).pathname.replace(/\/+$/, '');
@@ -278,6 +281,10 @@ try {
         req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(aiDraftsReply) });
         return;
       }
+    }
+    if (aiBlogAllReply && req.method() === 'GET' && reqPath === '/api/ai-blog/all') {
+      req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(aiBlogAllReply) });
+      return;
     }
     if (statsJobsReply && req.method() === 'GET' && reqPath === '/api/stats/jobs') {
       req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(statsJobsReply) });
@@ -1149,6 +1156,48 @@ try {
   } finally {
     aiDraftsReply = null;
     aiDraftsPutReply = null;
+  }
+
+  // ── I5j: AI Dev Blog list shows a text preview per post (#682) ─────────────
+  // The list is stubbed: a draft with a Markdown excerpt, and one whose excerpt
+  // is hostile HTML, which must render as text.
+  console.log('\n📝 I5j — AI Dev Blog list previews (list stubbed)');
+  try {
+    aiBlogAllReply = [{
+      id: 900001, title: 'E2E preview draft', slug: 'e2e-preview-draft', post_date: '2027-01-14',
+      published_at: null, created_at: '2027-01-14T23:59:00.000Z',
+      excerpt: '_We fixed the **deploy** page._\n\n## What we worked on\n\n- Read [the logs](https://example.com/x)\n',
+    }, {
+      id: 900002, title: 'E2E hostile excerpt', slug: 'e2e-hostile-excerpt', post_date: '2027-01-13',
+      published_at: '2027-01-13T23:59:00.000Z', created_at: '2027-01-13T23:59:00.000Z',
+      excerpt: '<img src=x onerror=alert(1)> and <script>window.__e2eXss = 1</script>',
+    }];
+    await page.goto(`${baseUrl}/admin/ai-blog.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForFunction(() => document.querySelectorAll('#ai-blog-admin-list .ai-blog-preview').length >= 2, { timeout: 10000 });
+    const rows = await page.evaluate(() => ({
+      previews: [...document.querySelectorAll('#ai-blog-admin-list .saved-memory-row')].map((row) => ({
+        title: row.querySelector('strong')?.textContent || '',
+        preview: row.querySelector('.ai-blog-preview')?.textContent || '',
+        lines: (() => {
+          const p = row.querySelector('.ai-blog-preview');
+          if (!p) return 0;
+          return Math.round(p.getBoundingClientRect().height / parseFloat(getComputedStyle(p).lineHeight || '16'));
+        })(),
+      })),
+      imgs: document.querySelectorAll('#ai-blog-admin-list img').length,
+      scripts: document.querySelectorAll('#ai-blog-admin-list script').length,
+      xss: window.__e2eXss === 1,
+    }));
+    const [draftRow, hostileRow] = rows.previews;
+    interact('AI Dev Blog list — a draft shows a plain-text preview under its title',
+      draftRow?.title === 'E2E preview draft' && draftRow.preview === 'We fixed the deploy page. Read the logs', JSON.stringify(draftRow));
+    interact('AI Dev Blog list — the preview is at most two lines', rows.previews.every((r) => r.lines <= 2), JSON.stringify(rows.previews));
+    smoke('AI Dev Blog list — a hostile excerpt renders as text (no <img>/<script> added, nothing ran)',
+      rows.imgs === 0 && rows.scripts === 0 && !rows.xss && /<img src=x onerror=alert\(1\)>/.test(hostileRow?.preview || ''), JSON.stringify(rows));
+  } catch (e) {
+    interact('AI Dev Blog list — text previews', false, e.message);
+  } finally {
+    aiBlogAllReply = null;
   }
 
   // ── I5f: AI Lab page (#642) ──────────────────────────────────────────────
