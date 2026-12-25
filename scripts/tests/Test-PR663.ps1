@@ -6,8 +6,8 @@
 .DESCRIPTION
     Read-only: nothing is deployed, queued or changed.
     - GET /api/stats/jobs and GET /api/stats/storage need a login (401)
-    - with -Token: /api/stats/jobs lists backup, ai-drafts, tls-cert and
-      deploy-daemon (plus dev-cert on dev), each with a known state, no-store
+    - with -Token: /api/stats/jobs lists backup, ai-drafts, tls-cert, deploy-daemon,
+      containers, ai-lab and log-rotate (plus dev-cert on dev), each with a known state, no-store
     - with -Token: /api/stats/storage has disk, database, uploads, backups and
       errors; a second call within 5 minutes says cached; no-store
     - with -Token: GET /api/deploy/status carries daemon.running, and the
@@ -74,7 +74,7 @@ if (-not $Token) {
         NoStore 'GET /api/stats/jobs' $r
         $v = $r.Content | ConvertFrom-Json
         $ids = @($v.jobs | ForEach-Object { $_.id })
-        $want = @('backup', 'ai-drafts', 'tls-cert', 'deploy-daemon')
+        $want = @('backup', 'ai-drafts', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate')
         if ($Env -eq 'dev') { $want += 'dev-cert' }
         if (($ids -join ',') -eq ($want -join ',')) { Pass "job rows: $($ids -join ', ')" } else { Fail "job rows: $($ids -join ', ') (expected $($want -join ', '))" }
         $bad = @($v.jobs | Where-Object { $_.state -notin @('ok', 'fail', 'unknown', 'off') })

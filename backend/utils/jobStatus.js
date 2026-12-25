@@ -10,7 +10,8 @@
  *
  * Sources (no new mounts): status files the host jobs write to ~/logs
  * (/app/logs, read-only), the deploy daemon's heartbeat and queue in
- * /deploy-queue, the certificate nginx is serving, and AI_BLOG_SCHEDULE.
+ * /deploy-queue, the certificate nginx is serving, AI_BLOG_SCHEDULE, and the
+ * AI Lab daemon's status.json in /ai-lab-queue (#642).
  */
 import fsPromises from 'fs/promises';
 import path from 'path';
@@ -19,8 +20,9 @@ import cron from 'node-cron';
 
 import { logger } from './logger.js';
 import { DAEMON_FEATURES_FILE, MARKER_WAIT_MS } from './deployQueue.js';
+import { readStatus as readAiLabStatus, queueDir as aiLabQueueDir } from './aiLabQueue.js';
 import {
-  JOB_BACKUP_MAX_AGE_MS, JOB_DEV_CERT_MAX_AGE_MS,
+  JOB_BACKUP_MAX_AGE_MS, JOB_DEV_CERT_MAX_AGE_MS, JOB_LOG_ROTATE_MAX_AGE_MS, JOB_CONTAINERS_MAX_AGE_MS,
   JOB_CERT_WARN_DAYS, JOB_DAEMON_STALE_MS,
   JOB_CLOCK_SKEW_MS, JOB_CERT_PROBE_TIMEOUT_MS,
 } from './constants.js';
@@ -88,6 +90,54 @@ async function devCertRow({ logsDir, now }) {
   if (now - file.finishedMs > JOB_DEV_CERT_MAX_AGE_MS) return jobRow('dev-cert', label, 'fail', 'stale', d.finished_at, details);
   if (details.daysLeft !== null && details.daysLeft < JOB_CERT_WARN_DAYS) return jobRow('dev-cert', label, 'fail', 'expiring', d.finished_at, details);
   return jobRow('dev-cert', label, 'ok', 'ok', d.finished_at, details);
+}
+
+// ── Containers (container-check.sh status-file, cron every 5 minutes)
+// Every always/unless-stopped container on the host, dev and prod alike.
+
+async function containersRow({ logsDir, now }) {
+  const label = 'Containers';
+  const file = await readStatusFile(path.join(logsDir, 'containers-status.json'), { now });
+  if (file.status !== 'ok') return jobRow('containers', label, 'unknown', file.status);
+  const d = file.data;
+  const details = {
+    total: Number.isInteger(d.total) ? d.total : null,
+    running: Number.isInteger(d.running) ? d.running : null,
+    problems: typeof d.problems === 'string' ? d.problems.slice(0, 200) : '',
+  };
+  if (d.result === 'failed') return jobRow('containers', label, 'fail', 'containers-down', d.finished_at, details);
+  if (now - file.finishedMs > JOB_CONTAINERS_MAX_AGE_MS) return jobRow('containers', label, 'fail', 'stale-check', d.finished_at, details);
+  return jobRow('containers', label, 'ok', 'ok', d.finished_at, details);
+}
+
+// ── Ops log rotation (rotate-ops-logs.sh, cron 03:17)
+
+async function logRotateRow({ logsDir, now }) {
+  const label = 'Log rotation';
+  const file = await readStatusFile(path.join(logsDir, 'log-rotate-status.json'), { now });
+  if (file.status !== 'ok') return jobRow('log-rotate', label, 'unknown', file.status);
+  const d = file.data;
+  if (d.result === 'failed') return jobRow('log-rotate', label, 'fail', 'failed', d.finished_at);
+  if (now - file.finishedMs > JOB_LOG_ROTATE_MAX_AGE_MS) return jobRow('log-rotate', label, 'fail', 'stale', d.finished_at);
+  return jobRow('log-rotate', label, 'ok', 'ok', d.finished_at);
+}
+
+// ── AI Lab daemon (claude-lab, #642): its status.json, refreshed every ~15 s
+// Only the daemon has to run; Claude itself can be stopped on purpose.
+
+async function aiLabRow({ now, aiLabDir }) {
+  const label = 'AI Lab daemon';
+  const st = await readAiLabStatus({ now, dir: aiLabDir });
+  if (st.reason === 'not-configured') return jobRow('ai-lab', label, 'unknown', 'not-configured');
+  if (st.reason === 'missing') return jobRow('ai-lab', label, 'unknown', 'missing');
+  if (st.reason === 'invalid') return jobRow('ai-lab', label, 'unknown', 'unreadable');
+  const details = {
+    heartbeatAgeSeconds: Number.isFinite(st.ageSeconds) ? st.ageSeconds : null,
+    sessionRunning: st.status?.session?.running === true,
+    windows: st.status?.session?.windows?.length ?? 0,
+  };
+  if (!st.online) return jobRow('ai-lab', label, 'fail', 'not-running-1m', null, details);
+  return jobRow('ai-lab', label, 'ok', 'ok', null, details);
 }
 
 // ── AI drafts (configuration only until #605 records results)
@@ -182,11 +232,11 @@ async function daemonRow({ now, queueDir }) {
 
 /** { env, generatedAt, anyFailed, jobs } — rows in a fixed order; dev-cert on dev only. */
 export async function readJobStatuses({
-  now = Date.now(), logsDir = DEFAULT_LOGS_DIR, queueDir = defaultQueueDir(),
+  now = Date.now(), logsDir = DEFAULT_LOGS_DIR, queueDir = defaultQueueDir(), aiLabDir = aiLabQueueDir(),
   certProbe = probeServedCert, env = process.env,
 } = {}) {
-  const ctx = { now, logsDir, queueDir, certProbe, env };
-  const tasks = [backupRow(ctx), aiDraftsRow(ctx), tlsCertRow(ctx), daemonRow(ctx)];
+  const ctx = { now, logsDir, queueDir, aiLabDir, certProbe, env };
+  const tasks = [backupRow(ctx), aiDraftsRow(ctx), tlsCertRow(ctx), daemonRow(ctx), containersRow(ctx), aiLabRow(ctx), logRotateRow(ctx)];
   if (env.DEPLOY_ENV === 'dev') tasks.push(devCertRow(ctx));
   const jobs = await Promise.all(tasks);
   for (const j of jobs) {

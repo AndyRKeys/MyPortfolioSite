@@ -924,13 +924,16 @@ try {
     await page.waitForSelector('#jobs-table tr[data-job="backup"]', { timeout: 10000 });
     await page.waitForSelector('#storage-disk', { timeout: 10000 });
     const realRows = await page.$$eval('#jobs-table tr[data-job]', rows => rows.map(r => r.dataset.job));
-    interact('Scheduled jobs (real) — every job has a row', ['backup', 'ai-drafts', 'tls-cert', 'deploy-daemon'].every(id => realRows.includes(id)) && !realRows.includes('monitor'), JSON.stringify(realRows));
+    interact('Scheduled jobs (real) — every job has a row', ['backup', 'ai-drafts', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate'].every(id => realRows.includes(id)) && !realRows.includes('monitor'), JSON.stringify(realRows));
 
     statsJobsReply = jobsView('dev', [
       jobRow('backup', 'Prod backup', 'fail', 'failed', { failedParts: 'db', note: 'Covers prod only' }, new Date().toISOString()),
       jobRow('ai-drafts', 'AI blog drafts', 'off', 'off'),
       jobRow('tls-cert', '<img src=x onerror=alert(1)>', 'ok', 'ok', { daysLeft: 74 }),
       jobRow('deploy-daemon', 'Deploy daemon', 'ok', 'ok', { heartbeatAgeSeconds: 8, queued: 0, oldestQueuedSeconds: null }),
+      jobRow('containers', 'Containers', 'fail', 'containers-down', { total: 7, running: 6, problems: 'ollama:exited' }, new Date().toISOString()),
+      jobRow('ai-lab', 'AI Lab daemon', 'ok', 'ok', { heartbeatAgeSeconds: 12, sessionRunning: false, windows: 0 }),
+      jobRow('log-rotate', 'Log rotation', 'ok', 'ok', {}, new Date().toISOString()),
       jobRow('dev-cert', 'Dev certificate renewal', 'unknown', 'missing'),
     ]);
     statsStorageReply = storageView;
@@ -945,6 +948,10 @@ try {
       rows.backup?.badge === 'Failed' && /job-state-fail/.test(rows.backup.cls) && /db/.test(rows.backup.text) && /Covers prod only/.test(rows.backup.text), JSON.stringify(rows.backup));
     interact('Scheduled jobs — a missing status shows No information, never OK',
       rows['dev-cert']?.badge === 'No information' && /No status file yet/.test(rows['dev-cert'].text), JSON.stringify(rows['dev-cert']));
+    interact('Scheduled jobs — a container down shows Failed with which one and the count',
+      rows.containers?.badge === 'Failed' && /6 of 7 running and healthy/.test(rows.containers.text) && /ollama:exited/.test(rows.containers.text), JSON.stringify(rows.containers));
+    interact('Scheduled jobs — AI Lab daemon OK, Claude stopped',
+      rows['ai-lab']?.badge === 'OK' && /Checked in 12 s ago/.test(rows['ai-lab'].text) && /Claude stopped/.test(rows['ai-lab'].text), JSON.stringify(rows['ai-lab']));
     interact('Scheduled jobs — AI drafts switched off shows Off', rows['ai-drafts']?.badge === 'Off', JSON.stringify(rows['ai-drafts']));
     const imgs = await page.$$eval('#jobs-card img', els => els.length);
     smoke('Scheduled jobs — a hostile label renders as text (no <img> in the card)', imgs === 0 && /<img src=x/.test(rows['tls-cert']?.text || ''));

@@ -230,9 +230,12 @@ If either fails, go to **Check logs** below.
 | Prod backup | the last run failed (Details names `db`, `uploads` or `setup`), or the last run was over 26 hours ago | [BACKUP.md](BACKUP.md) → If a backup fails; `~/logs/db-backup.log`; `crontab -l` for the 02:00 line |
 | TLS certificate | the certificate nginx serves has under 14 days left | prod: certbot renewal and `docker compose logs nginx`; dev: the Dev certificate row below |
 | Deploy daemon | its heartbeat is missing or over 5 minutes old, or a deploy request has waited over 30 minutes | **0. Deploy daemon** above ("Deploy refused") |
+| Containers | a container with restart policy always/unless-stopped (dev, prod or `ollama`) isn't running or is unhealthy (Details names it, e.g. `ollama:exited`), or the 5-minute check hasn't run for 15 minutes | `docker ps -a`; `docker logs --tail=50 <name>`; `~/logs/container-check.log`; `crontab -l` for the `container-check.sh status-file` line |
+| AI Lab daemon | the AI Lab daemon (`claude-lab`) hasn't updated its status for over a minute. Claude itself being stopped is fine | `systemctl --user status claude-lab`; `journalctl --user -u claude-lab -n 50`; RUNBOOK §9 |
+| Log rotation | the 03:17 ops log rotation failed or hasn't run for 26 hours | `~/logs/log-rotate.log`; `crontab -l` for the `rotate-ops-logs.sh` line |
 | Dev certificate renewal (dev only) | the 04:17 renew failed (Details names the step), hasn't run for 26 hours, or under 14 days are left | `~/logs/dev-cert-renew.log`; `bash scripts/infra/dev-cert.sh status` |
 
-Grey **No information** is not a failure: there is nothing to read yet. Examples: the backup status file appears once a release puts this code in the prod checkout and the 02:00 backup has run; the dev certificate row after the next renew; There is no row for the old health monitor (`monitor.sh`), which targets the pre-Docker setup and is being retired (#671). **AI blog drafts** shows only its schedule, or **Off**, until #605 records results. Storage figures are cached for 5 minutes. "N unreadable, not counted" under Uploads means folders the backend couldn't read (check their ownership). The routes log `[stats/jobs] job not ok`, `[stats/jobs] certificate probe failed` and `[stats/storage] part failed`, each with the reason.
+Grey **No information** is not a failure: there is nothing to read yet. Examples: the backup status file appears once a release puts this code in the prod checkout and the 02:00 backup has run; the dev certificate row after the next renew; **Containers** and **Log rotation** until a clean prod deploy of `main` has installed their cron lines (`[deploy:ops-crons] status=ok`), then the next 5-minute check or 03:17 run. There is no row for the old health monitor (`monitor.sh`), which targets the pre-Docker setup and is being retired (#671). **AI blog drafts** shows only its schedule, or **Off**, until #605 records results. Storage figures are cached for 5 minutes. "N unreadable, not counted" under Uploads means folders the backend couldn't read (check their ownership). The routes log `[stats/jobs] job not ok`, `[stats/jobs] certificate probe failed` and `[stats/storage] part failed`, each with the reason.
 
 ---
 
@@ -266,7 +269,7 @@ If containers are not running, see **Restart services**.
 | Log | Written by | Rotated |
 |---|---|---|
 | `~/logs/dev-deploy.log`, `~/logs/prod-deploy.log` | `deploy.sh`, plus `switch-branch.sh` via the `.ps1` wrappers | At the **start of each deploy**, if over 5 MB |
-| `~/logs/monitor.log`, `~/logs/server-update.log`, `~/backup.log`, `~/offsite-sync.log` | cron / ops scripts | Daily at 03:17 by `scripts/ops/rotate-ops-logs.sh` (cron), if over 5 MB |
+| `~/logs/monitor.log`, `~/logs/server-update.log`, `~/logs/container-check.log`, `~/backup.log`, `~/offsite-sync.log` | cron / ops scripts | Daily at 03:17 by `scripts/ops/rotate-ops-logs.sh` (cron), if over 5 MB |
 | `~/logs/log-rotate.log` | the rotation cron itself | same as above |
 
 - **Kept:** 5 old copies. `<log>.1` is plain text (the admin deploy-history view reads it after a rotation); `<log>.2.gz` … `<log>.5.gz` are compressed. Nothing older is kept.
@@ -279,13 +282,19 @@ less ~/logs/dev-deploy.log.1
 zless ~/logs/dev-deploy.log.2.gz
 zgrep -n "DEPLOY FAILED" ~/logs/prod-deploy.log.*.gz
 
-# One-time on an existing server (not yet done on ak-home-server as of 2026-12-21), from the PROD checkout (the dev checkout switches branches).
-# New servers get it from server-setup.sh
+# A clean prod deploy of main installs this line and the container status line (#606,
+# install_ops_crons: [deploy:ops-crons] status=ok). By hand, from the PROD checkout
+# (the dev checkout switches branches):
 bash ~/MyPortfolioSite/scripts/ops/rotate-ops-logs.sh --install-cron
 crontab -l | grep rotate-ops-logs     # expect the 03:17 line
 
-# Rotate ops logs now (safe to repeat; under-threshold files are skipped)
+# Rotate ops logs now (safe to repeat; under-threshold files are skipped).
+# Each run writes ~/logs/log-rotate-status.json for the Stats page
 bash ~/MyPortfolioSite/scripts/ops/rotate-ops-logs.sh
+
+# Container status for the Stats page: check now, or install the 5-minute line by hand
+bash ~/MyPortfolioSite/scripts/ops/container-check.sh status-file; cat ~/logs/containers-status.json
+bash ~/MyPortfolioSite/scripts/ops/container-check.sh --install-cron
 ```
 
 ---

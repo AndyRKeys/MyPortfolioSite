@@ -19,6 +19,7 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
 let logsDir;
 let queueDir;
+let aiLabDir;
 const certOk = async () => ({ validTo: 'Mar 24 12:00:00 2027 GMT', daysLeft: 89 });
 
 function backup(over = {}) {
@@ -27,6 +28,17 @@ function backup(over = {}) {
     db_bytes: 1000, uploads_bytes: 5000, uploads_files: 3, backup_dir_bytes: 9000, backup_files: 6, disk_free_bytes: 123456,
     ...over,
   };
+}
+function containers(over = {}) {
+  return { version: 1, job: 'containers', finished_at: iso(NOW - 2 * 60 * 1000), result: 'ok', total: 7, running: 7, problems: '', ...over };
+}
+function logRotate(over = {}) {
+  return { version: 1, job: 'log-rotate', finished_at: iso(NOW - 9 * H), result: 'ok', exit_code: 0, ...over };
+}
+function aiLabStatus(ageMs, over = {}) {
+  const f = join(aiLabDir, 'status.json');
+  writeFileSync(f, JSON.stringify({ mode: 'remote', session: { name: 'claude', running: true, windows: ['main', 'n-1'] }, ...over }));
+  touchAt(f, NOW - ageMs);
 }
 function devCert(over = {}) {
   return { version: 1, job: 'dev-cert-renew', finished_at: iso(NOW - 8 * H), result: 'ok', days_left: 60, reason: '', ...over };
@@ -49,15 +61,17 @@ function monitorLog(ageMs) {
 }
 
 const env = (over = {}) => ({ DEPLOY_ENV: 'prod', SITE_HOST: 'andykeys.me', AI_BLOG_SCHEDULE: '59 23 * * *', ...over });
-const read = (over = {}) => readJobStatuses({ now: NOW, logsDir, queueDir, certProbe: certOk, env: env(), ...over });
+const read = (over = {}) => readJobStatuses({ now: NOW, logsDir, queueDir, aiLabDir, certProbe: certOk, env: env(), ...over });
 const row = (res, id) => res.jobs.find((j) => j.id === id);
 
 beforeEach(() => {
   const root = mkdtempSync(join(tmpdir(), 'jobs-'));
   logsDir = join(root, 'logs');
   queueDir = join(root, 'queue');
+  aiLabDir = join(root, 'ai-lab-queue');
   mkdirSync(logsDir);
   mkdirSync(queueDir);
+  mkdirSync(aiLabDir);
 });
 afterEach(() => { rmSync(join(logsDir, '..'), { recursive: true, force: true }); });
 
@@ -85,15 +99,15 @@ describe('readStatusFile', () => {
 });
 
 describe('rows and their order', () => {
-  it('prod: backup, ai-drafts, tls-cert, deploy-daemon (no dev-cert)', async () => {
+  it('prod: backup, ai-drafts, tls-cert, deploy-daemon, containers, ai-lab, log-rotate (no dev-cert)', async () => {
     const res = await read();
-    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'tls-cert', 'deploy-daemon']);
+    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate']);
     expect(res.env).toBe('prod');
     expect(res.generatedAt).toBe(new Date(NOW).toISOString());
   });
   it('dev adds dev-cert last', async () => {
     const res = await read({ env: env({ DEPLOY_ENV: 'dev' }) });
-    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'tls-cert', 'deploy-daemon', 'dev-cert']);
+    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'dev-cert']);
   });
   it('every row has id, label, state, reason, lastRunAt and details', async () => {
     for (const j of (await read()).jobs) {
@@ -157,7 +171,7 @@ describe('tls-cert row', () => {
   it('probe fails → unknown unreachable, other rows still present', async () => {
     const res = await read({ certProbe: async () => { throw new Error('timeout'); } });
     expect(row(res, 'tls-cert')).toMatchObject({ state: 'unknown', reason: 'unreachable' });
-    expect(res.jobs).toHaveLength(4);
+    expect(res.jobs).toHaveLength(7);
   });
   it('probes nginx on 443 for prod and 3001 for dev, with the site name', async () => {
     const calls = [];
@@ -166,6 +180,77 @@ describe('tls-cert row', () => {
     await read({ certProbe: probe, env: env({ DEPLOY_ENV: 'dev', SITE_HOST: 'dev.andykeys.me' }) });
     expect(calls[0]).toMatchObject({ host: 'nginx', port: 443, servername: 'andykeys.me' });
     expect(calls[1]).toMatchObject({ host: 'nginx', port: 3001, servername: 'dev.andykeys.me' });
+  });
+});
+
+describe('containers row', () => {
+  it('fresh file, all running → ok with counts', async () => {
+    writeJson('containers-status.json', containers());
+    expect(row(await read(), 'containers')).toMatchObject({
+      state: 'ok', reason: 'ok', label: 'Containers', details: { total: 7, running: 7, problems: '' },
+    });
+  });
+  it('a container down → fail containers-down, naming it', async () => {
+    writeJson('containers-status.json', containers({ result: 'failed', running: 6, problems: 'ollama:exited' }));
+    expect(row(await read(), 'containers')).toMatchObject({ state: 'fail', reason: 'containers-down', details: { running: 6, problems: 'ollama:exited' } });
+  });
+  it('last check over 15 minutes ago → fail stale-check (the cron stopped)', async () => {
+    writeJson('containers-status.json', containers({ finished_at: iso(NOW - 16 * 60 * 1000) }));
+    expect(row(await read(), 'containers')).toMatchObject({ state: 'fail', reason: 'stale-check' });
+  });
+  it('no file → unknown missing (grey: cron not installed yet)', async () => {
+    expect(row(await read(), 'containers')).toMatchObject({ state: 'unknown', reason: 'missing' });
+  });
+  it('problems text is capped and only kept as a string', async () => {
+    writeJson('containers-status.json', containers({ result: 'failed', problems: 'x'.repeat(500) }));
+    expect(row(await read(), 'containers').details.problems).toHaveLength(200);
+    writeJson('containers-status.json', containers({ result: 'failed', problems: { evil: 1 } }));
+    expect(row(await read(), 'containers').details.problems).toBe('');
+  });
+});
+
+describe('log-rotate row', () => {
+  it('ran last night → ok', async () => {
+    writeJson('log-rotate-status.json', logRotate());
+    expect(row(await read(), 'log-rotate')).toMatchObject({ state: 'ok', label: 'Log rotation', lastRunAt: iso(NOW - 9 * H) });
+  });
+  it('failed → fail failed', async () => {
+    writeJson('log-rotate-status.json', logRotate({ result: 'failed', exit_code: 1 }));
+    expect(row(await read(), 'log-rotate')).toMatchObject({ state: 'fail', reason: 'failed' });
+  });
+  it('over 26 hours ago → fail stale', async () => {
+    writeJson('log-rotate-status.json', logRotate({ finished_at: iso(NOW - 27 * H) }));
+    expect(row(await read(), 'log-rotate')).toMatchObject({ state: 'fail', reason: 'stale' });
+  });
+  it('no file → unknown missing', async () => {
+    expect(row(await read(), 'log-rotate')).toMatchObject({ state: 'unknown', reason: 'missing' });
+  });
+});
+
+describe('ai-lab row', () => {
+  it('daemon checked in 10 s ago → ok, with the Claude session and window count', async () => {
+    aiLabStatus(10 * 1000);
+    expect(row(await read(), 'ai-lab')).toMatchObject({
+      state: 'ok', label: 'AI Lab daemon', details: { heartbeatAgeSeconds: 10, sessionRunning: true, windows: 2 },
+    });
+  });
+  it('Claude stopped on purpose is still ok (the daemon is what must run)', async () => {
+    aiLabStatus(10 * 1000, { session: { running: false, windows: [] } });
+    expect(row(await read(), 'ai-lab')).toMatchObject({ state: 'ok', details: { sessionRunning: false, windows: 0 } });
+  });
+  it('no check-in for over a minute → fail not-running-1m', async () => {
+    aiLabStatus(2 * 60 * 1000);
+    expect(row(await read(), 'ai-lab')).toMatchObject({ state: 'fail', reason: 'not-running-1m' });
+  });
+  it('no status file → unknown missing', async () => {
+    expect(row(await read(), 'ai-lab')).toMatchObject({ state: 'unknown', reason: 'missing' });
+  });
+  it('queue folder not mounted → unknown not-configured', async () => {
+    expect(row(await read({ aiLabDir: join(aiLabDir, 'nope') }), 'ai-lab')).toMatchObject({ state: 'unknown', reason: 'not-configured' });
+  });
+  it('garbage status file → unknown unreadable', async () => {
+    writeFileSync(join(aiLabDir, 'status.json'), '{"mode":');
+    expect(row(await read(), 'ai-lab')).toMatchObject({ state: 'unknown', reason: 'unreadable' });
   });
 });
 
@@ -245,7 +330,7 @@ describe('dev-cert row (dev only)', () => {
 
 describe('anyFailed', () => {
   it('false when nothing is red (unknown and off do not count)', async () => {
-    heartbeat(5000); writeJson('backup-status.json', backup());
+    heartbeat(5000); writeJson('backup-status.json', backup()); writeJson('containers-status.json', containers()); aiLabStatus(5000);
     expect((await read({ env: env({ AI_BLOG_SCHEDULE: 'off' }) })).anyFailed).toBe(false);
   });
   it('true when any row failed', async () => {

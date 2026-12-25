@@ -176,6 +176,8 @@ export const AI_LAB_STATUS_MAX_AGE_MS    = 60 * 1000;      // 1 minute
 // storage figures are cached (walking the uploads folder is slow).
 export const JOB_BACKUP_MAX_AGE_MS    = 26 * 60 * 60 * 1000; // 26 hours
 export const JOB_DEV_CERT_MAX_AGE_MS  = 26 * 60 * 60 * 1000; // 26 hours
+export const JOB_LOG_ROTATE_MAX_AGE_MS = 26 * 60 * 60 * 1000; // 26 hours (cron 03:17)
+export const JOB_CONTAINERS_MAX_AGE_MS = 15 * 60 * 1000;      // 15 minutes (cron every 5)
 export const JOB_CERT_WARN_DAYS       = 14;
 export const JOB_DAEMON_STALE_MS      = 5 * 60 * 1000;       // 5 minutes
 export const JOB_CLOCK_SKEW_MS        = 60 * 1000;           // a time this far ahead is not trusted

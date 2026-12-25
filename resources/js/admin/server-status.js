@@ -12,6 +12,10 @@ const REASON_TEXT = {
     'failed':             'Last run failed',
     'stale':              'Last run over 26 hours ago',
     'not-running':        'Not checked in for over 5 minutes',
+    'not-running-1m':     'Not checked in for over a minute',
+    'containers-down':    'Not all running and healthy',
+    'stale-check':        'Last check over 15 minutes ago',
+    'not-configured':     'AI Lab queue folder not mounted',
     'queue-stuck':        'A deploy request has waited over 30 minutes',
     'missing':            'No status file yet',
     'unreadable':         'Status file unreadable',
@@ -59,6 +63,16 @@ function jobDetails(job) {
             if (Number.isFinite(d.queued)) {
                 parts.push(d.queued === 0 ? 'queue empty'
                     : `${d.queued} queued, oldest ${seconds(d.oldestQueuedSeconds ?? 0)}`);
+            }
+            break;
+        case 'containers':
+            if (Number.isInteger(d.total) && Number.isInteger(d.running)) parts.push(`${d.running} of ${d.total} running and healthy`);
+            if (d.problems) parts.push(d.problems);
+            break;
+        case 'ai-lab':
+            if (Number.isFinite(d.heartbeatAgeSeconds)) parts.push(`Checked in ${seconds(d.heartbeatAgeSeconds)} ago`);
+            if (typeof d.sessionRunning === 'boolean') {
+                parts.push(d.sessionRunning ? `Claude running (${d.windows ?? 0} windows)` : 'Claude stopped');
             }
             break;
         default:

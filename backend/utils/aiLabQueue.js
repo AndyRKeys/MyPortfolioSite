@@ -71,8 +71,7 @@ function cleanStatus(raw) {
 // stopped beating) | invalid (unreadable JSON). A stale status is still returned
 // so the page can show the last list; only `online` says whether to trust it.
 // Read through a file handle, like the deploy daemon's features file.
-export async function readStatus({ now = Date.now() } = {}) {
-  const dir = queueDir();
+export async function readStatus({ now = Date.now(), dir = queueDir() } = {}) {
   try {
     await fsPromises.access(dir);
   } catch {

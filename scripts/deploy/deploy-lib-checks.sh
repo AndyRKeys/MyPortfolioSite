@@ -587,6 +587,41 @@ refresh_claude_session() {
   return 0
 }
 
+# ── Ops cron lines for the admin Stats page (#606) ────────────────────────────
+# Two user cron lines, both run from the prod repo: the container status check
+# every 5 minutes and the nightly ops log rotation (each writes a status file
+# the Stats page reads). Same rule as the deploy daemon: installed only after a
+# clean prod deploy, from the prod repo on main, so unmerged code never runs
+# from cron. Each installer is idempotent (one line each) and needs no sudo.
+# Never fatal.
+install_ops_crons() {
+  [ "$DEPLOY_ENV" = "prod" ] || return 0
+  dsection "Ops cron lines (container status, log rotation)"
+  local on
+  on=$(git -C "$REPO_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+  if [ "$on" != "main" ]; then
+    dstatus ops-crons status=skipped reason=not-on-main branch="${on:-detached}"
+    return 0
+  fi
+  local failed="" out rc script
+  for script in scripts/ops/container-check.sh scripts/ops/rotate-ops-logs.sh; do
+    if [ ! -f "$REPO_DIR/$script" ]; then
+      failed+="${failed:+,}$(basename "$script" .sh):missing"; continue
+    fi
+    rc=0
+    out=$(bash "$REPO_DIR/$script" --install-cron 2>&1) || rc=$?
+    printf '%s\n' "$out" | _log_cmd
+    [ "$rc" -eq 0 ] || failed+="${failed:+,}$(basename "$script" .sh):rc=$rc"
+  done
+  if [ -n "$failed" ]; then
+    dwarn "Ops cron lines not all installed ($failed) — the Stats page's Containers or Log rotation row will go stale"
+    dstatus ops-crons status=failed failed="$failed"
+  else
+    dstatus ops-crons status=ok
+  fi
+  return 0
+}
+
 # ── Install host scripts from a dev deploy (#652) ─────────────────────────────
 # deploy.sh --install-host-scripts (dev only; the Deploy page's "Install host
 # scripts" option). After a clean deploy it runs the installers below from the
