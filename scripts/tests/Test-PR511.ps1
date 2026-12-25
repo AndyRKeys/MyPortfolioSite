@@ -188,12 +188,17 @@ Write-Host "`nStep 6: Happy path — upload two files in one request"
 $tmpImg2 = [System.IO.Path]::GetTempFileName() + '.jpg'
 [System.IO.File]::WriteAllBytes($tmpImg2, $jpegBytes)
 
+# The JWT goes to curl.exe in a header file, never as an argument: a command
+# line is readable by other processes (#690). Removed in the finally below.
+$authHdr = [System.IO.Path]::GetTempFileName()
+[System.IO.File]::WriteAllText($authHdr, "Authorization: Bearer $Token`n")
+
 try {
     # Invoke-WebRequest -Form doesn't support duplicate keys; use multipart manually via curl.exe
     $curlArgs = @(
         '-s', '-o', '-', '-w', "`n%{http_code}",
         '-X', 'POST',
-        '-H', "Authorization: Bearer $Token"
+        '-H', "@$authHdr"
     )
     if ($skipCert) { $curlArgs += '-k' }
     $curlArgs += @(
@@ -216,6 +221,8 @@ try {
 } catch {
     Write-Host "  FAIL  Two-file upload threw exception: $($_.Exception.Message)" -ForegroundColor Red
     $failed++
+} finally {
+    Remove-Item $authHdr -ErrorAction SilentlyContinue
 }
 
 # ── Step 7: Memory media list reflects the uploads ────────────────────────────

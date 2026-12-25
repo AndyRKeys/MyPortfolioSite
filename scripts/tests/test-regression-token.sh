@@ -44,7 +44,10 @@ curl() {
     case "$prev" in
       -o) out="$a" ;;
       -X) method="$a" ;;
-      -H) [[ "$a" == Authorization:* ]] && auth="${a#Authorization: Bearer }" ;;
+      # Literal header, or -H @file as test-regression.sh sends secrets (#690)
+      -H) local h="$a"
+          [[ "$a" == @* ]] && h=$(< "${a#@}")
+          [[ "$h" == Authorization:* ]] && auth="${h#Authorization: Bearer }" ;;
     esac
     prev="$a"
     [[ "$a" == http* ]] && url="$a"

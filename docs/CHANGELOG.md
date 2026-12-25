@@ -10,6 +10,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ## Unreleased (dev)
 
+### Fixed
+
+- **#690:** **The regression run no longer puts `SERVICE_KEY` or the test-runner token on a command line.** `scripts/tests/test-regression.sh` passed both to `curl` as `-H` arguments on every dev and prod deploy, where any process on the server could read them through `ps` or `/proc/<pid>/cmdline`. `SERVICE_KEY` matters most: it never expires and skips every rate limit. Both now reach curl as `-H @file` (curl 7.55+; the server has 8.18), from files written with the `printf` builtin under `umask 077` in a `mktemp -d` folder (0700) that the script's `EXIT` trap removes, also on HUP, INT and TERM. Every test, count (dev 48, prod 49), status line and message is unchanged, and neither secret is printed. `scripts/tests/test-deploy-no-secret-argv.sh` now runs the real script with every command it starts logged and fails if a sentinel key or token appears in any argument (it failed 6 of 16 new checks on the old script). The same fix for the admin JWT in `Test-PR511.ps1` and `Test-PR640.ps1` (curl.exe on Windows). `docs/SECURITY.md` gains the rule: no secrets on command lines, files or stdin only.
+
 ---
 
 ## Release 2026-12-25-2
