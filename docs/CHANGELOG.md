@@ -33,6 +33,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 ### Removed
 
 - **#671:** **The old server health monitor is gone.** `scripts/monitoring/monitor.sh`, `install-monitor.sh` and `watch-logs.sh` targeted the pre-Docker setup (PM2, host `postgresql` and `nginx` units, `npm` cache clean-up, a sudoers rule) and pointed at a path that no longer existed; they were never installed on `ak-home-server`. Host health now comes from the admin Stats page (Server, Storage and Containers rows, #534, #606), Glances with Home Assistant (#348), Docker's restart policy and the deploy and `server-update.ps1` container checks (#651). `install-monitor.sh` is off `HOST_SCRIPT_EXCLUDED`, `rotate-ops-logs.sh` no longer lists `~/logs/monitor.log`, and the README, RUNBOOK, INFRASTRUCTURE and PROJECT_ASSESSMENT no longer describe the monitor.
+- **#676:** **The last Pi-era scripts are gone.** `scripts/infra/setup-ssl.ps1` and `setup-nginx-ssl.ps1` (already marked deprecated) and `scripts/infra/debug-network.sh` used PM2 and host `nginx` units that don't exist on `ak-home-server`. TLS is handled by `install-certbot-hooks.sh` (prod) and `dev-cert.sh` (dev); for network checks use the RUNBOOK (`docker compose ps`/`logs`, `ss -ltnp`, the Stats page's TLS certificate row). No script outside `scripts/archive/` refers to PM2 or host nginx/PostgreSQL any more.
 
 ---
 
