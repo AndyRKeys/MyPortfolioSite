@@ -10,6 +10,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ## Unreleased (dev)
 
+### Changed
+
+- **#689:** **Every dev and prod deploy emails its full report, whether it passed, failed or rolled back.** This replaces the prod-only deploy test email (#566), which went out only after a clean prod deploy and carried just the branch, commit and time (`send_deploy_test_email`, `backend/scripts/send-deploy-email.js` and `sendDeployTestEmail` are gone). Subject `✅ <env> deploy COMPLETE — <branch>@<sha>`, `❌ <env> deploy FAILED — <branch>@<sha>` or `↩️ <env> deploy ROLLED BACK <from> → <to>`; the body has the verdict, start and finish time (UK), duration, every `[deploy:…]` line of the report box, the run's warnings and failures (`[WARN]` / `[ERROR]` / `[FAIL]` lines and failed test names, which the report box leaves out; first 100, each cut at 300 characters) and next steps the deploy already prints (e.g. `sudo systemctl restart deploy-daemon`). Text and HTML parts; every value is HTML-escaped (branch names come from git) and emails, JWTs, Bearer tokens and secret-looking `KEY=value` are redacted. It goes out once, from `print_deploy_status`, which every verdict passes through, including early failures that end in the EXIT trap. It is sent from inside the backend container as before (no mail credentials on the host), with the report on stdin, never argv (`backend/scripts/send-deploy-report.js`, `backend/utils/deployReport.js`). Warn-only: it never changes the verdict or exit code, and gives up after 120 s. Status line `[deploy:report-email] status=ok|skipped|failed reason=…`; with no running backend it is `status=skipped reason=no-backend`. On prod it is still the mail delivery check. New `DEPLOY_REPORT_EMAIL=all|failures|off` (default `all` on both, added to both env templates and the Stats page's optional settings); dry runs never mail. Tested by `backend/tests/utils/deployReport.test.js`, `backend/tests/scripts/send-deploy-report.test.js` and `scripts/tests/test-deploy-report-email.sh` (stub `docker`, every verdict path, on the deploy-scripts workflow).
+
 ---
 
 ## Release 2026-12-25-2

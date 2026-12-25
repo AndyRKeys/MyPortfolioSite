@@ -43,7 +43,27 @@ print_deploy_status() {
     "ROLLED BACK") colour="${DEPLOY_YELLOW}${DEPLOY_BOLD}"; icon="↩️ " ;;
     *)             colour="${DEPLOY_RED}${DEPLOY_BOLD}";    icon="❌" ;;
   esac
+  # #689: the report email goes out here, the one place every verdict passes
+  # through, so its status line lands inside this run in the log (before the
+  # banner the deploy history reads). Warn-only: `|| true` also turns off -e
+  # inside it, so a mail problem never changes the verdict or exit code.
+  send_deploy_report_email "$status" || true
   _print_box "$colour" "${icon}  DEPLOY ${status} — ${label} — $(_deploy_timestamp)"
+}
+
+# Final report + verdict at the normal end of deploy.sh (after regression).
+# Usage: print_final_verdict <env-label>
+print_final_verdict() {
+  local env_name="${1:-unknown}"
+  if [ "${DEPLOY_ROLLED_BACK:-0}" = "1" ]; then
+    print_rolled_back_verdict "$env_name"
+  elif [ "${REGRESSION_RC:-0}" -ne 0 ]; then
+    print_deploy_report "$env_name — REGRESSION FAILED"
+    print_deploy_status "FAILED" "$env_name"
+  else
+    print_deploy_report "$env_name"
+    print_deploy_status "COMPLETE" "$env_name"
+  fi
 }
 
 # Final report + verdict for a deploy that rolled back (#584). Shared by the
@@ -71,12 +91,7 @@ print_deploy_report() {
   local lines=()
   while IFS= read -r line; do
     lines+=("$line")
-  done < <(
-    tail -n +"$(( ${DEPLOY_LOG_START:-0} + 1 ))" "$LOG_FILE" 2>/dev/null \
-      | grep -E '^\[deploy:' \
-      | sed 's/\x1b\[[0-9;]*m//g' \
-      | sed 's/ ts=[^ ]*$//'
-  )
+  done < <(_deploy_report_lines)
 
   # Compute width from longest content line (title or any checkpoint line).
   local width=${#_title}
@@ -98,4 +113,124 @@ print_deploy_report() {
   done
   _out_emit "╚${border}╝"
   _out_emit ""
+}
+
+# This run's section of the deploy log (from init_log_banner on), ANSI stripped.
+_deploy_run_log() {
+  tail -n +"$(( ${DEPLOY_LOG_START:-0} + 1 ))" "$LOG_FILE" 2>/dev/null \
+    | sed 's/\x1b\[[0-9;]*m//g' || true
+}
+
+# This run's [deploy:…] checkpoint lines: the rows of the report box.
+_deploy_report_lines() {
+  _deploy_run_log | grep -E '^\[deploy:' | sed 's/ ts=[^ ]*$//' || true
+}
+
+# This run's warnings and failures (#689), which the report box leaves out:
+# [WARN] / [ERROR] / [FAIL] lines, Vitest "FAIL"/"×" test names, Playwright
+# "✘" lines. The deploy timestamp prefix is dropped; checkpoint lines are
+# already in the report. validate_env's dump of the (redacted) .env is left
+# out: no .env value, not even a non-secret one, goes into an email. At most
+# 400 lines (the email shows the first 100).
+_deploy_problem_lines() {
+  _deploy_run_log \
+    | sed -E 's/^\[[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8}\] //' \
+    | grep -vE '^\[deploy:' \
+    | grep -E '\[(WARN|ERROR|FAIL)\]|^[[:space:]]*(FAIL|×|✗|✘)[[:space:]]' \
+    | awk '
+        /Current \.env contents/ { print "❌ [ERROR] (.env contents left out of the email: see the deploy log on the server)"; dump = 1; next }
+        dump && /\[ERROR\]   (file: |  )/ { next }
+        { dump = 0; print }' \
+    | head -n 400 || true
+}
+
+# ── Deploy report email (#689)
+# One email per deploy, dev and prod, whatever the verdict: the full report
+# (every [deploy:…] line), this run's warnings and failures, and next steps.
+# Called once, by print_deploy_status. Sent from INSIDE the backend container
+# (mail credentials never reach the host); the report goes in on stdin, never
+# argv. Warn-only and never fatal. Prints one status line:
+#   [deploy:report-email] status=ok|skipped|failed reason=…
+# DEPLOY_REPORT_EMAIL=all (default) | failures (FAILED / ROLLED BACK only) | off.
+# Dry runs never mail. On prod this is also the mail delivery check (was #566's
+# prod-only deploy test email).
+# Usage: send_deploy_report_email <COMPLETE|FAILED|ROLLED BACK|DRY RUN>
+_DEPLOY_REPORT_EMAILED=0
+send_deploy_report_email() {
+  local verdict="${1:-FAILED}"
+  # Once per deploy: an early failure path prints FAILED, then the EXIT trap again
+  [ "$_DEPLOY_REPORT_EMAILED" = "1" ] && return 0
+  _DEPLOY_REPORT_EMAILED=1
+
+  if [ "${DRY_RUN:-0}" = "1" ] || [ "$verdict" = "DRY RUN" ]; then
+    dstatus report-email status=skipped reason=dry-run
+    return 0
+  fi
+
+  local mode="${DEPLOY_REPORT_EMAIL:-all}"
+  case "$mode" in
+    all|failures|off) ;;
+    *) dwarn "DEPLOY_REPORT_EMAIL='${mode}' is not all, failures or off — using all"; mode=all ;;
+  esac
+  if [ "$mode" = "off" ]; then
+    dstatus report-email status=skipped reason=off
+    return 0
+  fi
+  if [ "$mode" = "failures" ] && [ "$verdict" = "COMPLETE" ]; then
+    dstatus report-email status=skipped reason=failures-only
+    return 0
+  fi
+
+  local svc="${BACKEND_SERVICE:-backend}"
+  if [ -z "$(dc ps -q --status running "$svc" 2>/dev/null)" ]; then
+    dstatus report-email status=skipped reason=no-backend verdict="${verdict// /-}"
+    dwarn "Deploy report email not sent: no running $svc container to send it from — the log is the record: $LOG_FILE"
+    return 0
+  fi
+
+  local sha
+  sha=$(git -C "${REPO_DIR}" rev-parse --short HEAD 2>/dev/null || echo unknown)
+  [ -n "${NEW_SHA:-}" ] && [ "${NEW_SHA}" != "none" ] && sha="${NEW_SHA:0:7}"
+
+  local report; report=$(mktemp) || { dstatus report-email status=failed reason=mktemp; return 0; }
+  {
+    echo "DEPLOY-REPORT v1"
+    echo "verdict: ${verdict}"
+    echo "env: ${DEPLOY_ENV:-unknown}"
+    echo "branch: ${BRANCH:-unknown}"
+    echo "sha: ${sha}"
+    echo "from: ${ROLLBACK_FROM_SHA:-}"
+    echo "to: ${ROLLBACK_TO_SHA:-}"
+    echo "started: ${DEPLOY_STARTED_AT:-}"
+    echo "finished: $(date +%s)"
+    echo "log: ${LOG_FILE/#$HOME/\~}"
+    echo "@@report"
+    _deploy_report_lines
+    echo "@@problems"
+    _deploy_problem_lines
+  } > "$report"
+
+  # Bounded: a hung transport must not hold the deploy (and its lock) open
+  local out rc=0
+  out=$(timeout "${DEPLOY_REPORT_EMAIL_TIMEOUT:-120}" docker compose -f "$COMPOSE_FILE" \
+          exec -T "$svc" node scripts/send-deploy-report.js < "$report" 2>&1) || rc=$?
+  rm -f "$report"
+  printf '%s\n' "$out" >> "$LOG_FILE"
+
+  local line reason
+  line=$(printf '%s\n' "$out" | grep -o '\[deploy-report-email\] status=.*' | tail -1)
+  reason=$(printf '%s' "$line" | sed -n 's/.*reason=//p')
+  case "$line" in
+    *status=ok*)
+      dstatus report-email status=ok verdict="${verdict// /-}" ;;
+    *status=skipped*)
+      dstatus report-email status=skipped reason="${reason:-unknown}"
+      dwarn "Deploy report email skipped (${reason:-unknown}) — mail delivery NOT verified" ;;
+    *)
+      [ "$rc" -eq 124 ] && reason="timeout"
+      dstatus report-email status=failed reason="$(printf '%s' "${reason:-exit-$rc}" | tr ' ' '-' | cut -c1-80)"
+      dwarn "Deploy report email FAILED — magic-link and alert emails may not deliver either."
+      dwarn "  ${line:-no [deploy-report-email] line (exit $rc); output is in $LOG_FILE}" ;;
+  esac
+  return 0
 }
