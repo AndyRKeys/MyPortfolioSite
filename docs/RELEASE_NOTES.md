@@ -1,5 +1,44 @@
 # Release Notes
 
+## Release 2026-12-25
+
+**Released:** 2026-12-25  
+**Branch:** release/2026-12-25  
+**PR:** #670  
+**Closes:** #636, #650, #651, #652, #660, #664
+
+### Summary
+
+Public pages get a **Christmas theme** that switches itself on every December and off on 1 January: a festive header with snow and twinkling lights, red and green accents and falling snow, with a ❄ button to stop it. AI Lab **New session** now starts Claude with superpowers and a project recap. The GitHub page shows true totals past 100. Deploys keep Ollama running, and a dev rollback no longer deletes other containers. The dev Deploy page can install host scripts from a branch.
+
+### Features
+
+- feat(#664): Christmas theme on the public pages from 1 to 31 December, by the visitor's date. Snow can be stopped with ❄ (remembered). Reduced motion gets no snow or twinkle, and admin pages are never themed. `?christmas=1` / `?christmas=0` force it for testing (#666)
+- feat(#660): AI Lab **New session** starts Claude with `/superpowers:using-superpowers` and a "familiarise yourself and recap" prompt. `STARTUP_PROMPTS=off` turns it off (#661)
+- feat(#652): **Install host scripts** deploy option on the dev Deploy page refreshes the AI Lab launcher and daemon from the deployed branch. Dev only, refused on prod. Both Deploy pages show which branch the host scripts came from (#659)
+
+### Bug Fixes
+
+- fix(#636): the GitHub page's issue, PR and commit counts show true totals instead of stopping at 100 (or 30). Recent commits still lists 30 (#657)
+- fix(#650): a dev rollback's last level removes only this project's containers and images, not every stopped container on the server (#658)
+
+### Ops / Infra
+
+- ops(#651): every deploy checks that the `ollama` container is running and starts or recreates it (pinned `ollama/ollama:0.31.2`). Warning only. `server-update.ps1` lists any always-on container that isn't running after an update and spots when the GPU driver needs a reboot (#658)
+- chore(#647): DOMPurify 3.5.1 → 3.5.2 (vendored)
+
+### Breaking Changes / Deployment Notes
+
+No manual steps are expected. No migrations. The image is rebuilt as usual, and the new CSS and JS reach browsers straight away (`?v=` cache-busting).
+
+1. **Host scripts:** the clean prod deploy of `main` refreshes the AI Lab launcher and daemon, as before. The Deploy page's "Host scripts" line should then show `main` instead of the feature branch installed during dev testing. If the deploy log shows `restart=needed`, the refresh restarts `claude-lab` itself; no sudo is needed.
+2. **Deploy daemon:** it is already running the #659 version (`options=…install_host_scripts`). Only if the deploy log shows `daemon-install status=installed restart=needed`, run `sudo systemctl restart deploy-daemon` (RUNBOOK §0).
+3. **Ollama (#651):** the pinned `ollama/ollama:0.31.2` tag already exists on the host. The deploy log should show `[deploy:ollama] status=ok`.
+4. **`server-update.ps1` (#651)** runs from your Windows copy of the repo: pull `main` there to get the container and GPU checks.
+5. Roll back as usual.
+
+---
+
 ## Release 2026-12-24
 
 **Released:** 2026-12-24  

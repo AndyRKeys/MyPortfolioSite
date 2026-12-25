@@ -10,6 +10,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ## Unreleased (dev)
 
+---
+
+## Release 2026-12-25
+
+First release since 2026-12-24 (#655).
+
 ### Added
 
 - **#664:** **Christmas theme on the public pages, every December.** From 1 to 31 December (by the visitor's own date) every public page gets a red-to-green header with snow settled on top, a string of twinkling lights, a dark red nav bar, red and green accents, and gently falling snow; on 1 January it goes back automatically, no deploy needed. Light and dark mode both work and text colours don't change. A ❄ button beside the dark mode button stops or starts the snow and is remembered (`localStorage` key `snow`); with reduced motion on there is no snow, no twinkling and no ❄ button. Admin pages are never themed. `?christmas=1` / `?christmas=0` force it on or off for testing. New `resources/js/season.js`, loaded in the `<head>` of the ten public pages; styles under `[data-season="christmas"]` in `styles.css`. Tested by the new Playwright spec `tests/e2e/christmas-theme.spec.js` (Chromium + Firefox), which runs with the deploy's public pages check; three themed pages were added to `public-pages.spec.js`.
@@ -21,6 +27,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 - **#650:** **A dev rollback no longer deletes other containers on the server.** The rollback's level 3 ran `docker system prune -f`, which removes every stopped container on the host, plus unused networks and build cache; it most likely deleted the stopped `ollama` container after the 2026-12-18 NVIDIA driver update. Level 3 now removes only the dev Compose project's own containers and the images Compose built for it (`com.docker.compose.project=portfolio_dev` label), and logs them first: `[deploy:rollback-prune] project=… removing=<containers> images=<images>`. Without a project name it prunes nothing. Prod still stops at level 2. The Ollama commands in `docs/INFRASTRUCTURE.md`, `migration-restore.sh` and `migration-capture.sh` now publish the API only on `127.0.0.1` and the docker0 address `172.17.0.1`, not on all interfaces (#649), and the disk-space tips no longer suggest `docker system prune`. RUNBOOK "Rolling back a bad deploy" lists the levels.
 - **#636:** **The GitHub page shows true totals.** The Repository Overview counted the items on one page of GitHub results, so issue and PR counts stopped at 100 (and closed issues lost the PRs on that page) and Commits always showed 30. `/api/github/activity` now takes issue, merged-PR and total-PR counts from the Search API's `total_count`, and the commit total (on `main`) and open PRs from the `Link` header's last page with `per_page=1`. A refresh makes 4 core and 4 search requests (was 5 core), within the unauthenticated limits, and is still cached for 10 minutes. The response adds `commitStats: { total, recent }`; the card reads **Commits**. A count GitHub refuses comes back `null` and shows **—**, while the rest of the page loads; such a result is cached for 1 minute, not 10. Each failure logs `[github] GitHub API request failed` with status, path, GitHub's message and rate-limit headers, or `[github] count unavailable` with the count's name.
+
+### Changed
+
+- **#647:** Vendored DOMPurify (sanitises rendered Markdown in posts and Workspace notes) updated from 3.5.1 to 3.5.2 (Dependabot).
 
 ---
 
