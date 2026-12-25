@@ -124,6 +124,96 @@ html {
     }
 }
 
+/* ── Christmas theme (#664)
+   season.js sets data-season="christmas" on <html> in December (public pages
+   only). Only the header, nav and accents change; text colours never do. */
+:root[data-season="christmas"] {
+    --color-header-bg: linear-gradient(135deg, #5a0f12 0%, #1d3b26 100%);
+    --color-nav-bg: #2a1214;
+    --color-accent: #c0392b;
+    --color-accent-hover: #a93226;
+    --color-link: #a52a2a;
+    --color-button: #1e7a46;
+    --color-timeline-marker-current: #c0392b;
+}
+
+/* Dark keeps the same header, nav and accents (white text reads on them);
+   only links need a lighter red on dark surfaces */
+:root[data-theme="dark"][data-season="christmas"] {
+    --color-link: #ff8a80;
+}
+
+/* The accent stays deep red for white-text buttons and tags, but where it
+   colours text it is too dark on the dark page: use the light red there */
+[data-theme="dark"][data-season="christmas"] .contact-info a,
+[data-theme="dark"][data-season="christmas"] .footer-links a,
+[data-theme="dark"][data-season="christmas"] .stat-count,
+[data-theme="dark"][data-season="christmas"] .timeline-link,
+[data-theme="dark"][data-season="christmas"] .post-markdown a,
+[data-theme="dark"][data-season="christmas"] .timeline-content a:hover h3,
+[data-theme="dark"][data-season="christmas"] .search-result-link:hover .search-result-title {
+    color: var(--color-link);
+}
+
+[data-season="christmas"] body > header {
+    position: relative;
+    overflow: hidden;
+    padding-bottom: 60px; /* room for the lights */
+}
+
+/* Snow settled along the top edge */
+[data-season="christmas"] body > header::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 12px;
+    background:
+        radial-gradient(circle at 10px 0, #fff 10px, transparent 10.5px) 0 0 / 20px 12px repeat-x,
+        linear-gradient(#fff, #fff) 0 0 / 100% 4px no-repeat;
+    opacity: 0.95;
+    pointer-events: none;
+}
+
+/* A string of lights under the title: four colours, twinkling in turn */
+[data-season="christmas"] body > header::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 14px;
+    height: 16px;
+    background:
+        radial-gradient(circle, #ff4d4d 5px, transparent 5.5px) 0 0 / 80px 16px repeat-x,
+        radial-gradient(circle, #ffd24d 5px, transparent 5.5px) 20px 0 / 80px 16px repeat-x,
+        radial-gradient(circle, #4dff88 5px, transparent 5.5px) 40px 0 / 80px 16px repeat-x,
+        radial-gradient(circle, #4db8ff 5px, transparent 5.5px) 60px 0 / 80px 16px repeat-x,
+        linear-gradient(rgba(255, 255, 255, 0.25), rgba(255, 255, 255, 0.25)) 0 3px / 100% 1px no-repeat;
+    pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    [data-season="christmas"] body > header::after {
+        animation: ak-twinkle 1.6s ease-in-out infinite alternate;
+    }
+}
+
+@keyframes ak-twinkle {
+    from { filter: brightness(1); opacity: 1; }
+    to   { filter: brightness(0.6); opacity: 0.6; }
+}
+
+/* Falling snow: over the page, under the sticky nav, never catching clicks */
+#snow-canvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 98;
+}
+
 /* Default for links with no colour of their own */
 a {
     color: var(--color-link);
@@ -1567,7 +1657,8 @@ details.deploy-run + details.deploy-run {
     }
 
     /* dark mode toggle in collapsed nav */
-    .nav li #dark-mode-toggle {
+    .nav li #dark-mode-toggle,
+    .nav li #snow-toggle {
         width: 100%;
         text-align: left;
         border-radius: 0;
@@ -1662,7 +1753,8 @@ details.deploy-run + details.deploy-run {
 
 /* ── Dark mode toggle button ──────────────────────────────────────────────── */
 
-#dark-mode-toggle {
+#dark-mode-toggle,
+#snow-toggle {
     background: transparent;
     border: none;
     color: var(--color-nav-text);
@@ -1677,7 +1769,8 @@ details.deploy-run + details.deploy-run {
     align-items: center;
 }
 
-#dark-mode-toggle:hover {
+#dark-mode-toggle:hover,
+#snow-toggle:hover {
     opacity: 0.75;
     background: transparent;
 }

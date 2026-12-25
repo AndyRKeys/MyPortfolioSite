@@ -292,13 +292,15 @@ Two scripts have been migrated from Puppeteer to **Playwright** (#527 — proof-
 
 | npm script | Runner | Spec / Script | What it verifies |
 |---|---|---|---|
-| `test:public-pages` | **Playwright** | `tests/e2e/public-pages.spec.js` | All public pages load without unhandled JS exceptions (Chromium + Firefox) |
+| `test:public-pages` | **Playwright** | `tests/e2e/public-pages.spec.js`, `tests/e2e/christmas-theme.spec.js` | All public pages load without unhandled JS exceptions (Chromium + Firefox), including three pages with the Christmas theme forced on; the Christmas theme (#664) switches on only in December, its ❄ toggle is remembered, reduced motion gets no snow, the snow never catches clicks, text colours don't change and admin pages never load it |
 | `test:error-logger:all-pages` | **Playwright** | `tests/e2e/error-logger-all-pages.spec.js` | Logger initialises on every public page (Chromium + Firefox) |
 | `test:error-logger` | Puppeteer | `scripts/tests/test-error-logger.js` | Error logger initialises and reports on the `/api/debug/test-errors` page |
 | `test:error-logger:browser` | Puppeteer | `scripts/tests/test-error-logger-browser.js` | Behavioural **contracts** (see below) via request interception |
 | `test:csp-violations` | Puppeteer | `scripts/tests/test-csp-violations.js` | No first-party CSP violations on any page — catches missing allowlist entries (#341) |
 | `test:admin-e2e-csp` | Puppeteer | `scripts/tests/test-admin-e2e-csp.js` | Authenticated admin interactions (Nominatim geocoding etc.) produce no CSP violations (#342) |
 | `test:admin-e2e` | Puppeteer | `scripts/tests/test-admin-e2e.js` | Full admin CRUD E2E — blog create/delete, travel create/delete, deploy panel smoke (#175); also checks for unhandled JS exceptions on load and during interactions (#397) |
+
+**Christmas theme (#664).** `christmas-theme.spec.js` uses `?christmas=1` / `?christmas=0` to force the theme on or off, so it passes in any month. To see it by hand outside December, open any public page with `?christmas=1`.
 
 ### Running Playwright specs
 
