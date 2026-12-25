@@ -23,10 +23,11 @@ const SMTP_LOGIN = ['SMTP_USER', 'SMTP_PASS'];
 export const OPTIONAL_ENV = [
   'ERROR_WEBHOOK_URL',   // error alerts to a webhook
   'SERVICE_KEY',         // regression runner's rate-limit exemption
-  'SERVICE_JWT_SECRET',  // service tokens for deploys
+  'SERVICE_JWT_SECRET',  // scoped service tokens: deploy webhook, regression run (#615)
   'ANTHROPIC_API_KEY',   // AI drafts fallback when Ollama is down
   'GITHUB_TOKEN',        // higher GitHub API limit for the scheduler
   'GITHUB_READ_TOKEN',   // AI Lab GitHub card (#654); unset shares 60 req/h with the homepage widget
+  'ALLOW_TEST_RUNNER_TOKENS', // test-runner tokens off the dev site (#615); unset = dev only
 ];
 
 const isSet = (env, k) => env[k] !== undefined && env[k] !== null && String(env[k]).trim() !== '';

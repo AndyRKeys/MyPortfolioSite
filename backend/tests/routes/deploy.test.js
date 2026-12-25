@@ -149,12 +149,14 @@ describe('GET /deploy/status — authenticateDeploy', () => {
 // ── Service token rejected by admin-only route ────────────────────────────────
 
 describe('POST /posts — service token does not grant admin access', () => {
-  it('returns 401 when a service JWT is used on an admin-only route', async () => {
+  // 403 since #615: a valid service token on a route that doesn't list its scope
+  it('returns 403 when a deploy-webhook JWT is used on a route that does not accept it', async () => {
     const res = await request(app)
       .post('/posts')
       .set('Authorization', `Bearer ${serviceToken()}`)
       .send({ title: 'Injected post', body_markdown: '# Hack' });
-    expect(res.status).toBe(401);
+    expect(res.status).toBe(403);
+    expect(res.body.error).toMatch(/scope/i);
   });
 });
 

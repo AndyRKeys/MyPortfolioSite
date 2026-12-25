@@ -6,9 +6,11 @@
  * that call external origins (Nominatim geocoding etc.). Listens for
  * `securitypolicyviolation` events and fails if any first-party violation fires.
  *
- * Auth: mints a short-lived JWT from JWT_SECRET (same technique as the
- * regression suite) and injects it into localStorage.adminToken — no passkey
- * ceremony or CDP virtual authenticator needed. isAdminSession() in
+ * Auth: mints a short-lived admin JWT from JWT_SECRET and injects it into
+ * localStorage.adminToken — no passkey ceremony or CDP virtual authenticator
+ * needed. A listed exception to #615 (docs/SECURITY.md → Service tokens): the
+ * admin dashboard it loads calls stats and other admin-only routes, which the
+ * scoped test-runner token must never reach. isAdminSession() in
  * auth-utils.js reads from localStorage, so the admin page behaves fully
  * authenticated.
  *
@@ -52,7 +54,7 @@ if (!JWT_SECRET) {
 }
 
 // Mint a short-lived JWT. 5m is ample for the test; limits exposure if the
-// token ever appeared in logs. userId 'e2e-test' matches the regression suite.
+// token ever appeared in logs. userId 'e2e-test' matches test-admin-e2e.js.
 const testToken = jwt.sign({ userId: 'e2e-test' }, JWT_SECRET, { expiresIn: '5m' });
 
 // ISP-injected inline-script noise filter — same policy as test-csp-violations.js.

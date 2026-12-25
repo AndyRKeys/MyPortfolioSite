@@ -4,7 +4,8 @@ import multer from 'multer';
 import os from 'os';
 import path from 'path';
 import { pool } from '../db/pool.js';
-import { authenticate } from '../middleware/authenticate.js';
+import { authenticate, authenticateAllowing } from '../middleware/authenticate.js';
+import { SERVICE_SCOPES } from '../utils/serviceToken.js';
 import { resolveUser } from '../middleware/resolveUser.js';
 import { rateLimit } from 'express-rate-limit';
 import { rateLimiterOptions } from '../middleware/rateLimiter.js';
@@ -33,6 +34,11 @@ const travelRateLimit = rateLimit(rateLimiterOptions({
   limit:    TRAVEL_RATE_LIMIT,
   keyType:  'travel',
 }));
+
+// Admin JWT, or the regression suite's test-runner token on the CRUD routes
+// (#615). Bulk photos, import and media delete stay admin only. Not exempt
+// from travelRateLimit: exemptIfTrusted checks admin JWTs only.
+const authenticateOrTestRunner = authenticateAllowing(SERVICE_SCOPES.TEST_RUNNER);
 
 // Single template for the travel column list (#522 M5) — the public variant
 // rounds coordinates to ~1km precision for privacy. Any new column added here
@@ -168,7 +174,7 @@ router.get('/', travelRateLimit, resolveUser, publicCache(60), async (req, res, 
 });
 
 // Admin: all travel posts including drafts
-router.get('/all', travelRateLimit, resolveUser, authenticate, noStore, async (req, res, next) => {
+router.get('/all', travelRateLimit, resolveUser, authenticateOrTestRunner, noStore, async (req, res, next) => {
   try {
     const result = await pool.query(
       `SELECT ${TRAVEL_COLS}
@@ -184,7 +190,7 @@ router.get('/all', travelRateLimit, resolveUser, authenticate, noStore, async (r
 });
 
 // Admin: single travel post by id (includes drafts)
-router.get('/admin/:id', travelRateLimit, resolveUser, authenticate, async (req, res, next) => {
+router.get('/admin/:id', travelRateLimit, resolveUser, authenticateOrTestRunner, async (req, res, next) => {
   try {
     const result = await pool.query(
       `SELECT ${TRAVEL_COLS} FROM posts p WHERE p.id = $1 AND p.post_type = 'travel'`,
@@ -215,7 +221,7 @@ router.get('/:id', travelRateLimit, resolveUser, publicCache(300), async (req, r
 });
 
 // Admin: create travel post
-router.post('/', travelRateLimit, resolveUser, authenticate, validate(CreateTravelSchema), async (req, res, next) => {
+router.post('/', travelRateLimit, resolveUser, authenticateOrTestRunner, validate(CreateTravelSchema), async (req, res, next) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -240,7 +246,7 @@ router.post('/', travelRateLimit, resolveUser, authenticate, validate(CreateTrav
 });
 
 // Admin: update travel post
-router.put('/:id', travelRateLimit, resolveUser, authenticate, validate(UpdateTravelSchema), async (req, res, next) => {
+router.put('/:id', travelRateLimit, resolveUser, authenticateOrTestRunner, validate(UpdateTravelSchema), async (req, res, next) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -307,7 +313,7 @@ router.put('/:id', travelRateLimit, resolveUser, authenticate, validate(UpdateTr
 });
 
 // Admin: delete travel post (CASCADE removes post_media rows)
-router.delete('/:id', travelRateLimit, resolveUser, authenticate, async (req, res, next) => {
+router.delete('/:id', travelRateLimit, resolveUser, authenticateOrTestRunner, async (req, res, next) => {
   try {
     const result = await pool.query(
       `DELETE FROM posts WHERE id = $1 AND post_type = 'travel' RETURNING id, title`,
