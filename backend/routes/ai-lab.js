@@ -104,18 +104,38 @@ router.get('/status', aiLabReadLimit, authenticate, async (_req, res, next) => {
 // Open issues and PRs for GITHUB_REPO, read live from GitHub (#654) and held in memory
 // briefly: nothing is stored. Takes no input from the browser. Works on dev and prod
 // alike, since it only reads GitHub. Titles, labels and branch names are never logged.
-let githubCache = null; // { view, expiresAt }
+let githubCache    = null; // { view, expiresAt }
+let githubInFlight = null; // the running cold-cache fetch, shared by concurrent requests
 
 /** Clears the in-memory GitHub view (tests). */
 export function resetGithubCache() {
-  githubCache = null;
+  githubCache    = null;
+  githubInFlight = null;
 }
 
-// A partial view (some PR details failed) is retried after the short TTL either way;
-// a failure is never cached, so the next request tries GitHub again.
+// A rate-limited view (some PR details refused for the rate limit) waits the long TTL
+// even with a token, so refreshing cannot drain the budget the public homepage widget
+// shares. Any other partial view is retried after the short TTL. A failure is never
+// cached, so the next request tries GitHub again.
 function githubTtl(view, authenticated) {
+  if (view.rateLimited) return AI_LAB_GITHUB_CACHE_ANON_MS;
   if (view.partial) return AI_LAB_GITHUB_CACHE_MS;
   return authenticated ? AI_LAB_GITHUB_CACHE_MS : AI_LAB_GITHUB_CACHE_ANON_MS;
+}
+
+// One fetch at a time: a request that arrives while one runs awaits the same promise.
+function loadGithubView(token, authenticated) {
+  if (!githubInFlight) {
+    githubInFlight = fetchRepoView({ token })
+      .then((view) => {
+        githubCache = { view, expiresAt: Date.now() + githubTtl(view, authenticated) };
+        return view;
+      })
+      .finally(() => { githubInFlight = null; });
+  } else {
+    logger.info({ authenticated }, '[ai-lab/github] joined in-flight fetch');
+  }
+  return githubInFlight;
 }
 
 router.get('/github', aiLabReadLimit, authenticate, async (_req, res) => {
@@ -128,12 +148,15 @@ router.get('/github', aiLabReadLimit, authenticate, async (_req, res) => {
   }
 
   try {
-    const view = await fetchRepoView({ token });
-    githubCache = { view, expiresAt: Date.now() + githubTtl(view, authenticated) };
+    const view = await loadGithubView(token, authenticated);
     logger.info({ cached: false, authenticated }, '[ai-lab/github] served');
     res.json({ ...view, cached: false });
   } catch (err) {
-    logger.warn({ status: err.status, rateLimited: Boolean(err.rateLimited) }, '[ai-lab/github] GitHub unavailable');
+    // err.message holds only API paths and numbers, never titles or branch names
+    logger.warn(
+      { status: err.status, rateLimited: Boolean(err.rateLimited), err: err.message },
+      '[ai-lab/github] GitHub unavailable',
+    );
     res.status(502).json({
       error: err.rateLimited ? 'GitHub rate limit reached — set GITHUB_READ_TOKEN' : 'Could not reach GitHub',
     });

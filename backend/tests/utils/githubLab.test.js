@@ -283,6 +283,55 @@ describe('fetchRepoView', () => {
     expect(view.partial).toBe(true);
   });
 
+  it('marks the view rateLimited when a detail call hits the rate limit', async () => {
+    const { fetchImpl } = makeFetch({
+      pulls:     [makePull(22)],
+      overrides: { '/pulls/22/reviews': jsonResponse({ message: 'API rate limit exceeded' }, 403, { 'x-ratelimit-remaining': '0' }) },
+    });
+    const view = await fetchRepoView({ fetchImpl });
+
+    expect(view.pulls[0].review).toBeNull();
+    expect(view.partial).toBe(true);
+    expect(view.rateLimited).toBe(true);
+  });
+
+  it('keeps rateLimited false when a detail call fails for another reason', async () => {
+    const { fetchImpl } = makeFetch({
+      pulls:     [makePull(23)],
+      overrides: { '/pulls/23/reviews': jsonResponse({ message: 'Forbidden' }, 403, { 'x-ratelimit-remaining': '42' }) },
+    });
+    const view = await fetchRepoView({ fetchImpl });
+
+    expect(view.partial).toBe(true);
+    expect(view.rateLimited).toBe(false);
+  });
+
+  it('marks issuesLimited when the issues list fills the page', async () => {
+    const issues = Array.from({ length: 50 }, (_, i) => makeIssue(300 + i));
+    const { fetchImpl } = makeFetch({ issues });
+    const view = await fetchRepoView({ fetchImpl });
+    expect(view.issues).toHaveLength(50);
+    expect(view.issuesLimited).toBe(true);
+  });
+
+  it('marks issuesLimited by the raw page size, counting PRs the list returned', async () => {
+    const issues = [
+      ...Array.from({ length: 45 }, (_, i) => makeIssue(400 + i)),
+      ...Array.from({ length: 5 }, (_, i) => makeIssue(500 + i, { pull_request: {} })),
+    ];
+    const { fetchImpl } = makeFetch({ issues });
+    const view = await fetchRepoView({ fetchImpl });
+    expect(view.issues).toHaveLength(45);
+    expect(view.issuesLimited).toBe(true);
+  });
+
+  it('keeps issuesLimited false below the page size', async () => {
+    const { fetchImpl } = makeFetch();
+    const view = await fetchRepoView({ fetchImpl });
+    expect(view.issuesLimited).toBe(false);
+    expect(view.rateLimited).toBe(false);
+  });
+
   it('rejects with a rate-limited 502 when the pulls list hits the rate limit', async () => {
     const { fetchImpl } = makeFetch({
       overrides: { '/pulls': jsonResponse({ message: 'API rate limit exceeded' }, 403, { 'x-ratelimit-remaining': '0' }) },

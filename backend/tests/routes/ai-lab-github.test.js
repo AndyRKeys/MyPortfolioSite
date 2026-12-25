@@ -117,6 +117,68 @@ describe('GET /ai-lab/github', () => {
     expect(fetchRepoView).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ['no token', undefined],
+    ['a token', 't0k'],
+  ])('keeps a rate-limited partial result for 10 minutes with %s', async (_label, token) => {
+    if (token) process.env.GITHUB_READ_TOKEN = token;
+    fetchRepoView.mockResolvedValue(view({ authenticated: Boolean(token), partial: true, rateLimited: true }));
+    await get();
+    at(61 * 1000);
+    expect((await get()).body.cached).toBe(true);
+    expect(fetchRepoView).toHaveBeenCalledTimes(1);
+    at(10 * 60 * 1000 + 1000);
+    expect((await get()).body.cached).toBe(false);
+    expect(fetchRepoView).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares one in-flight fetch between concurrent requests on a cold cache', async () => {
+    let release;
+    fetchRepoView.mockImplementation(() => new Promise((resolve) => { release = () => resolve(view()); }));
+    const first  = get().then((r) => r);
+    const second = get().then((r) => r);
+    // Let both requests reach the handler before GitHub answers
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    await new Promise((r) => setTimeout(r, 50));
+    release();
+    const [a, b] = await Promise.all([first, second]);
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+    expect(fetchRepoView).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the shared fetch after a failure so the next request tries again', async () => {
+    let reject;
+    fetchRepoView.mockImplementationOnce(() => new Promise((_resolve, rej) => {
+      reject = () => rej(Object.assign(new Error('boom'), { status: 502 }));
+    }));
+    const first  = get().then((r) => r);
+    const second = get().then((r) => r);
+    await vi.waitFor(() => expect(reject).toBeTypeOf('function'));
+    await new Promise((r) => setTimeout(r, 50));
+    reject();
+    const [a, b] = await Promise.all([first, second]);
+    expect(a.status).toBe(502);
+    expect(b.status).toBe(502);
+    expect(fetchRepoView).toHaveBeenCalledTimes(1);
+
+    const next = await get();
+    expect(next.status).toBe(200);
+    expect(fetchRepoView).toHaveBeenCalledTimes(2);
+  });
+
+  it('logs the error message when GitHub is unavailable', async () => {
+    const { logger } = await import('../../utils/logger.js');
+    const warn = vi.spyOn(logger, 'warn');
+    fetchRepoView.mockRejectedValueOnce(new Error('GitHub list request failed (500) for /issues'));
+    await get();
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ err: 'GitHub list request failed (500) for /issues' }),
+      '[ai-lab/github] GitHub unavailable',
+    );
+    warn.mockRestore();
+  });
+
   it('answers 502 with the rate-limit hint when GitHub is rate limited', async () => {
     fetchRepoView.mockRejectedValue(Object.assign(new Error('rate limited'), { status: 502, rateLimited: true }));
     const res = await get();

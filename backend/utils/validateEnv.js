@@ -68,7 +68,7 @@ export function validateEnvOrExit(logger, env = process.env, exit = process.exit
 // Vars the app works without, but worse. Missing ones are logged as warnings at
 // startup; the app still boots. Each maps to the reason shown in the warning.
 const RECOMMENDED_REASONS = {
-  GITHUB_READ_TOKEN: 'the AI Lab GitHub card reads GitHub unauthenticated (60 requests an hour, cached 10 min). '
+  GITHUB_READ_TOKEN: 'the AI Lab GitHub card reads GitHub unauthenticated (60 requests an hour, shared with the public homepage GitHub widget, cached 10 min). '
     + 'See RUNBOOK secrets table (#654).',
 };
 

@@ -5,7 +5,8 @@
  * fetch makes 2 list calls plus 3 detail calls (mergeable state, check
  * runs, reviews) for each of the first AI_LAB_GITHUB_PR_DETAIL_LIMIT PRs.
  * A failed list call fails the whole view (502); a failed detail call
- * only nulls that field and marks the view partial.
+ * only nulls that field and marks the view partial, and also rateLimited
+ * when GitHub refused it because the rate limit is used up.
  *
  * Logs carry counts, `authenticated`, status codes and the rate-limit
  * remaining only: titles, bodies, labels and branch names are never
@@ -100,12 +101,16 @@ async function ghGet(path, { logPath, kind, token, fetchImpl }) {
   }
 }
 
-/** Runs one detail lookup; on failure returns null and flags the view partial. */
+/**
+ * Runs one detail lookup; on failure returns null and flags the view
+ * partial (and rateLimited when the rate limit is used up).
+ */
 async function optionalDetail(state, fn) {
   try {
     return await fn();
   } catch (err) {
     state.partial = true;
+    if (err.rateLimited) state.rateLimited = true;
     if (err.status !== 502) {
       // ghGet already logged HTTP/network failures; this is a malformed body
       logger.warn({ err: err.message }, '[ai-lab/github] GitHub detail response unusable — detail');
@@ -190,11 +195,13 @@ export async function fetchRepoView({ token, fetchImpl = globalThis.fetch } = {}
     ghGet(`${repo}/pulls?state=open&sort=updated&direction=desc&per_page=${AI_LAB_GITHUB_PR_LIMIT}`, list('/pulls')),
   ]);
 
+  // The issues list counts PRs too, so a full raw page means more may exist
+  const issuesLimited = issuesRes.body.length >= AI_LAB_GITHUB_ISSUE_LIMIT;
   const issues = issuesRes.body.filter((item) => !('pull_request' in item)).map(shapeIssue);
   const rawPulls = pullsRes.body;
   const pulls = rawPulls.map(shapePull);
 
-  const state = { partial: false };
+  const state = { partial: false, rateLimited: false };
   const detailed = Math.min(pulls.length, AI_LAB_GITHUB_PR_DETAIL_LIMIT);
   await Promise.all(
     pulls.slice(0, detailed).map((pull, i) => addPullDetails(pull, rawPulls[i], ctx, state)),
@@ -208,6 +215,8 @@ export async function fetchRepoView({ token, fetchImpl = globalThis.fetch } = {}
       pulls:              pulls.length,
       detailCalls:        detailed * 3,
       partial:            state.partial,
+      rateLimited:        state.rateLimited,
+      issuesLimited,
       rateLimitRemaining: pullsRes.rateLimitRemaining,
     },
     '[ai-lab/github] fetched repo view',
@@ -218,6 +227,8 @@ export async function fetchRepoView({ token, fetchImpl = globalThis.fetch } = {}
     authenticated,
     fetchedAt:      new Date().toISOString(),
     partial:        state.partial,
+    rateLimited:    state.rateLimited,
+    issuesLimited,
     detailsLimited: pulls.length > detailed,
     issues,
     pulls,
