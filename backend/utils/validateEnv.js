@@ -16,7 +16,9 @@
 // app.js (CORS/FRONTEND_URL/SITE_HOST), db/pool.js (DB_*), auth.js
 // (JWT_SECRET, WEBAUTHN_*, ADMIN_EMAIL), server.js (PORT), routes/deploy.js (DEPLOY_ENV, REPO_DIR).
 // NOTE: SERVICE_JWT_SECRET is intentionally omitted — deploy routes work for admin
-// users without it; service token auth simply fails gracefully when unset.
+// users without it; service token auth simply fails gracefully when unset (the
+// regression run then skips its auth checks, #615). ALLOW_TEST_RUNNER_TOKENS is
+// optional too: unset means test-runner tokens work on the dev site only.
 export const REQUIRED_ENV = [
   'PORT',
   'DEPLOY_ENV',

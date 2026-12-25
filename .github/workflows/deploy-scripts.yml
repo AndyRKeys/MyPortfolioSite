@@ -36,6 +36,8 @@ on:
       - 'scripts/tests/lib-common.sh'
       - 'scripts/tests/test-nginx-versions.sh'
       - 'scripts/tests/test-deploy-seed.sh'
+      - 'scripts/tests/test-regression.sh'
+      - 'scripts/tests/test-regression-token.sh'
       - 'scripts/tests/test-deploy-host-scripts.sh'
       - 'scripts/tests/test-ssl-cert-names.sh'
       - 'scripts/tests/test-certbot-hooks.sh'
@@ -99,6 +101,9 @@ jobs:
         run: bash scripts/tests/test-deploy-messages.sh
       - name: Seeding dev from the deploy (#548), public pages status line (#672)
         run: bash scripts/tests/test-deploy-seed.sh
+      # Real test-regression.sh with stub docker and curl: the scoped test-runner token
+      - name: Regression run's test-runner token (#615)
+        run: bash scripts/tests/test-regression-token.sh
       # Real deploy.sh checks and install_host_scripts; stub installer, real allowlisted installers with a failing sudo
       - name: Install host scripts from a dev deploy (#652)
         run: bash scripts/tests/test-deploy-host-scripts.sh

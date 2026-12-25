@@ -12,10 +12,12 @@
  *                 copy, search, filter and delete a Workspace snippet; add,
  *                 open, search and delete a Workspace bookmark.
  *
- * Auth: mints a short-lived JWT from JWT_SECRET (same technique as the
- * regression suite) and injects it into localStorage.adminToken — no passkey
- * ceremony needed. authenticate() in the backend only validates the signature,
- * so any valid JWT works.
+ * Auth: mints a short-lived admin JWT from JWT_SECRET and injects it into
+ * localStorage.adminToken — no passkey ceremony needed. This is a listed
+ * exception to #615 (docs/SECURITY.md → Service tokens): the suite drives the
+ * whole admin UI — deploy, stats, AI Lab, CV, passkeys — which the scoped
+ * test-runner token must never reach, so it needs the admin token. It runs
+ * inside the backend container, which already holds JWT_SECRET.
  *
  * Test data uses an [E2E] prefix so entries are identifiable if cleanup fails.
  * Cleanup runs in a finally block even on crash.
@@ -238,6 +240,8 @@ try {
   let statsJobsReply = null;
   let statsStorageReply = null;
   let statsSystemReply = null;
+  // I7b (#615): GET /api/audit is answered with this when set
+  let auditReply = null;
   // I5i (#605): GET /api/ai-blog/schedule is answered with this when set. PUTs to
   // it are ALWAYS answered here, never sent: a real save would change when (and
   // whether) the dev site generates its nightly AI drafts
@@ -292,6 +296,10 @@ try {
     }
     if (statsSystemReply && req.method() === 'GET' && reqPath === '/api/stats/system') {
       req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(statsSystemReply) });
+      return;
+    }
+    if (auditReply && req.method() === 'GET' && reqPath === '/api/audit') {
+      req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(auditReply) });
       return;
     }
     if (branchesReply && req.method() === 'GET' && reqPath === '/api/deploy/branches') {
@@ -1464,6 +1472,29 @@ try {
     interact('Activity log — shows audit entries from test interactions', true);
   } catch (e) {
     interact('Activity log — shows audit entries from test interactions', false, e.message);
+  }
+
+  // ── I7b (#615): a script's row names its service scope as the user ─────────
+  console.log('\n📋 I7b — activity log names service tokens');
+  try {
+    const at = new Date().toISOString();
+    auditReply = [
+      { id: 'a1', action: 'post.delete', entity_type: 'post', entity_id: 'p1', detail: { actor: 'service:test-runner', title: 'Scripted' }, created_at: at, username: null },
+      { id: 'a2', action: 'post.create', entity_type: 'post', entity_id: 'p2', detail: { title: 'By hand' }, created_at: at, username: 'andy' },
+      { id: 'a3', action: 'deploy.fetch', entity_type: 'deploy', entity_id: null, detail: { actor: '<img src=x onerror=window.e2eXss=1>' }, created_at: at, username: null },
+      { id: 'a4', action: 'auth.login_failed', entity_type: null, entity_id: null, detail: { reason: 'x' }, created_at: at, username: null },
+    ];
+    await page.goto(`${baseUrl}/admin/activity.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    const users = await page.$$eval('#activity-tbody td.activity-user', tds => tds.map(td => td.textContent));
+    const imgs = await page.$$eval('#activity-tbody img', els => els.length);
+    interact('Activity log — a service token row shows service:test-runner, a user row the username, neither a dash',
+      users[0] === 'service:test-runner' && users[1] === 'andy' && users[3] === '—', JSON.stringify(users));
+    interact('Activity log — an actor is shown as text (no element created)',
+      imgs === 0 && users[2] === '<img src=x onerror=window.e2eXss=1>', JSON.stringify({ imgs, actor: users[2] }));
+  } catch (e) {
+    interact('Activity log — names service tokens', false, e.message);
+  } finally {
+    auditReply = null;
   }
 
   // ── I8: a Workspace task from start to finish (#548) ─────────────────────
