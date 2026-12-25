@@ -706,7 +706,18 @@ SQL
 docker compose logs backend | grep '\[ai-drafts\]' | tail -20
 ```
 
-**Logs to grep** (`[ai-drafts]`): `schedule loaded from db|env` and `job scheduled` (boot, with the time and next run), `setting changed by admin` and `rescheduled` (a save), `run started` (with the activity window), `activity collected`, `run finished — draft saved` / `— no git or PR activity`, `run skipped — switched off`, `run skipped — could not read settings from db`, `run failed — draft was not saved` (with the error), `could not record the run result`.
+**Where the commits come from (#682):** `/repo` in the backend container is the site's own checkout (`main` on prod), so each run first runs `git fetch --quiet --no-tags origin +refs/heads/dev:refs/remotes/origin/dev` and reads the commits from `origin/dev`. That way prod drafts include the day's work on `dev`, not just what has been released. The fetch only updates `origin/dev` and `FETCH_HEAD`; it never checks out, resets or changes the working tree or the current branch. git runs as the repo's owner, like the Deploy page's fetch (#627), so nothing in `.git` ends up owned by root. If the fetch or reading `origin/dev` fails (no network, GitHub down, a 30-second timeout, root-owned files in `.git`), the run warns `[ai-drafts] could not read origin/dev — falling back to the local checkout` with the step and reason, and uses the local `HEAD` log instead, so a draft is still written. Merged PR titles come from the GitHub API as before.
+
+```bash
+# Which source the last runs used, and how many commits each found
+docker compose logs backend | grep '\[ai-drafts\] activity collected' | tail -5
+# expected: "... — N commit(s) from origin/dev, M merged PR(s)"; "from local" means the fetch failed (see the warning just before it)
+docker compose logs backend | grep '\[ai-drafts\] could not read origin/dev' | tail -5
+```
+
+**Logs to grep** (`[ai-drafts]`): `schedule loaded from db|env` and `job scheduled` (boot, with the time and next run), `setting changed by admin` and `rescheduled` (a save), `run started` (with the activity window), `activity collected — N commit(s) from origin/dev|local|none, M merged PR(s)`, `could not read origin/dev — falling back to the local checkout` (with `step` and `reason`), `local git log failed — skipping commit context`, `run finished — draft saved` / `— no git or PR activity`, `run skipped — switched off`, `run skipped — could not read settings from db`, `run failed — draft was not saved` (with the error), `could not record the run result`.
+
+**Titles and the list (#682):** a draft whose reply opened with a `---` line used to be titled `---`; the parser now skips leading `---` and blank lines and never uses a dashes-only title (with no title at all, the run names it `Dev Session — <first commit subject>`). The admin **All entries** list shows a two-line plain-text preview of each post under its title, so you can see what a draft says without opening it.
 
 **The Stats page row** reads the same settings: **Off** when switched off, grey **No information** until the first run while on, **OK** after a saved draft or a run with no activity, red **Failed** after a failed run (usually no AI provider: Ollama down and no `ANTHROPIC_API_KEY`). Switch it off in the portal if a site has no AI provider.
 
