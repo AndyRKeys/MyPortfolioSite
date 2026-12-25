@@ -3768,6 +3768,7 @@ a.travel-card:visited {
 .workspace .item-editor textarea { resize: vertical; line-height: 1.5; }
 .workspace .item-editor .item-code-input { font-family: 'Courier New', ui-monospace, monospace; tab-size: 4; white-space: pre; overflow-x: auto; }
 .item-hint { display: block; margin-top: 0.25rem; font-size: 0.83rem; color: var(--color-text-secondary); }
+.task-list .snippet-row:first-child { margin-top: 0.5rem; }
 .snippet-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .workspace .snippet-head .note-title { flex: 1 1 10rem; width: auto; }
 .language-badge { padding: 0.1rem 0.5rem; border: 1px solid var(--color-text-muted); border-radius: var(--radius-sm); font-family: 'Courier New', ui-monospace, monospace; font-size: 0.8rem; color: var(--color-text-secondary); }
