@@ -1429,6 +1429,25 @@ try {
     interact('Search — results container populated', false, e.message);
   }
 
+  // ── I7a (#683): the test's own audited actions are recorded, with its actor ──
+  // I1–I4 created and deleted TEST_TITLE / TEST_TRAVEL; their rows must name
+  // E2E_ACTOR. Before #683 these inserts failed (user_id is a UUID column).
+  console.log('\n📋 I7a — activity log records the test as its actor');
+  try {
+    await page.goto(`${baseUrl}/admin/activity.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForFunction(
+      (title, actor) => [...document.querySelectorAll('#activity-tbody tr')].some((tr) =>
+        tr.querySelector('.activity-detail')?.textContent.includes(title)
+        && tr.querySelector('.activity-user')?.textContent.trim() === actor),
+      { timeout: 10000 },
+      TEST_TITLE, E2E_ACTOR,
+    );
+    interact(`Activity log — the test's post row is recorded with actor ${E2E_ACTOR}`, true);
+  } catch (e) {
+    const seen = await page.$$eval('#activity-tbody tr', (trs) => trs.slice(0, 5).map((tr) => tr.textContent.replace(/\s+/g, ' ').trim())).catch(() => []);
+    interact(`Activity log — the test's post row is recorded with actor ${E2E_ACTOR}`, false, `${e.message} — first rows: ${JSON.stringify(seen)}`);
+  }
+
   // ── I7: activity log shows entries written by I1–I4 (#154/#155) ──────────
   console.log('\n📋 I7 — activity log has entries');
   await page.goto(`${baseUrl}/admin/activity.html`, { waitUntil: 'networkidle0', timeout: 20000 });
@@ -1445,23 +1464,6 @@ try {
     interact('Activity log — shows audit entries from test interactions', true);
   } catch (e) {
     interact('Activity log — shows audit entries from test interactions', false, e.message);
-  }
-
-  // ── I7a (#683): the test's own audited actions are recorded, with its actor ──
-  // I1–I4 created and deleted TEST_TITLE / TEST_TRAVEL; their rows must name
-  // E2E_ACTOR. Before #683 these inserts failed (user_id is a UUID column).
-  try {
-    await page.waitForFunction(
-      (title, actor) => [...document.querySelectorAll('#activity-tbody tr')].some((tr) =>
-        tr.querySelector('.activity-detail')?.textContent.includes(title)
-        && tr.querySelector('.activity-user')?.textContent.trim() === actor),
-      { timeout: 10000 },
-      TEST_TITLE, E2E_ACTOR,
-    );
-    interact(`Activity log — the test's post row is recorded with actor ${E2E_ACTOR}`, true);
-  } catch (e) {
-    const seen = await page.$$eval('#activity-tbody tr', (trs) => trs.slice(0, 5).map((tr) => tr.textContent.replace(/\s+/g, ' ').trim())).catch(() => []);
-    interact(`Activity log — the test's post row is recorded with actor ${E2E_ACTOR}`, false, `${e.message} — first rows: ${JSON.stringify(seen)}`);
   }
 
   // ── I8: a Workspace task from start to finish (#548) ─────────────────────
