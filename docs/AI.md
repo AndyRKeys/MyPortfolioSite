@@ -435,6 +435,7 @@ Recent work has lost significant time to deployment bugs and blind debugging. Ob
 - **Reverse proxy:** Nginx (`/api/*` → backend, `/*` → static files)
 - **Auth:** JWT + WebAuthn/FIDO2 passkeys
 - **Dev setup:** Docker Compose (recommended) or manual Node + PostgreSQL
+- **Host-side installers (#665):** name a script that installs copies on the host `install-*.sh`. If it can refresh its copies without sudo, give it a `--refresh` mode that only swaps script copies and add it to `HOST_SCRIPT_INSTALLERS` in `scripts/deploy/deploy-lib-checks.sh` (plus a `_host_script_result` case), so the dev deploy's **Install host scripts** option runs it. Otherwise add it to `HOST_SCRIPT_EXCLUDED` with its reason (`needs-root` or `dev-or-main-only`). `scripts/tests/test-deploy-host-scripts.sh` fails for an installer on neither list.
 
 ## Testing Before Merge
 

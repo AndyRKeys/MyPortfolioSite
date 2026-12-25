@@ -7,7 +7,8 @@
 # replacing it. --kill stops it instead, on request only (#642).
 #
 # Usage: claude-session-launch.sh [--session NAME] [--dir DIR] [--mode remote|terminal]
-#                                 [--permission-mode MODE] [--spawn MODE] [--resume ID] [--new] [--kill] [--close-window ID] [--validate-only]
+#                                 [--permission-mode MODE] [--spawn MODE] [--resume ID] [--new] [--kill] [--close-window ID]
+#                                 [--startup-prompts on|off] [--validate-only]
 #   --validate-only  check the settings and exit; starts nothing (used by the installer)
 #   --resume ID      open conversation ID (a session UUID) in its own tmux window 'r-<first 8
 #                    chars of ID>' of the session, creating the session if it is not running.
@@ -18,7 +19,11 @@
 #                    of the session, creating the session if it is not running. Remote mode:
 #                    claude --remote-control --permission-mode MODE; terminal mode: claude.
 #                    Takes no other input. Refused together with --resume or --kill. Used by the
-#                    AI Lab page's New session button (#642).
+#                    AI Lab page's New session button (#642). Starts with the startup prompts
+#                    unless they are off (#660, below).
+#   --startup-prompts on|off  whether a --new conversation starts with the startup prompts
+#                    (default on; config key STARTUP_PROMPTS, env CLAUDE_SESSION_STARTUP_PROMPTS).
+#                    Only on or off: the prompt text is fixed in this script, below.
 #   --close-window ID  close one window of the session by its tmux window id (@<n>), ending
 #                    the Claude process in it; the other windows keep running. The id must
 #                    belong to this session. Closing the last window ends the session (tmux),
@@ -39,11 +44,21 @@
 #             for use over SSH: tmux attach -t NAME
 # When Claude exits, the window drops to a login shell instead of closing.
 #
+# Startup prompts (#660): a --new conversation starts with two fixed prompts, in this order:
+#   1. /superpowers:using-superpowers
+#   2. Familiarise yourself with the project and its key documents and recap
+# sent together as claude's one initial prompt argument ("/superpowers:using-superpowers
+# Familiarise ..."), so the skill loads first and the recap request follows in the same
+# turn, with no timing or typing into tmux. Resume and the main window never get them.
+# The text lives only here: the config, environment, flags and the AI Lab daemon can turn
+# it on or off, never change it. Logs say startup-prompts=2 (or off), never the text.
+#
 # Settings, later ones win: built-in defaults, the config file written by
 # install-claude-session.sh (~/.config/claude-session/config), CLAUDE_SESSION_*
 # environment variables, then the flags above.
 #   Defaults: session claude · dir ~/MyPortfolioSite-dev · mode remote
 #             permission-mode auto · spawn same-dir (same-dir, worktree or session)
+#             startup-prompts on (on or off)
 #
 # Exit codes: 0 started/already running/open, or stopped/already stopped · 2 bad usage or
 #             setting (including a bad --resume id, or --kill/--new combined with another
@@ -77,6 +92,14 @@ KILL=0
 NEW=0
 CLOSE_WINDOW=
 CLOSE_SET=0
+STARTUP_PROMPTS=on
+
+# ── Startup prompts (#660): fixed text, in order. Never read from anywhere else, and no
+# single quotes: the joined text is single-quoted into the tmux command line below.
+STARTUP_PROMPT_LIST=(
+    '/superpowers:using-superpowers'
+    'Familiarise yourself with the project and its key documents and recap'
+)
 
 # KEY=VALUE lines for known keys only; the file is read, never sourced
 if [ -f "$CONFIG_FILE" ]; then
@@ -87,6 +110,9 @@ if [ -f "$CONFIG_FILE" ]; then
             MODE) MODE="$value" ;;
             PERMISSION_MODE) PERMISSION_MODE="$value" ;;
             SPAWN) SPAWN="$value" ;;
+            STARTUP_PROMPTS) STARTUP_PROMPTS="$value" ;;
+            # The AI Lab daemon's key, in the same file; nothing for the launcher to do
+            ALLOW_ENVS) ;;
             ''|'#'*) ;;
             *) log "WARN: ignoring unknown key '$key' in $CONFIG_FILE" ;;
         esac
@@ -98,10 +124,11 @@ DIR="${CLAUDE_SESSION_DIR:-$DIR}"
 MODE="${CLAUDE_SESSION_MODE:-$MODE}"
 PERMISSION_MODE="${CLAUDE_SESSION_PERMISSION_MODE:-$PERMISSION_MODE}"
 SPAWN="${CLAUDE_SESSION_SPAWN:-$SPAWN}"
+STARTUP_PROMPTS="${CLAUDE_SESSION_STARTUP_PROMPTS:-$STARTUP_PROMPTS}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --session|--dir|--mode|--permission-mode|--spawn|--resume|--close-window)
+        --session|--dir|--mode|--permission-mode|--spawn|--resume|--close-window|--startup-prompts)
             if [ $# -lt 2 ]; then log "ERROR: $1 needs a value"; exit 2; fi
             case "$1" in
                 --session) SESSION="$2" ;;
@@ -111,6 +138,7 @@ while [ $# -gt 0 ]; do
                 --spawn) SPAWN="$2" ;;
                 --resume) RESUME="$2"; RESUME_SET=1 ;;
                 --close-window) CLOSE_WINDOW="$2"; CLOSE_SET=1 ;;
+                --startup-prompts) STARTUP_PROMPTS="$2" ;;
             esac
             shift 2 ;;
         --validate-only) VALIDATE_ONLY=1; shift ;;
@@ -145,6 +173,11 @@ esac
 case "$SPAWN" in
     same-dir|worktree|session) ;;
     *) log "ERROR: spawn mode '$SPAWN' must be same-dir, worktree or session"; exit 2 ;;
+esac
+
+case "$STARTUP_PROMPTS" in
+    on|off) ;;
+    *) log "ERROR: startup prompts '$STARTUP_PROMPTS' must be on or off (STARTUP_PROMPTS, CLAUDE_SESSION_STARTUP_PROMPTS or --startup-prompts)"; exit 2 ;;
 esac
 
 # Never logged in full; only the first 8 characters appear in logs and the window name
@@ -237,7 +270,7 @@ fi
 DIR="$(cd "$DIR" && pwd -P)"
 
 if [ "$VALIDATE_ONLY" -eq 1 ]; then
-    echo "[claude-session] settings ok: session=$SESSION dir=$DIR mode=$MODE permission-mode=$PERMISSION_MODE spawn=$SPAWN" >&2
+    echo "[claude-session] settings ok: session=$SESSION dir=$DIR mode=$MODE permission-mode=$PERMISSION_MODE spawn=$SPAWN startup-prompts=$STARTUP_PROMPTS" >&2
     exit 0
 fi
 
@@ -270,6 +303,13 @@ if [ "$NEW" -eq 1 ]; then
         claude_cmd="claude --remote-control --permission-mode $PERMISSION_MODE"
     else
         claude_cmd="claude"
+    fi
+    # One initial prompt argument: the skill command first, then the instruction (#660)
+    if [ "$STARTUP_PROMPTS" = on ]; then
+        claude_cmd="$claude_cmd '${STARTUP_PROMPT_LIST[*]}'"
+        startup_detail="startup-prompts=${#STARTUP_PROMPT_LIST[@]}"
+    else
+        startup_detail="startup-prompts=off"
     fi
     detail="new=$window"
 elif [ -n "$RESUME" ]; then
@@ -320,7 +360,7 @@ if [ "$NEW" -eq 1 ]; then
         log "ERROR: tmux could not start session '$SESSION' for a new conversation in $DIR"
         exit 4
     fi
-    log "started new conversation in session '$SESSION' window '$window' dir=$DIR mode=$MODE"
+    log "started new conversation in session '$SESSION' window '$window' dir=$DIR mode=$MODE $startup_detail"
     exit 0
 fi
 

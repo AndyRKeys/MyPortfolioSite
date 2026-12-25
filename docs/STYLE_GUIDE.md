@@ -170,6 +170,10 @@ Never hardcode pixel values, hex colours, or arbitrary numbers. Always reference
 }
 ```
 
+### Seasonal theme
+
+The Christmas theme (#664) is CSS under `[data-season="christmas"]`, set on `<html>` by `resources/js/season.js` in December on public pages only. It overrides colour tokens (header, nav, accent, link, button) and adds header decorations; it never changes text colours. New public pages load `season.js` in the `<head>`, after `error-logger.js`; admin pages never load it. Anything that moves (snow, twinkling) must stop under `prefers-reduced-motion: reduce`.
+
 ### Borders
 
 Use alpha-blended borders, not solid greys:

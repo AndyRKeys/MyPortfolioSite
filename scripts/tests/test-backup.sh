@@ -163,6 +163,29 @@ fresh; UP_MODE=down; PATH="$WORK/bin-rclone:$PATH" run
 for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q "Offsite sync complete" "$HOME/offsite-sync.log" 2>/dev/null && break; sleep 1; done
 assert "db-backup still starts offsite sync after a partial failure" '[ "$RC" -eq 1 ] && grep -q "copy .*/db/" "$RCLONE_CALLS"'
 
+echo "── db-backup: status file for the admin Stats page (#606)"
+S() { echo "$HOME/logs/backup-status.json"; }
+jget() { python3 -c 'import json,sys; v=json.load(open(sys.argv[1])).get(sys.argv[2]); print("null" if v is None else v)' "$(S)" "$1"; }
+fresh; printf 'DB_PASSWORD=sekret\nDB_USER=postgres\n' > "$REPO/.env"; run
+assert "good run: status file written as valid JSON" '[ "$RC" -eq 0 ] && python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$(S)"'
+assert "good run: result ok, exit 0, job backup, version 1" '[ "$(jget result)" = ok ] && [ "$(jget exit_code)" = 0 ] && [ "$(jget job)" = backup ] && [ "$(jget version)" = 1 ]'
+assert "good run: sizes are this run's files" '[ "$(jget db_bytes)" = "$(stat -c %s "$(new_db)")" ] && [ "$(jget uploads_bytes)" = "$(stat -c %s "$(new_up)")" ]'
+assert "good run: uploads_files matches the archive (3)" '[ "$(jget uploads_files)" = 3 ]'
+assert "good run: folder totals and free space are numbers" '[[ "$(jget backup_dir_bytes)" =~ ^[0-9]+$ ]] && [ "$(jget backup_files)" = "$(ls "$B" | grep -cE "^(portfolio|uploads)-")" ] && [[ "$(jget disk_free_bytes)" =~ ^[0-9]+$ ]]'
+assert "good run: finished_at is an ISO UTC time" '[[ "$(jget finished_at)" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]'
+assert "no .env values in the status file" '! grep -q sekret "$(S)"'
+assert "no temporary status file left" '[ -z "$(find "$HOME/logs" -name "*.tmp")" ]'
+fresh; DB_MODE=down; run
+assert "failed DB: result failed, failed_parts names db, db_bytes null, exit code non-zero" '[ "$RC" -eq 1 ] && [ "$(jget result)" = failed ] && [[ "$(jget failed_parts)" == *db* ]] && [ "$(jget db_bytes)" = null ] && [ "$(jget exit_code)" = 1 ]'
+assert "failed DB: uploads part still reported" '[ "$(jget uploads_files)" = 3 ]'
+fresh; UP_MODE=down; run
+assert "failed uploads: uploads_bytes and uploads_files null" '[ "$(jget result)" = failed ] && [ "$(jget uploads_bytes)" = null ] && [ "$(jget uploads_files)" = null ]'
+fresh; mv "$REPO" "$REPO.x"
+OUT=$(PATH="$WORK/bin:$PATH" bash "$REPO.x/scripts/backup/db-backup.sh" 2>&1); RC=$?
+assert "setup failure: status file still says failed" '[ "$RC" -ne 0 ] && [ "$(jget result)" = failed ]'
+fresh; mkdir -p "$HOME/logs"; chmod 500 "$HOME/logs"; run; chmod 700 "$HOME/logs"
+assert "unwritable logs folder: backup still succeeds and warns" '[ "$RC" -eq 0 ] && [[ "$OUT" == *"WARN status file not written"* ]]'
+
 echo
 echo "Passed: $PASS  Failed: $FAIL"
 [ "$FAIL" -eq 0 ]
