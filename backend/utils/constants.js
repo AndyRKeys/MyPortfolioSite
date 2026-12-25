@@ -13,6 +13,11 @@
 // listing consumers in sync requires a single source of truth (#433).
 export const EXCERPT_LENGTH = 300;
 
+// Blog and AI dev blog lists, public and admin (#679): post date first, then the
+// newest insert, then id, so rows sharing created_at (one transaction) still sort
+// the same way on every load
+export const POST_LIST_ORDER = 'COALESCE(post_date, published_at::date, created_at::date) DESC, created_at DESC, id DESC';
+
 // ── Auth ──────────────────────────────────────────────────────────────────────
 
 // Rate-limit windows (milliseconds)

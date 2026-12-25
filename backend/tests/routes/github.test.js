@@ -264,6 +264,30 @@ describe('GET /github/activity', () => {
     expect(res.status).toBe(502);
   });
 
+  // #679 deploy: Promise.all gave up on the first failed list request, so the
+  // count requests still in flight logged after the 502 was sent (and after the
+  // test file ended, which Vitest reports as an unhandled error)
+  it('waits for every GitHub request to settle before answering 502', async () => {
+    let inFlight = 0;
+    let inFlightAtResponse = null;
+    global.fetch = vi.fn(async (url) => {
+      inFlight++;
+      try {
+        if (String(url).includes('/commits?per_page=30')) throw new TypeError('fetch failed');
+        await new Promise((r) => setTimeout(r, 50)); // counts are slower than the failing list
+        throw new TypeError('fetch failed');
+      } finally {
+        inFlight--;
+      }
+    });
+    const res = await request(app).get('/github/activity').buffer(true).parse((r, cb) => {
+      inFlightAtResponse = inFlight;
+      r.on('data', () => {}); r.on('end', () => cb(null, null));
+    });
+    expect(res.status).toBe(502);
+    expect(inFlightAtResponse).toBe(0);
+  });
+
   it('returns 502 when GitHub is unreachable', async () => {
     global.fetch = vi.fn(async () => { throw new TypeError('fetch failed'); });
     const res = await request(app).get('/github/activity');

@@ -25,6 +25,8 @@ const REASON_TEXT = {
     'expired':            'Certificate has expired',
     'invalid':            'Certificate not valid for this site (browsers will warn)',
     'no-result-recorded': 'Result not recorded yet',
+    'no-activity':        'Last run skipped: no git or PR activity',
+    'settings-unreadable': 'Could not read the settings',
     'clock-skew':         'Clock mismatch',
     'no-queue':           'Deploy queue folder not mounted',
     'off':                'Switched off',
@@ -58,7 +60,10 @@ function jobDetails(job) {
             if (d.note) parts.push(d.note);
             break;
         case 'ai-drafts':
-            if (d.schedule) parts.push(`Schedule ${d.schedule}`);
+            if (d.lastResult === 'saved') parts.push('Draft saved');
+            if (d.error) parts.push(String(d.error));
+            if (typeof d.time === 'string') parts.push(`Daily at ${d.time} UK`);
+            if (d.source === 'env') parts.push('from AI_BLOG_SCHEDULE (not saved in the portal)');
             break;
         case 'tls-cert':
         case 'dev-cert':
