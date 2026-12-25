@@ -226,6 +226,13 @@ All response security headers come from one snippet, `scripts/config/nginx-secur
 - **Titles are admin-only.** Conversation titles reach the browser only in `GET /api/ai-lab/status`. They are never logged by the backend or the daemon (`journalctl -t claude-lab`), never in audit detail and never in `/api/search`.
 - **Blast radius.** A stolen admin JWT can start the session, stop it, open one of the 10 listed conversations, or open new empty conversations in the configured folder (at most 10 actions per 10 minutes), and nothing more. A new conversation has no prompt until someone signed in to the Claude account sends one. What the session then does is bounded by its permission mode (above). Being able to stop the session is a safety control, not an added risk: it only ever reduces what a running agent can do next.
 
+**AI Lab GitHub card (#654).** `GET /api/ai-lab/github` shows the repo's open issues and PRs on the AI Lab page. It only reads:
+
+- **Read-only token, one repo.** It uses `GITHUB_READ_TOKEN`, a fine-grained token for `GITHUB_REPO` only with Issues, Pull requests, Checks and Metadata set to read and nothing else (RUNBOOK §8 secrets table). It is separate from `GITHUB_TOKEN`, so the card never gains what other features need. Unset, the backend reads GitHub unauthenticated (60 requests an hour, results cached 10 minutes) and warns at startup and on the page.
+- **Nothing stored, no input.** The browser sends no parameters: the repo comes from `GITHUB_REPO`. The view is held in memory for 60 s (10 minutes without a token, 60 s for a partial view) and never written to the DB or disk; failures are not cached. Same admin JWT and read limit (60/min, before auth) as the other AI Lab reads, and `Cache-Control: no-store`.
+- **Titles are never logged.** Issue and PR titles, bodies, labels and branch names reach the admin's browser only. Logs carry counts, `authenticated`, `cached`, status codes and the rate-limit remaining.
+- **Display only.** Issue and PR text is written by whoever can open an issue on the repo, so it is untrusted: the page escapes it, and in stage 1 nothing passes it to Claude or any command. Later stages that start Claude on an issue must treat that text as a possible prompt injection.
+
 ---
 
 ## Known Trade-offs / Out of Scope

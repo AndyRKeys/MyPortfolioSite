@@ -136,6 +136,8 @@ A few packages are load-bearing for cross-cutting concerns and worth knowing abo
 
 - **`node-cron` (`^4`)** — runs the nightly AI blog drafts in `backend/scheduler.js` (#500). Upgraded from v3 in #588, which also dropped its old `uuid` dependency and that package's moderate advisory. The v4 calls we use behave as v3's did: `validate(expr)`, and `schedule(expr, fn)` starting at once and returning a task with `stop()`. `tests/utils/scheduler.test.js` checks both against the real package, so a future major that changes them fails the tests.
 
+- **GitHub REST API (external service, no package)** — the AI Lab GitHub card (#654) reads open issues and PRs for `GITHUB_REPO` live from `api.github.com` with the built-in `fetch` (`backend/utils/githubLab.js`); nothing is stored. It uses `GITHUB_READ_TOKEN` when set (read-only, this repo only) and unauthenticated calls otherwise (60 requests an hour). One refresh is 2 list calls plus 3 per detailed PR (up to 10), so the backend caches the view for 60 s (10 minutes without a token). If GitHub is down or rate limited the card shows an error and the rest of the AI Lab page still works.
+
 - **`nodemailer` (`^10`)** — SMTP fallback only; the primary transport is Outlook Graph. Reviewed for #556: the 8→10 breaking changes (`ENOAUTH` rename, strict TLS for remote fetches, Node ≥ 20) don't affect our plain SMTP use. The image was `node:20` then; it is `node:26` since #640.
 
 ## Frontend vendored libraries (#564)

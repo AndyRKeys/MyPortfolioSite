@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { findMissingEnv, validateEnvOrExit, REQUIRED_ENV } from '../../utils/validateEnv.js';
+import { findMissingEnv, validateEnvOrExit, REQUIRED_ENV, RECOMMENDED_ENV, warnRecommendedEnv } from '../../utils/validateEnv.js';
 
 // A fully-populated env to start from, so each test can knock out one var.
 function fullEnv() {
@@ -76,5 +76,41 @@ describe('validateEnvOrExit', () => {
     validateEnvOrExit(logger, env, exit);
     expect(exit).toHaveBeenCalledWith(1);
     expect(logger.fatal).toHaveBeenCalledWith(expect.stringContaining('WEBAUTHN_RP_NAME'));
+  });
+});
+
+describe('warnRecommendedEnv (#654)', () => {
+  const fakeLogger = () => ({ warn: vi.fn(), fatal: vi.fn() });
+
+  it('recommends GITHUB_READ_TOKEN', () => {
+    expect(RECOMMENDED_ENV).toEqual(['GITHUB_READ_TOKEN']);
+  });
+
+  it('warns once and returns the var when it is missing', () => {
+    const logger = fakeLogger();
+    expect(warnRecommendedEnv(logger, {})).toEqual(['GITHUB_READ_TOKEN']);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('[startup] Recommended env var GITHUB_READ_TOKEN is not set — '));
+  });
+
+  it('returns [] and stays quiet when it is set', () => {
+    const logger = fakeLogger();
+    expect(warnRecommendedEnv(logger, { GITHUB_READ_TOKEN: 'x' })).toEqual([]);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('counts an empty string as missing', () => {
+    const logger = fakeLogger();
+    expect(warnRecommendedEnv(logger, { GITHUB_READ_TOKEN: '' })).toEqual(['GITHUB_READ_TOKEN']);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('never exits', () => {
+    const logger = fakeLogger();
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => {});
+    warnRecommendedEnv(logger, {});
+    expect(exit).not.toHaveBeenCalled();
+    expect(logger.fatal).not.toHaveBeenCalled();
+    exit.mockRestore();
   });
 });

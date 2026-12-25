@@ -64,3 +64,24 @@ export function validateEnvOrExit(logger, env = process.env, exit = process.exit
   );
   exit(1);
 }
+
+// Vars the app works without, but worse. Missing ones are logged as warnings at
+// startup; the app still boots. Each maps to the reason shown in the warning.
+const RECOMMENDED_REASONS = {
+  GITHUB_READ_TOKEN: 'the AI Lab GitHub card reads GitHub unauthenticated (60 requests an hour, cached 10 min). '
+    + 'See RUNBOOK secrets table (#654).',
+};
+
+export const RECOMMENDED_ENV = Object.keys(RECOMMENDED_REASONS);
+
+/**
+ * Warn once per recommended var that is missing or empty, and return them.
+ * Never exits: these vars are optional.
+ */
+export function warnRecommendedEnv(logger, env = process.env) {
+  const missing = findMissingEnv(env, RECOMMENDED_ENV);
+  for (const key of missing) {
+    logger.warn(`[startup] Recommended env var ${key} is not set — ${RECOMMENDED_REASONS[key]}`);
+  }
+  return missing;
+}

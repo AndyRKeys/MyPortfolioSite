@@ -445,6 +445,7 @@ foreach ($n in 'JWT_SECRET','SERVICE_JWT_SECRET','SERVICE_KEY','DB_PASSWORD') { 
 |---|---|
 | `ANTHROPIC_API_KEY` | Claude Console → API keys (check Usage for unexpected spend) |
 | `GITHUB_TOKEN` | GitHub → Settings → Developer settings → Personal access tokens (fine-grained, public repos read-only); check Settings → Security log |
+| `GITHUB_READ_TOKEN` | GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens. Repository access: only `AndyRKeys/MyPortfolioSite`; permissions Issues, Pull requests, Checks and Metadata, all **Read-only**, nothing else. Used only by the AI Lab GitHub card (#654); unset, the card reads GitHub unauthenticated (60 requests an hour) and the backend warns at startup |
 | `OUTLOOK_CLIENT_SECRET` | Azure Portal → App registrations → _All applications_ → the app → Certificates & secrets. Copy the **Value** column; deleting the old secret also invalidates refresh tokens issued with it |
 | `OUTLOOK_REFRESH_TOKEN` | §6 above (`node scripts/generate-outlook-refresh-token.js` on Windows, with Docker Desktop stopped so port 3001 is free) |
 | `SMTP_PASS` | Mail provider → app passwords |
