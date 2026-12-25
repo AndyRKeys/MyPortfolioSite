@@ -67,7 +67,10 @@ const TEST_SNIPPET_BODY = '  docker compose ps\n<script>window.e2eXss=1</script>
 const TEST_BOOKMARK = `${TEST_PREFIX} Workspace bookmark`;
 const TEST_BOOKMARK_URL = 'https://example.com/e2e-bookmark';
 
-const testToken = jwt.sign({ userId: 'e2e-test' }, JWT_SECRET, { expiresIn: '5m' });
+// No userId: audit_log.user_id must match a real user, so audit rows record
+// `sub` as the actor instead, and the Activity page names it (#683)
+const E2E_ACTOR = 'admin-e2e';
+const testToken = jwt.sign({ sub: E2E_ACTOR }, JWT_SECRET, { expiresIn: '5m' });
 
 // ── Counters ──────────────────────────────────────────────────────────────────
 
@@ -1442,6 +1445,23 @@ try {
     interact('Activity log — shows audit entries from test interactions', true);
   } catch (e) {
     interact('Activity log — shows audit entries from test interactions', false, e.message);
+  }
+
+  // ── I7a (#683): the test's own audited actions are recorded, with its actor ──
+  // I1–I4 created and deleted TEST_TITLE / TEST_TRAVEL; their rows must name
+  // E2E_ACTOR. Before #683 these inserts failed (user_id is a UUID column).
+  try {
+    await page.waitForFunction(
+      (title, actor) => [...document.querySelectorAll('#activity-tbody tr')].some((tr) =>
+        tr.querySelector('.activity-detail')?.textContent.includes(title)
+        && tr.querySelector('.activity-user')?.textContent.trim() === actor),
+      { timeout: 10000 },
+      TEST_TITLE, E2E_ACTOR,
+    );
+    interact(`Activity log — the test's post row is recorded with actor ${E2E_ACTOR}`, true);
+  } catch (e) {
+    const seen = await page.$$eval('#activity-tbody tr', (trs) => trs.slice(0, 5).map((tr) => tr.textContent.replace(/\s+/g, ' ').trim())).catch(() => []);
+    interact(`Activity log — the test's post row is recorded with actor ${E2E_ACTOR}`, false, `${e.message} — first rows: ${JSON.stringify(seen)}`);
   }
 
   // ── I8: a Workspace task from start to finish (#548) ─────────────────────

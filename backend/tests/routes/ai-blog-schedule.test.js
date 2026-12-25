@@ -115,7 +115,8 @@ describe('PUT /ai-blog/schedule', () => {
     expect(sched.scheduleDraftsJob).not.toHaveBeenCalled(); // same time: the job stays as it is
     const [audit] = auditCalls();
     expect(audit[1][1]).toBe('ai_blog.schedule_update');
-    expect(JSON.parse(audit[1][4])).toEqual({ enabled: false, time: '23:59', previous: { enabled: true, time: '23:59', source: 'env' } });
+    // The test token's userId isn't a UUID, so audit.js records it as the actor (#683)
+    expect(JSON.parse(audit[1][4])).toEqual({ actor: 'test-user', enabled: false, time: '23:59', previous: { enabled: true, time: '23:59', source: 'env' } });
   });
 
   it('changing the time reschedules the job in-process (no restart)', async () => {
