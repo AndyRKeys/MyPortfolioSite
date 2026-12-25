@@ -1,5 +1,95 @@
 # Release Notes
 
+## Release 2026-12-25-2
+
+**Released:** 2026-12-25  
+**Branch:** release/2026-12-25-2  
+**PR:** #686  
+**Closes:** #534, #551, #605, #606, #615, #665, #668, #671, #672, #676, #679, #680 (and stage 1 of #654, which stays open)
+
+### Summary
+
+The admin **Stats** page now shows how the server is doing: scheduled jobs (backups, AI drafts, certificates, deploy daemon, containers, AI Lab, log rotation, env settings), storage and a Server card (CPU, load, memory, swap, uptime), with a dashboard alert when something fails. The Workspace gains **Snippets** and **Bookmarks**. Nightly **AI drafts** are switched on and off and timed from the AI Dev Blog page. The **AI Lab** page lists open GitHub issues and PRs. The regression run uses a **scoped test-runner token** instead of an admin one. Pi-era scripts and the old health monitor are gone, Glances runs again, and the admin dashboard centres a short last row of cards.
+
+### Features
+
+- feat(#606, #534): Stats page **Scheduled jobs**, **Storage** and **Server** cards, dashboard alert on failure; deploys refused (503) while the deploy daemon is down; Settings (env vars) row shows names and set or not set only, never values (#663)
+- feat(#551): Workspace **Snippets** (shown as plain text, copy button) and **Bookmarks** (http/https only), shared tags, hub counts, dev sample data; migration `007` (#678)
+- feat(#605): **Nightly AI drafts** card on the AI Dev Blog page: on/off and a UK time, applied without a restart, stored in `app_settings`; each run covers activity since the last run (#675)
+- feat(#654, stage 1): **GitHub card** on the AI Lab page: open issues and PRs, read-only, optional `GITHUB_READ_TOKEN` (#662)
+- feat(#680): a short last row of admin dashboard cards is centred; the dashboard no longer scrolls sideways between ~480 and 620px (#678)
+
+### Security
+
+- security(#615): the regression run mints a **scoped test-runner token** in the backend container (posts and travel only, at most 1 hour, dev only unless `ALLOW_TEST_RUNNER_TOKENS=true`) and no longer signs admin tokens with `JWT_SECRET`. Every protected route goes through one check; service tokens get 403 outside their scope, logged as `[auth/service]` (#677)
+- The Settings row and the TLS probe were reviewed for leaks: no env values; the certificate probe now validates like a browser (CodeQL) (#663)
+
+### Bug Fixes
+
+- fix(#679): blog and AI dev blog lists sort by post date everywhere, the same way on every load (#675)
+- fix: the GitHub activity route waits for all its requests before answering 502 (a late log line failed a dev deploy) (#675)
+- fix(#672): the deploy's public pages check no longer times out with the Christmas pages (#673)
+- fix(#668): Glances runs API-only (`--disable-webui`) and setup checks it stays up (#669)
+
+### Ops / Infra
+
+- ops(#665): every installer is accounted for in Install host scripts (#667)
+- ops(#671, #676): the old `monitor.sh` health monitor and the last Pi-era scripts are removed; `scripts/infra/debug-network.sh` is rewritten for the Docker server (read-only "why isn't the site loading" report) (#674)
+- ops(#606): prod deploys of `main` install the container-status and log-rotation cron lines (`install_ops_crons`)
+
+### Breaking Changes / Deployment Notes
+
+One migration (`007_workspace_snippets_bookmarks.sql`), applied automatically at boot. The image is rebuilt as usual.
+
+1. **`GITHUB_READ_TOKEN` (#654), before deploying:** add it to the prod `.env` (`micro ~/MyPortfolioSite/.env`). The dev token can be reused (fine-grained, this repo only, Issues + Pull requests read-only). Without it the GitHub card still works, unauthenticated, with GitHub's lower rate limit, and the Settings row lists it as optional and unset.
+2. **`SERVICE_JWT_SECRET` (#615):** already set on prod. It must differ from `JWT_SECRET`; if it doesn't, the regression run skips its token checks and the Stats Settings row shows `service-secret-reused`. Leave `ALLOW_TEST_RUNNER_TOKENS` unset on prod: the prod regression run then checks that a test-runner token is refused ("not enabled").
+3. **Deploy daemon (#606):** the clean prod deploy of `main` refreshes the daemon with the `.daemon-stopped` marker. If the deploy log shows `daemon-install status=installed restart=needed`, run `sudo systemctl restart deploy-daemon` (RUNBOOK §0). Until then a missing heartbeat only warns.
+4. **Ops crons (#606):** the deploy installs the container-status and log-rotation cron lines. The log-rotation line already installed by hand on 2026-12-25 is replaced, not duplicated. Check with `crontab -l | grep -E 'container-check|rotate-ops-logs'` (one line each).
+5. **AI drafts (#605):** `AI_BLOG_SCHEDULE` is now only the starting value and is read as **UK time** (prod's daily 23:59 is unchanged in winter). Once anything is saved on the AI Dev Blog page, the saved settings win.
+6. **Stats page:** some rows show grey "No information" until their first run writes a status file (backup at 02:00, container check, log rotation at 03:17). That's expected, not a failure.
+7. Roll back as usual.
+
+---
+
+## Release 2026-12-25
+
+**Released:** 2026-12-25  
+**Branch:** release/2026-12-25  
+**PR:** #670  
+**Closes:** #636, #650, #651, #652, #660, #664
+
+### Summary
+
+Public pages get a **Christmas theme** that switches itself on every December and off on 1 January: a festive header with snow and twinkling lights, red and green accents and falling snow, with a ❄ button to stop it. AI Lab **New session** now starts Claude with superpowers and a project recap. The GitHub page shows true totals past 100. Deploys keep Ollama running, and a dev rollback no longer deletes other containers. The dev Deploy page can install host scripts from a branch.
+
+### Features
+
+- feat(#664): Christmas theme on the public pages from 1 to 31 December, by the visitor's date. Snow can be stopped with ❄ (remembered). Reduced motion gets no snow or twinkle, and admin pages are never themed. `?christmas=1` / `?christmas=0` force it for testing (#666)
+- feat(#660): AI Lab **New session** starts Claude with `/superpowers:using-superpowers` and a "familiarise yourself and recap" prompt. `STARTUP_PROMPTS=off` turns it off (#661)
+- feat(#652): **Install host scripts** deploy option on the dev Deploy page refreshes the AI Lab launcher and daemon from the deployed branch. Dev only, refused on prod. Both Deploy pages show which branch the host scripts came from (#659)
+
+### Bug Fixes
+
+- fix(#636): the GitHub page's issue, PR and commit counts show true totals instead of stopping at 100 (or 30). Recent commits still lists 30 (#657)
+- fix(#650): a dev rollback's last level removes only this project's containers and images, not every stopped container on the server (#658)
+
+### Ops / Infra
+
+- ops(#651): every deploy checks that the `ollama` container is running and starts or recreates it (pinned `ollama/ollama:0.31.2`). Warning only. `server-update.ps1` lists any always-on container that isn't running after an update and spots when the GPU driver needs a reboot (#658)
+- chore(#647): DOMPurify 3.5.1 → 3.5.2 (vendored)
+
+### Breaking Changes / Deployment Notes
+
+No manual steps are expected. No migrations. The image is rebuilt as usual, and the new CSS and JS reach browsers straight away (`?v=` cache-busting).
+
+1. **Host scripts:** the clean prod deploy of `main` refreshes the AI Lab launcher and daemon, as before. The Deploy page's "Host scripts" line should then show `main` instead of the feature branch installed during dev testing. If the deploy log shows `restart=needed`, the refresh restarts `claude-lab` itself; no sudo is needed.
+2. **Deploy daemon:** it is already running the #659 version (`options=…install_host_scripts`). Only if the deploy log shows `daemon-install status=installed restart=needed`, run `sudo systemctl restart deploy-daemon` (RUNBOOK §0).
+3. **Ollama (#651):** the pinned `ollama/ollama:0.31.2` tag already exists on the host. The deploy log should show `[deploy:ollama] status=ok`.
+4. **`server-update.ps1` (#651)** runs from your Windows copy of the repo: pull `main` there to get the container and GPU checks.
+5. Roll back as usual.
+
+---
+
 ## Release 2026-12-24
 
 **Released:** 2026-12-24  
