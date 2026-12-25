@@ -1,6 +1,6 @@
 /**
  * Adds the dev sample data (#616): blog posts, travel memories, Workspace
- * tasks, notes, snippets and bookmarks from scripts/seed-data.js, the same list and the same code
+ * tasks, notes, snippets, bookmarks and routines from scripts/seed-data.js, the same list and the same code
  * (utils/devSeed.js) as "Add sample data" on the dev Deploy page.
  *
  * Usage (inside the dev backend container; seed-dev-data.sh runs it for you):
@@ -41,7 +41,7 @@ const { pool } = await import('../db/pool.js');
 const SCRIPT_ACTOR = { headers: {}, socket: {}, user: { sub: 'seed-dev-data.sh' } };
 
 async function main() {
-  console.log('[seed:workspace] Adding sample posts, travel memories, tasks, notes, snippets and bookmarks');
+  console.log('[seed:workspace] Adding sample posts, travel memories, tasks, notes, snippets, bookmarks and routines');
   const r = await addSampleData();
   for (const item of r.items) {
     const label = SAMPLE_KINDS[item.type].label;

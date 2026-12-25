@@ -9,7 +9,7 @@ import { runMigrations } from './db/migrate.js';
 import { initBoss }            from './utils/boss.js';
 import { registerMediaWorker } from './workers/mediaProcessor.js';
 import { ensureUploadDirs }    from './utils/paths.js';
-import { startScheduler }      from './scheduler.js';
+import { startScheduler, startRoutinesJob } from './scheduler.js';
 
 // Fail fast if any required env var is missing/empty — catches vars defined in
 // .env but not bridged into the container's compose `environment` block (#357).
@@ -47,6 +47,10 @@ try {
 // Register the nightly AI blog draft job (#500, #605) from the admin's saved
 // settings, or AI_BLOG_SCHEDULE until something is saved. Never crashes startup.
 await startScheduler();
+
+// Register the daily Workspace routines job (#552) and catch up on any routine
+// that came due while the server was down. Never crashes startup.
+startRoutinesJob();
 
 server = app.listen(PORT, () => {
   logger.info({ port: PORT }, `[startup] Backend listening on http://localhost:${PORT}`);

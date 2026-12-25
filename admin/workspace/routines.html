@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <script type="module" src="/resources/js/error-logger.js"></script>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Routines | Admin | AK Portfolio</title>
+    <link rel="shortcut icon" href="/resources/img/AK.jpg" type="image/x-icon">
+    <link rel="stylesheet" href="/resources/css/reset.css" />
+    <link rel="stylesheet" href="/resources/css/styles.css" />
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+    <header>
+        <h1>A|K</h1>
+        <h2>Andy | Keys</h2>
+        <h2>Admin</h2>
+    </header>
+    <nav>
+        <button class="nav-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false">
+            <span class="nav-toggle-label">A|K</span>
+            <span class="nav-toggle-icon">☰</span>
+        </button>
+        <ul class="nav">
+            <li><a href="/">Home</a></li>
+            <li><a href="/blog/" target="_blank" rel="noopener noreferrer">✏ Blog</a></li>
+            <li><a href="/travel/" target="_blank" rel="noopener noreferrer">✈ Travel</a></li>
+            <li><a href="/login/" id="logout-link">Logout</a></li>
+            <li><button id="dark-mode-toggle" type="button" aria-label="Switch to dark mode">☾</button></li>
+        </ul>
+    </nav>
+
+    <main class="admin-page">
+        <section class="sec-cont admin-panel">
+            <div class="admin-card workspace">
+                <h2 class="admin-card-title">Routines</h2>
+                <p class="hint routine-intro">A routine adds a task to Tasks when it comes due. Tick the task and the routine moves on to its next due date.</p>
+
+                <div class="note-toolbar" role="search">
+                    <button type="button" id="new-routine" class="btn-primary">New routine</button>
+                    <input type="text" id="routine-search" aria-label="Search routines" placeholder="Search routines" maxlength="200" autocomplete="off" enterkeyhint="search">
+                    <select id="routine-tag-filter" aria-label="Filter by tag"><option value="">All tags</option></select>
+                </div>
+
+                <p id="routine-alert" class="form-error" role="alert"></p>
+                <p id="routine-status" class="form-status" role="status"></p>
+
+                <div id="routine-editor-area"></div>
+
+                <div id="routine-list"><p class="task-empty">Loading…</p></div>
+            </div>
+        </section>
+    </main>
+
+    <script type="module" src="/resources/js/dev-env.js"></script>
+    <script src="/resources/js/darkmode.js"></script>
+    <script src="/resources/js/nav.js"></script>
+    <script src="/resources/js/admin-subnav.js"></script>
+    <script type="module" src="/resources/js/admin-workspace-routines-page.js"></script>
+</body>
+</html>

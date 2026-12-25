@@ -9,6 +9,13 @@ function buildMeta(task) {
     const due = dueText(task);
     if (due) box.append(el('span', { className: 'task-due', textContent: due }));
     if (task.priority === 'high') box.append(el('span', { className: 'task-high', textContent: 'High priority' }));
+    // Made by a routine (#552): ticking it moves the routine on to its next due date
+    if (task.routine_id) {
+        box.append(el('a', {
+            className: 'routine-badge', href: `/admin/workspace/routines.html?routine=${encodeURIComponent(task.routine_id)}`,
+            textContent: '↻ Routine', title: task.routine_title ? `From the routine "${task.routine_title}"` : 'From a routine',
+        }));
+    }
     task.tags.forEach(tag => box.append(el('span', { className: 'tag-chip', textContent: tag.name })));
     return box;
 }

@@ -365,3 +365,26 @@ CREATE TABLE IF NOT EXISTS workspace_bookmarks (
   created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Workspace routines: recurring chores that create a task when they come due
+-- (#552). routine_due is the due date a routine's task was made for; the
+-- unique index allows one task per routine per due date, however many times
+-- the daily job runs.
+CREATE TABLE IF NOT EXISTS workspace_routines (
+  id             UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  title          TEXT        NOT NULL,
+  details        TEXT,
+  interval_unit  TEXT        NOT NULL CHECK (interval_unit IN ('day', 'week', 'month')),
+  interval_count INT         NOT NULL CHECK (interval_count > 0),
+  next_due       DATE        NOT NULL,
+  lead_days      INT         NOT NULL DEFAULT 0 CHECK (lead_days >= 0),
+  active         BOOLEAN     NOT NULL DEFAULT true,
+  last_done_at   TIMESTAMPTZ,
+  is_sample      BOOLEAN     NOT NULL DEFAULT false,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE workspace_tasks ADD COLUMN IF NOT EXISTS routine_id  UUID REFERENCES workspace_routines(id) ON DELETE SET NULL;
+ALTER TABLE workspace_tasks ADD COLUMN IF NOT EXISTS routine_due DATE;
+CREATE UNIQUE INDEX IF NOT EXISTS workspace_tasks_routine_due ON workspace_tasks (routine_id, routine_due);

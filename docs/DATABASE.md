@@ -32,6 +32,7 @@ Schema changes are managed by a lightweight migration runner (`backend/db/migrat
 - `backend/db/migrations/005_workspace_notes.sql` — Workspace notes table (#550).
 - `backend/db/migrations/006_sample_data_flag.sql` — `is_sample` on `posts`, `workspace_tasks`, `workspace_notes` and `workspace_tags` (#616). No backfill.
 - `backend/db/migrations/007_workspace_snippets_bookmarks.sql` — Workspace snippets and bookmarks tables, each with `is_sample` from the start (#551).
+- `backend/db/migrations/008_workspace_routines.sql` — Workspace routines table (with `is_sample`), and `routine_id` / `routine_due` on `workspace_tasks` with the unique (`routine_id`, `routine_due`) index (#552).
 - `backend/db/migrate.js` — migration runner; call `runMigrations(pool)` on startup.
 - `backend/tests/utils/migrate.test.js` — Vitest suite for the runner.
 
@@ -298,6 +299,7 @@ Keys in use:
 | `ai_blog_schedule_time` | `HH:MM`, UK time (Europe/London), the daily run (#605) | `PUT /api/ai-blog/schedule` |
 | `ai_blog_last_run` | JSON `{ result, at, draftId?, error? }`; result is `saved`, `no-activity`, `off`, `failed` or `settings-unreadable` (#605) | `scheduler.js` |
 | `ai_blog_covered_until` | ISO time the last saved-or-empty run covered activity up to; the next run starts here (#605) | `scheduler.js` |
+| `workspace_routines_last_run` | JSON `{ result, trigger, at, checked?, due?, created?, error? }`; result `ok` or `failed`, trigger `schedule` or `boot` (#552) | `utils/routinesJob.js` |
 
 Until `ai_blog_schedule_enabled` / `ai_blog_schedule_time` are saved, the nightly drafts follow `AI_BLOG_SCHEDULE` from `.env`.
 
@@ -318,6 +320,10 @@ Tasks in the admin Workspace (#548).
 | `completed_at` | `TIMESTAMPTZ` | Set when done, cleared when reopened |
 | `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
 | `is_sample` | `BOOLEAN NOT NULL DEFAULT false` | Dev sample data (#616) |
+| `routine_id` | `UUID FK → workspace_routines(id)` | The routine that made the task (#552). `ON DELETE SET NULL`: deleting the routine keeps its tasks |
+| `routine_due` | `DATE` | The routine due date the task was made for. Stays put if the task's own `due_date` is edited |
+
+Unique index `workspace_tasks_routine_due` on (`routine_id`, `routine_due`): one task per routine per due date, enforced by the database, so the daily job can run any number of times (or twice at once, or be cut off by a restart) without making a second task. Tasks not made by a routine have `NULL` in both, which the index allows any number of.
 
 ---
 
@@ -367,6 +373,28 @@ Saved links in the admin Workspace (#551). Admin-only: never on public pages or 
 
 ---
 
+### `workspace_routines`
+
+Recurring chores in the admin Workspace (#552). Each one makes a task when it comes due; ticking that task moves the routine on. Admin-only: never on public pages or in `/api/search`. Listed active first, then by `next_due`.
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | `UUID PK` | UUID like every Workspace table (the issue's sketch said `INT`) |
+| `title` | `TEXT NOT NULL` | Up to 200 characters, checked by the API. Copied to each task. The only part of a routine written to the audit log |
+| `details` | `TEXT` | Up to 10,000 characters, checked by the API. Copied to each task. Never logged |
+| `interval_unit` | `TEXT NOT NULL` | `day`, `week` or `month` (CHECK) |
+| `interval_count` | `INT NOT NULL` | `> 0` (CHECK); the API allows 1 to 365 |
+| `next_due` | `DATE NOT NULL` | The due date of the next task. Returned as `YYYY-MM-DD` text |
+| `lead_days` | `INT NOT NULL DEFAULT 0` | `>= 0` (CHECK); the API allows 0 to 90. The task is made this many days before `next_due` |
+| `active` | `BOOLEAN NOT NULL DEFAULT true` | Paused routines (`false`) make no tasks on their own; Run now still works |
+| `last_done_at` | `TIMESTAMPTZ` | When its task was last ticked |
+| `is_sample` | `BOOLEAN NOT NULL DEFAULT false` | Dev sample data (#616); the tasks a sample routine makes are flagged too |
+| `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+
+**Next due date.** Ticking the task for the current `next_due` moves it on by the interval from that due date, not from the day it was ticked, so the schedule doesn't drift. Months keep the day of the month, clamped to the month's end (31 Jan + 1 month = 28 Feb, or 29 in a leap year; the next step counts from that date, so it then stays on the 28th). If the new date has already gone by (the task was done late), it moves on again until it is after today, so a late chore doesn't leave a string of overdue tasks. Reopening and ticking the task again does not move it twice. The arithmetic is in `backend/utils/routineSchedule.js`.
+
+---
+
 ### `workspace_tags`
 
 Tags shared by every Workspace app. A unique index on `lower(name)` makes "Server" and "server" one tag.
@@ -382,7 +410,7 @@ Tags shared by every Workspace app. A unique index on `lower(name)` makes "Serve
 
 ### Sample data flag (`is_sample`)
 
-Marks the dev sample data (#616), so **Remove sample data** on the dev Deploy page deletes exactly what seeding added. On `posts` (blog, travel and AI blog), `workspace_tasks`, `workspace_notes`, `workspace_snippets`, `workspace_bookmarks` and `workspace_tags`.
+Marks the dev sample data (#616), so **Remove sample data** on the dev Deploy page deletes exactly what seeding added. On `posts` (blog, travel and AI blog), `workspace_tasks`, `workspace_notes`, `workspace_snippets`, `workspace_bookmarks`, `workspace_routines` and `workspace_tags`.
 
 - **Only the seeding code sets it:** `backend/utils/devSeed.js`, which saves each item from the sample list (`backend/scripts/seed-data.js`) with the route's own insert function and `{ isSample: true }`. No create or update schema in `middleware/validate.js` has the field, so the normal API can't set or clear it.
 - **Remove** deletes `WHERE is_sample` (and those items' tag links), so your own items stay, even one with a sample's title. A sample tag is deleted only once no other item uses it.
@@ -398,7 +426,7 @@ Which items have which tags. `item_id` points at a different table for each `ite
 | Column | Type | Notes |
 |--------|------|-------|
 | `tag_id` | `UUID FK → workspace_tags(id)` | `ON DELETE CASCADE` |
-| `item_type` | `TEXT NOT NULL` | `task`, `note`, `snippet`, `bookmark` or `routine`. `routine` isn't used yet |
+| `item_type` | `TEXT NOT NULL` | `task`, `note`, `snippet`, `bookmark` or `routine` (#552). A routine's tags are copied to each task it makes |
 | `item_id` | `UUID NOT NULL` | |
 
 Primary key on all three columns.

@@ -821,3 +821,17 @@ export const WORKSPACE_BOOKMARKS = [
   { title: 'Router admin page', url: 'http://192.168.1.1/', tags: ['home'],
     description: 'Plain http on the home network.' },
 ];
+
+// Workspace routines (#552), the chores suggested in the issue. `due` is days
+// from today for next_due. One is due today, so the next run of the daily job
+// (00:05, or the next restart) makes its task; one is paused. Titles differ
+// from every sample task's: a routine's task takes the routine's title, and
+// the seed read-back expects each sample task title once.
+export const WORKSPACE_ROUTINES = [
+  { title: 'Monthly server updates', interval_unit: 'month', interval_count: 1, due: 4, tags: ['server'],
+    details: 'Run scripts/ops/server-update.ps1, then check the site and the Stats page.' },
+  { title: 'Check the Outlook token', interval_unit: 'day', interval_count: 60, due: 21, lead_days: 7, tags: ['server'],
+    details: 'The refresh token expires 90 days after it was last used: see RUNBOOK §6.' },
+  { title: 'Weekly backup check', interval_unit: 'week', interval_count: 1, due: 0, tags: ['server'] },
+  { title: 'Review Dependabot pull requests', interval_unit: 'week', interval_count: 2, due: 5, tags: ['site'], active: false },
+];
