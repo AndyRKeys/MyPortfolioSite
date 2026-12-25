@@ -12,7 +12,9 @@ import { noStore } from '../../middleware/cacheHeaders.js';
 import { logger } from '../../utils/logger.js';
 import { ukDate } from '../../utils/ukDate.js';
 import { WORKSPACE_RATE_WINDOW_MS, WORKSPACE_RATE_LIMIT } from '../../utils/constants.js';
+import bookmarksRoutes from './bookmarks.js';
 import notesRoutes from './notes.js';
+import snippetsRoutes from './snippets.js';
 import tagsRoutes from './tags.js';
 import tasksRoutes from './tasks.js';
 
@@ -26,7 +28,7 @@ const summaryRateLimit = rateLimit(rateLimiterOptions({
 
 router.get('/summary', summaryRateLimit, resolveUser, authenticate, noStore, async (req, res, next) => {
   try {
-    const [tasks, notes] = await Promise.all([
+    const [tasks, notes, snippets, bookmarks] = await Promise.all([
       pool.query(
         `SELECT count(*)::int AS open,
                 (count(*) FILTER (WHERE due_date < $1::date))::int AS overdue,
@@ -35,15 +37,21 @@ router.get('/summary', summaryRateLimit, resolveUser, authenticate, noStore, asy
         [ukDate()],
       ),
       pool.query('SELECT count(*)::int AS total FROM workspace_notes'),
+      pool.query('SELECT count(*)::int AS total FROM workspace_snippets'),
+      pool.query('SELECT count(*)::int AS total FROM workspace_bookmarks'),
     ]);
-    res.json({ tasks: tasks.rows[0], notes: notes.rows[0] });
+    res.json({
+      tasks: tasks.rows[0], notes: notes.rows[0], snippets: snippets.rows[0], bookmarks: bookmarks.rows[0],
+    });
   } catch (err) {
     logger.error({ err }, '[workspace/summary] Request failed');
     next(err);
   }
 });
 
+router.use('/bookmarks', bookmarksRoutes);
 router.use('/notes', notesRoutes);
+router.use('/snippets', snippetsRoutes);
 router.use('/tags', tagsRoutes);
 router.use('/tasks', tasksRoutes);
 

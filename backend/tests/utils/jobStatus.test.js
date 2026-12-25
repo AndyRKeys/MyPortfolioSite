@@ -55,16 +55,14 @@ function trigger(ageMs, ext = '.json', env = 'dev') {
   const ts = NOW - ageMs;
   writeFileSync(join(queueDir, `${ts}-${env}${ext}`), '{}');
 }
-function monitorLog(ageMs) {
-  const f = join(logsDir, 'monitor.log');
-  writeFileSync(f, 'x');
-  touchAt(f, NOW - ageMs);
-}
 
 // A complete environment, so the Settings row is green unless a test changes it
 const fullEnv = () => ({ ...Object.fromEntries(REQUIRED_ENV.map((k) => [k, 'x'])), SMTP_HOST: 'h', SMTP_USER: 'u', SMTP_PASS: 'p' });
 const env = (over = {}) => ({ ...fullEnv(), DEPLOY_ENV: 'prod', SITE_HOST: 'andykeys.me', AI_BLOG_SCHEDULE: '59 23 * * *', ...over });
-const read = (over = {}) => readJobStatuses({ now: NOW, logsDir, queueDir, aiLabDir, certProbe: certOk, env: env(), ...over });
+// The AI drafts settings (#605) come from app_settings; a stub stands in for the DB
+const drafts = (over = {}) => ({ enabled: true, time: '23:59', source: 'env', lastRun: null, coveredUntil: null, ...over });
+const draftsReader = (over = {}) => async () => drafts(over);
+const read = (over = {}) => readJobStatuses({ now: NOW, logsDir, queueDir, aiLabDir, certProbe: certOk, env: env(), aiDrafts: draftsReader(), ...over });
 const row = (res, id) => res.jobs.find((j) => j.id === id);
 
 beforeEach(() => {
@@ -150,16 +148,46 @@ describe('backup row', () => {
   });
 });
 
-describe('ai-drafts row (#605 not built: configuration only)', () => {
-  it('valid schedule → unknown, no result recorded, schedule shown', async () => {
+describe('ai-drafts row (#605: the portal setting and the last run)', () => {
+  it('on, nothing run yet → unknown, no result recorded, time shown', async () => {
     const r = row(await read(), 'ai-drafts');
-    expect(r).toMatchObject({ state: 'unknown', reason: 'no-result-recorded', label: 'AI blog drafts' });
-    expect(r.details.schedule).toBe('59 23 * * *');
+    expect(r).toMatchObject({ state: 'unknown', reason: 'no-result-recorded', label: 'AI blog drafts', lastRunAt: null });
+    expect(r.details).toMatchObject({ time: '23:59', source: 'env' });
   });
-  it.each([['off'], [''], ['not a cron'], [undefined]])('%s → off, no schedule shown', async (value) => {
-    const r = row(await read({ env: env({ AI_BLOG_SCHEDULE: value }) }), 'ai-drafts');
-    expect(r.state).toBe('off');
-    expect(r.details.schedule).toBeUndefined();
+  it('switched off in the portal → off (env value ignored)', async () => {
+    const r = row(await read({ aiDrafts: draftsReader({ enabled: false, source: 'db' }) }), 'ai-drafts');
+    expect(r).toMatchObject({ state: 'off', reason: 'off' });
+  });
+  it('the env var alone no longer decides: env off but saved on → not off', async () => {
+    const r = row(await read({ env: env({ AI_BLOG_SCHEDULE: 'off' }), aiDrafts: draftsReader({ source: 'db' }) }), 'ai-drafts');
+    expect(r.state).not.toBe('off');
+  });
+  it('last run saved a draft → ok with when', async () => {
+    const at = iso(NOW - 12 * H);
+    const r = row(await read({ aiDrafts: draftsReader({ lastRun: { result: 'saved', at, draftId: 'd1' } }) }), 'ai-drafts');
+    expect(r).toMatchObject({ state: 'ok', reason: 'ok', lastRunAt: at, details: { lastResult: 'saved' } });
+  });
+  it('last run found no activity → ok, no-activity', async () => {
+    const r = row(await read({ aiDrafts: draftsReader({ lastRun: { result: 'no-activity', at: iso(NOW - H) } }) }), 'ai-drafts');
+    expect(r).toMatchObject({ state: 'ok', reason: 'no-activity' });
+  });
+  it('last run failed → fail, counts towards anyFailed', async () => {
+    const res = await read({ aiDrafts: draftsReader({ lastRun: { result: 'failed', at: iso(NOW - H), error: 'No AI provider available' } }) });
+    expect(row(res, 'ai-drafts')).toMatchObject({ state: 'fail', reason: 'failed', details: { error: 'No AI provider available' } });
+    expect(res.anyFailed).toBe(true);
+  });
+  it('last run could not read the settings → fail', async () => {
+    const r = row(await read({ aiDrafts: draftsReader({ lastRun: { result: 'settings-unreadable', at: iso(NOW - H) } }) }), 'ai-drafts');
+    expect(r).toMatchObject({ state: 'fail', reason: 'settings-unreadable' });
+  });
+  it('on again after an "off" run → no result recorded yet', async () => {
+    const r = row(await read({ aiDrafts: draftsReader({ lastRun: { result: 'off', at: iso(NOW - H) } }) }), 'ai-drafts');
+    expect(r).toMatchObject({ state: 'unknown', reason: 'no-result-recorded' });
+  });
+  it('settings unreadable now → unknown, other rows still present', async () => {
+    const res = await read({ aiDrafts: async () => { throw new Error('ECONNREFUSED'); } });
+    expect(row(res, 'ai-drafts')).toMatchObject({ state: 'unknown', reason: 'settings-unreadable' });
+    expect(row(res, 'backup')).toBeTruthy();
   });
 });
 
@@ -254,14 +282,6 @@ describe('ai-lab row', () => {
   it('garbage status file → unknown unreadable', async () => {
     writeFileSync(join(aiLabDir, 'status.json'), '{"mode":');
     expect(row(await read(), 'ai-lab')).toMatchObject({ state: 'unknown', reason: 'unreadable' });
-  });
-});
-
-describe('no health monitor row', () => {
-  // monitor.sh targets the pre-Docker setup and is being retired (#671)
-  it('a monitor.log on disk adds no row', async () => {
-    monitorLog(H);
-    expect((await read()).jobs.map((j) => j.id)).not.toContain('monitor');
   });
 });
 

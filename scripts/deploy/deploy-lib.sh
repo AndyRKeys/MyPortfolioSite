@@ -123,7 +123,7 @@ dstatus() {
     case "$_status" in
       ok|up-to-date|exists|cloned|created|migrated|cleaned|rebuilt|wrapper-managed|skipped|updated|installed|detected|free|started|recreated)
         echo -e "${DEPLOY_GREEN}${DEPLOY_BOLD}  ✔  ${DEPLOY_RESET}[${phase}] ${_status}" ;;
-      failed|missing|error|blocked|low|warn|mismatch)
+      failed|missing|error|blocked|low|warn|mismatch|timeout)
         echo -e "${DEPLOY_RED}${DEPLOY_BOLD}  ✘  ${DEPLOY_RESET}[${phase}] ${_status}" ;;
       *) true ;;
     esac

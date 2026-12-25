@@ -11,7 +11,7 @@
 # A clean prod deploy of main installs the cron line (install_ops_crons).
 #
 # Cron runs at 03:17, after the 02:00 backup. A writer that has the file open
-# mid-rotation (e.g. monitor.sh every 5 min) just finishes into the .1 copy.
+# mid-rotation (e.g. container-check.sh every 5 min) just finishes into the .1 copy.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,7 +19,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/rotate-log.sh"
 
 OPS_LOGS=(
-  "$HOME/logs/monitor.log"
   "$HOME/logs/server-update.log"
   "$HOME/logs/container-check.log"
   "$HOME/backup.log"

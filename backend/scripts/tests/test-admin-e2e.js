@@ -8,7 +8,9 @@
  *   Interaction — create/delete a blog post; create/delete a travel memory;
  *                 trigger a git fetch and verify streaming output; add, tick,
  *                 edit, filter and delete a Workspace task; write, preview,
- *                 pin, search, filter and delete a Workspace note.
+ *                 pin, search, filter and delete a Workspace note; add,
+ *                 copy, search, filter and delete a Workspace snippet; add,
+ *                 open, search and delete a Workspace bookmark.
  *
  * Auth: mints a short-lived admin JWT from JWT_SECRET and injects it into
  * localStorage.adminToken — no passkey ceremony needed. This is a listed
@@ -60,6 +62,12 @@ const TEST_NOTE    = `${TEST_PREFIX} Workspace note`;
 // The links get a paragraph of their own: on the <script> line they'd be raw HTML.
 const TEST_NOTE_BODY = '# Heading\n\n<script>window.e2eXss=1</script><img src=x onerror="window.e2eXss=1">\n\n'
   + '[bad](javascript:window.e2eXss=1) [good](https://example.com)';
+
+// A snippet holding HTML and leading spaces: shown literally, copied exactly (#551)
+const TEST_SNIPPET = `${TEST_PREFIX} Workspace snippet`;
+const TEST_SNIPPET_BODY = '  docker compose ps\n<script>window.e2eXss=1</script><img src=x onerror="window.e2eXss=1">\n\tdone';
+const TEST_BOOKMARK = `${TEST_PREFIX} Workspace bookmark`;
+const TEST_BOOKMARK_URL = 'https://example.com/e2e-bookmark';
 
 const testToken = jwt.sign({ userId: 'e2e-test' }, JWT_SECRET, { expiresIn: '5m' });
 
@@ -168,6 +176,8 @@ async function deleteTestData(browser) {
   await checkAndDelete(`${baseUrl}/api/travel/all`, `${baseUrl}/api/travel`);
   await checkAndDelete(`${baseUrl}/api/workspace/tasks?status=all`, `${baseUrl}/api/workspace/tasks`);
   await checkAndDelete(`${baseUrl}/api/workspace/notes`, `${baseUrl}/api/workspace/notes`);
+  await checkAndDelete(`${baseUrl}/api/workspace/snippets`, `${baseUrl}/api/workspace/snippets`);
+  await checkAndDelete(`${baseUrl}/api/workspace/bookmarks`, `${baseUrl}/api/workspace/bookmarks`);
   await checkAndDelete(`${baseUrl}/api/workspace/tags`, `${baseUrl}/api/workspace/tags`);
   await cleanupPage.close();
 }
@@ -229,6 +239,12 @@ try {
   let statsSystemReply = null;
   // I7b (#615): GET /api/audit is answered with this when set
   let auditReply = null;
+  // I5i (#605): GET /api/ai-blog/schedule is answered with this when set. PUTs to
+  // it are ALWAYS answered here, never sent: a real save would change when (and
+  // whether) the dev site generates its nightly AI drafts
+  let aiDraftsReply = null;
+  let aiDraftsPutReply = null;
+  const aiDraftsRequests = [];
   await page.setRequestInterception(true);
   page.on('request', (req) => {
     const aiLabPath = new URL(req.url()).pathname.replace(/\/+$/, '');
@@ -255,6 +271,18 @@ try {
       }
     }
     const reqPath = new URL(req.url()).pathname.replace(/\/+$/, '');
+    if (reqPath === '/api/ai-blog/schedule') {
+      if (req.method() !== 'GET') {
+        aiDraftsRequests.push({ method: req.method(), body: req.postData() || '' });
+        const reply = aiDraftsPutReply || { status: 200, body: { enabled: true, time: '23:59', timezone: 'Europe/London', source: 'db', nextRunAt: null, lastRun: null } };
+        req.respond({ status: reply.status, contentType: 'application/json', body: JSON.stringify(reply.body) });
+        return;
+      }
+      if (aiDraftsReply) {
+        req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(aiDraftsReply) });
+        return;
+      }
+    }
     if (statsJobsReply && req.method() === 'GET' && reqPath === '/api/stats/jobs') {
       req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(statsJobsReply) });
       return;
@@ -365,6 +393,20 @@ try {
   const cardCount = await page.$$eval('.admin-dashboard-card', els => els.length).catch(() => 0);
   smoke('Dashboard has 10 navigation cards', cardCount === 10, `found ${cardCount}`);
 
+  // S4a: a short last row of cards is centred, not left-aligned (#680). At this
+  // 800px viewport the 10 cards sit three per row, so the 10th is alone.
+  const lastRow = await page.$eval('.admin-dashboard-grid', (grid) => {
+    const g = grid.getBoundingClientRect();
+    const cards = [...grid.querySelectorAll('.admin-dashboard-card')].map((c) => c.getBoundingClientRect());
+    const lastTop = Math.round(cards[cards.length - 1].top);
+    const row = cards.filter((r) => Math.round(r.top) === lastTop);
+    const rowCentre = (row[0].left + row[row.length - 1].right) / 2;
+    return { offset: Math.round(rowCentre - (g.left + g.width / 2)), count: row.length, perRow: cards.filter((r) => Math.round(r.top) === Math.round(cards[0].top)).length };
+  }).catch((err) => ({ error: err.message }));
+  smoke('Dashboard — short last row of cards is centred',
+    !lastRow.error && lastRow.count < lastRow.perRow && Math.abs(lastRow.offset) <= 2,
+    lastRow.error || `last row of ${lastRow.count} (rows of ${lastRow.perRow}) is ${lastRow.offset}px off centre`);
+
   // S4b: mobile hamburger menu opens on the admin page and contains the full
   // menu. nav.js used to bail out of all its init (including the toggle click
   // listener) on every /admin/ path, leaving the hamburger visible but inert
@@ -431,6 +473,8 @@ try {
     ['Workspace page', '/admin/workspace/', '#tag-list'],
     ['Tasks page', '/admin/workspace/tasks.html', '#new-task-title'],
     ['Notes page', '/admin/workspace/notes.html', '#note-search'],
+    ['Snippets page', '/admin/workspace/snippets.html', '#snippet-search'],
+    ['Bookmarks page', '/admin/workspace/bookmarks.html', '#bookmark-search'],
   ]) {
     consoleErrors.length = 0;
     await page.goto(`${baseUrl}${path}`, { waitUntil: 'networkidle0', timeout: 20000 });
@@ -962,7 +1006,7 @@ try {
     const realSystem = await page.$eval('#system-cpu', n => n.textContent);
     interact('Server card (real) — CPU, memory meter and the rest fill from /api/stats/system', /cores/.test(realSystem), realSystem);
     const realRows = await page.$$eval('#jobs-table tr[data-job]', rows => rows.map(r => r.dataset.job));
-    interact('Scheduled jobs (real) — every job has a row', ['backup', 'ai-drafts', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'settings'].every(id => realRows.includes(id)) && !realRows.includes('monitor'), JSON.stringify(realRows));
+    interact('Scheduled jobs (real) — every job has a row', ['backup', 'ai-drafts', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'settings'].every(id => realRows.includes(id)), JSON.stringify(realRows));
 
     statsJobsReply = jobsView('dev', [
       jobRow('backup', 'Prod backup', 'fail', 'failed', { failedParts: 'db', note: 'Covers prod only' }, new Date().toISOString()),
@@ -1041,6 +1085,78 @@ try {
     statsJobsReply = null;
     statsStorageReply = null;
     statsSystemReply = null;
+  }
+
+  // ── I5i: nightly AI drafts switch and time (#605) ─────────────────────────
+  // The real GET is read-only; every PUT is answered by the interceptor above,
+  // so nothing about the dev site's nightly drafts changes and nothing is generated.
+  console.log('\n🌙 I5i — nightly AI drafts card (saves intercepted)');
+  const draftsCard = () => page.evaluate(() => ({
+    enabled: document.getElementById('ai-drafts-enabled')?.checked,
+    disabled: document.getElementById('ai-drafts-enabled')?.disabled,
+    time: document.getElementById('ai-drafts-time')?.value,
+    next: document.getElementById('ai-drafts-next')?.textContent || '',
+    last: document.getElementById('ai-drafts-last')?.textContent || '',
+    source: document.getElementById('ai-drafts-source')?.textContent || '',
+    message: document.getElementById('ai-drafts-message')?.textContent || '',
+    messageColor: document.getElementById('ai-drafts-message')?.style.color || '',
+    imgs: document.querySelectorAll('#ai-drafts-card img').length,
+    genEnabled: !document.getElementById('ai-blog-gen-btn')?.disabled,
+  }));
+  try {
+    // Real data: the card fills from GET /api/ai-blog/schedule
+    consoleErrors.length = 0;
+    await page.goto(`${baseUrl}/admin/ai-blog.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForFunction(() => { const c = document.getElementById('ai-drafts-enabled'); return c && !c.disabled; }, { timeout: 10000 });
+    const real = await draftsCard();
+    interact('AI drafts (real) — the switch and a HH:MM time load from the API', /^\d{2}:\d{2}$/.test(real.time) && /Saved here|Not saved here yet/.test(real.source), JSON.stringify(real));
+    const draftsErrors = consoleErrors.filter(e => !e.includes('zlib'));
+    smoke('AI Dev Blog page — no JS console errors', draftsErrors.length === 0, draftsErrors.join('; '));
+
+    // Stubbed: on, env default, a failed last run with hostile error text
+    aiDraftsReply = {
+      enabled: true, time: '07:30', timezone: 'Europe/London', source: 'env',
+      nextRunAt: '2027-01-15T07:30:00.000Z',
+      lastRun: { result: 'failed', at: '2027-01-14T07:30:00.000Z', error: '<img src=x onerror=alert(1)>' },
+    };
+    await page.goto(`${baseUrl}/admin/ai-blog.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForFunction(() => { const c = document.getElementById('ai-drafts-enabled'); return c && !c.disabled; }, { timeout: 10000 });
+    const on = await draftsCard();
+    interact('AI drafts — saved values shown: switch on, 07:30, next run in UK time',
+      on.enabled === true && on.time === '07:30' && /Next run: .*07:30.*UK time/.test(on.next), JSON.stringify(on));
+    interact('AI drafts — a failed last run says failed, with the reason',
+      /Last run: .*failed/.test(on.last) && /<img src=x/.test(on.last), JSON.stringify(on));
+    smoke('AI drafts — a hostile error renders as text (no <img> in the card)', on.imgs === 0);
+    interact('AI drafts — says AI_BLOG_SCHEDULE is used until something is saved', /AI_BLOG_SCHEDULE/.test(on.source) && /Not saved here yet/.test(on.source), on.source);
+
+    // Turn off and move the time: the PUT carries exactly { enabled, time }
+    aiDraftsPutReply = { status: 200, body: { enabled: false, time: '21:15', timezone: 'Europe/London', source: 'db', nextRunAt: null,
+      lastRun: { result: 'no-activity', at: '2027-01-14T07:30:00.000Z' } } };
+    await page.click('#ai-drafts-enabled');
+    await page.$eval('#ai-drafts-time', (el) => { el.value = '21:15'; });
+    await page.click('#ai-drafts-save-btn');
+    await waitForText(page, '#ai-drafts-message', 'Saved');
+    const put = aiDraftsRequests.at(-1);
+    let putBody = null;
+    try { putBody = JSON.parse(put?.body || 'null'); } catch { /* reported below */ }
+    interact('AI drafts — Save sends PUT { enabled: false, time: "21:15" } (intercepted, not sent)',
+      put?.method === 'PUT' && putBody?.enabled === false && putBody?.time === '21:15' && Object.keys(putBody).length === 2, JSON.stringify(put));
+    const off = await draftsCard();
+    interact('AI drafts — switched off: says so, no next run, last run skipped for no activity',
+      off.enabled === false && /Switched off/.test(off.next) && /skipped, no git or PR activity/.test(off.last) && /Saved here/.test(off.source), JSON.stringify(off));
+    interact('AI drafts — Generate with AI still available when nightly drafts are off', off.genEnabled === true, JSON.stringify(off));
+
+    // A rejected save shows the server's reason in red
+    aiDraftsPutReply = { status: 400, body: { error: 'time: Must be a 24-hour time like 23:59' } };
+    await page.click('#ai-drafts-save-btn');
+    await waitForText(page, '#ai-drafts-message', '24-hour time');
+    const bad = await draftsCard();
+    interact('AI drafts — a 400 shows the reason as an error', /error/.test(bad.messageColor), JSON.stringify(bad));
+  } catch (e) {
+    interact('AI drafts — nightly drafts card', false, e.message);
+  } finally {
+    aiDraftsReply = null;
+    aiDraftsPutReply = null;
   }
 
   // ── I5f: AI Lab page (#642) ──────────────────────────────────────────────
@@ -1531,6 +1647,170 @@ try {
     interact('Workspace note — deleted', true);
   } catch (e) {
     interact('Workspace note', false, e.message);
+  }
+
+  // ── Shared by I10 and I11: the Snippets and Bookmarks pages (#551) ──────
+  const waitForRow = (selector, text, present = true) => page.waitForFunction(
+    (sel, t, want) => [...document.querySelectorAll(sel)].some(el => el.textContent === t) === want,
+    { timeout: 10000 }, selector, text, present,
+  );
+  const markList = (id) => page.evaluate((listId) => {
+    window.e2eOldRows = [...document.getElementById(listId).children];
+  }, id);
+  const waitForListRedraw = () => page.waitForFunction(
+    () => window.e2eOldRows.every(row => !row.isConnected), { timeout: 10000 });
+  const awaitItemRequest = (method, path) => page.waitForResponse(
+    r => r.request().method() === method && r.url().includes(`/api/workspace/${path}`), { timeout: 10000 });
+  // Fills the editor's fields (by data-field) and its tags box
+  const fillItemEditor = (values, tag) => page.evaluate((v, t) => {
+    for (const [key, value] of Object.entries(v)) {
+      const input = document.querySelector(`.item-editor [data-field="${key}"]`);
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+    }
+    if (t) document.querySelector('.item-editor input[type=text]:not([data-field])').value = t;
+  }, values, tag);
+  const chooseOption = (selectId, text) => page.evaluate((id, t) => {
+    const select = document.getElementById(id);
+    select.value = [...select.options].find(o => o.textContent === t).value;
+    select.dispatchEvent(new Event('change'));
+  }, selectId, text);
+
+  // ── I10: a Workspace snippet from start to finish (#551) ─────────────────
+  console.log('\n⌨ I10 — Workspace snippet');
+  try {
+    // Copy writes to the real clipboard; the test reads it back
+    await browser.defaultBrowserContext().overridePermissions(new URL(baseUrl).origin, ['clipboard-read', 'clipboard-write', 'clipboard-sanitized-write']);
+    await page.goto(`${baseUrl}/admin/workspace/snippets.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.bringToFront();
+    await page.click('#new-snippet');
+    await page.waitForSelector('.item-editor [data-field="title"]', { timeout: 5000 });
+    await fillItemEditor({ title: TEST_SNIPPET, body: TEST_SNIPPET_BODY, language: 'bash' }, TEST_TAG);
+    const created = awaitItemRequest('POST', 'snippets');
+    await page.click('.item-editor button[type=submit]');
+    const createRes = await created;
+    if (!createRes.ok()) throw new Error(`create failed: HTTP ${createRes.status()}`);
+    await waitForRow('.snippet-title', TEST_SNIPPET);
+    interact('Workspace snippet — created', true);
+
+    await new Promise(r => setTimeout(r, 500));   // time for a broken image's onerror to fire, were it kept
+    const shown = await page.evaluate((t) => {
+      const row = [...document.querySelectorAll('.snippet-row')].find(r => r.querySelector('.snippet-title').textContent === t);
+      const pre = row.querySelector('pre.snippet-body');
+      return {
+        text:     pre.textContent,
+        elements: pre.querySelectorAll('script, img').length,
+        badge:    row.querySelector('.language-badge')?.textContent,
+        xss:      window.e2eXss,
+      };
+    }, TEST_SNIPPET);
+    interact('Workspace snippet — HTML shown literally, never run',
+      shown.text === TEST_SNIPPET_BODY && shown.elements === 0 && shown.xss === undefined,
+      JSON.stringify(shown));
+    interact('Workspace snippet — language badge', shown.badge === 'bash', `badge is "${shown.badge}"`);
+
+    await page.evaluate((t) => {
+      [...document.querySelectorAll('.snippet-row')].find(r => r.querySelector('.snippet-title').textContent === t)
+        .querySelector('.snippet-copy').click();
+    }, TEST_SNIPPET);
+    await waitForText(page, '#snippet-status', 'Copied');
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    interact('Workspace snippet — Copy puts the exact text on the clipboard', copied === TEST_SNIPPET_BODY,
+      `clipboard has ${JSON.stringify(copied)}`);
+
+    await markList('snippet-list');
+    await page.type('#snippet-search', 'Workspace snippet');
+    await waitForListRedraw();
+    await waitForRow('.snippet-title', TEST_SNIPPET);
+    interact('Workspace snippet — found by search', true);
+
+    await chooseOption('snippet-language-filter', 'bash');
+    const allBash = await page.evaluate(() => [...document.querySelectorAll('.snippet-row')]
+      .every(row => row.querySelector('.language-badge')?.textContent === 'bash'));
+    await waitForRow('.snippet-title', TEST_SNIPPET);
+    interact('Workspace snippet — filtered by language', allBash, 'a snippet in another language is listed');
+    await chooseOption('snippet-language-filter', 'All languages');
+
+    await markList('snippet-list');
+    await page.$eval('#snippet-search', el => { el.value = ''; el.dispatchEvent(new Event('input')); });
+    await waitForListRedraw();
+    await markList('snippet-list');
+    await chooseOption('snippet-tag-filter', TEST_TAG);
+    await waitForListRedraw();
+    await waitForRow('.snippet-title', TEST_SNIPPET);
+    const allTagged = await page.evaluate((tag) => [...document.querySelectorAll('.snippet-row')]
+      .every(row => [...row.querySelectorAll('.tag-chip')].some(c => c.textContent === tag)), TEST_TAG);
+    interact('Workspace snippet — filtered by tag', allTagged, 'a snippet without the tag is listed');
+
+    // The editor is still open from saving
+    const deleted = awaitItemRequest('DELETE', 'snippets');
+    await page.click('.item-editor .btn-delete');   // the confirm() is accepted above
+    const deleteRes = await deleted;
+    if (!deleteRes.ok()) throw new Error(`delete failed: HTTP ${deleteRes.status()}`);
+    await waitForRow('.snippet-title', TEST_SNIPPET, false);
+    interact('Workspace snippet — deleted', true);
+  } catch (e) {
+    interact('Workspace snippet', false, e.message);
+  }
+
+  // ── I11: a Workspace bookmark from start to finish (#551) ────────────────
+  console.log('\n🔖 I11 — Workspace bookmark');
+  try {
+    await page.goto(`${baseUrl}/admin/workspace/bookmarks.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+
+    // The API refuses a javascript: link outright
+    const refused = await page.evaluate(async (token, title) => {
+      const r = await fetch('/api/workspace/bookmarks', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, url: 'javascript:window.e2eXss=1' }),
+      });
+      return r.status;
+    }, testToken, TEST_BOOKMARK);
+    interact('Workspace bookmark — javascript: link refused with 400', refused === 400, `HTTP ${refused}`);
+
+    await page.click('#new-bookmark');
+    await page.waitForSelector('.item-editor [data-field="url"]', { timeout: 5000 });
+    // The page says so too, before sending anything
+    await fillItemEditor({ title: TEST_BOOKMARK, url: 'javascript:window.e2eXss=1' }, TEST_TAG);
+    await page.click('.item-editor button[type=submit]');
+    await waitForText(page, '.item-editor .form-error', 'http');
+    interact('Workspace bookmark — page refuses a javascript: link', true);
+
+    await fillItemEditor({ url: TEST_BOOKMARK_URL });
+    const created = awaitItemRequest('POST', 'bookmarks');
+    await page.click('.item-editor button[type=submit]');
+    const createRes = await created;
+    if (!createRes.ok()) throw new Error(`create failed: HTTP ${createRes.status()}`);
+    await waitForRow('.bookmark-link', TEST_BOOKMARK);
+    const link = await page.evaluate((t) => {
+      const a = [...document.querySelectorAll('a.bookmark-link')].find(el => el.textContent === t);
+      return {
+        href:   a.getAttribute('href'),
+        target: a.getAttribute('target'),
+        rel:    a.getAttribute('rel'),
+        group:  a.closest('ul').previousElementSibling?.textContent,
+      };
+    }, TEST_BOOKMARK);
+    interact('Workspace bookmark — created under its tag', link.group === TEST_TAG, `under "${link.group}"`);
+    interact('Workspace bookmark — opens in a new tab with rel="noopener noreferrer"',
+      link.href === TEST_BOOKMARK_URL && link.target === '_blank' && link.rel === 'noopener noreferrer',
+      JSON.stringify(link));
+
+    await markList('bookmark-list');
+    await page.type('#bookmark-search', 'e2e-bookmark');   // matches the link, not the title
+    await waitForListRedraw();
+    await waitForRow('.bookmark-link', TEST_BOOKMARK);
+    interact('Workspace bookmark — found by search', true);
+
+    const deleted = awaitItemRequest('DELETE', 'bookmarks');
+    await page.click('.item-editor .btn-delete');
+    const deleteRes = await deleted;
+    if (!deleteRes.ok()) throw new Error(`delete failed: HTTP ${deleteRes.status()}`);
+    await waitForRow('.bookmark-link', TEST_BOOKMARK, false);
+    interact('Workspace bookmark — deleted', true);
+  } catch (e) {
+    interact('Workspace bookmark', false, e.message);
   }
 
   // S-final: no unhandled JS exceptions fired during interactions (#397)

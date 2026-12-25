@@ -1,5 +1,5 @@
 # Tests for the deploy (#579, seeding #548, read-only dry run #616, install host scripts #652, every installer listed #665), the deploy daemon (#627) and its installer, log rotation (#559), backup (#592), restore (#597)
-# and client error clean-up (#593) scripts, the dev site certificate (#626), the Claude Code session launcher (#641), Ollama container safety (#650, #651), the Stats page's status files and cron lines (#606), and for the nginx templates (#612).
+# and client error clean-up (#593) scripts, the dev site certificate (#626), Glances setup (#668), the Claude Code session launcher (#641), Ollama container safety (#650, #651), the Stats page's status files and cron lines (#606), and for the nginx templates (#612).
 #
 # The backend suite runs inside the deployed container (see ci.yml), but the
 # deploy scripts' own logic — e.g. which commit a failed deploy rolls back to —
@@ -40,6 +40,10 @@ on:
       - 'scripts/tests/test-deploy-host-scripts.sh'
       - 'scripts/tests/test-ssl-cert-names.sh'
       - 'scripts/tests/test-certbot-hooks.sh'
+      - 'scripts/ops/setup-glances-monitoring.sh'
+      - 'scripts/tests/test-glances-setup.sh'
+      - 'scripts/infra/debug-network.sh'
+      - 'scripts/tests/test-debug-network.sh'
       - 'scripts/infra/install-certbot-hooks.sh'
       - 'scripts/dev/seed-dev-data.sh'
       - 'scripts/infra/dev-cert.sh'
@@ -94,7 +98,7 @@ jobs:
         run: bash scripts/tests/test-prune-client-errors.sh
       - name: Deploy messages (#610)
         run: bash scripts/tests/test-deploy-messages.sh
-      - name: Seeding dev from the deploy (#548)
+      - name: Seeding dev from the deploy (#548), public pages status line (#672)
         run: bash scripts/tests/test-deploy-seed.sh
       # Real test-regression.sh with stub docker and curl: the scoped test-runner token
       - name: Regression run's test-runner token (#615)
@@ -106,6 +110,12 @@ jobs:
         run: bash scripts/tests/test-ssl-cert-names.sh
       - name: Certificate reissue in install-certbot-hooks.sh (#608)
         run: bash scripts/tests/test-certbot-hooks.sh
+      # glances, systemctl, journalctl and curl are stubbed
+      - name: Glances setup runs the API only and checks it stays up (#668)
+        run: bash scripts/tests/test-glances-setup.sh
+      # ip, journalctl, curl, getent, docker, ss, systemctl and openssl are stubbed
+      - name: Network debug report flags likely problems, read-only (#676)
+        run: bash scripts/tests/test-debug-network.sh
       # acme-dns is a local stand-in; docker, dig and crontab are stubbed
       - name: Dev site certificate (#626)
         run: bash scripts/tests/test-dev-cert.sh

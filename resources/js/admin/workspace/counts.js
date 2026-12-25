@@ -2,15 +2,19 @@
 import { api } from './api.js';
 import { countText } from './task-format.js';
 
-const noteText = ({ total }) => (total ? `${total} note${total === 1 ? '' : 's'}` : 'No notes yet');
+// "3 notes", "1 snippet", "No bookmarks yet"
+const totalText = (word) => ({ total }) => (total ? `${total} ${word}${total === 1 ? '' : 's'}` : `No ${word}s yet`);
+const TOTALS = { notes: totalText('note'), snippets: totalText('snippet'), bookmarks: totalText('bookmark') };
 
-// boxes: { tasks, notes }, either left out if not shown. A box keeps the
+// boxes: { tasks, notes, snippets, bookmarks }, any left out if not shown. A box keeps the
 // description it already has if the counts can't be loaded.
 export async function showCounts(boxes) {
     try {
         const summary = await api('GET', '/summary');
         if (boxes.tasks) boxes.tasks.textContent = countText(summary.tasks);
-        if (boxes.notes) boxes.notes.textContent = noteText(summary.notes);
+        for (const [app, text] of Object.entries(TOTALS)) {
+            if (boxes[app] && summary[app]) boxes[app].textContent = text(summary[app]);
+        }
     } catch (err) {
         console.warn('[workspace] Could not load counts:', err.message);
     }

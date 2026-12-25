@@ -16,7 +16,7 @@
 #   deploy.sh --env prod [--rollback <sha>] [--skip-regression] [--quiet] [--dry-run]
 #
 # --seed:    dev only. After a deploy that passed every check, adds the sample
-#            posts, travel memories, Workspace tasks and notes (scripts/dev/seed-dev-data.sh,
+#            posts, travel memories and Workspace items (scripts/dev/seed-dev-data.sh,
 #            list in backend/scripts/seed-data.js). Skips what's already there.
 #            A seeding failure doesn't roll back.
 #

@@ -5,12 +5,14 @@ import { resolveUser } from '../middleware/resolveUser.js';
 import { rateLimit } from 'express-rate-limit';
 import { rateLimiterOptions } from '../middleware/rateLimiter.js';
 import { slugify, findUniqueSlug } from '../utils/slugify.js';
-import { validate, CreatePostSchema, UpdatePostSchema } from '../middleware/validate.js';
+import { validate, CreatePostSchema, UpdatePostSchema, AiDraftsScheduleSchema } from '../middleware/validate.js';
 import { logger } from '../utils/logger.js';
-import { EXCERPT_LENGTH, POSTS_RATE_WINDOW_MS, POSTS_RATE_LIMIT } from '../utils/constants.js';
+import { EXCERPT_LENGTH, POST_LIST_ORDER, POSTS_RATE_WINDOW_MS, POSTS_RATE_LIMIT } from '../utils/constants.js';
 import { publicCache, noStore } from '../middleware/cacheHeaders.js';
 import { logAudit } from '../utils/audit.js';
 import { generateAiBlogPost } from '../utils/aiGenerate.js';
+import { readDraftSettings, saveDraftSettings, DRAFTS_TIMEZONE } from '../utils/aiDraftsSettings.js';
+import { scheduleDraftsJob, getDraftsJob } from '../scheduler.js';
 
 const router = Router();
 
@@ -37,6 +39,21 @@ async function insertAiBlogPost(title, body_markdown, post_date, published_at) {
   return result.rows[0];
 }
 
+// What the AI Dev Blog page shows for the nightly drafts (#605)
+async function draftsView() {
+  const s = await readDraftSettings();
+  const job = getDraftsJob();
+  const next = s.enabled ? job.nextRunAt : null;
+  return {
+    enabled:   s.enabled,
+    time:      s.time,
+    timezone:  DRAFTS_TIMEZONE,
+    source:    s.source,
+    nextRunAt: next instanceof Date ? next.toISOString() : null,
+    lastRun:   s.lastRun,
+  };
+}
+
 // ── Routes
 
 // Public: list published AI dev blog posts
@@ -47,7 +64,7 @@ router.get('/', aiBlogRateLimit, resolveUser, publicCache(60), async (req, res, 
               left(body_markdown, ${EXCERPT_LENGTH}) AS excerpt
        FROM posts
        WHERE post_type = 'ai-blog' AND published_at IS NOT NULL
-       ORDER BY COALESCE(post_date, published_at::date) DESC`
+       ORDER BY ${POST_LIST_ORDER}`
     );
     res.json(result.rows);
   } catch (err) {
@@ -64,7 +81,7 @@ router.get('/all', aiBlogRateLimit, resolveUser, authenticate, noStore, async (r
               left(body_markdown, ${EXCERPT_LENGTH}) AS excerpt
        FROM posts
        WHERE post_type = 'ai-blog'
-       ORDER BY created_at DESC`
+       ORDER BY ${POST_LIST_ORDER}`
     );
     res.json(result.rows);
   } catch (err) {
@@ -85,6 +102,37 @@ router.get('/admin/:id', aiBlogRateLimit, resolveUser, authenticate, async (req,
     res.json(result.rows[0]);
   } catch (err) {
     logger.error({ err }, '[ai-blog] Request failed');
+    next(err);
+  }
+});
+
+// Admin: nightly AI drafts switch and time (#605). Registered before /:slug
+// and PUT /:id so "schedule" is never taken for a slug or an id.
+router.get('/schedule', aiBlogRateLimit, resolveUser, authenticate, noStore, async (req, res, next) => {
+  try {
+    res.json(await draftsView());
+  } catch (err) {
+    logger.error({ err: err.message }, '[ai-drafts] could not read the schedule settings');
+    next(err);
+  }
+});
+
+router.put('/schedule', aiBlogRateLimit, resolveUser, authenticate, noStore, validate(AiDraftsScheduleSchema), async (req, res, next) => {
+  const { enabled, time } = req.body;
+  try {
+    const before = await readDraftSettings();
+    await saveDraftSettings({ enabled, time });
+    if (getDraftsJob().time !== time) scheduleDraftsJob(time);
+    logger.info(
+      { enabled, time, previous: { enabled: before.enabled, time: before.time, source: before.source } },
+      '[ai-drafts] setting changed by admin',
+    );
+    await logAudit(req, 'ai_blog.schedule_update', 'ai-blog', null, {
+      enabled, time, previous: { enabled: before.enabled, time: before.time, source: before.source },
+    });
+    res.json(await draftsView());
+  } catch (err) {
+    logger.error({ err: err.message, enabled, time }, '[ai-drafts] could not save the schedule settings');
     next(err);
   }
 });

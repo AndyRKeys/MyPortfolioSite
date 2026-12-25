@@ -46,3 +46,39 @@ test('countText describes the open tasks', () => {
   assert.equal(countText({ open: 1, overdue: 0 }), '1 open task');
   assert.equal(countText({ open: 0, overdue: 0 }), 'No open tasks');
 });
+
+// ── Snippets and bookmarks (#551)
+const { safeHttpUrl, linkHost, groupByTag, languagesOf, byLanguage } = await import('../../resources/js/admin/workspace/item-format.js');
+
+test('safeHttpUrl keeps http and https links and refuses everything else', () => {
+  assert.equal(safeHttpUrl('https://example.com/a?b=1#c'), 'https://example.com/a?b=1#c');
+  assert.equal(safeHttpUrl('HTTP://192.168.1.1:8080/'), 'http://192.168.1.1:8080/');
+  for (const bad of ['javascript:alert(1)', ' JavaScript:alert(1)', 'java\tscript:alert(1)', 'data:text/html,x',
+    'vbscript:x', 'file:///etc/passwd', 'ftp://example.com', '//example.com', '/admin/', 'example.com', '', null, undefined, 42]) {
+    assert.equal(safeHttpUrl(bad), null, String(bad));
+  }
+});
+
+test('linkHost shows where a link goes', () => {
+  assert.equal(linkHost('https://www.example.com/a/b'), 'www.example.com');
+  assert.equal(linkHost('http://192.168.1.1:8080/'), '192.168.1.1:8080');
+  assert.equal(linkHost('javascript:alert(1)'), '');
+});
+
+test('groupByTag lists an item under each of its tags, by tag name, untagged last', () => {
+  const items = [
+    { id: 1, tags: [{ id: 'b', name: 'site' }, { id: 'a', name: 'Server' }] },
+    { id: 2, tags: [] },
+    { id: 3, tags: [{ id: 'b', name: 'site' }] },
+  ];
+  assert.deepEqual(groupByTag(items).map((g) => [g.heading, g.items.map((i) => i.id)]),
+    [['Server', [1]], ['site', [1, 3]], ['No tag', [2]]]);
+  assert.deepEqual(groupByTag([]), []);
+});
+
+test('languagesOf lists each language once, sorted; byLanguage filters', () => {
+  const items = [{ language: 'sql' }, { language: null }, { language: 'bash' }, { language: 'sql' }];
+  assert.deepEqual(languagesOf(items), ['bash', 'sql']);
+  assert.equal(byLanguage(items, 'sql').length, 2);
+  assert.equal(byLanguage(items, '').length, 4);
+});

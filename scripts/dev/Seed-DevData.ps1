@@ -2,7 +2,7 @@
 # on the dev Deploy page, #616).
 # Connects to the Ubuntu dev server, switches the repo to the requested
 # branch via switch-branch.sh, then runs scripts/dev/seed-dev-data.sh
-# (sample posts, travel memories, Workspace tasks and notes).
+# (sample posts, travel memories, Workspace tasks, notes, snippets and bookmarks).
 #
 # Usage: .\scripts\dev\Seed-DevData.ps1 [-Hostname <name>] [-Branch <branch>] [-RepoPath <path>]
 param(

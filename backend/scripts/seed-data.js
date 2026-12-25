@@ -785,3 +785,39 @@ Then tick off *Check last night's backup restores* on the Tasks page.
 `,
   },
 ];
+
+// Workspace snippets (#551). One per language badge the page shows, and one
+// holding HTML, to show that a snippet is displayed as text and never run.
+export const WORKSPACE_SNIPPETS = [
+  { title: 'Follow the backend logs', language: 'bash', tags: ['server'],
+    description: 'The last ten minutes, then new lines as they arrive. Ctrl+C to stop.',
+    body: 'docker compose logs -f backend --since 10m' },
+  { title: 'Open a psql shell on dev', language: 'bash', tags: ['server', 'reference'],
+    body: 'cd ~/MyPortfolioSite-dev && docker compose exec postgres psql -U postgres -d portfolio_dev' },
+  { title: 'Run the backend tests', language: 'bash', tags: ['site'],
+    body: 'docker compose exec backend npm test' },
+  { title: 'Count posts by type', language: 'sql', tags: ['site'],
+    body: `SELECT post_type, count(*) AS posts,
+       count(*) FILTER (WHERE published_at IS NULL) AS drafts
+FROM posts
+GROUP BY post_type
+ORDER BY post_type;` },
+  { title: 'Smoke test dev from Windows', language: 'powershell', tags: ['site'],
+    description: 'Swap in the PR number.',
+    body: '.\\scripts\\tests\\Test-PR581.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure' },
+  { title: 'HTML shown as text', language: 'html', tags: ['reference'],
+    description: 'Copy gives back exactly this; the page shows it and never runs it.',
+    body: '<script>alert("never runs")</script>\n<img src=x onerror="alert(1)">\n<b>not bold</b>' },
+];
+
+// Workspace bookmarks (#551). http and https only, like the API.
+export const WORKSPACE_BOOKMARKS = [
+  { title: 'GitHub repository', url: 'https://github.com/AndyRKeys/MyPortfolioSite', tags: ['site'] },
+  { title: 'Open issues', url: 'https://github.com/AndyRKeys/MyPortfolioSite/issues', tags: ['site'],
+    description: 'What is planned and what is in progress.' },
+  { title: 'Dev site', url: 'https://dev.andykeys.me:3001/', tags: ['site', 'server'] },
+  { title: 'Live site', url: 'https://andykeys.me/', tags: ['site'] },
+  { title: 'PostgreSQL 16 documentation', url: 'https://www.postgresql.org/docs/16/', tags: ['reference'] },
+  { title: 'Router admin page', url: 'http://192.168.1.1/', tags: ['home'],
+    description: 'Plain http on the home network.' },
+];
