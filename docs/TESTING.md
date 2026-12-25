@@ -39,7 +39,7 @@ Dev and prod deploy scripts now run automated checks as part of every deployment
 - **Backend startup env validation** (#357) — on boot the backend asserts every required env var (`PORT`, `DB_*`, `JWT_SECRET`, `WEBAUTHN_*`, `FRONTEND_URL`, `SITE_HOST`, `ADMIN_EMAIL`) is present and non-empty via `validateEnvOrExit()` in `backend/utils/validateEnv.js`. A var defined in `.env` but not bridged into the compose `environment:` block resolves to empty in the container; the backend then logs each missing var and exits 1, so the deploy fails fast (and rolls back) instead of serving traffic with broken config. This closes the gap that let `SITE_HOST` reach the container undefined.
 - **Backend Vitest suite** runs inside the already-deployed container (`backend` on both dev and prod). If `npm test` fails in the container, the deploy script rolls back to a known-good state and marks the deploy as failed.
 - **SSL certificate health** (prod only, warn-only, #554) — `check_ssl_cert_health` reads the cert nginx actually serves on `localhost:443` and logs days until expiry: `[WARN]` under 21 days (certbot should have renewed at 30), `[ERROR]` lines if already expired. It warns, naming the missing one, if the certificate doesn't cover both `DOMAIN` and `www.DOMAIN` (#608). It also warns if the certbot systemd timer or the nginx stop/start renewal hooks are missing. Never fails the deploy — a failed deploy can't renew a cert — but the lines appear in every deploy report. See `docs/PROD_ENVIRONMENT.md` §SSL renewal.
-- **HTTP regression smoke tests** run via `scripts/tests/test-regression.sh` against the live site (dev: `https://<SITE_HOST>:3001`, prod: `https://<SITE_HOST>`). These tests hit core public and auth-protected endpoints and will also fail the deploy if they do not pass. This includes a **CORS origin check** (#357): a `GET /api/health` with `Origin: https://<SITE_HOST>` (port omitted, as browsers send it) must not be CORS-rejected — catching the case where `SITE_HOST` is missing/wrong in the container and every site-host origin returns 500. The health endpoint is used (not `POST /api/debug/errors`) so the smoke test does not write to the `client_errors` table and trigger false alert emails.
+- **HTTP regression smoke tests** run via `scripts/tests/test-regression.sh` against the live site (dev: `https://<SITE_HOST>:3001`, prod: `https://<SITE_HOST>`). These tests hit core public and auth-protected endpoints and will also fail the deploy if they do not pass. The auth checks use a scoped **test-runner** service token (#615), minted for 30 minutes inside the backend container by `backend/scripts/mint-test-token.js` from `SERVICE_JWT_SECRET`; the script never signs an admin token. It checks the token works on posts and travel and is refused (403) on stats, deploy and passkeys. On prod, where test-runner tokens are off unless `ALLOW_TEST_RUNNER_TOKENS=true`, those checks are skipped and the run checks instead that `POST /api/posts` refuses the token (403 `not enabled`). With no `SERVICE_JWT_SECRET` (or one equal to `JWT_SECRET`) the auth checks are skipped with a WARN that says why, and the deploy still passes. See `docs/SECURITY.md` → Service tokens. This includes a **CORS origin check** (#357): a `GET /api/health` with `Origin: https://<SITE_HOST>` (port omitted, as browsers send it) must not be CORS-rejected — catching the case where `SITE_HOST` is missing/wrong in the container and every site-host origin returns 500. The health endpoint is used (not `POST /api/debug/errors`) so the smoke test does not write to the `client_errors` table and trigger false alert emails.
 - **Post-deploy email (prod only)** runs after the regression suite passes and nothing rolled back. `backend/scripts/send-deploy-email.js` runs inside the backend container and sends a **real email to `ADMIN_EMAIL`** (subject `✅ prod deploy OK — <branch>@<commit>`) through the live transport, Outlook Graph or SMTP. That proves magic-link and alert mail actually deliver. The log line is `[deploy:deploy-email] status=ok|skipped|warn`. It is **warn-only**: a mail failure is reported loudly but doesn't roll back a healthy deploy. No email means mail is broken, so check the deploy log for the reason. Tests themselves never send mail (see the isolation note below).
 
 You can skip the regression smoke tests (for example, during quick iteration) by passing the `-SkipRegression` boolean parameter to the PowerShell wrappers (`$true`/`$false`, defaults to `$false`):
@@ -135,6 +135,14 @@ The #642 smoke test is `scripts/tests/Test-PR643.ps1`; add `-Wake` to really que
 ```bash
 bash scripts/tests/test-deploy-seed.sh   # expect: Passed: 13  Failed: 0
 ```
+
+`scripts/tests/test-regression-token.sh` (#615) runs the real `test-regression.sh` with stub `docker` and `curl`. It checks that the script has no `jwt.sign` or `JWT_SECRET` use and mints its token with `node scripts/mint-test-token.js` in the backend service; that with test-runner tokens on, the auth checks send the minted token and the scope checks (stats, deploy, passkeys → 403) run; that with them off (prod) the auth checks are skipped and the refusal check runs; that a failed mint warns with the mint script's reason and sends no token; that `--token` skips minting and the scope checks; and that the token is never printed. Same workflow; it needs only bash.
+
+```bash
+bash scripts/tests/test-regression-token.sh   # expect: Passed: 12  Failed: 0
+```
+
+**Service tokens (#615)** (inside the backend container: `npm test -- tests/middleware/authenticate tests/utils/serviceToken tests/routes/service-token-scopes`). `tests/middleware/authenticate.test.js` (25 cases) calls the middleware directly: admin JWTs pass (and fail when expired, wrongly signed or not HS256); service claims signed with `JWT_SECRET` get 403; a test-runner token passes a route that allows it with `req.user` rebuilt from the scope (no `id`/`userId`/`email`), and gets 403 on admin-only and deploy routes, without `exp`, with a lifetime over an hour or no `iat`, with the wrong role or scope, on prod unless `ALLOW_TEST_RUNNER_TOKENS=true`, with an unset or unknown `DEPLOY_ENV`, or with `ALLOW_TEST_RUNNER_TOKENS=false`; 401 when expired, wrongly signed or `SERVICE_JWT_SECRET` is unset; a deploy-webhook token still passes deploy routes on prod and gets 403 elsewhere; and no log line holds the token, its signature or the query string. `tests/utils/serviceToken.test.js` (7) covers the secret checks, the environment switch and the mint helper (signed with `SERVICE_JWT_SECRET`, never `JWT_SECRET`, lifetime capped). `tests/routes/service-token-scopes.test.js` runs the real app: the ten posts and travel routes accept a test-runner token (and refuse no token), a deletion is audited with no user and `actor: service:test-runner`, prod refuses it unless switched on, and 29 admin-only routes (deploy, stats, auth and passkeys, CV, upload, audit, AI Blog, AI Lab, Workspace, debug, sample data, travel bulk/import/media) answer 403 without reaching the database.
 
 `scripts/tests/test-deploy-host-scripts.sh` (#652) covers `deploy.sh --install-host-scripts`. It checks that the flag is refused on prod and with `--rollback` before anything runs, and that a misspelt flag is refused. **Allowlist:** `HOST_SCRIPT_INSTALLERS` holds `install-claude-session.sh --refresh` and never `install-deploy-daemon.sh`. **Every installer listed (#665):** each tracked `scripts/**/install-*.sh` must be on `HOST_SCRIPT_INSTALLERS` or on `HOST_SCRIPT_EXCLUDED` with a reason (`needs-root` or `dev-or-main-only`), never both, and every listed path must exist; the failure names the file and what to do. Outside a git checkout the installers can't be listed, and that is a failure, not a pass. Each entry is run for real in a temp `HOME` over an older install, with a `sudo` and a `loginctl` that fail and record: exit 0, no `sudo` or `loginctl` call, only `claude-lab` restarted, the settings left alone. **`install_host_scripts`**, against a throwaway repo with a stub installer: it runs the installer with `--refresh` from the repo after a clean deploy, with the `[deploy:host-scripts] installer= branch= sha= status=installed …` line and a WARN while the branch isn't `main`. It is skipped, with the reason, after a rollback, after failed regression tests, or when the checkout isn't at the deployed commit, and refused on prod. A failed installer is a WARN and the function still returns 0. "Not installed" is a skip, a branch named `…updated…` is not read as a changed copy, and an installer missing from the branch is skipped. **Dry run:** `describe_host_scripts_install` reports `status=dry-run` and what it would run, or `reason=no-installer`, and runs nothing. Same workflow; it needs bash and git.
 
@@ -382,7 +390,7 @@ Machine-parseable summary:
 
 ### Authenticated admin E2E CSP scan (`test-admin-e2e-csp.js`)
 
-Loads `/admin/` as an authenticated session (JWT minted from `JWT_SECRET` and injected into `localStorage.adminToken`) and drives the interactions that call external origins (#342):
+Loads `/admin/` as an authenticated session (admin JWT minted from `JWT_SECRET` and injected into `localStorage.adminToken`; a listed exception to #615's scoped tokens, see `docs/SECURITY.md` → Service tokens) and drives the interactions that call external origins (#342):
 
 | # | Interaction | External origin |
 |---|---|---|
@@ -400,7 +408,7 @@ Machine-parseable summary:
 
 ### Admin CRUD E2E (`test-admin-e2e.js`)
 
-Runs a full authenticated Puppeteer session against the admin panel and exercises the real CRUD flows (#175). Mints a JWT from `JWT_SECRET`, loads `/admin/`, and drives:
+Runs a full authenticated Puppeteer session against the admin panel and exercises the real CRUD flows (#175). Mints an admin JWT from `JWT_SECRET` (it drives admin-only pages, so it can't use the scoped test-runner token: a listed exception to #615), loads `/admin/`, and drives:
 
 | # | Flow | What it verifies |
 |---|---|---|
@@ -410,6 +418,7 @@ Runs a full authenticated Puppeteer session against the admin panel and exercise
 | 4 | Travel memory delete | Delete the test record → record removed from list |
 | 5 | Deploy panel smoke | Deploy section renders and shows environment label |
 | I8 | Workspace task (#548) | Add a tagged task due today → listed under Today and on the dashboard → tick, untick, edit, filter by tag, delete |
+| I7b | Activity log actor (#615) | With `GET /api/audit` stubbed: a row with no user shows its `detail.actor` (`service:test-runner`) in the User column, a user row its username, a row with neither `—`, and a hostile actor is shown as text |
 | I9 | Workspace note (#550) | Write a note tagged `[E2E] tag` with hostile Markdown → preview shows the heading but no `<script>`, `onerror` or `javascript:` link, nothing ran, and the safe link has `rel="noopener noreferrer"` → pin (listed under Pinned) → found by search → filtered by tag → delete |
 
 Test records are prefixed `[E2E]` (tags included) and cleaned up through the API at the start and end of each run. Cleanup is also attempted on failure to avoid data pollution.
@@ -549,7 +558,7 @@ The regression baseline is now handled server-side by `test-regression.sh` as pa
 
 | Script | Purpose |
 |---|---|
-| `test-regression.sh` | Stable always-run baseline: core public endpoints, key auth checks, 404 handler — runs server-side post-deploy |
+| `test-regression.sh` | Stable always-run baseline: core public endpoints, key auth checks (scoped test-runner token, #615), 404 handler — runs server-side post-deploy |
 | `Test-PR<N>.ps1` | Endpoints and behaviour introduced or changed by PR #N only — run from Windows when dev server access is available or as a local fallback |
 
 ### Script template — Test-PR\<N\>.ps1
@@ -557,7 +566,7 @@ The regression baseline is now handled server-side by `test-regression.sh` as pa
 When creating a `Test-PR<N>.ps1` script for a new PR, place it in `scripts/tests/` and use this as the starting point. The key requirements are:
 
 1. **`Start-Transcript` / `Stop-Transcript`** — output always captured without the caller needing flags
-2. **Auto-generate JWT** from the container — no hardcoded secrets, no manual token passing
+2. **Auto-mint a test-runner token** in the container (`node scripts/mint-test-token.js`, #615) — no hardcoded secrets; admin-only routes take `-Token`
 3. **`$PSScriptRoot '../..' 'test-results'`** path — resolves correctly from `scripts/tests/`
 4. **All POST bodies** use `@{} | ConvertTo-Json -Compress` — avoids PowerShell/curl escaping failures on Windows
 
@@ -578,16 +587,14 @@ $timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $logFile   = Join-Path $resultsDir "PR<N>-$timestamp.txt"
 Start-Transcript -Path $logFile -Append | Out-Null
 
-# Auto-generate JWT if not provided
+# Auto-mint a test-runner token if not provided (#615): posts and travel only,
+# dev only. For admin-only routes pass -Token (the admin JWT from the browser's
+# localStorage.adminToken) instead; never sign one with JWT_SECRET.
 if (-not $Token) {
     try {
-        $generated = docker compose exec -T backend node -e @"
-const jwt = require('jsonwebtoken');
-if (!process.env.JWT_SECRET) { process.stderr.write('NO_SECRET'); process.exit(1); }
-console.log(jwt.sign({ userId: 'dev-test-user' }, process.env.JWT_SECRET, { expiresIn: '1h' }));
-"@ 2>&1
-        $generated = ($generated | Where-Object { $_ -notmatch '^npm ' } | Select-Object -Last 1).Trim()
-        if ($generated -match '^eyJ') { $Token = $generated }
+        $generated = docker compose exec -T backend node scripts/mint-test-token.js 2>$null
+        $generated = ($generated | Where-Object { $_ -match '^eyJ' } | Select-Object -Last 1)
+        if ($generated) { $Token = $generated.Trim() }
     } catch {}
 }
 

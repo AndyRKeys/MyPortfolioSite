@@ -367,6 +367,12 @@ bash scripts/tests/test-regression.sh \
   --insecure
 ```
 
+The auth checks use a scoped test-runner token minted in the backend container (#615). `[INFO] test-runner token minted` means they ran; `test-runner tokens are off on this site` (prod default) means they were skipped and the run checked the token is refused; `[WARN] Could not mint a test-runner token — … (reason)` means `SERVICE_JWT_SECRET` is unset or equals `JWT_SECRET` (check with `redact_env`), or the container is older than #615. The backend logs each refusal as `[auth/service] service token rejected — scope=… route=… reason=…`:
+
+```bash
+docker compose -f ~/MyPortfolioSite-dev/docker-compose.yml logs backend --since 30m | grep '\[auth/service\]'
+```
+
 On the server (prod stack, only if needed and safe):
 
 ```bash
@@ -507,7 +513,7 @@ docker compose ps                    # all Up/healthy
 docker compose logs backend --tail=40   # no "password authentication failed" / "invalid_grant"
 ```
 
-**5. Verify:** `/api/health` returns 200 (it queries the DB); log in again (the new `JWT_SECRET` ends every session); request a magic link (Outlook); send a contact-form test. Any service tokens made with `scripts/ops/generate-service-token.js` must be regenerated after `SERVICE_JWT_SECRET` changes. The regression runner reads `SERVICE_KEY` from the container and needs nothing.
+**5. Verify:** `/api/health` returns 200 (it queries the DB); log in again (the new `JWT_SECRET` ends every session); request a magic link (Outlook); send a contact-form test. Any service tokens made with `scripts/ops/generate-service-token.js` must be regenerated after `SERVICE_JWT_SECRET` changes. The regression runner reads `SERVICE_KEY` from the container and mints its 30-minute test-runner token there from `SERVICE_JWT_SECRET` on every run (#615), so it needs nothing. Keep `SERVICE_JWT_SECRET` different from `JWT_SECRET`: equal (or unset), service tokens are refused, the Settings row is red and the regression run skips its auth checks with `Could not mint a test-runner token`.
 
 ### 9. Claude Code session on the server (#641)
 

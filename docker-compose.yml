@@ -92,6 +92,7 @@ services:
       ERROR_ALERT_WINDOW_MS: ${ERROR_ALERT_WINDOW_MS:-900000}
       ERROR_WEBHOOK_URL: ${ERROR_WEBHOOK_URL:-}
       SERVICE_JWT_SECRET: ${SERVICE_JWT_SECRET:-}
+      ALLOW_TEST_RUNNER_TOKENS: ${ALLOW_TEST_RUNNER_TOKENS:-}
     volumes:
       - uploads_data:/app/uploads
       - .:/repo  # repo root — needed by deploy route for git commands and deploy script
