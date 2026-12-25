@@ -93,6 +93,52 @@
                     </table>
                 </div>
             </div>
+
+            <div class="admin-card" id="ai-lab-github-card">
+                <h2 class="admin-card-title">GitHub</h2>
+                <p id="ai-lab-github-meta" class="hint">Loading…</p>
+                <div class="form-actions">
+                    <button type="button" id="ai-lab-github-refresh" class="btn-small">Refresh</button>
+                </div>
+                <p id="ai-lab-github-error" class="admin-message" role="status" aria-live="polite"></p>
+
+                <h3 id="ai-lab-github-issues-title">Open issues</h3>
+                <p id="ai-lab-github-issues-empty" class="hint hidden">No open issues.</p>
+                <div class="ai-lab-table-wrap">
+                    <table id="ai-lab-github-issues" class="activity-table hidden">
+                        <thead>
+                            <tr>
+                                <th>#</th>
+                                <th>Title</th>
+                                <th>Labels</th>
+                                <th>Assignee</th>
+                                <th>Updated</th>
+                            </tr>
+                        </thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+
+                <h3 id="ai-lab-github-pulls-title">Open pull requests</h3>
+                <p id="ai-lab-github-pulls-empty" class="hint hidden">No open pull requests.</p>
+                <div class="ai-lab-table-wrap">
+                    <table id="ai-lab-github-pulls" class="activity-table hidden">
+                        <thead>
+                            <tr>
+                                <th>#</th>
+                                <th>Title</th>
+                                <th>Branch</th>
+                                <th>Checks</th>
+                                <th>Review</th>
+                                <th>Merge</th>
+                                <th>Updated</th>
+                            </tr>
+                        </thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+                <p id="ai-lab-github-limited" class="hint hidden">Checks, reviews and merge state are shown for the 10 most recently updated pull requests.</p>
+            </div>
         </section>
     </main>
 

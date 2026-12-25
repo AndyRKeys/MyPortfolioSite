@@ -26,6 +26,7 @@ export const OPTIONAL_ENV = [
   'SERVICE_JWT_SECRET',  // service tokens for deploys
   'ANTHROPIC_API_KEY',   // AI drafts fallback when Ollama is down
   'GITHUB_TOKEN',        // higher GitHub API limit for the scheduler
+  'GITHUB_READ_TOKEN',   // AI Lab GitHub card (#654); unset shares 60 req/h with the homepage widget
 ];
 
 const isSet = (env, k) => env[k] !== undefined && env[k] !== null && String(env[k]).trim() !== '';
