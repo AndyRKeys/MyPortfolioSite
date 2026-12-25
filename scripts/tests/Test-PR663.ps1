@@ -94,7 +94,7 @@ if (-not $Token) {
         $s = (Invoke-Api '/api/deploy/status' -Auth).Content | ConvertFrom-Json
         if ($null -ne $s.daemon -and $s.daemon.running -is [bool]) {
             Pass "deploy status daemon.running=$($s.daemon.running) heartbeat_age_seconds=$($s.daemon.heartbeat_age_seconds) reason=$($s.daemon.reason)"
-            $agree = ($s.daemon.running -eq $true) -eq ($daemonRow.reason -ne 'not-running' -and $daemonRow.reason -ne 'clock-skew')
+            $agree = ($s.daemon.running -eq $true) -eq ($daemonRow.reason -notin @('not-running', 'no-heartbeat', 'clock-skew'))
             if ($agree) { Pass "deploy-daemon job ($($daemonRow.state)/$($daemonRow.reason)) agrees with deploy status" }
             else { Fail "deploy-daemon job $($daemonRow.state)/$($daemonRow.reason) disagrees with daemon.running=$($s.daemon.running)" }
         } else { Fail "GET /api/deploy/status has no daemon.running: $($s.daemon | ConvertTo-Json -Compress)" }

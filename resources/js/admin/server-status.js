@@ -12,6 +12,7 @@ const REASON_TEXT = {
     'failed':             'Last run failed',
     'stale':              'Last run over 26 hours ago',
     'not-running':        'Not checked in for over 5 minutes',
+    'no-heartbeat':       'No heartbeat file (daemon old, never started, or cannot write it)',
     'not-running-1m':     'Not checked in for over a minute',
     'containers-down':    'Not all running and healthy',
     'stale-check':        'Last check over 15 minutes ago',

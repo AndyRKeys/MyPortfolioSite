@@ -74,22 +74,33 @@ afterAll(() => {
   else process.env.DEPLOY_ENV = originalEnv;
 });
 
-describe('daemon not running → 503, nothing queued', () => {
-  it('deploy with no heartbeat file', async () => {
+// No heartbeat file at all: the daemon may be running but unable to write it
+// (full disk, permissions) or never started. Plain deploys and rollback (the
+// recovery path) still queue, as before #606; a warning is logged.
+describe('no heartbeat file → plain deploy and rollback still queue', () => {
+  it('deploy queues, with a warning naming the missing heartbeat', async () => {
     const warn = vi.spyOn(logger, 'warn');
     const res = await request(app).post('/deploy').set('Authorization', auth()).send({ branch: 'dev' });
+    expect(res.status).toBe(200);
+    expect(writeQueueTrigger).toHaveBeenCalledWith('dev', expect.objectContaining({ branch: 'dev' }));
+    expect(warn.mock.calls.some(([, msg]) => /\[deploy\] deploy queued without a daemon heartbeat/.test(msg))).toBe(true);
+  });
+
+  it('rollback queues', async () => {
+    const res = await request(app).post('/deploy/rollback').set('Authorization', auth()).send({ sha: SHA });
+    expect(res.status).toBe(200);
+    expect(writeQueueTrigger).toHaveBeenCalledWith('dev', expect.objectContaining({ rollbackSha: SHA }));
+  });
+});
+
+describe('daemon stopped (stale heartbeat) → 503, nothing queued', () => {
+  it('rollback with a 6-minute-old heartbeat', async () => {
+    heartbeat(360);
+    const res = await request(app).post('/deploy/rollback').set('Authorization', auth()).send({ sha: SHA });
     expect(res.status).toBe(503);
     expect(res.body).toEqual({ error: ERROR, reason: 'not-running' });
     expect(writeQueueTrigger).not.toHaveBeenCalled();
     expect(triggers()).toEqual([]);
-    expect(warn.mock.calls.some(([, msg]) => /reason=daemon-not-running heartbeat_age=missing/.test(msg))).toBe(true);
-  });
-
-  it('rollback with no heartbeat file', async () => {
-    const res = await request(app).post('/deploy/rollback').set('Authorization', auth()).send({ sha: SHA });
-    expect(res.status).toBe(503);
-    expect(res.body.error).toBe(ERROR);
-    expect(writeQueueTrigger).not.toHaveBeenCalled();
   });
 
   it('heartbeat 6 minutes old', async () => {
@@ -125,8 +136,14 @@ describe('GET /deploy/status reports the daemon', () => {
     expect(res.body.daemon).toEqual({ running: true, heartbeat_age_seconds: 5, reason: 'ok' });
   });
 
-  it('not running without one', async () => {
+  it('no heartbeat file → running false, reason no-heartbeat', async () => {
     const res = await request(app).get('/deploy/status').set('Authorization', auth());
-    expect(res.body.daemon).toEqual({ running: false, heartbeat_age_seconds: null, reason: 'not-running' });
+    expect(res.body.daemon).toEqual({ running: false, heartbeat_age_seconds: null, reason: 'no-heartbeat' });
+  });
+
+  it('stale heartbeat → reason not-running', async () => {
+    heartbeat(360);
+    const res = await request(app).get('/deploy/status').set('Authorization', auth());
+    expect(res.body.daemon).toEqual({ running: false, heartbeat_age_seconds: 360, reason: 'not-running' });
   });
 });

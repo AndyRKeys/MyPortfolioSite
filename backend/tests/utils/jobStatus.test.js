@@ -271,9 +271,9 @@ describe('deploy-daemon row and readDaemonLiveness', () => {
     expect(row(await read(), 'deploy-daemon')).toMatchObject({ state: 'ok' });
     expect(await readDaemonLiveness({ now: NOW, queueDir })).toMatchObject({ running: true, heartbeatAgeSeconds: 5, queued: 0, oldestQueuedSeconds: null, reason: 'ok' });
   });
-  it('no heartbeat → fail not-running', async () => {
-    expect(row(await read(), 'deploy-daemon')).toMatchObject({ state: 'fail', reason: 'not-running' });
-    expect(await readDaemonLiveness({ now: NOW, queueDir })).toMatchObject({ running: false, heartbeatAgeSeconds: null, reason: 'not-running' });
+  it('no heartbeat file → fail no-heartbeat (still red on Stats)', async () => {
+    expect(row(await read(), 'deploy-daemon')).toMatchObject({ state: 'fail', reason: 'no-heartbeat' });
+    expect(await readDaemonLiveness({ now: NOW, queueDir })).toMatchObject({ running: false, heartbeatAgeSeconds: null, reason: 'no-heartbeat' });
   });
   it('heartbeat 6 minutes old → fail not-running', async () => {
     heartbeat(6 * 60 * 1000);

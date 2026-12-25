@@ -220,11 +220,12 @@ describe('POST /deploy on dev — options refused, nothing queued (#616)', () =>
   });
 
   // #606: no features file at all means no daemon is beating, so nothing would run it
-  it('no features file: a deploy without options is refused with 503, nothing queued', async () => {
+  // No file at all: let through (the daemon may be unable to write it); a stale one is refused (deploy-daemon.test.js)
+  it('no features file: a deploy without options still queues, as before #606', async () => {
     rmSync(join(queueDir, '.daemon-features'));
     const res = await deploy({ branch: 'dev', options: { seed: false } });
-    expect(res.status).toBe(503);
-    expect(writeQueueTrigger).not.toHaveBeenCalled();
+    expect(res.status).toBe(200);
+    expect(writeQueueTrigger).toHaveBeenCalledWith('dev', { rollbackSha: null, branch: 'dev', runId: expect.any(String) });
   });
 
   it('401 without a login, before anything is read', async () => {

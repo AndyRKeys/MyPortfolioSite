@@ -149,8 +149,16 @@ export function initDeploy() {
     // ── Deploy daemon (#606)
     // daemon: { running, heartbeat_age_seconds, reason } from GET /deploy/status.
     // Missing (an older backend) is treated as running: the backend decides.
+    // Only a stale heartbeat (not-running) disables Deploy; no heartbeat file
+    // (no-heartbeat) warns but still lets a deploy or rollback queue.
     function renderDaemon(daemon) {
-        daemonDown = daemon?.running === false;
+        daemonDown = daemon?.running === false && daemon.reason === 'not-running';
+        const noHeartbeat = daemon?.reason === 'no-heartbeat';
+        if (noHeartbeat) {
+            daemonWarning.classList.remove('hidden');
+            daemonWarning.textContent = 'Deploy daemon has no heartbeat file: it may be too old, stopped, or unable to write it. Deploys still queue; deploy options are refused. See docs/RUNBOOK.md, Deploy daemon.';
+            return;
+        }
         daemonWarning.classList.toggle('hidden', !daemonDown);
         daemonWarning.textContent = daemonDown
             ? 'Deploy daemon not running: nothing would process this deploy. Restart it on the server (docs/RUNBOOK.md, Deploy daemon).'

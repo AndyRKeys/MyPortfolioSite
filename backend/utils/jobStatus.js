@@ -189,7 +189,9 @@ async function tlsCertRow({ env, certProbe }) {
  * it when it stops. Read through a file handle: deploy route tests mock
  * fs/promises.stat.
  * { running, heartbeatAgeSeconds, queued, oldestQueuedSeconds, reason }
- * reason: ok | not-running | clock-skew | no-queue
+ * reason: ok | not-running (heartbeat stale: the daemon stopped) |
+ *         no-heartbeat (no file: never started, too old, or can't write it) |
+ *         clock-skew | no-queue
  */
 export async function readDaemonLiveness({ now = Date.now(), queueDir = defaultQueueDir() } = {}) {
   let names;
@@ -210,7 +212,8 @@ export async function readDaemonLiveness({ now = Date.now(), queueDir = defaultQ
   }
   const heartbeatAgeSeconds = ageMs === null ? null : Math.round(ageMs / 1000);
   let reason = 'ok';
-  if (ageMs === null || ageMs > JOB_DAEMON_STALE_MS) reason = 'not-running';
+  if (ageMs === null) reason = 'no-heartbeat';
+  else if (ageMs > JOB_DAEMON_STALE_MS) reason = 'not-running';
   else if (ageMs < -JOB_CLOCK_SKEW_MS) reason = 'clock-skew';
   return { running: reason === 'ok', heartbeatAgeSeconds, queued, oldestQueuedSeconds, reason };
 }
@@ -221,7 +224,7 @@ async function daemonRow({ now, queueDir }) {
   const row = (state, reason) => jobRow('deploy-daemon', 'Deploy daemon', state, reason, null, details);
   if (live.reason === 'no-queue') return row('unknown', 'no-queue');
   if (live.reason === 'clock-skew') return row('unknown', 'clock-skew');
-  if (live.reason === 'not-running') return row('fail', 'not-running');
+  if (live.reason === 'not-running' || live.reason === 'no-heartbeat') return row('fail', live.reason);
   // A request queued behind a running deploy waits minutes; the daemon only
   // deletes a trigger when it starts it. Stuck = longer than the deploy page waits.
   const oldestMs = (live.oldestQueuedSeconds ?? 0) * 1000;

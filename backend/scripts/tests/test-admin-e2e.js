@@ -891,7 +891,7 @@ try {
     interact('Deploy daemon — the backend reports it running on this host', live.daemon?.running === true, JSON.stringify(live.daemon));
 
     const daemonMsg = 'Deploy daemon not running: nothing would process this deploy';
-    statusReply = { ...live, can_deploy: true, daemon: { running: false, heartbeat_age_seconds: null, reason: 'not-running' } };
+    statusReply = { ...live, can_deploy: true, daemon: { running: false, heartbeat_age_seconds: 360, reason: 'not-running' } };
     await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
     await page.waitForFunction(
       (m) => document.getElementById('deploy-daemon-warning')?.textContent.includes(m), { timeout: 8000 }, daemonMsg);
@@ -900,6 +900,17 @@ try {
       shown: !document.getElementById('deploy-daemon-warning').classList.contains('hidden'),
     }));
     interact('Deploy daemon down — Deploy is disabled and the page says why', down.disabled && down.shown, JSON.stringify(down));
+
+    // No heartbeat file: warn, but Deploy stays enabled (the daemon may be running but unable to write it)
+    statusReply = { ...live, can_deploy: true, daemon: { running: false, heartbeat_age_seconds: null, reason: 'no-heartbeat' } };
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForFunction(
+      () => document.getElementById('deploy-daemon-warning')?.textContent.includes('no heartbeat file'), { timeout: 8000 });
+    const noHb = await page.evaluate(() => ({
+      disabled: document.getElementById('deploy-btn').disabled,
+      shown: !document.getElementById('deploy-daemon-warning').classList.contains('hidden'),
+    }));
+    interact('Deploy daemon with no heartbeat file — warning shown, Deploy still enabled', !noHb.disabled && noHb.shown, JSON.stringify(noHb));
 
     statusReply = { ...live, can_deploy: true, daemon: { running: true, heartbeat_age_seconds: 3, reason: 'ok' } };
     await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });

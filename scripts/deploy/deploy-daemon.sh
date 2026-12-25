@@ -341,7 +341,7 @@ write_daemon_features() {
   else
     rm -f "$f.tmp" 2>/dev/null
     DAEMON_INSTANCE=""
-    echo "[deploy-daemon] WARN: could not write $f — the dashboard will refuse deploy options until it exists" >&2
+    echo "[deploy-daemon] WARN: could not write $f — the dashboard will refuse deploy options and show no heartbeat until it exists (plain deploys and rollback still queue)" >&2
   fi
 }
 

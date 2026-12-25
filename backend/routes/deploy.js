@@ -268,11 +268,18 @@ async function optionsStatus() {
 // A deploy or rollback queued while the daemon is stopped would sit in the
 // queue and the page would wait 30 minutes for a run that never starts. Refuse
 // it up front when the heartbeat (.daemon-features, refreshed every 10 s) is
-// missing or older than JOB_DAEMON_STALE_MS. A missing queue folder is left to
-// the existing "not mounted" 400, its real cause.
+// older than JOB_DAEMON_STALE_MS: the file outlives a stopped daemon, even a
+// reboot, so stale means stopped. A MISSING file is let through with a warning:
+// the daemon may be running but unable to write it, and refusing would also
+// block rollback, the recovery path. A missing queue folder is left to the
+// existing "not mounted" 400, its real cause.
 const DAEMON_DOWN_ERROR = 'Deploy daemon not running: nothing would process this deploy';
 async function refuseIfDaemonDown(res, kind) {
   const live = await readDaemonLiveness();
+  if (live.reason === 'no-heartbeat') {
+    logger.warn({ env: DEPLOY_ENV, kind }, `[deploy] ${kind} queued without a daemon heartbeat — .daemon-features missing (daemon old, never started, or cannot write it); see RUNBOOK Deploy daemon`);
+    return false;
+  }
   if (live.running || live.reason === 'no-queue') return false;
   logger.warn({ env: DEPLOY_ENV, kind, daemonReason: live.reason, heartbeatAgeSeconds: live.heartbeatAgeSeconds },
     `[deploy] ${kind} refused — reason=daemon-not-running heartbeat_age=${live.heartbeatAgeSeconds ?? 'missing'} daemon=${live.reason}, nothing queued`);
