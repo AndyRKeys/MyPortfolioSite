@@ -64,47 +64,60 @@ Keep it concise and honest. No marketing language. Write as if explaining to a f
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
+// A line made only of dashes (a Markdown rule like `---`), or nothing at all.
+// Never a title (#682).
+const isRuleOrBlank = (line) => /^[-\u2013\u2014\s]*$/.test(line);
+
 /**
  * Parse the raw LLM response into a title and body_markdown.
  *
+ * Leading blank and `---` lines are skipped first: models sometimes open
+ * with a `---` line before TITLE:, which once made the title `---` (#682).
+ * A title made only of dashes is never returned.
+ *
  * Strategy 1 (preferred): TITLE: <title>\n---\n<body>
  * Strategy 2 (fallback):  # Markdown heading on the first non-empty line
- * Strategy 3 (fallback):  body returned as-is, title empty
+ * Strategy 3 (fallback):  reply starts with --- then a bare title line
+ * Strategy 4 (fallback):  body returned as-is, title empty
  *
  * Caller is responsible for substituting a sensible default title when empty.
  */
 export function parseAiResponse(raw) {
   const text = raw.trim();
+  const lines = text.split('\n');
+  let first = 0;
+  while (first < lines.length && isRuleOrBlank(lines[first])) first++;
+  const rest = lines.slice(first).join('\n').trim();
 
   // Strategy 1: TITLE: ... \n---\n separator (case-insensitive; first line only)
-  const separatorIdx = text.indexOf('\n---\n');
+  const separatorIdx = rest.indexOf('\n---\n');
   if (separatorIdx !== -1) {
-    const beforeSep  = text.slice(0, separatorIdx);
+    const beforeSep  = rest.slice(0, separatorIdx);
     const firstLine  = beforeSep.split('\n').map(l => l.trim()).find(l => l.length > 0) || '';
     const titleMatch = firstLine.match(/^title:\s*(.+)/i);
     const title      = titleMatch ? titleMatch[1].trim() : firstLine;
-    if (title) {
-      return { title, body_markdown: text.slice(separatorIdx + 5).trim() };
+    if (!isRuleOrBlank(title)) {
+      return { title, body_markdown: rest.slice(separatorIdx + 5).trim() };
     }
   }
 
   // Strategy 2: # Markdown heading at the top
   const headingMatch = text.match(/^#\s+(.+)/m);
-  if (headingMatch && text.indexOf(headingMatch[0]) < 120) {
+  if (headingMatch && text.indexOf(headingMatch[0]) < 120 && !isRuleOrBlank(headingMatch[1])) {
     const title         = headingMatch[1].trim();
     const body_markdown = text.slice(text.indexOf(headingMatch[0]) + headingMatch[0].length).trim();
     return { title, body_markdown };
   }
 
   // Strategy 3: response starts with --- (model inverted the format)
-  // Find the first non-empty, non-italic line before the first ## section heading
+  // Find the first non-empty, non-italic, non-rule line before the first ## section heading
   if (text.startsWith('---')) {
-    const afterSep = text.replace(/^---\s*\n/, '').trim();
+    const afterSep = rest;
     const firstSectionIdx = afterSep.search(/^##\s/m);
     const preamble = firstSectionIdx !== -1 ? afterSep.slice(0, firstSectionIdx) : afterSep.slice(0, 200);
     const titleCandidate = preamble.split('\n')
       .map(l => l.trim())
-      .find(l => l.length > 0 && !l.startsWith('_') && !l.startsWith('#'));
+      .find(l => !isRuleOrBlank(l) && !l.startsWith('_') && !l.startsWith('#'));
     if (titleCandidate) {
       const body_markdown = firstSectionIdx !== -1
         ? afterSep.slice(firstSectionIdx).trim()
@@ -113,8 +126,8 @@ export function parseAiResponse(raw) {
     }
   }
 
-  // Strategy 4: no title found — return full text as body
-  return { title: '', body_markdown: text };
+  // Strategy 4: no title found — return the text (minus leading rules) as body
+  return { title: '', body_markdown: rest };
 }
 
 /**
