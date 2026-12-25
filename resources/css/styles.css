@@ -1202,6 +1202,12 @@ footer {
 }
 
 /* .deploy-options prefix: beats .admin-card label { display: block } */
+/* #606: shown when the deploy daemon is down and Deploy is refused */
+.deploy-daemon-warning {
+    color: var(--color-error);
+    font-weight: 600;
+}
+
 .deploy-options .deploy-option {
     display: flex;
     align-items: center;

@@ -170,6 +170,19 @@ Check with `journalctl -u deploy-daemon -n 20 --no-pager | grep -E "deploy optio
 
 **Recovery:** toggles greyed out with "has not checked in for over a minute" → the daemon is stopped or was replaced: `systemctl status deploy-daemon`, then `sudo systemctl restart deploy-daemon` (and re-install from `dev` with `install-deploy-daemon.sh` if `journalctl` shows an older start line without `deploy options #616`). Going back to a pre-#616 daemon needs nothing by hand: a stop removes the file, a kill leaves it stale within a minute, and that daemon never reads `.opts` triggers.
 
+**Deploy refused: "Deploy daemon not running" (#606).** The backend also uses the features file to tell whether any daemon is alive. When the file is missing, or hasn't been touched for **5 minutes**, `POST /api/deploy` and `/api/deploy/rollback` answer **503** `Deploy daemon not running: nothing would process this deploy` and queue nothing. Before this, such a request sat in the queue and the page waited 30 minutes. The Deploy page shows the same line in red with **Deploy latest** disabled, and the dashboard's server status warning and the Stats page's **Deploy daemon** row turn red. The backend logs `[deploy] deploy refused — reason=daemon-not-running heartbeat_age=<seconds|missing> daemon=<not-running|clock-skew>, nothing queued`. `GET /api/deploy/status` carries `daemon: { running, heartbeat_age_seconds, reason }`. Fix:
+
+```bash
+# Is it running, and why did it stop?
+systemctl status deploy-daemon --no-pager
+journalctl -u deploy-daemon -n 30 --no-pager
+# Start it again; expect "features file written" and "heartbeat started"
+sudo systemctl restart deploy-daemon
+stat -c '%y' ~/deploy-queue/.daemon-features   # expect within the last 10 s
+```
+
+Reload the Deploy page: the warning goes and Deploy is enabled. `daemon=clock-skew` means the file's time is more than a minute ahead of the container's clock; check `date` on the host and in the backend container. A missing `~/deploy-queue` folder still gives the older 400 `Deploy queue not mounted`, not this 503. (Options have the stricter 60-second limit above, so a daemon that missed one minute of beats loses options before plain deploys.)
+
 **Lock (#631):** the daemon holds an `flock` on `~/.deploy-daemon.lock` (needs `flock`, from util-linux, which Ubuntu installs by default) for as long as it runs. The kernel releases it when the process dies, so a crash, OOM kill or power cut can't leave a stale lock. The file stays there between runs, and that's normal: a leftover file isn't a held lock. At start the journal shows one of:
 
 | Journal line | Meaning |

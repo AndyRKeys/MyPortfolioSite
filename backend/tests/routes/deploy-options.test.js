@@ -204,18 +204,27 @@ describe('POST /deploy on dev — options refused, nothing queued (#616)', () =>
     expect(info.mock.calls.some(([, msg]) => /^\[deploy\] options allowed — daemon features fresh age=3\ds instance=0123abcd/.test(msg))).toBe(true);
   });
 
-  it('a stale file does not stop a deploy without options', async () => {
-    ageFeatures(600);
+  // Too old for options (60 s) but the daemon still counts as running (5 min, #606)
+  it('a file too old for options does not stop a deploy without options', async () => {
+    ageFeatures(90);
     const res = await deploy({ branch: 'dev' });
     expect(res.status).toBe(200);
     expect(writeQueueTrigger).toHaveBeenCalledWith('dev', { rollbackSha: null, branch: 'dev', runId: expect.any(String) });
   });
 
-  it('an old daemon still deploys when no option is ticked', async () => {
-    rmSync(join(queueDir, '.daemon-features'));
+  it('an old daemon (no options= line) still deploys when no option is ticked', async () => {
+    daemonFeatures('instance=0123abcd\n');
     const res = await deploy({ branch: 'dev', options: { seed: false } });
     expect(res.status).toBe(200);
     expect(writeQueueTrigger).toHaveBeenCalledWith('dev', { rollbackSha: null, branch: 'dev', runId: expect.any(String) });
+  });
+
+  // #606: no features file at all means no daemon is beating, so nothing would run it
+  it('no features file: a deploy without options is refused with 503, nothing queued', async () => {
+    rmSync(join(queueDir, '.daemon-features'));
+    const res = await deploy({ branch: 'dev', options: { seed: false } });
+    expect(res.status).toBe(503);
+    expect(writeQueueTrigger).not.toHaveBeenCalled();
   });
 
   it('401 without a login, before anything is read', async () => {

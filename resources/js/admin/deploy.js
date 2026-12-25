@@ -55,10 +55,13 @@ export function initDeploy() {
     const hostScriptsLine  = document.getElementById('host-scripts-status');
 
     const setMessage = createMessenger('deploy-message');
+    const daemonWarning = document.getElementById('deploy-daemon-warning');
+    // #606: the backend refuses deploys (503) while the deploy daemon is down
+    let daemonDown = false;
 
     function setBusy(busy) {
         fetchBtn.disabled  = busy;
-        deployBtn.disabled = busy;
+        deployBtn.disabled = busy || daemonDown;
         commitList.querySelectorAll('.rollback-btn').forEach(btn => { btn.disabled = busy; });
     }
 
@@ -143,6 +146,17 @@ export function initDeploy() {
         return picked;
     }
 
+    // ── Deploy daemon (#606)
+    // daemon: { running, heartbeat_age_seconds, reason } from GET /deploy/status.
+    // Missing (an older backend) is treated as running: the backend decides.
+    function renderDaemon(daemon) {
+        daemonDown = daemon?.running === false;
+        daemonWarning.classList.toggle('hidden', !daemonDown);
+        daemonWarning.textContent = daemonDown
+            ? 'Deploy daemon not running: nothing would process this deploy. Restart it on the server (docs/RUNBOOK.md, Deploy daemon).'
+            : '';
+    }
+
     function renderStatus(s) {
         if (s.env)            deployEnv  = s.env;
         if (s.head?.full_sha) currentSha = s.head.full_sha;
@@ -153,9 +167,10 @@ export function initDeploy() {
             : `<span style="color:var(--color-error)">↓ ${escapeHtml(String(s.behind))} commit${s.behind !== 1 ? 's' : ''} behind</span>`;
         statusRow.innerHTML =
             `<strong>${escapeHtml(s.head.sha)}</strong> — ${escapeHtml(s.head.message)}&nbsp;&nbsp;${badge}`;
+        renderDaemon(s.daemon);
         if (s.can_deploy) {
             fetchBtn.disabled  = false;
-            deployBtn.disabled = false;
+            deployBtn.disabled = daemonDown;
         } else {
             setMessage('Deploy script not found — status is read-only in local dev.', true);
         }

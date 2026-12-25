@@ -860,6 +860,41 @@ try {
     olderListReply = null;
   }
 
+  // ── I5g: deploy refused while the deploy daemon is down (#606) ─────────────
+  // The real status first: a deploy's own E2E runs while the daemon is up (its
+  // heartbeat keeps beating during a deploy), so a red line here names the cause
+  // of any I5 deploy checks that timed out. Then a stubbed stopped daemon.
+  console.log('\n🛑 I5g — deploy refused while the daemon is down (status intercepted)');
+  try {
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    const live = await page.evaluate(async (token) => {
+      const r = await fetch('/api/deploy/status', { headers: { Authorization: `Bearer ${token}` } });
+      return r.json();
+    }, testToken);
+    interact('Deploy daemon — the backend reports it running on this host', live.daemon?.running === true, JSON.stringify(live.daemon));
+
+    const daemonMsg = 'Deploy daemon not running: nothing would process this deploy';
+    statusReply = { ...live, can_deploy: true, daemon: { running: false, heartbeat_age_seconds: null, reason: 'not-running' } };
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForFunction(
+      (m) => document.getElementById('deploy-daemon-warning')?.textContent.includes(m), { timeout: 8000 }, daemonMsg);
+    const down = await page.evaluate(() => ({
+      disabled: document.getElementById('deploy-btn').disabled,
+      shown: !document.getElementById('deploy-daemon-warning').classList.contains('hidden'),
+    }));
+    interact('Deploy daemon down — Deploy is disabled and the page says why', down.disabled && down.shown, JSON.stringify(down));
+
+    statusReply = { ...live, can_deploy: true, daemon: { running: true, heartbeat_age_seconds: 3, reason: 'ok' } };
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
+    const hidden = await page.$eval('#deploy-daemon-warning', el => el.classList.contains('hidden'));
+    interact('Deploy daemon running — Deploy is enabled and no warning shows', hidden, `warning hidden: ${hidden}`);
+  } catch (e) {
+    interact('Deploy daemon — refusal shown on the page', false, e.message);
+  } finally {
+    statusReply = null;
+  }
+
   // ── I5f: AI Lab page (#642) ──────────────────────────────────────────────
   // POSTs are intercepted above — nothing is woken on the server.
   console.log('\n🧪 I5f — AI Lab page (requests intercepted)');
