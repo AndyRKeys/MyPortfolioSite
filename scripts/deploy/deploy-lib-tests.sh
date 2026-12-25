@@ -189,9 +189,10 @@ check_csp_violations() {
 
 # Drives the admin panel as an authenticated session and triggers all
 # interactions that call external origins (Nominatim forward/reverse geocoding).
-# Mints a JWT from JWT_SECRET — same technique as the regression suite — and
-# injects it into localStorage.adminToken so the admin page is fully authed
-# without a passkey ceremony. Listens for securitypolicyviolation events and
+# Mints an admin JWT from JWT_SECRET (a listed exception to #615's scoped
+# test-runner token: the admin pages call admin-only routes) and injects it
+# into localStorage.adminToken so the admin page is fully authed without a
+# passkey ceremony. Listens for securitypolicyviolation events and
 # fails if any first-party violation fires.
 # Warn-only — a failure is surfaced in the deploy report but does not roll back.
 check_admin_e2e_csp() {
