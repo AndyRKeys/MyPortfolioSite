@@ -170,3 +170,15 @@ export const AI_LAB_WRITE_RATE_LIMIT      = 10;
 
 // status.json older than this means the host daemon is not running
 export const AI_LAB_STATUS_MAX_AGE_MS    = 60 * 1000;      // 1 minute
+
+// ── Server status (#606, #534)
+// Admin Stats page: when a scheduled job's row turns red, and how long the
+// storage figures are cached (walking the uploads folder is slow).
+export const JOB_BACKUP_MAX_AGE_MS    = 26 * 60 * 60 * 1000; // 26 hours
+export const JOB_DEV_CERT_MAX_AGE_MS  = 26 * 60 * 60 * 1000; // 26 hours
+export const JOB_MONITOR_MAX_AGE_MS   = 26 * 60 * 60 * 1000; // 26 hours
+export const JOB_CERT_WARN_DAYS       = 14;
+export const JOB_DAEMON_STALE_MS      = 5 * 60 * 1000;       // 5 minutes
+export const JOB_CLOCK_SKEW_MS        = 60 * 1000;           // a time this far ahead is not trusted
+export const JOB_CERT_PROBE_TIMEOUT_MS = 5 * 1000;
+export const STORAGE_CACHE_MS         = 5 * 60 * 1000;       // 5 minutes

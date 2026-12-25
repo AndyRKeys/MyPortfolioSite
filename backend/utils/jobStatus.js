@@ -1,0 +1,210 @@
+/**
+ * Scheduled job status for the admin Stats page (#606).
+ *
+ * Each job becomes one row: { id, label, state, reason, lastRunAt, details }.
+ *   state  ok | fail | unknown | off — only fail turns the dashboard warning on.
+ *          A missing or unreadable status never reads as ok.
+ *   reason a short code the page turns into words (stale, missing, …).
+ * Ages are worked out here, at request time, so a job that stopped running
+ * altogether turns red. Read-only: nothing here starts or changes a job.
+ *
+ * Sources (no new mounts): status files the host jobs write to ~/logs
+ * (/app/logs, read-only), the deploy daemon's heartbeat and queue in
+ * /deploy-queue, the certificate nginx is serving, and AI_BLOG_SCHEDULE.
+ */
+import fsPromises from 'fs/promises';
+import path from 'path';
+import tls from 'tls';
+import cron from 'node-cron';
+
+import { logger } from './logger.js';
+import { DAEMON_FEATURES_FILE, MARKER_WAIT_MS } from './deployQueue.js';
+import {
+  JOB_BACKUP_MAX_AGE_MS, JOB_DEV_CERT_MAX_AGE_MS, JOB_MONITOR_MAX_AGE_MS,
+  JOB_CERT_WARN_DAYS, JOB_DAEMON_STALE_MS,
+  JOB_CLOCK_SKEW_MS, JOB_CERT_PROBE_TIMEOUT_MS,
+} from './constants.js';
+
+const DEFAULT_LOGS_DIR = '/app/logs';
+const defaultQueueDir = () => process.env.DEPLOY_QUEUE_DIR || '/deploy-queue';
+const TRIGGER_RE = /^(\d{10,16})-[a-z]+\.(json|opts)$/;
+
+const jobRow = (id, label, state, reason, lastRunAt = null, details = {}) =>
+  ({ id, label, state, reason, lastRunAt, details });
+
+// ── Status files
+
+/**
+ * Reads one host job's status file. { status: 'ok', data } | { status: 'missing' }
+ * | { status: 'unreadable' }. A file is unreadable unless it is a version 1
+ * object with result ok/failed and a finished_at that parses and is not in
+ * the future, so a half-written or hand-edited file never looks like success.
+ */
+export async function readStatusFile(file, { now = Date.now() } = {}) {
+  let text;
+  try {
+    text = await fsPromises.readFile(file, 'utf8');
+  } catch (err) {
+    return { status: err.code === 'ENOENT' ? 'missing' : 'unreadable' };
+  }
+  let data;
+  try { data = JSON.parse(text); } catch { return { status: 'unreadable' }; }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return { status: 'unreadable' };
+  if (data.version !== 1 || !['ok', 'failed'].includes(data.result)) return { status: 'unreadable' };
+  const finished = Date.parse(data.finished_at);
+  if (!Number.isFinite(finished) || finished - now > JOB_CLOCK_SKEW_MS) return { status: 'unreadable' };
+  return { status: 'ok', data, finishedMs: finished };
+}
+
+const numOrNull = (v) => (Number.isFinite(v) ? v : null);
+
+async function backupRow({ logsDir, now, env }) {
+  const details = env.DEPLOY_ENV === 'dev' ? { note: 'Covers prod only' } : {};
+  const file = await readStatusFile(path.join(logsDir, 'backup-status.json'), { now });
+  if (file.status !== 'ok') return jobRow('backup', 'Prod backup', 'unknown', file.status, null, details);
+  const d = file.data;
+  Object.assign(details, {
+    dbBytes: numOrNull(d.db_bytes), uploadsBytes: numOrNull(d.uploads_bytes), uploadsFiles: numOrNull(d.uploads_files),
+    backupDirBytes: numOrNull(d.backup_dir_bytes), backupFiles: numOrNull(d.backup_files), diskFreeBytes: numOrNull(d.disk_free_bytes),
+  });
+  if (d.result === 'failed') {
+    details.failedParts = typeof d.failed_parts === 'string' ? d.failed_parts.slice(0, 40) : '';
+    return jobRow('backup', 'Prod backup', 'fail', 'failed', d.finished_at, details);
+  }
+  if (now - file.finishedMs > JOB_BACKUP_MAX_AGE_MS) return jobRow('backup', 'Prod backup', 'fail', 'stale', d.finished_at, details);
+  return jobRow('backup', 'Prod backup', 'ok', 'ok', d.finished_at, details);
+}
+
+async function devCertRow({ logsDir, now }) {
+  const label = 'Dev certificate renewal';
+  const file = await readStatusFile(path.join(logsDir, 'dev-cert-status.json'), { now });
+  if (file.status !== 'ok') return jobRow('dev-cert', label, 'unknown', file.status);
+  const d = file.data;
+  const details = { daysLeft: Number.isInteger(d.days_left) ? d.days_left : null };
+  if (d.result === 'failed') {
+    details.step = typeof d.reason === 'string' ? d.reason.slice(0, 40) : '';
+    return jobRow('dev-cert', label, 'fail', 'failed', d.finished_at, details);
+  }
+  if (now - file.finishedMs > JOB_DEV_CERT_MAX_AGE_MS) return jobRow('dev-cert', label, 'fail', 'stale', d.finished_at, details);
+  if (details.daysLeft !== null && details.daysLeft < JOB_CERT_WARN_DAYS) return jobRow('dev-cert', label, 'fail', 'expiring', d.finished_at, details);
+  return jobRow('dev-cert', label, 'ok', 'ok', d.finished_at, details);
+}
+
+// ── AI drafts (configuration only until #605 records results)
+
+function aiDraftsRow({ env }) {
+  const schedule = (env.AI_BLOG_SCHEDULE || '').trim();
+  if (!schedule || schedule === 'off' || !cron.validate(schedule)) {
+    return jobRow('ai-drafts', 'AI blog drafts', 'off', 'off');
+  }
+  return jobRow('ai-drafts', 'AI blog drafts', 'unknown', 'no-result-recorded', null, { schedule });
+}
+
+// ── TLS certificate
+
+/** Expiry of the certificate a TLS server presents. Validity is not checked: only the date is read. */
+export function probeServedCert({ host, port, servername, timeoutMs = JOB_CERT_PROBE_TIMEOUT_MS }) {
+  return new Promise((resolve, reject) => {
+    const socket = tls.connect({ host, port, servername, rejectUnauthorized: false });
+    const done = (fn, value) => { socket.destroy(); fn(value); };
+    socket.setTimeout(timeoutMs, () => done(reject, new Error(`timeout after ${timeoutMs} ms`)));
+    socket.once('error', (err) => done(reject, err));
+    socket.once('secureConnect', () => {
+      const validTo = socket.getPeerCertificate()?.valid_to;
+      const ms = Date.parse(validTo);
+      if (!Number.isFinite(ms)) return done(reject, new Error('no certificate expiry'));
+      done(resolve, { validTo, daysLeft: Math.floor((ms - Date.now()) / 86_400_000) });
+    });
+  });
+}
+
+async function tlsCertRow({ env, certProbe }) {
+  const target = { host: 'nginx', port: env.DEPLOY_ENV === 'dev' ? 3001 : 443, servername: env.SITE_HOST };
+  try {
+    const { validTo, daysLeft } = await certProbe(target);
+    const state = daysLeft < JOB_CERT_WARN_DAYS ? 'fail' : 'ok';
+    return jobRow('tls-cert', 'TLS certificate', state, state === 'fail' ? 'expiring' : 'ok', null, { daysLeft, validTo });
+  } catch (err) {
+    logger.warn({ host: target.host, port: target.port, err: err.message }, '[stats/jobs] certificate probe failed');
+    return jobRow('tls-cert', 'TLS certificate', 'unknown', 'unreachable');
+  }
+}
+
+// ── Server health monitor
+
+async function monitorRow({ logsDir, now }) {
+  const label = 'Server health monitor';
+  let st;
+  try { st = await fsPromises.stat(path.join(logsDir, 'monitor.log')); } catch {
+    return jobRow('monitor', label, 'unknown', 'not-installed');
+  }
+  const lastRunAt = new Date(st.mtimeMs).toISOString();
+  if (now - st.mtimeMs > JOB_MONITOR_MAX_AGE_MS) return jobRow('monitor', label, 'unknown', 'stale', lastRunAt);
+  return jobRow('monitor', label, 'ok', 'ok', lastRunAt);
+}
+
+// ── Deploy daemon
+
+/**
+ * Is the deploy daemon alive, and is its queue moving? The daemon refreshes
+ * .daemon-features every 10 s (deploy-daemon.sh, start_heartbeat) and removes
+ * it when it stops. Read through a file handle: deploy route tests mock
+ * fs/promises.stat.
+ * { running, heartbeatAgeSeconds, queued, oldestQueuedSeconds, reason }
+ * reason: ok | not-running | clock-skew | no-queue
+ */
+export async function readDaemonLiveness({ now = Date.now(), queueDir = defaultQueueDir() } = {}) {
+  let names;
+  try { names = await fsPromises.readdir(queueDir); } catch {
+    return { running: false, heartbeatAgeSeconds: null, queued: 0, oldestQueuedSeconds: null, reason: 'no-queue' };
+  }
+  const stamps = names.map((n) => TRIGGER_RE.exec(n)?.[1]).filter(Boolean).map(Number);
+  const queued = stamps.length;
+  const oldestQueuedSeconds = queued ? Math.max(0, Math.round((now - Math.min(...stamps)) / 1000)) : null;
+
+  let ageMs = null;
+  let fh;
+  try {
+    fh = await fsPromises.open(path.join(queueDir, DAEMON_FEATURES_FILE), 'r');
+    ageMs = now - (await fh.stat()).mtimeMs;
+  } catch { /* missing: not running */ } finally {
+    await fh?.close().catch(() => {});
+  }
+  const heartbeatAgeSeconds = ageMs === null ? null : Math.round(ageMs / 1000);
+  let reason = 'ok';
+  if (ageMs === null || ageMs > JOB_DAEMON_STALE_MS) reason = 'not-running';
+  else if (ageMs < -JOB_CLOCK_SKEW_MS) reason = 'clock-skew';
+  return { running: reason === 'ok', heartbeatAgeSeconds, queued, oldestQueuedSeconds, reason };
+}
+
+async function daemonRow({ now, queueDir }) {
+  const live = await readDaemonLiveness({ now, queueDir });
+  const details = { heartbeatAgeSeconds: live.heartbeatAgeSeconds, queued: live.queued, oldestQueuedSeconds: live.oldestQueuedSeconds };
+  const row = (state, reason) => jobRow('deploy-daemon', 'Deploy daemon', state, reason, null, details);
+  if (live.reason === 'no-queue') return row('unknown', 'no-queue');
+  if (live.reason === 'clock-skew') return row('unknown', 'clock-skew');
+  if (live.reason === 'not-running') return row('fail', 'not-running');
+  // A request queued behind a running deploy waits minutes; the daemon only
+  // deletes a trigger when it starts it. Stuck = longer than the deploy page waits.
+  const oldestMs = (live.oldestQueuedSeconds ?? 0) * 1000;
+  if (oldestMs > MARKER_WAIT_MS) return row('fail', 'queue-stuck');
+  return row('ok', 'ok');
+}
+
+// ── All rows
+
+/** { env, generatedAt, anyFailed, jobs } — rows in a fixed order; dev-cert on dev only. */
+export async function readJobStatuses({
+  now = Date.now(), logsDir = DEFAULT_LOGS_DIR, queueDir = defaultQueueDir(),
+  certProbe = probeServedCert, env = process.env,
+} = {}) {
+  const ctx = { now, logsDir, queueDir, certProbe, env };
+  const tasks = [backupRow(ctx), aiDraftsRow(ctx), tlsCertRow(ctx), monitorRow(ctx), daemonRow(ctx)];
+  if (env.DEPLOY_ENV === 'dev') tasks.push(devCertRow(ctx));
+  const jobs = await Promise.all(tasks);
+  for (const j of jobs) {
+    if (j.state === 'fail' || j.state === 'unknown') logger.warn({ job: j.id, state: j.state, reason: j.reason }, '[stats/jobs] job not ok');
+  }
+  return { env: env.DEPLOY_ENV || 'unknown', generatedAt: new Date(now).toISOString(), anyFailed: jobs.some((j) => j.state === 'fail'), jobs };
+}
+
