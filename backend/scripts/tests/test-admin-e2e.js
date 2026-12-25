@@ -367,6 +367,20 @@ try {
   const cardCount = await page.$$eval('.admin-dashboard-card', els => els.length).catch(() => 0);
   smoke('Dashboard has 10 navigation cards', cardCount === 10, `found ${cardCount}`);
 
+  // S4a: a short last row of cards is centred, not left-aligned (#680). At this
+  // 800px viewport the 10 cards sit three per row, so the 10th is alone.
+  const lastRow = await page.$eval('.admin-dashboard-grid', (grid) => {
+    const g = grid.getBoundingClientRect();
+    const cards = [...grid.querySelectorAll('.admin-dashboard-card')].map((c) => c.getBoundingClientRect());
+    const lastTop = Math.round(cards[cards.length - 1].top);
+    const row = cards.filter((r) => Math.round(r.top) === lastTop);
+    const rowCentre = (row[0].left + row[row.length - 1].right) / 2;
+    return { offset: Math.round(rowCentre - (g.left + g.width / 2)), count: row.length, perRow: cards.filter((r) => Math.round(r.top) === Math.round(cards[0].top)).length };
+  }).catch((err) => ({ error: err.message }));
+  smoke('Dashboard — short last row of cards is centred',
+    !lastRow.error && lastRow.count < lastRow.perRow && Math.abs(lastRow.offset) <= 2,
+    lastRow.error || `last row of ${lastRow.count} (rows of ${lastRow.perRow}) is ${lastRow.offset}px off centre`);
+
   // S4b: mobile hamburger menu opens on the admin page and contains the full
   // menu. nav.js used to bail out of all its init (including the toggle click
   // listener) on every /admin/ path, leaving the hamburger visible but inert

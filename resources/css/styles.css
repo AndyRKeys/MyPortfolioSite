@@ -469,15 +469,22 @@ ul.nav {
 /* ── Admin dashboard (#378) ─────────────────────────────────────────────── */
 
 .admin-dashboard-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    /* Wrapping flex rows, not a grid, so a short last row is centred (#680) */
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
     gap: 1rem;
+    container-type: inline-size;
+    width: 100%; /* containment would otherwise size it as if empty */
     padding: 1.5rem 0 0.5rem;
     max-width: 720px;
     margin: 0 auto;
 }
 
 .admin-dashboard-card {
+    /* Three per row while each card gets about 180px or more, else two (see the @container rule) */
+    flex: 0 0 calc((100% - 2rem) / 3);
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
     gap: 0.4rem;
@@ -501,8 +508,8 @@ ul.nav {
 .admin-dashboard-card-title { font-weight: 600; font-size: 0.95rem; }
 .admin-dashboard-card-desc { font-size: 0.8rem; color: var(--color-text-secondary); line-height: 1.4; }
 
-@media (max-width: 480px) {
-    .admin-dashboard-grid { grid-template-columns: repeat(2, 1fr); }
+@container (max-width: 571.98px) {
+    .admin-dashboard-card { flex-basis: calc((100% - 1rem) / 2); }
 }
 
 .admin-page {
