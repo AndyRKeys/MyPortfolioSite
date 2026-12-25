@@ -148,6 +148,26 @@ describe('summariseReviews', () => {
   it('returns commented when only comments exist', () => {
     expect(summariseReviews([r('alice', 'COMMENTED')])).toBe('commented');
   });
+
+  it('does not let a later comment override an approval', () => {
+    expect(summariseReviews([r('alice', 'APPROVED'), r('alice', 'COMMENTED')])).toBe('approved');
+  });
+
+  it('does not let a later comment override a change request', () => {
+    expect(summariseReviews([r('alice', 'CHANGES_REQUESTED'), r('alice', 'COMMENTED')])).toBe('changes_requested');
+  });
+
+  it("does not let another reviewer's comment override an approval", () => {
+    expect(summariseReviews([r('alice', 'APPROVED'), r('bob', 'COMMENTED')])).toBe('approved');
+  });
+
+  it('returns commented after an approval is dismissed and a comment follows', () => {
+    expect(summariseReviews([r('alice', 'APPROVED'), r('alice', 'DISMISSED'), r('alice', 'COMMENTED')])).toBe('commented');
+  });
+
+  it('ignores pending reviews', () => {
+    expect(summariseReviews([r('alice', 'PENDING')])).toBe('none');
+  });
 });
 
 // ── fetchRepoView
@@ -203,6 +223,17 @@ describe('fetchRepoView', () => {
     });
     expect(view.partial).toBe(false);
     expect(view.detailsLimited).toBe(false);
+  });
+
+  it('keeps author null for a deleted user', async () => {
+    const { fetchImpl } = makeFetch({
+      issues: [makeIssue(9, { user: null })],
+      pulls:  [makePull(10, { user: null })],
+    });
+    const view = await fetchRepoView({ fetchImpl });
+
+    expect(view.issues[0]).toHaveProperty('author', null);
+    expect(view.pulls[0]).toHaveProperty('author', null);
   });
 
   it('keeps mergeable null when GitHub has not computed it yet', async () => {

@@ -24,7 +24,7 @@ const USER_AGENT         = 'MyPortfolioSite-ai-lab';
 const REQUEST_TIMEOUT_MS = 10_000;
 
 const FAILED_CONCLUSIONS = new Set(['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure']);
-const COUNTED_REVIEWS    = new Set(['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED']);
+const STATE_REVIEWS      = new Set(['APPROVED', 'CHANGES_REQUESTED']);
 
 // ── Summaries
 
@@ -40,21 +40,24 @@ export function summariseChecks(checkRuns) {
 
 /**
  * Rolls a PR's reviews (oldest first, as GitHub lists them) up into one
- * state from each reviewer's latest counted review. DISMISSED clears the
- * reviewer; PENDING is ignored.
+ * state from each reviewer's latest state-changing review: APPROVED and
+ * CHANGES_REQUESTED set it, DISMISSED clears it, and a COMMENTED review
+ * never overrides it. 'commented' only when no reviewer holds a state.
+ * PENDING is ignored.
  */
 export function summariseReviews(reviews) {
   const latest = new Map();
+  let commented = false;
   for (const review of reviews) {
     const login = review.user?.login;
     if (review.state === 'DISMISSED') latest.delete(login);
-    else if (COUNTED_REVIEWS.has(review.state)) latest.set(login, review.state);
+    else if (STATE_REVIEWS.has(review.state)) latest.set(login, review.state);
+    else if (review.state === 'COMMENTED') commented = true;
   }
   const states = new Set(latest.values());
   if (states.has('CHANGES_REQUESTED')) return 'changes_requested';
   if (states.has('APPROVED')) return 'approved';
-  if (states.has('COMMENTED')) return 'commented';
-  return 'none';
+  return commented ? 'commented' : 'none';
 }
 
 // ── GitHub requests
@@ -120,7 +123,7 @@ function shapeIssue(issue) {
     url:       issue.html_url,
     labels:    (issue.labels ?? []).map((label) => (typeof label === 'string' ? label : label.name)),
     assignee:  issue.assignee?.login ?? null,
-    author:    issue.user?.login,
+    author:    issue.user?.login ?? null,
     updatedAt: issue.updated_at,
   };
 }
@@ -132,7 +135,7 @@ function shapePull(pull) {
     url:            pull.html_url,
     branch:         pull.head?.ref,
     draft:          Boolean(pull.draft),
-    author:         pull.user?.login,
+    author:         pull.user?.login ?? null,
     updatedAt:      pull.updated_at,
     checks:         null,
     review:         null,
