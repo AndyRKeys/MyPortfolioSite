@@ -703,7 +703,18 @@ This tells you whether to look at frontend files, backend logs, or the deploy sc
 
 ### 2. "Site is down" (cannot reach andykeys.me)
 
-On the server:
+Start with the one-shot report. It is read-only, needs no sudo, and ends with a list of likely problems (exit 1 if any):
+
+```bash
+# Network link (kernel link-down events), public IP vs DNS, containers and health,
+# listening ports, local requests through nginx, certificates, deploy daemon and
+# Glances, recent prod warnings/errors. Never reads .env.
+bash ~/MyPortfolioSite/scripts/infra/debug-network.sh
+```
+
+The output holds IP addresses and log lines: share it with Claude, not publicly. A link-down event points at the cable or the powered splitter (the 2026-12 outage), a DNS mismatch at DDNS; `dev.andykeys.me` on a home-network address is expected.
+
+Then, by hand:
 
 ```bash
 # Check containers

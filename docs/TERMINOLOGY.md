@@ -52,6 +52,7 @@ Production DB name: `portfolio_prod`. Dev DB name: `portfolio_dev`.
 |----------|-------|
 | **`scripts/deploy/server-setup.sh`** | Current one-shot Ubuntu Server provisioning (Docker). |
 | **`scripts/infra/install-certbot-hooks.sh`** / **`scripts/infra/dev-cert.sh`** | TLS certificates for prod / dev (the Pi-era `setup-ssl.ps1` and `setup-nginx-ssl.ps1` were removed in #676). |
+| **`scripts/infra/debug-network.sh`** | Read-only "why isn't the site loading" report for the Docker server (rewritten in #676; RUNBOOK → When Something Is Broken §2). |
 | ~~`scripts/archive/pi-setup.sh`~~ | **Deprecated.** Original Raspberry Pi provisioning (PM2). Historical reference only. |
 | ~~`scripts/archive/fix-apache.ps1`~~ | **Deprecated.** Pi-era host Apache→Nginx swap. No host web server now. |
 

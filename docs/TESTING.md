@@ -203,6 +203,12 @@ bash scripts/tests/test-certbot-hooks.sh     # expect: Passed: 13  Failed: 0
 bash scripts/tests/test-glances-setup.sh     # expect: Passed: 10  Failed: 0
 ```
 
+`scripts/tests/test-debug-network.sh` (#676) runs `scripts/infra/debug-network.sh` with only basic utilities on `PATH` and `ip`, `journalctl`, `curl`, `getent`, `docker`, `ss`, `systemctl` and `openssl` stubbed. A healthy server gives "No problems found" and exit 0. Each problem is named in the summary with exit 1: a kernel link-down event, prod DNS not matching the public IP or on a home-network address (dev on one is expected), an exited or unhealthy container, a bad local response, a port not listening, the deploy daemon down, Docker unreachable. It also checks that a `.env` value is never printed, that ordinary request log lines (visitor IPs) are left out while warnings and errors are shown, and that a missing tool is reported without stopping the report. Deploy scripts workflow.
+
+```bash
+bash scripts/tests/test-debug-network.sh     # expect: Passed: 27  Failed: 0
+```
+
 `scripts/tests/test-nginx-versions.sh` (#612) runs nginx with each of the three templates and checks that every page links to styles and scripts with a `?v=<commit>` version, so browsers fetch new ones after a deploy. For the prod template it also checks the `www` → `andykeys.me` redirect (#608): HTTPS and HTTP, path and query kept, one hop, security headers sent, and requests by IP still served. Same workflow; it needs `nginx`, `envsubst`, `openssl` and `curl`. Without nginx locally, run it in the prod image: `docker run --rm -v "$PWD":/repo -w /repo nginx:alpine sh -c 'apk add -q bash curl git openssl; git config --global --add safe.directory /repo; bash scripts/tests/test-nginx-versions.sh'`.
 
 ```bash
