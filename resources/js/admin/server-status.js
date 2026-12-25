@@ -22,6 +22,8 @@ const REASON_TEXT = {
     'unreadable':         'Status file unreadable',
     'unreachable':        'Could not read the certificate',
     'expiring':           'Under 14 days left',
+    'expired':            'Certificate has expired',
+    'invalid':            'Certificate not valid for this site (browsers will warn)',
     'no-result-recorded': 'Result not recorded yet',
     'clock-skew':         'Clock mismatch',
     'no-queue':           'Deploy queue folder not mounted',
@@ -61,6 +63,7 @@ function jobDetails(job) {
         case 'tls-cert':
         case 'dev-cert':
             if (d.step) parts.push(`failed at: ${d.step}`);
+            if (d.code) parts.push(String(d.code));
             if (Number.isInteger(d.daysLeft)) parts.push(`${d.daysLeft} days left`);
             break;
         case 'deploy-daemon':

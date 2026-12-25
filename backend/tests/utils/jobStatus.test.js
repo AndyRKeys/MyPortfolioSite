@@ -358,6 +358,20 @@ describe('anyFailed', () => {
   });
 });
 
+describe('tls-cert row: the certificate is validated, not just dated', () => {
+  const failWith = (code) => async () => { const e = new Error(`tls ${code}`); e.code = code; throw e; };
+  it('expired → fail expired', async () => {
+    expect(row(await read({ certProbe: failWith('CERT_HAS_EXPIRED') }), 'tls-cert')).toMatchObject({ state: 'fail', reason: 'expired', details: { code: 'CERT_HAS_EXPIRED' } });
+  });
+  it.each(['DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'ERR_TLS_CERT_ALTNAME_INVALID', 'CERT_NOT_YET_VALID'])(
+    '%s → fail invalid, naming the code', async (code) => {
+      expect(row(await read({ certProbe: failWith(code) }), 'tls-cert')).toMatchObject({ state: 'fail', reason: 'invalid', details: { code } });
+    });
+  it('a connection error is still unknown unreachable', async () => {
+    expect(row(await read({ certProbe: failWith('ECONNREFUSED') }), 'tls-cert')).toMatchObject({ state: 'unknown', reason: 'unreachable' });
+  });
+});
+
 describe('probeServedCert (real socket)', () => {
   it('gives up on a server that accepts but never answers the TLS handshake', async () => {
     const sockets = [];

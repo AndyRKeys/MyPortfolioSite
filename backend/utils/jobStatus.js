@@ -155,10 +155,14 @@ function aiDraftsRow({ env }) {
 
 // ── TLS certificate
 
-/** Expiry of the certificate a TLS server presents. Validity is not checked: only the date is read. */
+/**
+ * Expiry of the certificate a TLS server presents, validated the way a browser
+ * would (trusted chain, servername matches, in date). A certificate that fails
+ * validation rejects with Node's TLS error code (e.g. CERT_HAS_EXPIRED).
+ */
 export function probeServedCert({ host, port, servername, timeoutMs = JOB_CERT_PROBE_TIMEOUT_MS }) {
   return new Promise((resolve, reject) => {
-    const socket = tls.connect({ host, port, servername, rejectUnauthorized: false });
+    const socket = tls.connect({ host, port, servername });
     const done = (fn, value) => { socket.destroy(); fn(value); };
     socket.setTimeout(timeoutMs, () => done(reject, new Error(`timeout after ${timeoutMs} ms`)));
     socket.once('error', (err) => done(reject, err));
@@ -171,6 +175,10 @@ export function probeServedCert({ host, port, servername, timeoutMs = JOB_CERT_P
   });
 }
 
+// Node's codes for a certificate that was received but failed validation
+const isCertError = (code) => typeof code === 'string'
+  && (code.startsWith('CERT_') || code.startsWith('UNABLE_TO_') || code.includes('SELF_SIGNED') || code === 'ERR_TLS_CERT_ALTNAME_INVALID');
+
 async function tlsCertRow({ env, certProbe }) {
   const target = { host: 'nginx', port: env.DEPLOY_ENV === 'dev' ? 3001 : 443, servername: env.SITE_HOST };
   try {
@@ -178,6 +186,11 @@ async function tlsCertRow({ env, certProbe }) {
     const state = daysLeft < JOB_CERT_WARN_DAYS ? 'fail' : 'ok';
     return jobRow('tls-cert', 'TLS certificate', state, state === 'fail' ? 'expiring' : 'ok', null, { daysLeft, validTo });
   } catch (err) {
+    if (isCertError(err.code)) {
+      const reason = err.code === 'CERT_HAS_EXPIRED' ? 'expired' : 'invalid';
+      logger.warn({ host: target.host, port: target.port, servername: target.servername, code: err.code }, `[stats/jobs] certificate ${reason}`);
+      return jobRow('tls-cert', 'TLS certificate', 'fail', reason, null, { code: err.code });
+    }
     logger.warn({ host: target.host, port: target.port, err: err.message }, '[stats/jobs] certificate probe failed');
     return jobRow('tls-cert', 'TLS certificate', 'unknown', 'unreachable');
   }

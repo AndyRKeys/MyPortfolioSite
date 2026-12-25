@@ -228,7 +228,7 @@ If either fails, go to **Check logs** below.
 | Row | Red when | Look at |
 |---|---|---|
 | Prod backup | the last run failed (Details names `db`, `uploads` or `setup`), or the last run was over 26 hours ago | [BACKUP.md](BACKUP.md) → If a backup fails; `~/logs/db-backup.log`; `crontab -l` for the 02:00 line |
-| TLS certificate | the certificate nginx serves has under 14 days left | prod: certbot renewal and `docker compose logs nginx`; dev: the Dev certificate row below |
+| TLS certificate | the certificate nginx serves has under 14 days left, has expired, or fails validation for the site's name (Details shows Node's code, e.g. `ERR_TLS_CERT_ALTNAME_INVALID` for the wrong host, `UNABLE_TO_VERIFY_LEAF_SIGNATURE` for a missing chain) — what a browser would warn about | prod: certbot renewal and `docker compose logs nginx`; dev: the Dev certificate row below |
 | Deploy daemon | its heartbeat is over 5 minutes old or it stopped cleanly (`not-running`), or the file is missing with no stop marker (`no-heartbeat`), or a deploy request has waited over 30 minutes | **0. Deploy daemon** above ("Deploy refused") |
 | Containers | a container with restart policy always/unless-stopped (dev, prod or `ollama`) isn't running or is unhealthy (Details names it, e.g. `ollama:exited`), or the 5-minute check hasn't run for 15 minutes | `docker ps -a`; `docker logs --tail=50 <name>`; `~/logs/container-check.log`; `crontab -l` for the `container-check.sh status-file` line |
 | AI Lab daemon | the AI Lab daemon (`claude-lab`) hasn't updated its status for over a minute. Claude itself being stopped is fine | `systemctl --user status claude-lab`; `journalctl --user -u claude-lab -n 50`; RUNBOOK §9 |
