@@ -191,6 +191,7 @@ export const AI_LAB_GITHUB_PR_DETAIL_LIMIT = 10;
 export const JOB_BACKUP_MAX_AGE_MS    = 26 * 60 * 60 * 1000; // 26 hours
 export const JOB_DEV_CERT_MAX_AGE_MS  = 26 * 60 * 60 * 1000; // 26 hours
 export const JOB_LOG_ROTATE_MAX_AGE_MS = 26 * 60 * 60 * 1000; // 26 hours (cron 03:17)
+export const JOB_ROUTINES_MAX_AGE_MS   = 26 * 60 * 60 * 1000; // 26 hours (daily, #552)
 export const JOB_CONTAINERS_MAX_AGE_MS = 15 * 60 * 1000;      // 15 minutes (cron every 5)
 export const JOB_CERT_WARN_DAYS       = 14;
 
