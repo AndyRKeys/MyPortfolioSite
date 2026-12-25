@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { pool } from '../db/pool.js';
-import { authenticate } from '../middleware/authenticate.js';
+import { authenticateAllowing } from '../middleware/authenticate.js';
+import { SERVICE_SCOPES } from '../utils/serviceToken.js';
 import { resolveUser } from '../middleware/resolveUser.js';
 import { rateLimit } from 'express-rate-limit';
 import { rateLimiterOptions } from '../middleware/rateLimiter.js';
@@ -24,6 +25,10 @@ const postsRateLimit = rateLimit(rateLimiterOptions({
   limit:    POSTS_RATE_LIMIT,
   keyType:  'posts',
 }));
+
+// Admin JWT, or the regression suite's test-runner token (#615). Not exempt
+// from postsRateLimit: exemptIfTrusted checks admin JWTs only.
+const authenticateOrTestRunner = authenticateAllowing(SERVICE_SCOPES.TEST_RUNNER);
 
 // ── Helpers
 
@@ -60,7 +65,7 @@ router.get('/', postsRateLimit, resolveUser, publicCache(60), async (req, res, n
 });
 
 // Admin: list all blog posts (drafts + published)
-router.get('/all', postsRateLimit, resolveUser, authenticate, noStore, async (req, res, next) => {
+router.get('/all', postsRateLimit, resolveUser, authenticateOrTestRunner, noStore, async (req, res, next) => {
   try {
     const result = await pool.query(
       `SELECT id, title, slug, post_date, published_at, created_at,
@@ -77,7 +82,7 @@ router.get('/all', postsRateLimit, resolveUser, authenticate, noStore, async (re
 });
 
 // Admin: single blog post by id (includes drafts)
-router.get('/admin/:id', postsRateLimit, resolveUser, authenticate, async (req, res, next) => {
+router.get('/admin/:id', postsRateLimit, resolveUser, authenticateOrTestRunner, async (req, res, next) => {
   try {
     const result = await pool.query(
       `SELECT id, title, slug, body_markdown, post_date, published_at, created_at
@@ -110,7 +115,7 @@ router.get('/:slug', postsRateLimit, resolveUser, publicCache(300), async (req, 
 });
 
 // Admin: create blog post
-router.post('/', postsRateLimit, resolveUser, authenticate, validate(CreatePostSchema), async (req, res, next) => {
+router.post('/', postsRateLimit, resolveUser, authenticateOrTestRunner, validate(CreatePostSchema), async (req, res, next) => {
   try {
     const { title, body_markdown, post_date, publish } = req.body;
     // title guaranteed present by validate()
@@ -126,7 +131,7 @@ router.post('/', postsRateLimit, resolveUser, authenticate, validate(CreatePostS
 });
 
 // Admin: update blog post
-router.put('/:id', postsRateLimit, resolveUser, authenticate, validate(UpdatePostSchema), async (req, res, next) => {
+router.put('/:id', postsRateLimit, resolveUser, authenticateOrTestRunner, validate(UpdatePostSchema), async (req, res, next) => {
   try {
     const { title, body_markdown, post_date, publish } = req.body;
     // title guaranteed present by validate()
@@ -169,7 +174,7 @@ router.put('/:id', postsRateLimit, resolveUser, authenticate, validate(UpdatePos
 });
 
 // Admin: delete blog post
-router.delete('/:id', postsRateLimit, resolveUser, authenticate, async (req, res, next) => {
+router.delete('/:id', postsRateLimit, resolveUser, authenticateOrTestRunner, async (req, res, next) => {
   try {
     const result = await pool.query(
       `DELETE FROM posts WHERE id = $1 AND post_type = 'blog' RETURNING id, title`,
