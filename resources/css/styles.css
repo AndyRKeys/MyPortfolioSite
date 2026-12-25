@@ -143,6 +143,18 @@ html {
     --color-link: #ff8a80;
 }
 
+/* The accent stays deep red for white-text buttons and tags, but where it
+   colours text it is too dark on the dark page: use the light red there */
+[data-theme="dark"][data-season="christmas"] .contact-info a,
+[data-theme="dark"][data-season="christmas"] .footer-links a,
+[data-theme="dark"][data-season="christmas"] .stat-count,
+[data-theme="dark"][data-season="christmas"] .timeline-link,
+[data-theme="dark"][data-season="christmas"] .post-markdown a,
+[data-theme="dark"][data-season="christmas"] .timeline-content a:hover h3,
+[data-theme="dark"][data-season="christmas"] .search-result-link:hover .search-result-title {
+    color: var(--color-link);
+}
+
 [data-season="christmas"] body > header {
     position: relative;
     overflow: hidden;

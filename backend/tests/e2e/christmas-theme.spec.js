@@ -155,6 +155,36 @@ for (const theme of ['light', 'dark']) {
   });
 }
 
+// Every public-page rule that uses the accent as a TEXT colour, measured on a
+// real element: in dark mode it must reach WCAG AA (4.5:1) on the dark page
+test('dark: red text (accent used as a text colour) is readable — AA 4.5:1', async ({ page }) => {
+  await page.addInitScript(() => { try { localStorage.setItem('theme', 'dark'); } catch { /* blocked */ } });
+  await open(page, '/?christmas=1');
+  await page.evaluate(() => Promise.all(document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished.catch(() => {}))));
+  const results = await page.evaluate(() => {
+    const rgb = (c) => c.match(/[\d.]+/g).slice(0, 3).map(Number);
+    const lum = ([r, g, b]) => {
+      const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+      return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+    };
+    const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
+    const bg = rgb(getComputedStyle(document.body).backgroundColor);
+    // One probe per rule that colours text with the accent (styles.css)
+    const probes = ['contact-info', 'footer-links', 'stat-count', 'timeline-link', 'post-markdown'];
+    const host = document.createElement('div');
+    host.innerHTML = '<div class="contact-info"><a href="#">x</a></div><div class="footer-links"><a href="#">x</a></div>'
+      + '<span class="stat-count">1</span><a class="timeline-link" href="#">x</a><div class="post-markdown"><a href="#">x</a></div>';
+    document.querySelector('main, body').appendChild(host);
+    const els = [host.querySelector('.contact-info a'), host.querySelector('.footer-links a'),
+      host.querySelector('.stat-count'), host.querySelector('.timeline-link'), host.querySelector('.post-markdown a')];
+    const out = els.map((el, i) => ({ rule: probes[i], color: getComputedStyle(el).color, ratio: +ratio(rgb(getComputedStyle(el).color), bg).toFixed(2) }));
+    host.remove();
+    return out;
+  });
+  const failing = results.filter((r) => r.ratio < 4.5);
+  expect(failing, JSON.stringify(results)).toEqual([]);
+});
+
 test('reduced motion: decorations stay; no snow, no twinkle, no toggle', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await open(page, '/?christmas=1');
