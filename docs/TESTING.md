@@ -197,6 +197,12 @@ bash scripts/tests/test-ssl-cert-names.sh    # expect: Passed: 15  Failed: 0
 bash scripts/tests/test-certbot-hooks.sh     # expect: Passed: 13  Failed: 0
 ```
 
+`scripts/tests/test-glances-setup.sh` (#668) runs the real `setup-glances-monitoring.sh` with `GLANCES_UNIT_PATH` in a temp folder and `glances`, `systemctl`, `journalctl` and `curl` stubbed. It checks that the unit runs `glances -w --disable-webui`, that the service is reloaded, enabled and restarted, and that `http://localhost:61208/api/4/status` is checked. When the service isn't `active` after the wait, or the API doesn't answer 200, the script exits 1 with `check status=failed reason=not-active state=…` or `reason=api http=…` plus the journal. A missing `glances` binary exits 1 with the install hint. Deploy scripts workflow.
+
+```bash
+bash scripts/tests/test-glances-setup.sh     # expect: Passed: 10  Failed: 0
+```
+
 `scripts/tests/test-nginx-versions.sh` (#612) runs nginx with each of the three templates and checks that every page links to styles and scripts with a `?v=<commit>` version, so browsers fetch new ones after a deploy. For the prod template it also checks the `www` → `andykeys.me` redirect (#608): HTTPS and HTTP, path and query kept, one hop, security headers sent, and requests by IP still served. Same workflow; it needs `nginx`, `envsubst`, `openssl` and `curl`. Without nginx locally, run it in the prod image: `docker run --rm -v "$PWD":/repo -w /repo nginx:alpine sh -c 'apk add -q bash curl git openssl; git config --global --add safe.directory /repo; bash scripts/tests/test-nginx-versions.sh'`.
 
 ```bash
