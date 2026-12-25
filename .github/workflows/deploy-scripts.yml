@@ -1,4 +1,4 @@
-# Tests for the deploy (#579, seeding #548, read-only dry run #616, install host scripts #652), the deploy daemon (#627) and its installer, log rotation (#559), backup (#592), restore (#597)
+# Tests for the deploy (#579, seeding #548, read-only dry run #616, install host scripts #652, every installer listed #665), the deploy daemon (#627) and its installer, log rotation (#559), backup (#592), restore (#597)
 # and client error clean-up (#593) scripts, the dev site certificate (#626), the Claude Code session launcher (#641), Ollama container safety (#650, #651), and for the nginx templates (#612).
 #
 # The backend suite runs inside the deployed container (see ci.yml), but the
@@ -44,6 +44,7 @@ on:
       - 'scripts/tests/test-dev-cert.sh'
       - 'scripts/setup/claude-session-launch.sh'
       - 'scripts/setup/install-claude-session.sh'
+      - 'scripts/**/install-*.sh'
       - 'scripts/tests/test-claude-session.sh'
       - 'scripts/setup/ai-lab-daemon.sh'
       - 'scripts/tests/test-ai-lab-daemon.sh'
