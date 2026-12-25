@@ -38,14 +38,15 @@ if ($version -match '^4\.') { Pass "node-cron $version" } else { Fail "expected 
 
 # ── 2. Scheduler at boot
 Write-Host "--- 2. AI blog scheduler at boot ---"
-$lines = Invoke-Remote "docker logs $container 2>&1 | grep 'scheduler/ai-blog' | tail -5"
+# #605 renamed the prefix to [ai-drafts] ("job scheduled"); accept both
+$lines = Invoke-Remote "docker logs $container 2>&1 | grep -E 'scheduler/ai-blog|\[ai-drafts\]' | tail -5"
 Info ($lines -replace "`n", "`n         ")
 if ($lines -match 'Invalid cron expression') {
     Fail "scheduler rejected AI_BLOG_SCHEDULE"
-} elseif ($lines -match 'generation registered|not set') {
+} elseif ($lines -match 'generation registered|not set|job scheduled') {
     Pass "scheduler started cleanly"
 } else {
-    Fail "no [scheduler/ai-blog] start-up line in the container log"
+    Fail "no [scheduler/ai-blog] or [ai-drafts] start-up line in the container log"
 }
 
 # ── 3. Audit

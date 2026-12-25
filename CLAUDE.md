@@ -173,7 +173,7 @@ No build step. HTML pages load ES modules directly via `<script type="module">`.
 - `resources/js/blog.js` — blog listing page
 - `resources/js/travel.js` — travel listing page (map, cards, timeline, lightbox)
 - `resources/js/admin.js` — entry point for the admin dashboard (`admin/index.html`); each other admin page has its own `resources/js/admin-<page>-page.js`
-- `resources/js/admin/` — feature modules used by those entry points: `posts.js`, `travel.js`, `ai-blog.js`, `deploy.js`, `ai-lab.js`, `cv.js`, `activity.js`, `auth.js`, `passkeys.js`, `stats.js`; Workspace modules in `admin/workspace/`
+- `resources/js/admin/` — feature modules used by those entry points: `posts.js`, `travel.js`, `ai-blog.js`, `ai-drafts.js` (nightly AI drafts card, #605), `deploy.js`, `ai-lab.js`, `cv.js`, `activity.js`, `auth.js`, `passkeys.js`, `stats.js`; Workspace modules in `admin/workspace/`
 - `resources/js/utils/` — shared utilities (escapeHtml, formatVisitDate, buildTimelineItem, etc.)
 
 **Key pattern:** vanilla DOM APIs and fetch throughout — jQuery was fully removed in #389.
@@ -192,8 +192,9 @@ No build step. HTML pages load ES modules directly via `<script type="module">`.
 - `backend/routes/deploy.js` — deployment triggers (gated by auth), rollback, status
 - `backend/routes/upload.js` — photo/video upload; `backend/routes/cv.js` — CV upload and versions
 - `backend/routes/ai-lab.js` — admin AI Lab (#642): wake/new/resume/close/kill the host's Claude session through the `~/ai-lab-queue` folder (admin JWT, rate limited, audited; titles never logged)
-- `backend/routes/ai-blog.js`, `search.js`, `github.js`, `stats.js`, `audit.js`, `debug.js` — AI dev blog, search, GitHub activity, stats, audit log, client error reports
-- `backend/routes/workspace/` — admin Workspace (#548): `tasks.js`, `notes.js` (#550, Markdown notes; never in `/api/search`), `tags.js` (tags shared by every Workspace app), counts in `index.js`
+- `backend/routes/ai-blog.js` — AI dev blog CRUD, Generate with AI, and `GET`/`PUT /schedule` for the nightly drafts switch and time (#605; the job itself is `backend/scheduler.js`, settings in `app_settings` via `utils/aiDraftsSettings.js`)
+- `search.js`, `github.js`, `stats.js`, `audit.js`, `debug.js` — search, GitHub activity, stats, audit log, client error reports
+- `backend/routes/workspace/` — admin Workspace (#548): `tasks.js`, `notes.js` (#550, Markdown notes; never in `/api/search`), `snippets.js` and `bookmarks.js` (#551; bookmark links http/https only, never fetched by the server), `tags.js` (tags shared by every Workspace app), counts in `index.js`
 - `backend/routes/contact.js` — contact form with nodemailer
 
 **Middleware:**
@@ -205,7 +206,7 @@ No build step. HTML pages load ES modules directly via `<script type="module">`.
 **Database:**
 
 - `schema.sql` is the canonical schema reference: it initialises a new DB and is re-applied by every deploy. The backend itself applies only `db/migrations/`, so put each change in **both**
-- Tables: users, passkeys, email_tokens, webauthn_challenges, posts (blog, travel and AI blog), post_media, cvs, page_visits, rate_limits, client_errors, app_settings, audit_log, workspace_tasks, workspace_notes, workspace_tags, workspace_item_tags, schema_migrations
+- Tables: users, passkeys, email_tokens, webauthn_challenges, posts (blog, travel and AI blog), post_media, cvs, page_visits, rate_limits, client_errors, app_settings, audit_log, workspace_tasks, workspace_notes, workspace_snippets, workspace_bookmarks, workspace_tags, workspace_item_tags, schema_migrations
 - Migration runner: `db/migrate.js` applies numbered SQL files from `db/migrations/` on every boot; tracks applied files in `schema_migrations`; new DB changes go in a new numbered file
 
 ### Request Flow
@@ -237,7 +238,7 @@ No build step. HTML pages load ES modules directly via `<script type="module">`.
 
 ### Admin Panel
 
-One page per area under `admin/` (`index`, `posts`, `travel`, `ai-blog`, `media`, `deploy`, `ai-lab`, `stats`, `activity`, `settings`) plus `admin/workspace/` (`index`, `tasks`, `notes`), with JS split across ES modules. Handles:
+One page per area under `admin/` (`index`, `posts`, `travel`, `ai-blog`, `media`, `deploy`, `ai-lab`, `stats`, `activity`, `settings`) plus `admin/workspace/` (`index`, `tasks`, `notes`, `snippets`, `bookmarks`), with JS split across ES modules. Handles:
 
 - Blog post CRUD (`admin/posts.js`)
 - Travel memory CRUD (`admin/travel.js`)
@@ -246,7 +247,7 @@ One page per area under `admin/` (`index`, `posts`, `travel`, `ai-blog`, `media`
 - Deployment console (`admin/deploy.js`)
 - Stats and activity log (`admin/stats.js`, `admin/activity.js`)
 - Auth / passkey management (`admin/auth.js`, `admin/passkeys.js`)
-- Workspace: tasks, Markdown notes (`notes.js`, `note-editor.js`, `markdown.js`), shared tags and the dashboard's Due now list (`admin/workspace/`)
+- Workspace: tasks, Markdown notes (`notes.js`, `note-editor.js`, `markdown.js`), snippets and bookmarks (`snippets.js`, `bookmarks.js` on the shared `item-page.js` / `item-editor.js`), shared tags and the dashboard's Due now list (`admin/workspace/`)
 
 `admin.js` and the `admin-*-page.js` files are thin entry points. **When modifying admin features, edit the relevant module file** — do not add logic to the entry points. Test CRUD flows for blog + travel after any admin change.
 

@@ -1,5 +1,5 @@
-# Tests for the deploy (#579, seeding #548, read-only dry run #616, install host scripts #652), the deploy daemon (#627) and its installer, log rotation (#559), backup (#592), restore (#597)
-# and client error clean-up (#593) scripts, the dev site certificate (#626), the Claude Code session launcher (#641), Ollama container safety (#650, #651), and for the nginx templates (#612).
+# Tests for the deploy (#579, seeding #548, read-only dry run #616, install host scripts #652, every installer listed #665), the deploy daemon (#627) and its installer, log rotation (#559), backup (#592), restore (#597)
+# and client error clean-up (#593) scripts, the dev site certificate (#626), Glances setup (#668), the Claude Code session launcher (#641), Ollama container safety (#650, #651), the Stats page's status files and cron lines (#606), and for the nginx templates (#612).
 #
 # The backend suite runs inside the deployed container (see ci.yml), but the
 # deploy scripts' own logic — e.g. which commit a failed deploy rolls back to —
@@ -18,6 +18,8 @@ on:
       - 'scripts/tests/test-deploy-rollback.sh'
       - 'scripts/tests/test-ollama-container-safety.sh'
       - 'scripts/ops/container-check.sh'
+      - 'scripts/ops/rotate-ops-logs.sh'
+      - 'scripts/tests/test-ops-status.sh'
       - 'scripts/ops/migration-restore.sh'
       - 'scripts/config/ollama.sh'
       - 'docs/INFRASTRUCTURE.md'
@@ -33,9 +35,15 @@ on:
       - 'scripts/tests/lib-postgres.sh'
       - 'scripts/tests/test-nginx-versions.sh'
       - 'scripts/tests/test-deploy-seed.sh'
+      - 'scripts/tests/test-regression.sh'
+      - 'scripts/tests/test-regression-token.sh'
       - 'scripts/tests/test-deploy-host-scripts.sh'
       - 'scripts/tests/test-ssl-cert-names.sh'
       - 'scripts/tests/test-certbot-hooks.sh'
+      - 'scripts/ops/setup-glances-monitoring.sh'
+      - 'scripts/tests/test-glances-setup.sh'
+      - 'scripts/infra/debug-network.sh'
+      - 'scripts/tests/test-debug-network.sh'
       - 'scripts/infra/install-certbot-hooks.sh'
       - 'scripts/dev/seed-dev-data.sh'
       - 'scripts/infra/dev-cert.sh'
@@ -44,6 +52,7 @@ on:
       - 'scripts/tests/test-dev-cert.sh'
       - 'scripts/setup/claude-session-launch.sh'
       - 'scripts/setup/install-claude-session.sh'
+      - 'scripts/**/install-*.sh'
       - 'scripts/tests/test-claude-session.sh'
       - 'scripts/setup/ai-lab-daemon.sh'
       - 'scripts/tests/test-ai-lab-daemon.sh'
@@ -66,6 +75,9 @@ jobs:
       # docker and curl are stubs with a fake container list; never touches real containers
       - name: Rollback prune stays in the project, ensure_ollama, container-check (#650, #651)
         run: bash scripts/tests/test-ollama-container-safety.sh
+      # docker and crontab are stubs; temp HOME
+      - name: Status files and cron lines for the Stats page (#606)
+        run: bash scripts/tests/test-ops-status.sh
       # switch-branch.sh and deploy.sh are stubbed; real switch-branch.sh on a throwaway remote
       - name: Deploy daemon branch deploys, .git ownership, run IDs, lock, options and features file (#627, #631, #632, #616)
         run: bash scripts/tests/test-deploy-daemon.sh
@@ -86,8 +98,11 @@ jobs:
         run: bash scripts/tests/test-prune-client-errors.sh
       - name: Deploy messages (#610)
         run: bash scripts/tests/test-deploy-messages.sh
-      - name: Seeding dev from the deploy (#548)
+      - name: Seeding dev from the deploy (#548), public pages status line (#672)
         run: bash scripts/tests/test-deploy-seed.sh
+      # Real test-regression.sh with stub docker and curl: the scoped test-runner token
+      - name: Regression run's test-runner token (#615)
+        run: bash scripts/tests/test-regression-token.sh
       # Real deploy.sh checks and install_host_scripts; stub installer, real allowlisted installers with a failing sudo
       - name: Install host scripts from a dev deploy (#652)
         run: bash scripts/tests/test-deploy-host-scripts.sh
@@ -95,6 +110,12 @@ jobs:
         run: bash scripts/tests/test-ssl-cert-names.sh
       - name: Certificate reissue in install-certbot-hooks.sh (#608)
         run: bash scripts/tests/test-certbot-hooks.sh
+      # glances, systemctl, journalctl and curl are stubbed
+      - name: Glances setup runs the API only and checks it stays up (#668)
+        run: bash scripts/tests/test-glances-setup.sh
+      # ip, journalctl, curl, getent, docker, ss, systemctl and openssl are stubbed
+      - name: Network debug report flags likely problems, read-only (#676)
+        run: bash scripts/tests/test-debug-network.sh
       # acme-dns is a local stand-in; docker, dig and crontab are stubbed
       - name: Dev site certificate (#626)
         run: bash scripts/tests/test-dev-cert.sh

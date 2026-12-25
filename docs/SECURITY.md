@@ -65,9 +65,40 @@ Two independent methods are supported. Either can be used to obtain a JWT.
 - Signed with `JWT_SECRET` (env var — must be set at startup or the server exits)
 - Expiry controlled by `JWT_EXPIRY` (default `1h`)
 - Carried only in an `Authorization: Bearer <token>` header; cookies are not accepted. The browser keeps it in `localStorage`
-- Validated by the `authenticate` middleware (`backend/middleware/authenticate.js`) on all protected routes. Deploy routes use `authenticateDeploy`, which also accepts a scoped service JWT signed with `SERVICE_JWT_SECRET` (#275)
+- Validated by `backend/middleware/authenticate.js` on all protected routes: HS256 only, signature and expiry checked. A JWT signed with `JWT_SECRET` that carries `role: 'service'` is refused (403) everywhere
+- A few routes also accept a scoped **service token** signed with `SERVICE_JWT_SECRET` (below). Everywhere else a service token gets 403
 
 **No refresh tokens.** Expired JWTs require re-authentication.
+
+### Service tokens (#275, #615)
+
+Scripts use service tokens instead of admin JWTs, so a script's token can do only its job. A service token is a JWT signed with `SERVICE_JWT_SECRET` (HS256) carrying `role: 'service'` and one scope in `service`. Routes accept it through `authenticateAllowing(<scope>)` in `middleware/authenticate.js`; `authenticateDeploy` is `authenticateAllowing('deploy-webhook')`. The checks are shared, in this order, and each refusal logs `[auth/service] service token rejected — scope=<scope> route=<path> reason=<reason>` (never the token or the query string):
+
+| Check | Refusal |
+|---|---|
+| Signed with `JWT_SECRET` but carries `role: 'service'` | 403 `service_claims_signed_with_admin_secret` |
+| `SERVICE_JWT_SECRET` unset, blank or equal to `JWT_SECRET` | 401: the service path is off |
+| Bad signature, wrong algorithm | 401 (logged at debug, as `[auth] token rejected`) |
+| Expired | 401 `expired` |
+| No `exp` | 403 `no_expiry` |
+| `role` is not `service` | 403 `wrong_role` |
+| Scope unknown, or not accepted by this route | 403 `scope_not_allowed` |
+| Scope's own limits (below) | 403 `lifetime_too_long` / `disabled_in_env` |
+
+An accepted token logs `[auth/service] service token accepted — scope=<scope> route=<path>`. `req.user` is rebuilt from the scope as `{ role, service, sub: 'service:<scope>', iat, exp }`: any `id`, `userId` or `email` claim is dropped, so a script can't act as the admin user. The activity log stores the action with no user and `actor: 'service:<scope>'` in its detail, and the Activity page shows that actor in the User column.
+
+| Scope | Minted by | Accepted on | Limits |
+|---|---|---|---|
+| `deploy-webhook` | `scripts/ops/generate-service-token.js` (by hand) | `/api/deploy/*` | `exp` required |
+| `test-runner` | `backend/scripts/mint-test-token.js`, run in the backend container by `test-regression.sh` | `GET /api/posts/all`, `GET /api/posts/admin/:id`, `POST`/`PUT`/`DELETE /api/posts[/:id]`, and the same five travel routes (`/api/travel/all`, `/api/travel/admin/:id`, `POST`/`PUT`/`DELETE /api/travel[/:id]`) | Lifetime (`exp − iat`) at most 1 hour (minted for 30 min). Accepted only where `DEPLOY_ENV=dev`, unless `ALLOW_TEST_RUNNER_TOKENS=true` (`false` turns it off on dev too); an unknown or unset `DEPLOY_ENV` refuses it |
+
+Every other protected route refuses both scopes with 403: deploys (for `test-runner`), stats (including the Settings row), `/api/auth/*` (session and passkeys), CV, uploads, travel bulk photos, import and media delete, the activity log, AI Blog, AI Lab, Workspace, `/api/debug/errors` and sample data. The `test-runner` list is what the regression run uses; widen it only route by route, here and in code.
+
+**Rate limits.** Service tokens are **not** exempt: `exemptIfTrusted` checks admin JWTs and `SERVICE_KEY` only, so a leaked service token is still capped per IP.
+
+**Prod.** `ALLOW_TEST_RUNNER_TOKENS` is left unset on prod: nothing there needs a `test-runner` token, because the admin browser tests keep an admin token (below). The prod regression run mints one anyway and checks that `POST /api/posts` refuses it with 403, so each prod deploy proves the switch is off.
+
+**Exceptions: scripts that still sign admin JWTs with `JWT_SECRET`.** `backend/scripts/tests/test-admin-e2e.js` and `test-admin-e2e-csp.js` drive the whole admin UI in a browser — Deploy, Stats, AI Lab, CV and the dashboard call admin-only routes — so a scoped token would either fail them or need every scope, which defeats the point. They run inside the backend container, which already holds `JWT_SECRET`, and mint a 5-minute token. Dev seeding no longer needs a token at all (#616). Vitest tests sign test tokens with a fixed test secret, never a real one.
 
 ---
 
@@ -79,7 +110,7 @@ Two independent methods are supported. Either can be used to obtain a JWT.
 | `GET /api/posts/:slug` | No | Published only |
 | `GET /api/travel` | No | Published travel memories only |
 | `GET /api/travel/:id` | No | Published only |
-| `GET /api/posts/all` | Yes | All posts including drafts |
+| `GET /api/posts/all` | Yes | All posts including drafts. This row and the next seven also accept a `test-runner` service token (see Service tokens) |
 | `GET /api/travel/all` | Yes | All memories including drafts |
 | `GET /api/posts/admin/:id`, `GET /api/travel/admin/:id` | Yes | Includes drafts |
 | `POST /api/posts` | Yes | Create post |
@@ -94,8 +125,9 @@ Two independent methods are supported. Either can be used to obtain a JWT.
 | `/api/upload/*` | Yes | Media upload and processing status |
 | `GET /api/cv`, `GET /api/cv/exists` | No | Current CV download |
 | Other `/api/cv` routes | Yes | Upload, versions, delete |
-| `/api/deploy/*` | Yes | Admin JWT or scoped service JWT |
+| `/api/deploy/*` | Yes | Admin JWT or a `deploy-webhook` service token |
 | `/api/dev/seed`, `/api/dev/seed/older-copies` | Yes | **Dev only (#616):** 404 for every request unless `DEPLOY_ENV=dev`, checked on each request before the login. Adds, counts and removes sample data. `Cache-Control: no-store` |
+| `/api/workspace/*` | Yes | Admin Workspace: tasks, notes, snippets, bookmarks, tags, summary. Rate limited, `Cache-Control: no-store`, never in `/api/search`. Bookmark links must be `http:` or `https:` (400 otherwise) and are never fetched by the server (#551) |
 | `GET /api/audit` | Yes | Admin activity log |
 | `GET /api/search`, `GET /api/github/activity` | No | Published content; public GitHub activity |
 | `POST /api/stats/visit` | No | Records a page visit |
@@ -110,6 +142,8 @@ Two independent methods are supported. Either can be used to obtain a JWT.
 **Deploy branch input (#627).** `POST /api/deploy` takes a `branch` that ends up as an argument to `switch-branch.sh` and `deploy.sh` on the host. It is checked twice: the backend requires `^[A-Za-z0-9._/-]+$`, no `..`, no leading `-`, and that the branch is in `git branch -r`; the deploy daemon re-checks the same rule before running anything. It is only ever passed quoted, never through `eval`. Prod ignores it and deploys `main`. The backend runs all git commands as the repo folder's owner (not root) with a minimal environment, so a Fetch can't leave root-owned files in the host repo's `.git`.
 
 **Deploy options (#616).** `POST /api/deploy` may take `options`, an object of `true`/`false`. The backend accepts only `seed` and `skip_regression` (dev) and `dry_run` (dev and prod); an unknown name, a non-boolean value or an option not allowed on this environment is a 400, and nothing is queued or audited. Ticked names go into the trigger as `{ "name": true }`. The deploy daemon checks them again with the same rules and maps each name to a fixed flag (`--seed`, `--dry-run`, `--skip-regression`); no text from the trigger reaches the command line, and anything it rejects refuses the whole run before the branch switch. Options are queued only when the running daemon's `~/deploy-queue/.daemon-features` has `deploy_options=1`, `options_queue=opts` and an instance id and was refreshed by its heartbeat within the last 60 s (409 otherwise, with `reason` missing / old-daemon / stale); the daemon replaces the file at start and removes it on exit. Triggers with options are written as `.opts` files, which a daemon from before #616 never reads, so an older daemon can't silently ignore a Dry run and deploy for real. A dry run never switches or resets the live checkout (#616 review).
+
+**Deploy daemon liveness (#606).** `POST /api/deploy` and `/api/deploy/rollback` also refuse with 503 (`Deploy daemon not running: nothing would process this deploy`) and queue nothing when `~/deploy-queue/.daemon-features` is more than 5 minutes old or more than a minute in the future, or is missing with the daemon's clean-stop marker `.daemon-stopped` present. A missing file without the marker is let through with a warning (plain deploys and rollback only; options still need the file), so a daemon that can't write it can't block a rollback. This is an availability check, not an access control: the admin JWT gate and the daemon's own checks are unchanged. The new read-only admin routes `GET /api/stats/jobs`, `GET /api/stats/storage` and `GET /api/stats/system` sit behind the stats rate limit and `authenticate`, answer `no-store`, read only fixed paths (`/app/logs` read-only, `/deploy-queue`, `/ai-lab-queue`'s status file, the uploads folder without following symlinks, and `/proc`'s stat, loadavg, meminfo and uptime) and return sizes, times and fixed codes, never file contents or `.env` values. The Settings row (`utils/envStatus.js`) reports env var names from fixed lists and whether each is set; it compares `SERVICE_JWT_SECRET` with `JWT_SECRET` in memory and returns only whether they match.
 
 **Install host scripts (#652).** A dev deploy of a feature branch already runs that branch's scripts on the host as the deploy user. The dev-only option `install_host_scripts` (`--install-host-scripts`) adds **persistence**: after a clean deploy it refreshes the installed AI Lab launcher and daemon (`~/.local/lib/claude-session`, run at boot by user units) from the deployed branch, so unreviewed code can stay in a service that starts at boot. Its bounds:
 - **Dev only, three times over.** It is `envs: ['dev']` in the backend's option table (400 on prod), the daemon refuses it for prod, and `deploy.sh` refuses `--install-host-scripts` on prod (and with `--rollback`) before doing anything. Prod's copies come from `main` only (`refresh_claude_session`).
@@ -160,7 +194,7 @@ The following routes are rate-limited using the `rate_limits` table (DB-backed �
 | `/api/debug` reports and error list | 50/min |
 | `/api/stats`, `/api/search`, `/api/health` | 60/min each |
 
-Limits live in `backend/utils/constants.js`. Each limiter is built with `rateLimit(rateLimiterOptions({...}))` from `backend/middleware/rateLimiter.js` and must come before the auth middleware. A logged-in admin is exempt, except on the email, passkey and health routes. If the database is unavailable, requests are allowed and the error is logged.
+Limits live in `backend/utils/constants.js`. Each limiter is built with `rateLimit(rateLimiterOptions({...}))` from `backend/middleware/rateLimiter.js` and must come before the auth middleware. A logged-in admin is exempt, except on the email, passkey and health routes. Service tokens are never exempt (#615). If the database is unavailable, requests are allowed and the error is logged.
 
 The debug endpoints were previously in-memory only (reset on container restart); migrated to DB-backed in #337.
 
@@ -227,6 +261,13 @@ All response security headers come from one snippet, `scripts/config/nginx-secur
 - **Startup prompts (#660): the first time the AI Lab sets a session working on its own.** A new conversation (New session, launcher `--new`) starts with `/superpowers:using-superpowers` followed by `Familiarise yourself with the project and its key documents and recap`, as claude's one initial prompt. The text is fixed in the installed launcher: the browser, backend, trigger file, daemon, config and environment can only leave it on or turn it off (`STARTUP_PROMPTS=off`), never change it, and it takes no input from GitHub, issues or the page. It is read-only in intent (load skills, read docs, recap), but it runs in the session's permission mode (`auto`), so a stolen admin JWT pressing New session now makes Claude read the repo's docs instead of idling. Resume and the main window never get it. `ALLOW_ENVS` still applies (prod only by default). Logs record `startup-prompts=2` or `off`, never the text.
 - **Blast radius.** A stolen admin JWT can start the session, stop it, open one of the 10 listed conversations, or open new empty conversations in the configured folder (at most 10 actions per 10 minutes), and nothing more. A new conversation starts with two fixed startup prompts (#660, below) and gets no other prompt until someone signed in to the Claude account sends one. What the session then does is bounded by its permission mode (above). Being able to stop the session is a safety control, not an added risk: it only ever reduces what a running agent can do next.
 
+**AI Lab GitHub card (#654).** `GET /api/ai-lab/github` shows the repo's open issues and PRs on the AI Lab page. It only reads:
+
+- **Read-only token, one repo.** It uses `GITHUB_READ_TOKEN`, a fine-grained token for `GITHUB_REPO` only with Issues, Pull requests and Metadata set to read (plus Commit statuses read if wanted) and nothing else; check runs on this public repo need no extra permission (RUNBOOK §8 secrets table). It is separate from `GITHUB_TOKEN`, so the card never gains what other features need. Unset, the backend reads GitHub unauthenticated (60 requests an hour per IP, shared with the public homepage GitHub widget, results cached 10 minutes) and warns at startup and on the page; set it on dev and prod so the card cannot starve the public widget.
+- **Nothing stored, no input.** The browser sends no parameters: the repo comes from `GITHUB_REPO`. The view is held in memory for 60 s (10 minutes without a token, 60 s for a partial view, 10 minutes when a detail call was refused for the rate limit; concurrent requests share one fetch) and never written to the DB or disk; failures are not cached. Same admin JWT and read limit (60/min, before auth) as the other AI Lab reads, and `Cache-Control: no-store`.
+- **Titles are never logged.** Issue and PR titles, bodies, labels and branch names reach the admin's browser only. Logs carry counts, `authenticated`, `cached`, status codes, the rate-limit remaining and, on failure, the error message (API paths and numbers only).
+- **Display only.** Issue and PR text is written by whoever can open an issue on the repo, so it is untrusted: the page escapes it, and in stage 1 nothing passes it to Claude or any command. Later stages that start Claude on an issue must treat that text as a possible prompt injection.
+
 ---
 
 ## Known Trade-offs / Out of Scope
@@ -239,6 +280,7 @@ All response security headers come from one snippet, `scripts/config/nginx-secur
 | Refresh token | Outlook refresh token in `.env` is long-lived; if leaked it allows sending mail as the admin until revoked in Azure |
 | Passkey-only deployment | WebAuthn requires HTTPS on a real hostname, or `localhost` — IP addresses and other origins will fail |
 | Single user | No multi-user, role-based access control, or public signup — intentional |
+| Script tokens | The regression run uses a scoped `test-runner` token (posts and travel only, dev only by default). The admin browser tests still mint a 5-minute admin JWT inside the backend container, because they drive admin-only pages (#615). Anyone who can run commands in the backend container already holds both secrets |
 
 ---
 
@@ -248,7 +290,8 @@ All response security headers come from one snippet, `scripts/config/nginx-secur
 |----------|---------|
 | `JWT_SECRET` | Signs all JWTs. Must be a long random string. Server exits on startup if missing. |
 | `JWT_EXPIRY` | Token lifetime (default `1h`) |
-| `SERVICE_JWT_SECRET` | Signs scoped service JWTs for deploy routes. Must differ from `JWT_SECRET` |
+| `SERVICE_JWT_SECRET` | Signs scoped service tokens (`deploy-webhook`, `test-runner`). Must differ from `JWT_SECRET`; unset or equal turns service tokens off |
+| `ALLOW_TEST_RUNNER_TOKENS` | `true` accepts `test-runner` tokens off the dev site, `false` refuses them on dev too. Unset (the default, and right for prod): dev only |
 | `SERVICE_KEY` | Lets internal checks such as the regression run skip rate limits |
 | `WEBAUTHN_RP_ID` | Relying Party ID — must match the domain exactly (`andykeys.me` in prod, `dev.andykeys.me` on the dev server, `localhost` locally) |
 | `WEBAUTHN_ORIGIN` | Full origin — must match exactly (`https://andykeys.me`, `https://dev.andykeys.me:3001` or `http://localhost`) |

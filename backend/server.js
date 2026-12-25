@@ -3,7 +3,7 @@ import { createApp } from './app.js';
 import { logger } from './utils/logger.js';
 import { pool } from './db/pool.js';
 import { isOAuth2Configured, getGraphAccessToken } from './utils/email.js';
-import { validateEnvOrExit } from './utils/validateEnv.js';
+import { validateEnvOrExit, warnRecommendedEnv } from './utils/validateEnv.js';
 import { pruneAuditLog } from './utils/audit.js';
 import { runMigrations } from './db/migrate.js';
 import { initBoss }            from './utils/boss.js';
@@ -14,6 +14,8 @@ import { startScheduler }      from './scheduler.js';
 // Fail fast if any required env var is missing/empty — catches vars defined in
 // .env but not bridged into the container's compose `environment` block (#357).
 validateEnvOrExit(logger);
+// Optional vars (e.g. GITHUB_READ_TOKEN, #654): warn, never exit.
+warnRecommendedEnv(logger);
 
 const app  = createApp();
 const PORT = process.env.PORT || 3001;
@@ -42,9 +44,9 @@ try {
   process.exit(1);
 }
 
-// Register the AI blog draft generation cron job (#500).
-// No-op when AI_BLOG_SCHEDULE is unset or invalid — never crashes startup.
-startScheduler();
+// Register the nightly AI blog draft job (#500, #605) from the admin's saved
+// settings, or AI_BLOG_SCHEDULE until something is saved. Never crashes startup.
+await startScheduler();
 
 server = app.listen(PORT, () => {
   logger.info({ port: PORT }, `[startup] Backend listening on http://localhost:${PORT}`);

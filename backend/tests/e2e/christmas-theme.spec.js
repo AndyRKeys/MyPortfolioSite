@@ -109,7 +109,8 @@ test('admin pages never load the theme', async ({ page, request }) => {
   // Without a session they redirect to the public, themed /login/, so read their HTML
   const paths = ['/admin/', '/admin/posts.html', '/admin/travel.html', '/admin/deploy.html', '/admin/ai-lab.html',
     '/admin/media.html', '/admin/stats.html', '/admin/settings.html',
-    '/admin/workspace/', '/admin/workspace/tasks.html', '/admin/workspace/notes.html'];
+    '/admin/workspace/', '/admin/workspace/tasks.html', '/admin/workspace/notes.html',
+    '/admin/workspace/snippets.html', '/admin/workspace/bookmarks.html'];
   const withSeason = [];
   for (const p of paths) {
     const html = await (await request.get(p)).text();

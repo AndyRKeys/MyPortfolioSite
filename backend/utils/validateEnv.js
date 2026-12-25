@@ -16,7 +16,9 @@
 // app.js (CORS/FRONTEND_URL/SITE_HOST), db/pool.js (DB_*), auth.js
 // (JWT_SECRET, WEBAUTHN_*, ADMIN_EMAIL), server.js (PORT), routes/deploy.js (DEPLOY_ENV, REPO_DIR).
 // NOTE: SERVICE_JWT_SECRET is intentionally omitted — deploy routes work for admin
-// users without it; service token auth simply fails gracefully when unset.
+// users without it; service token auth simply fails gracefully when unset (the
+// regression run then skips its auth checks, #615). ALLOW_TEST_RUNNER_TOKENS is
+// optional too: unset means test-runner tokens work on the dev site only.
 export const REQUIRED_ENV = [
   'PORT',
   'DEPLOY_ENV',
@@ -63,4 +65,25 @@ export function validateEnvOrExit(logger, env = process.env, exit = process.exit
     'Check the service `environment:` block in docker-compose.yml bridges them from .env.',
   );
   exit(1);
+}
+
+// Vars the app works without, but worse. Missing ones are logged as warnings at
+// startup; the app still boots. Each maps to the reason shown in the warning.
+const RECOMMENDED_REASONS = {
+  GITHUB_READ_TOKEN: 'the AI Lab GitHub card reads GitHub unauthenticated (60 requests an hour, shared with the public homepage GitHub widget, cached 10 min). '
+    + 'See RUNBOOK secrets table (#654).',
+};
+
+export const RECOMMENDED_ENV = Object.keys(RECOMMENDED_REASONS);
+
+/**
+ * Warn once per recommended var that is missing or empty, and return them.
+ * Never exits: these vars are optional.
+ */
+export function warnRecommendedEnv(logger, env = process.env) {
+  const missing = findMissingEnv(env, RECOMMENDED_ENV);
+  for (const key of missing) {
+    logger.warn(`[startup] Recommended env var ${key} is not set — ${RECOMMENDED_REASONS[key]}`);
+  }
+  return missing;
 }

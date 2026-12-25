@@ -587,6 +587,41 @@ refresh_claude_session() {
   return 0
 }
 
+# ── Ops cron lines for the admin Stats page (#606) ────────────────────────────
+# Two user cron lines, both run from the prod repo: the container status check
+# every 5 minutes and the nightly ops log rotation (each writes a status file
+# the Stats page reads). Same rule as the deploy daemon: installed only after a
+# clean prod deploy, from the prod repo on main, so unmerged code never runs
+# from cron. Each installer is idempotent (one line each) and needs no sudo.
+# Never fatal.
+install_ops_crons() {
+  [ "$DEPLOY_ENV" = "prod" ] || return 0
+  dsection "Ops cron lines (container status, log rotation)"
+  local on
+  on=$(git -C "$REPO_DIR" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+  if [ "$on" != "main" ]; then
+    dstatus ops-crons status=skipped reason=not-on-main branch="${on:-detached}"
+    return 0
+  fi
+  local failed="" out rc script
+  for script in scripts/ops/container-check.sh scripts/ops/rotate-ops-logs.sh; do
+    if [ ! -f "$REPO_DIR/$script" ]; then
+      failed+="${failed:+,}$(basename "$script" .sh):missing"; continue
+    fi
+    rc=0
+    out=$(bash "$REPO_DIR/$script" --install-cron 2>&1) || rc=$?
+    printf '%s\n' "$out" | _log_cmd
+    [ "$rc" -eq 0 ] || failed+="${failed:+,}$(basename "$script" .sh):rc=$rc"
+  done
+  if [ -n "$failed" ]; then
+    dwarn "Ops cron lines not all installed ($failed) — the Stats page's Containers or Log rotation row will go stale"
+    dstatus ops-crons status=failed failed="$failed"
+  else
+    dstatus ops-crons status=ok
+  fi
+  return 0
+}
+
 # ── Install host scripts from a dev deploy (#652) ─────────────────────────────
 # deploy.sh --install-host-scripts (dev only; the Deploy page's "Install host
 # scripts" option). After a clean deploy it runs the installers below from the
@@ -595,14 +630,31 @@ refresh_claude_session() {
 # reboot and later deploys until main is reinstalled (the next prod deploy of
 # main, refresh_claude_session, or a dev deploy of dev with this option).
 #
-# The allowlist. Each entry is name|installer path in the repo|refresh flag,
-# and must be an installer that needs no sudo and whose refresh mode only
-# swaps script copies (test-deploy-host-scripts.sh runs each one with a sudo
-# that fails). Never install-deploy-daemon.sh: it installs only from dev or
-# main (#629 review), a deploy can't restart its own daemon, and that needs
-# sudo. Nothing from the trigger or the browser chooses what runs here.
+# Every scripts/**/install-*.sh goes on exactly one of the two lists below
+# (#665; test-deploy-host-scripts.sh fails otherwise). Nothing from the
+# trigger or the browser chooses what runs here.
+#
+# The allowlist. Each entry is name|installer path in the repo|refresh flag.
+# Every installer that can refresh its copies without sudo belongs here: give
+# it a --refresh mode that only swaps script copies, and a case in
+# _host_script_result. test-deploy-host-scripts.sh runs each one with a sudo
+# that fails.
 HOST_SCRIPT_INSTALLERS=(
   "claude-session|scripts/setup/install-claude-session.sh|--refresh"
+)
+
+# Installers a deploy never runs. Each entry is path|reason, and the reason is
+# one of:
+#   needs-root        installing needs sudo or root (sudoers, systemd units,
+#                     certbot hooks), which a deploy never has
+#   dev-or-main-only  install-deploy-daemon.sh: it installs only from dev or
+#                     main (#629 review), and a deploy can't restart its own
+#                     daemon
+HOST_SCRIPT_EXCLUDED=(
+  "scripts/deploy/install-deploy-daemon.sh|dev-or-main-only"
+  "scripts/infra/install-certbot-hooks.sh|needs-root"
+  "scripts/setup/install-dev-autostart.sh|needs-root"
+  "scripts/setup/install-prod-autostart.sh|needs-root"
 )
 
 # Reads one installer's run into REFRESH_STATUS / REFRESH_DETAIL

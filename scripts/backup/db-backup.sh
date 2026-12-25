@@ -19,9 +19,42 @@ UPLOADS_TMP=""
 now()  { date -u +'%Y-%m-%dT%H:%M:%SZ'; }
 fail() { echo "[db-backup] ERROR $*" >&2; }
 
+# ── Status file for the admin Stats page (#606) ─────────────────────────────
+# Written on every run, good or failed, to ~/logs (mounted read-only in the
+# backend). Only numbers, an ISO time and part names: never .env values.
+BACKUP_STATUS_FILE="${BACKUP_STATUS_FILE:-$HOME/logs/backup-status.json}"
+DB_FINAL=""
+UPLOADS_FINAL=""
+UPLOADS_FILES=""
+num_or_null() { [[ "$1" =~ ^[0-9]+$ ]] && echo "$1" || echo null; }
+write_status() {
+    local rc=$1 result=ok dir="${BACKUP_DIR:-}" db=null up=null files=null dir_bytes=null count=null free=null tmp
+    [ "$rc" -eq 0 ] || result=failed
+    [ -n "$DB_FINAL" ] && db=$(num_or_null "$(stat -c %s "$DB_FINAL" 2>/dev/null)")
+    if [ -n "$UPLOADS_FINAL" ]; then
+        up=$(num_or_null "$(stat -c %s "$UPLOADS_FINAL" 2>/dev/null)")
+        files=$(num_or_null "$UPLOADS_FILES")
+    fi
+    if [ -n "$dir" ] && [ -d "$dir" ]; then
+        dir_bytes=$(num_or_null "$(du -sb "$dir" 2>/dev/null | cut -f1)")
+        count=$(num_or_null "$(find "$dir" -maxdepth 1 -type f \( -name 'portfolio-*' -o -name 'uploads-*' \) | wc -l | tr -d ' ')")
+        free=$(num_or_null "$(df -PB1 "$dir" 2>/dev/null | awk 'NR == 2 { print $4 }')")
+    fi
+    tmp="$BACKUP_STATUS_FILE.tmp"
+    if mkdir -p "$(dirname "$BACKUP_STATUS_FILE")" 2>/dev/null && printf '{"version":1,"job":"backup","finished_at":"%s","result":"%s","failed_parts":"%s","exit_code":%d,"db_bytes":%s,"uploads_bytes":%s,"uploads_files":%s,"backup_dir_bytes":%s,"backup_files":%s,"disk_free_bytes":%s}\n' \
+            "$(now)" "$result" "$(echo ${FAILED_PARTS:-$([ "$rc" -eq 0 ] || echo setup)})" "$rc" "$db" "$up" "$files" "$dir_bytes" "$count" "$free" > "$tmp" 2>/dev/null \
+        && mv -f "$tmp" "$BACKUP_STATUS_FILE" 2>/dev/null; then
+        echo "  Status file: $BACKUP_STATUS_FILE (result=$result)"
+    else
+        rm -f "$tmp" 2>/dev/null
+        echo "  [db-backup] WARN status file not written: $BACKUP_STATUS_FILE (the admin Stats page will show no information)"
+    fi
+}
+
 on_exit() {
     local rc=$?
     rm -f "$DB_TMP" "$UPLOADS_TMP"
+    write_status "$rc"
     [ "$rc" -eq 0 ] || echo "[$(now)] [db-backup] ERROR Backup FAILED (parts:${FAILED_PARTS:- setup}, exit $rc)." >&2
 }
 trap on_exit EXIT
@@ -71,11 +104,11 @@ backup_db() {
         || { fail "db: dump is incomplete (no 'dump complete' marker at the end) — not saved"; return 1; }
 
     mv "$DB_TMP" "$final" || { fail "db: could not move the dump to $final"; return 1; }
+    DB_FINAL="$final"
     echo "  DB:      $final ($(du -sh "$final" | cut -f1))"
 }
 
 # ── Uploads backup ────────────────────────────────────────────────────────────
-UPLOADS_FILES=0
 backup_uploads() {
     local final="$BACKUP_DIR/uploads-$TIMESTAMP.tar.gz" volume_files
     UPLOADS_TMP="$BACKUP_DIR/.partial-uploads-$TIMESTAMP"
@@ -94,6 +127,7 @@ backup_uploads() {
     fi
 
     mv "$UPLOADS_TMP" "$final" || { fail "uploads: could not move the archive to $final"; return 1; }
+    UPLOADS_FINAL="$final"
     echo "  Uploads: $final ($(du -sh "$final" | cut -f1), $UPLOADS_FILES files; volume had $volume_files)"
     if [ "$UPLOADS_FILES" -eq 0 ]; then
         echo "  [db-backup] NOTE uploads: the volume is empty, so the archive is too. Older uploads archives are kept."
@@ -125,7 +159,7 @@ prune() {
 # uploads, so an empty archive never pushes out older ones.
 if [ -z "$FAILED_PARTS" ]; then
     prune portfolio .sql.gz
-    if [ "$UPLOADS_FILES" -gt 0 ]; then
+    if [ "${UPLOADS_FILES:-0}" -gt 0 ]; then
         prune uploads .tar.gz
     fi
     # Left behind only if an earlier run was killed outright

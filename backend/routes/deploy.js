@@ -8,6 +8,7 @@ import {
   gitSpawnOptions, runRepoGit, checkGitOwnership, isSafeBranchName,
 } from '../utils/repoGit.js';
 import { parseDeployRuns, readRecentDeployLog } from '../utils/deployLogParser.js';
+import { readDaemonLiveness } from '../utils/jobStatus.js';
 import { logger }        from '../utils/logger.js';
 import { logAudit }      from '../utils/audit.js';
 import {
@@ -254,12 +255,36 @@ router.get('/branches', deployReadLimit, authenticateDeploy, async (req, res) =>
 // knows fewer); the page greys out the rest. host_scripts (#652): where the
 // installed host scripts came from (null when there is no record).
 async function optionsStatus() {
-  const [daemon, hostScripts] = await Promise.all([daemonOptionsStatus(), readHostScriptsRecord()]);
+  const [daemon, hostScripts, live] = await Promise.all([daemonOptionsStatus(), readHostScriptsRecord(), readDaemonLiveness()]);
   return {
     deploy_options: deployOptionsFor(DEPLOY_ENV), options_supported: daemon.supported, options_reason: daemon.reason,
     daemon_options: daemon.supported ? daemon.options : [],
     host_scripts: hostScripts,
+    daemon: { running: live.running, heartbeat_age_seconds: live.heartbeatAgeSeconds, reason: live.reason },
   };
+}
+
+// ── Daemon liveness gate (#606)
+// A deploy or rollback queued while the daemon is stopped would sit in the
+// queue and the page would wait 30 minutes for a run that never starts. Refuse
+// it up front when the heartbeat (.daemon-features, refreshed every 10 s) is
+// older than JOB_DAEMON_STALE_MS: the file outlives a stopped daemon, even a
+// reboot, so stale means stopped. A MISSING file is let through with a warning:
+// the daemon may be running but unable to write it, and refusing would also
+// block rollback, the recovery path. A missing queue folder is left to the
+// existing "not mounted" 400, its real cause.
+const DAEMON_DOWN_ERROR = 'Deploy daemon not running: nothing would process this deploy';
+async function refuseIfDaemonDown(res, kind) {
+  const live = await readDaemonLiveness();
+  if (live.reason === 'no-heartbeat') {
+    logger.warn({ env: DEPLOY_ENV, kind }, `[deploy] ${kind} queued without a daemon heartbeat — .daemon-features missing (daemon old, never started, or cannot write it); see RUNBOOK Deploy daemon`);
+    return false;
+  }
+  if (live.running || live.reason === 'no-queue') return false;
+  logger.warn({ env: DEPLOY_ENV, kind, daemonReason: live.reason, heartbeatAgeSeconds: live.heartbeatAgeSeconds },
+    `[deploy] ${kind} refused — reason=daemon-not-running heartbeat_age=${live.heartbeatAgeSeconds ?? 'missing'} daemon=${live.reason}, nothing queued`);
+  res.status(503).json({ error: DAEMON_DOWN_ERROR, reason: live.reason });
+  return true;
 }
 
 // The 409 text for each reason options can't be queued
@@ -461,6 +486,7 @@ router.post('/', deployWriteLimit, authenticateDeploy, async (req, res) => {
     logger.info({ env: DEPLOY_ENV, options, instance: daemon.instance, ageSeconds: daemon.ageSeconds },
       `[deploy] options allowed — daemon features fresh age=${daemon.ageSeconds}s instance=${daemon.instance}`);
   }
+  if (await refuseIfDaemonDown(res, 'deploy')) return;
   const resolved = await resolveDeployBranch(req.body?.branch);
   if (resolved.error) {
     return res.status(resolved.status).json({ error: resolved.error });
@@ -492,6 +518,7 @@ router.post('/rollback', deployWriteLimit, authenticateDeploy, async (req, res) 
   if (!await queueDirExists()) {
     return res.status(400).json({ error: 'Deploy queue not mounted — check DEPLOY_QUEUE_DIR and docker-compose.yml' });
   }
+  if (await refuseIfDaemonDown(res, 'rollback')) return;
 
   await queueAndStream(req, res, {
     action: 'deploy.rollback', auditDetail: { env: DEPLOY_ENV, sha }, rollbackSha: sha,

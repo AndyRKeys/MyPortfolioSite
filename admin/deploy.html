@@ -71,6 +71,7 @@
                     <button type="button" id="fetch-btn" class="btn-secondary" disabled>Fetch</button>
                     <button type="button" id="deploy-btn" class="btn-primary" disabled>Deploy latest</button>
                 </div>
+                <p id="deploy-daemon-warning" class="admin-message deploy-daemon-warning hidden" role="alert"></p>
                 <div id="commit-browser" class="commit-browser">
                     <h3>Recent commits</h3>
                     <ul id="commit-list" class="commit-list">
@@ -92,7 +93,7 @@
             <!-- Dev only (#616): shown when GET /api/dev/seed answers; it is 404 on prod -->
             <div class="admin-card hidden" id="sample-data-section" aria-labelledby="sample-data-title">
                 <h2 class="admin-card-title" id="sample-data-title">Sample data</h2>
-                <p class="hint">Sample blog posts, travel memories, Workspace tasks and notes for trying dev. Remove deletes only items added as sample data; your own stay, even with the same title.</p>
+                <p class="hint">Sample blog posts, travel memories, Workspace tasks, notes, snippets and bookmarks for trying dev. Remove deletes only items added as sample data; your own stay, even with the same title.</p>
                 <p id="sample-data-counts" class="sample-data-counts">Loading…</p>
                 <div class="form-actions">
                     <button type="button" id="sample-add-btn" class="btn-primary">Add sample data</button>

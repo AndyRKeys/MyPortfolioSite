@@ -4,13 +4,15 @@
 
 # _run_browser_test <npm-script> <log-prefix> [extra dc exec flags...]
 # Runs: dc exec -T [extra flags] $BACKEND_SERVICE npm run <npm-script> -- $NGINX_URL
-# Sets globals: BROWSER_TEST_RC=0|N, BROWSER_TEST_SLINE=<matched summary line>
+# Sets globals: BROWSER_TEST_RC=0|N, BROWSER_TEST_SLINE=<matched summary line>,
+#   BROWSER_TEST_TIMED_OUT=1 if Playwright reported "Test timeout of Nms exceeded" (#672)
 # Logs test output to LOG_FILE on failure. Returns BROWSER_TEST_RC.
 _run_browser_test() {
   local npm_script="$1" log_prefix="$2"
   shift 2
   BROWSER_TEST_RC=0
   BROWSER_TEST_SLINE=""
+  BROWSER_TEST_TIMED_OUT=0
   local test_output
   if test_output=$(dc exec -T "$@" "$BACKEND_SERVICE" \
       npm run "$npm_script" -- "${NGINX_URL}" 2>&1); then
@@ -19,6 +21,9 @@ _run_browser_test() {
     BROWSER_TEST_RC=$?
   fi
   BROWSER_TEST_SLINE=$(printf '%s\n' "$test_output" | grep -E "^\[${log_prefix}\]" | tail -1 || true)
+  if printf '%s\n' "$test_output" | grep -qE 'Test timeout of [0-9]+ms exceeded'; then
+    BROWSER_TEST_TIMED_OUT=1
+  fi
   if [ "$BROWSER_TEST_RC" -ne 0 ]; then
     printf '%s\n' "$test_output" | tee -a "$LOG_FILE"
   fi
@@ -149,6 +154,11 @@ check_public_page_js() {
   if [ "$BROWSER_TEST_RC" -eq 0 ]; then
     dstatus public-pages suite=frontend engine=playwright status=ok tests="${total:-0}" passed="${passed:-0}" failed="${failed:-0}"
     dok "Public pages JS check passed — ${passed:-0}/${total:-0} ✓"
+  elif [ "$BROWSER_TEST_TIMED_OUT" -eq 1 ] && [ "${failed:-0}" -eq 0 ]; then
+    # Ran out of time with no page failing: not a JS error, so don't say it is (#672).
+    # A page that threw before the timeout still takes the failed branch below.
+    dstatus public-pages suite=frontend engine=playwright status=timeout tests="${total:-0}" passed="${passed:-0}" failed=0
+    dwarn "Public pages check timed out before every page was checked (no JS errors seen) — see 'Test timeout' in the output above"
   else
     dstatus public-pages suite=frontend engine=playwright status=failed tests="${total:-0}" passed="${passed:-0}" failed="${failed:-0}"
     dwarn "JS runtime errors detected on public pages — see output above"
@@ -189,9 +199,10 @@ check_csp_violations() {
 
 # Drives the admin panel as an authenticated session and triggers all
 # interactions that call external origins (Nominatim forward/reverse geocoding).
-# Mints a JWT from JWT_SECRET — same technique as the regression suite — and
-# injects it into localStorage.adminToken so the admin page is fully authed
-# without a passkey ceremony. Listens for securitypolicyviolation events and
+# Mints an admin JWT from JWT_SECRET (a listed exception to #615's scoped
+# test-runner token: the admin pages call admin-only routes) and injects it
+# into localStorage.adminToken so the admin page is fully authed without a
+# passkey ceremony. Listens for securitypolicyviolation events and
 # fails if any first-party violation fires.
 # Warn-only — a failure is surfaced in the deploy report but does not roll back.
 check_admin_e2e_csp() {

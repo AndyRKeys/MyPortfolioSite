@@ -37,6 +37,12 @@ const ACTION_CLASS = {
   'workspace.note.pin':      'activity-info',
   'workspace.note.unpin':    'activity-info',
   'workspace.note.delete':   'activity-danger',
+  'workspace.snippet.create':  'activity-success',
+  'workspace.snippet.update':  'activity-info',
+  'workspace.snippet.delete':  'activity-danger',
+  'workspace.bookmark.create': 'activity-success',
+  'workspace.bookmark.update': 'activity-info',
+  'workspace.bookmark.delete': 'activity-danger',
   'workspace.tag.rename':    'activity-info',
   'workspace.tag.delete':    'activity-danger',
   'seed.add':                'activity-success',
@@ -77,6 +83,12 @@ const ACTION_ICON = {
   'workspace.note.pin':      '★',
   'workspace.note.unpin':    '☆',
   'workspace.note.delete':   '✗',
+  'workspace.snippet.create':  '+',
+  'workspace.snippet.update':  '✎',
+  'workspace.snippet.delete':  '✗',
+  'workspace.bookmark.create': '+',
+  'workspace.bookmark.update': '✎',
+  'workspace.bookmark.delete': '✗',
   'workspace.tag.rename':    '✎',
   'workspace.tag.delete':    '✗',
   'seed.add':                '+',
@@ -123,6 +135,13 @@ function detailSummary(detail) {
   return '';
 }
 
+// A script's service token has no user: name its scope (service:test-runner, #615)
+function actorLabel(r) {
+  if (r.username) return r.username;
+  if (typeof r.detail?.actor === 'string' && r.detail.actor) return r.detail.actor;
+  return '—';
+}
+
 // ── Render ────────────────────────────────────────────────────────────────────
 
 function renderRows(rows) {
@@ -141,7 +160,7 @@ function renderRows(rows) {
       <td class="activity-action"><span class="activity-badge ${escapeHtml(cls)}" title="${escapeHtml(r.action)}"><span aria-hidden="true">${escapeHtml(icon)}</span>${escapeHtml(r.action)}</span></td>
       <td class="activity-entity">${entity}</td>
       <td class="activity-detail">${detail}</td>
-      <td class="activity-user">${escapeHtml(r.username || '—')}</td>
+      <td class="activity-user">${escapeHtml(actorLabel(r))}</td>
     </tr>`;
   }).join('');
 }

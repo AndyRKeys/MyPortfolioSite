@@ -273,20 +273,20 @@ scripts/
 │   ├── db-restore.sh           Restore a database dump
 │   └── offsite-sync.sh         Offsite copy via rclone (not configured)
 ├── infra/                      Certbot hooks, DDNS setup, dev Let's Encrypt cert, network diagnostics
-├── monitoring/                 monitor.sh, install-monitor.sh, watch-logs.sh
 ├── setup/                      Dev certs, systemd autostart, Claude Code session at boot (install-claude-session.sh, #641) and the AI Lab daemon (ai-lab-daemon.sh, #642), nuclear-rebuild.sh
 ├── ops/
 │   ├── server-update.ps1       Install OS updates over SSH, then check containers came back
 │   ├── container-check.sh      Post-update check: always/unless-stopped containers running, NVIDIA reboot needed? (#651)
 │   ├── claude-session.ps1      Attach to the server's Claude Code tmux session, starting it if needed (#641)
-│   ├── generate-service-token.js  Scoped JWTs for deploy automation
+│   ├── generate-service-token.js  Scoped deploy-webhook service tokens (docs/SECURITY.md → Service tokens)
 │   ├── migration-*.sh          Capture, back up and restore for a host migration
 │   ├── rotate-log.sh           Size-based log rotation helper (>5 MB, keep 5) — #559
-│   └── rotate-ops-logs.sh      Daily cron rotating monitor/update/backup logs (--install-cron)
+│   └── rotate-ops-logs.sh      Daily cron rotating update/container-check/backup logs (--install-cron)
 ├── tools/                      Photo geotag extraction (see its README)
 ├── vendor/                     Syncs self-hosted frontend libraries
 ├── tests/
-│   ├── test-regression.sh      Post-deploy HTTP smoke suite
+│   ├── test-regression.sh      Post-deploy HTTP smoke suite (scoped test-runner token from backend/scripts/mint-test-token.js, #615)
+│   ├── test-regression-token.sh  How the regression run mints and uses its token (CI)
 │   ├── test-deploy-rollback.sh Deploy rollback unit tests (CI)
 │   ├── test-ollama-container-safety.sh  Rollback prune stays in the project; ensure_ollama; container-check.sh (CI)
 │   ├── test-log-rotate.sh      rotate-log.sh unit tests (CI)

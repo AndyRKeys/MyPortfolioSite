@@ -13,6 +13,7 @@ import { noStore } from '../../middleware/cacheHeaders.js';
 import { validate, validateQuery, CreateNoteSchema, UpdateNoteSchema, ListNotesSchema } from '../../middleware/validate.js';
 import { logAudit } from '../../utils/audit.js';
 import { logger } from '../../utils/logger.js';
+import { likePattern } from '../../utils/likePattern.js';
 import { requireUuid } from '../../utils/uuid.js';
 import { setItemTags, clearItemTags } from '../../utils/workspaceTags.js';
 import { WORKSPACE_RATE_WINDOW_MS, WORKSPACE_RATE_LIMIT } from '../../utils/constants.js';
@@ -41,9 +42,6 @@ export async function getNote(id, db = pool) {
   const { rows } = await db.query(`${SELECT_NOTE} WHERE n.id = $1`, [id]);
   return rows[0];
 }
-
-// ILIKE treats \ as its escape character, so this makes %, _ and \ match themselves
-const likePattern = (q) => `%${q.replace(/[\\%_]/g, '\\$&')}%`;
 
 async function listNotes({ q, tag }) {
   const { rows } = await pool.query(

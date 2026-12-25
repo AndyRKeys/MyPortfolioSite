@@ -7,8 +7,11 @@
 #   bash ~/MyPortfolioSite/scripts/ops/rotate-ops-logs.sh                # rotate now
 #   bash ~/MyPortfolioSite/scripts/ops/rotate-ops-logs.sh --install-cron # add daily cron (idempotent)
 #
+# Each run writes ~/logs/log-rotate-status.json for the admin Stats page (#606).
+# A clean prod deploy of main installs the cron line (install_ops_crons).
+#
 # Cron runs at 03:17, after the 02:00 backup. A writer that has the file open
-# mid-rotation (e.g. monitor.sh every 5 min) just finishes into the .1 copy.
+# mid-rotation (e.g. container-check.sh every 5 min) just finishes into the .1 copy.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -16,8 +19,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/rotate-log.sh"
 
 OPS_LOGS=(
-  "$HOME/logs/monitor.log"
   "$HOME/logs/server-update.log"
+  "$HOME/logs/container-check.log"
   "$HOME/backup.log"
   "$HOME/offsite-sync.log"
 )
@@ -35,4 +38,17 @@ rc=0
 for f in "${OPS_LOGS[@]}" "$HOME/logs/log-rotate.log"; do
   rotate_log "$f" || rc=1
 done
+
+# Status file for the admin Stats page (#606): result and exit code only
+status_file="${LOG_ROTATE_STATUS_FILE:-$HOME/logs/log-rotate-status.json}"
+result=ok; [ "$rc" -eq 0 ] || result=failed
+tmp="$status_file.tmp.$$"
+mkdir -p "$(dirname "$status_file")" 2>/dev/null
+if printf '{"version":1,"job":"log-rotate","finished_at":"%s","result":"%s","exit_code":%d}\n' \
+     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$result" "$rc" > "$tmp" 2>/dev/null && mv -f "$tmp" "$status_file" 2>/dev/null; then
+  echo "[log-rotate] status result=$result"
+else
+  rm -f "$tmp" 2>/dev/null
+  echo "[log-rotate] WARN status file not written: $status_file"
+fi
 exit "$rc"
