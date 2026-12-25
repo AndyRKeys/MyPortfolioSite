@@ -100,7 +100,15 @@ describe('backups (from the prod backup status file)', () => {
       version: 1, job: 'backup', finished_at: '2026-12-25T02:00:00Z', result: 'ok', failed_parts: '', exit_code: 0,
       db_bytes: 1, uploads_bytes: 2, uploads_files: 3, backup_dir_bytes: 9000, backup_files: 6, disk_free_bytes: 555,
     }));
-    expect((await read()).backups).toEqual({ bytes: 9000, files: 6, latestAt: '2026-12-25T02:00:00Z', diskFreeBytes: 555, ageSeconds: 36000 });
+    expect((await read()).backups).toEqual({ bytes: 9000, files: 6, latestAt: '2026-12-25T02:00:00Z', lastRunAt: '2026-12-25T02:00:00Z', lastRunFailed: false, diskFreeBytes: 555, ageSeconds: 36000 });
+  });
+
+  it('a failed last run is not called the latest backup', async () => {
+    writeFileSync(join(logsDir, 'backup-status.json'), JSON.stringify({
+      version: 1, job: 'backup', finished_at: '2026-12-25T02:00:00Z', result: 'failed', failed_parts: 'db', exit_code: 1,
+      db_bytes: null, uploads_bytes: 2, uploads_files: 3, backup_dir_bytes: 9000, backup_files: 6, disk_free_bytes: 555,
+    }));
+    expect((await read()).backups).toMatchObject({ latestAt: null, lastRunAt: '2026-12-25T02:00:00Z', lastRunFailed: true, bytes: 9000 });
   });
 
   it('missing file → null, not an error (prod-only data)', async () => {

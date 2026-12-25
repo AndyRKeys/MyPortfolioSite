@@ -146,8 +146,11 @@ export async function loadStorage() {
         setText('storage-uploads', 'Could not read', true);
     }
     const b = view.backups;
+    const when = b && (b.lastRunFailed
+        ? `last run failed ${formatWhen(b.lastRunAt)}`
+        : `latest ${formatWhen(b.latestAt)}`);
     setText('storage-backups', b
-        ? `${formatBytes(b.bytes)} · ${b.files ?? '—'} files · latest ${formatWhen(b.latestAt)} · ${formatBytes(b.diskFreeBytes)} free`
+        ? `${formatBytes(b.bytes)} · ${b.files ?? '—'} files · ${when} · ${formatBytes(b.diskFreeBytes)} free`
         : (view.errors?.includes('backups') ? 'Status file unreadable' : 'No information yet (written by the 02:00 prod backup)'), !b);
     const note = document.getElementById('storage-note');
     if (note) note.textContent = view.cached ? `Figures from ${formatWhen(view.generatedAt)}; refreshed every 5 minutes.` : '';

@@ -298,8 +298,9 @@ RENEW_STAGE=""
 write_renew_status() {
   local rc=$1 result=ok reason="" days=null end tmp="$DEV_CERT_STATUS_FILE.tmp"
   if [ "$rc" -ne 0 ]; then result=failed; reason="${RENEW_STAGE:-unknown}"; fi
-  end="$(cert_end_date "$DEST_CRT")"
-  [ -n "$end" ] && days="$(days_until "$end")"
+  # A missing or unreadable cert must not stop the write (set -euo pipefail)
+  end="$(cert_end_date "$DEST_CRT" || true)"
+  if [ -n "$end" ]; then days="$(days_until "$end" 2>/dev/null || echo null)"; fi
   [[ "$days" =~ ^-?[0-9]+$ ]] || days=null
   if mkdir -p "$(dirname "$DEV_CERT_STATUS_FILE")" 2>/dev/null \
       && printf '{"version":1,"job":"dev-cert-renew","finished_at":"%s","result":"%s","days_left":%s,"reason":"%s"}\n' \

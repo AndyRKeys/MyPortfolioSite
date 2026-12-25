@@ -9,7 +9,9 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
-import { readJobStatuses, readDaemonLiveness, readStatusFile } from '../../utils/jobStatus.js';
+import net from 'net';
+
+import { readJobStatuses, readDaemonLiveness, readStatusFile, probeServedCert } from '../../utils/jobStatus.js';
 
 const NOW = Date.parse('2026-12-25T12:00:00Z');
 const H = 60 * 60 * 1000;
@@ -254,5 +256,30 @@ describe('anyFailed', () => {
   });
   it('true when any row failed', async () => {
     expect((await read()).anyFailed).toBe(true); // no heartbeat → deploy-daemon fails
+  });
+});
+
+describe('probeServedCert (real socket)', () => {
+  it('gives up on a server that accepts but never answers the TLS handshake', async () => {
+    const sockets = [];
+    const server = net.createServer((sock) => { sockets.push(sock); }); // never writes
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const { port } = server.address();
+    const started = Date.now();
+    try {
+      await expect(probeServedCert({ host: '127.0.0.1', port, servername: 'x.test', timeoutMs: 200 })).rejects.toThrow(/timeout/);
+      expect(Date.now() - started).toBeLessThan(1500);
+    } finally {
+      sockets.forEach((s) => s.destroy());
+      await new Promise((r) => server.close(r));
+    }
+  });
+
+  it('rejects at once when nothing listens', async () => {
+    const server = net.createServer();
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const { port } = server.address();
+    await new Promise((r) => server.close(r));
+    await expect(probeServedCert({ host: '127.0.0.1', port, servername: 'x.test', timeoutMs: 2000 })).rejects.toThrow();
   });
 });

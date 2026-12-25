@@ -255,6 +255,14 @@ assert "served cert mismatch: status failed, reason served" '[ $rc -ne 0 ] && [ 
 out=$(DEV_CERT_HOME="$WORK/empty" bash "$DC" renew 2>&1); rc=$?
 assert "not set up: status failed, reason not-set-up" '[ $rc -eq 1 ] && [ "$(sget result)" = failed ] && [ "$(sget reason)" = not-set-up ]'
 
+# Final review (#606): an unreadable installed cert must still produce a status file
+rm -f "$ST"; mkdir -p "$WORK/broken"; echo garbage > "$WORK/broken/dev-server.crt"
+out=$(DEV_CERT_DEST="$WORK/broken" bash -c ". '$DC'; set -euo pipefail; RENEW_STAGE=expiry; write_renew_status 1; echo after-write" 2>&1); rc=$?
+assert "unreadable cert: status still written (failed, expiry, days_left null) under set -euo pipefail" '[[ "$out" == *after-write* ]] && [ "$(sget result)" = failed ] && [ "$(sget reason)" = expiry ] && [ "$(sget days_left)" = null ]'
+rm -f "$ST"; rm -f "$WORK/broken/dev-server.crt"
+out=$(DEV_CERT_DEST="$WORK/broken" bash -c ". '$DC'; set -euo pipefail; RENEW_STAGE=setup; write_renew_status 1; echo after-write" 2>&1); rc=$?
+assert "missing cert: status still written with days_left null" '[[ "$out" == *after-write* ]] && [ "$(sget result)" = failed ] && [ "$(sget days_left)" = null ]'
+
 echo "── dev-cert.sh: served cert and expiry checks"
 out=$(bash -c ". '$DC'; served_fingerprint() { echo AA:BB; }; set -e; verify_served" 2>&1); rc=$?
 assert "nginx serving a different cert is a failure" '[ $rc -ne 0 ] && [[ "$out" == *"reason=fingerprint-mismatch"* ]]'

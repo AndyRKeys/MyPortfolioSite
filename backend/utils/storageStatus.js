@@ -76,8 +76,11 @@ async function readBackups(logsDir, now) {
   if (file.status !== 'ok') throw new Error(`backup status ${file.status}`);
   const d = file.data;
   const num = (v) => (Number.isFinite(v) ? v : null);
+  // latestAt is a backup that worked; a failed last run is reported as such
+  const failed = d.result !== 'ok';
   return {
-    bytes: num(d.backup_dir_bytes), files: num(d.backup_files), latestAt: d.finished_at,
+    bytes: num(d.backup_dir_bytes), files: num(d.backup_files),
+    latestAt: failed ? null : d.finished_at, lastRunAt: d.finished_at, lastRunFailed: failed,
     diskFreeBytes: num(d.disk_free_bytes), ageSeconds: Math.round((now - file.finishedMs) / 1000),
   };
 }
