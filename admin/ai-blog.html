@@ -35,6 +35,25 @@
 
     <main class="admin-page">
         <section class="sec-cont admin-panel">
+            <div class="admin-card" id="ai-drafts-card">
+                <h2 class="admin-card-title">Nightly AI drafts</h2>
+                <form id="ai-drafts-form">
+                    <label class="ai-drafts-switch">
+                        <input type="checkbox" id="ai-drafts-enabled" role="switch" disabled>
+                        <span>Nightly AI drafts</span>
+                    </label>
+                    <label>Daily run time (UK time)
+                        <input id="ai-drafts-time" type="time" step="60" required disabled />
+                    </label>
+                    <div class="form-actions">
+                        <button type="submit" id="ai-drafts-save-btn" class="btn-primary" disabled>Save</button>
+                    </div>
+                </form>
+                <p id="ai-drafts-next" class="hint">Loading…</p>
+                <p id="ai-drafts-last" class="hint"></p>
+                <p id="ai-drafts-source" class="hint"></p>
+                <p id="ai-drafts-message" class="admin-message"></p>
+            </div>
             <div class="admin-card">
                 <h2 class="admin-card-title">AI Dev Blog entries</h2>
                 <form id="ai-blog-form">
