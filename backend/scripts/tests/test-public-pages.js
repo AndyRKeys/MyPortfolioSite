@@ -213,6 +213,58 @@ async function runChristmasChecks() {
     check('localStorage blocked: theme, snow and toggle still work', noStore.season === 'christmas' && noStore.canvas && clicked, JSON.stringify({ ...noStore, clicked }));
     await page.close();
 
+    // ── The look (Task 2): header, lights, accents change; body text doesn't
+    const look = async (path, theme) => {
+      const p = await openPage(path, theme ? (pg) => pg.evaluateOnNewDocument((t) => { try { localStorage.setItem('theme', t); } catch {} }, theme) : null);
+      const v = await p.evaluate(() => {
+        const header = document.querySelector('body > header');
+        const cs = getComputedStyle(header);
+        const after = getComputedStyle(header, '::after');
+        return {
+          headerBg: cs.backgroundImage,
+          lights: after.content,
+          lightsAnim: after.animationName,
+          accent: getComputedStyle(document.documentElement).getPropertyValue('--color-accent').trim(),
+          nav: getComputedStyle(document.querySelector('body > nav, nav:not(.admin-subnav)')).backgroundColor,
+          text: getComputedStyle(document.body).color,
+        };
+      });
+      await p.close();
+      return v;
+    };
+    for (const theme of ['light', 'dark']) {
+      const plain = await look('/?christmas=0', theme);
+      const xmas = await look('/?christmas=1', theme);
+      check(`${theme}: header, nav and accent colours change`,
+        xmas.headerBg !== plain.headerBg && xmas.nav !== plain.nav && xmas.accent !== plain.accent, JSON.stringify({ plain, xmas }));
+      check(`${theme}: string of lights under the header`, xmas.lights && xmas.lights !== 'none' && xmas.lights !== 'normal', `content=${xmas.lights}`);
+      check(`${theme}: body text colour unchanged`, xmas.text === plain.text, `${plain.text} → ${xmas.text}`);
+    }
+
+    // Reduced motion: no snow, no twinkle, no toggle
+    page = await openPage('/?christmas=1', (pg) => pg.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]));
+    const calm = await page.evaluate(() => ({
+      canvas: !!document.getElementById('snow-canvas'),
+      toggle: !!document.getElementById('snow-toggle'),
+      anim: getComputedStyle(document.querySelector('body > header'), '::after').animationName,
+      season: document.documentElement.getAttribute('data-season'),
+    }));
+    check('reduced motion: decorations stay, no snow, no twinkle, no toggle', calm.season === 'christmas' && !calm.canvas && !calm.toggle && calm.anim === 'none', JSON.stringify(calm));
+    await page.close();
+
+    // Snow never catches clicks: a nav link still navigates while it falls
+    page = await openPage('/?christmas=1');
+    const blogLink = await page.$('ul.nav a[href="/blog/"]');
+    const box = blogLink && await blogLink.boundingBox();
+    if (!box) await page.evaluate(() => { const t = document.querySelector('.nav-toggle'); if (t && getComputedStyle(t).display !== 'none') t.click(); });
+    const target = box || await (await page.$('ul.nav a[href="/blog/"]')).boundingBox();
+    await Promise.all([
+      page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 8000 }),
+      page.mouse.click(target.x + target.width / 2, target.y + target.height / 2),
+    ]);
+    check('snow lets clicks through: Blog link navigates', new URL(page.url()).pathname === '/blog/', page.url());
+    await page.close();
+
     // Admin pages redirect to /login/ (public, themed) without a session, so
     // check their HTML instead: none of them loads season.js
     page = await openPage('/?christmas=0');
