@@ -20,7 +20,7 @@
 
 ## Rulings (decisions beyond the spec; copy each into the PR's "Decisions I made")
 
-- **R1 Deploy results default on dev: on (owner to confirm).** One constant, `DEPLOY_RESULTS_ON_DEV = true` in `pushSettings.js`. Flipping it is a one-line edit. Every other switch is off on dev.
+- **R1 Deploy results default on dev: on (owner confirmed 2026-12-26).** One constant, `DEPLOY_RESULTS_ON_DEV = true` in `pushSettings.js`. Flipping it is a one-line edit. Every other switch is off on dev.
 - **R2 Retry (spec "Builder's call"):** a push that reached no device (`status: 'failed'`) releases its claim. The next tick may try again, up to `REMINDER_MAX_ATTEMPTS = 3` attempts in total.
   - A `skipped` result (no devices, VAPID unset or invalid) is final, so adding a device later never sets off a backlog.
   - A claim left in `claimed` by a crash mid-send is never retried. The anti-goal ranks duplicates worse than a lost reminder.
@@ -120,7 +120,7 @@ The build creates or modifies only these files. Anything else means STOP and rep
   | `taskReminders` | `push_task_reminders` | on | off |
   | `routineEvents` | `push_event_routine_task` | off | off |
   | `overdueEvents` | `push_event_task_overdue` | off | off |
-  | `deployResults` | `push_deploy_results` | on | `DEPLOY_RESULTS_ON_DEV` (= on, owner to confirm) |
+  | `deployResults` | `push_deploy_results` | on | `DEPLOY_RESULTS_ON_DEV` (= on, owner confirmed) |
 - **Time format:** `HH:MM`, 24-hour, validated with `isValidTime` from `utils/aiDraftsSettings.js` (DRY). The API returns times with `to_char(…, 'HH24:MI')`. The client sends `input.value.slice(0, 5)` or `null`.
 - **Clock:** every "now" is UK time (`Europe/London`). The date comes from `ukDate()` (`utils/ukDate.js`). The time comes from one helper, `ukClock(now)`. The server's UTC clock is never compared with a stored TIME.
 - **No real push, anywhere.**
@@ -225,7 +225,7 @@ The build creates or modifies only these files. Anything else means STOP and rep
 - Produces, in `pushSettings.js`:
   - `PUSH_SETTINGS_KEYS`: the seven fields → keys from Global Constraints
   - `DEFAULT_SUMMARY_TIME = '07:30'`
-  - `DEPLOY_RESULTS_ON_DEV = true`, with a comment saying "owner to confirm; one-line change"
+  - `DEPLOY_RESULTS_ON_DEV = true`, with a comment saying "on dev too (owner decision 2026-12-26)"
   - `pushDefaults(env = process.env) -> { loginAlerts, morningSummary, summaryTime, taskReminders, routineEvents, overdueEvents, deployResults }`
   - `readPushSettings({ env, db } = {}) -> Promise<{ …all seven…, source: 'db' | 'default' }>`. Each key falls back to its default on its own: a junk boolean, or a time failing `isValidTime`, counts as unsaved. Throws on a DB error.
   - `savePushSettings(changes, { db } = {}) -> Promise<void>`: upserts only the keys present, in one statement. Throws on an unknown field. Logs `[push-settings] saved — <field>=<value> …` (booleans and the time only).
@@ -589,7 +589,7 @@ The build creates or modifies only these files. Anything else means STOP and rep
 **Files:**
 - Modify:
   - `docs/CHANGELOG.md`: `[Unreleased]` `- **#549:** …` part 3 entry
-  - `docs/RUNBOOK.md` §15: the new switches and their dev defaults (Deploy results on dev, owner to confirm); how reminders, the summary, catch-up and retry behave (R2, R3); testing on dev; and:
+  - `docs/RUNBOOK.md` §15: the new switches and their dev defaults (Deploy results is on on dev too, by owner decision); how reminders, the summary, catch-up and retry behave (R2, R3); testing on dev; and:
     - the log lines
     - a `notification_sends` diagnosis query, e.g. `SELECT kind, for_date, state, attempts, updated_at FROM notification_sends ORDER BY updated_at DESC LIMIT 20;`
     - the `[deploy:report-push]` reasons and what each means
@@ -642,3 +642,8 @@ The build creates or modifies only these files. Anything else means STOP and rep
   - `PUSH_SETTINGS_KEYS` fields match the route schema, the card's `data-push-setting` values and E2E I18.
   - `sendToAllDevices` returns `{ status, reason, sent, failed, removed }`, as in part 2.
 - **Proportion:** signatures, SQL only for the claim (the one algorithm a signature doesn't settle), test names and assertions.
+
+## Owner decisions after planning (2026-12-26)
+
+- **Deploy results is on by default on dev too.** R1 is confirmed, and there's no "to confirm" left.
+- **Pausing a routine keeps reminders on the tasks it already made**, as R6 says: a paused routine only stops new routine events. Making it easy to pause the tasks a routine generated is a separate follow-up issue, out of scope here.

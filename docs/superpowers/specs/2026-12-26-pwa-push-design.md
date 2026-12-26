@@ -237,7 +237,7 @@ The owner chose approach 1.
 
 ### Dev and logout (Claude's calls after the builder check)
 
-- **Dev notifications** are titled with a `[dev]` prefix. On dev every switch defaults to **off**, so a subscribed dev install doesn't send a second morning summary. Prod keeps the defaults below. **Exception:** Deploy results defaults to **on** on dev too (owner to confirm): the owner deploys dev far more than prod, so dev deploy pushes are likely the most wanted. It's one constant, so changing it is a one-line edit.
+- **Dev notifications** are titled with a `[dev]` prefix. On dev every switch defaults to **off**, so a subscribed dev install doesn't send a second morning summary. Prod keeps the defaults below. **Exception:** Deploy results defaults to **on** on dev too (owner confirmed 2026-12-26): the owner deploys dev far more than prod, so dev deploy pushes are likely the most wanted. It's one constant, so changing it is a one-line edit.
 - **Logging out does not unsubscribe the device.** Push is the primary alert channel, and logging out must not silence it. Removing a device from the list, or Disable on the device, are the explicit ways.
 
 ### Notification settings and defaults
@@ -251,7 +251,7 @@ Prod defaults (on dev everything defaults to off, except Deploy results):
 | Task reminders (timed tasks) | on | Only tasks with a reminder time |
 | Routine added a task | off | Avoids repeating the summary |
 | Task now overdue | off | Same |
-| Deploy results | on (dev: on, owner to confirm) | One push per deploy, complete, failed or rolled back. Email report unaffected |
+| Deploy results | on (dev: on, owner confirmed) | One push per deploy, complete, failed or rolled back. Email report unaffected |
 
 ## Left to the builder
 
