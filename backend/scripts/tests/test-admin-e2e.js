@@ -2565,7 +2565,9 @@ try {
       interact('Push I15 (i) — /login/?next=/admin/settings.html lands on Settings when logged in',
         new URL(pushPage.url()).pathname === '/admin/settings.html', pushPage.url());
       const hostile = {};
-      for (const next of ['//evil.example', 'https://evil.example/', '%2F%5Cevil.example', 'javascript:alert(1)']) {
+      // Final review C1: dot-segments that normalise to //host, sent encoded so they arrive as typed
+      const dotted = ['/.//evil.example', '/a/..//evil.example', '/%2e//evil.example', '/%2E%2E//evil.example', '/./\\evil.example'].map(encodeURIComponent);
+      for (const next of ['//evil.example', 'https://evil.example/', '%2F%5Cevil.example', 'javascript:alert(1)', ...dotted]) {
         await pushPage.goto(`${baseUrl}/login/?next=${next}`, { waitUntil: 'networkidle0', timeout: 20000 });
         const u = new URL(pushPage.url());
         hostile[next] = `${u.origin === new URL(baseUrl).origin ? '' : u.origin}${u.pathname}`;

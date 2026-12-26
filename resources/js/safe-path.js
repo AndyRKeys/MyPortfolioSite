@@ -26,7 +26,11 @@
     }
     if (url.origin !== BASE) return fb;
     if (url.pathname === '/login' || url.pathname.indexOf('/login/') === 0) return fb;
-    return url.pathname + url.search + url.hash;
+    var out = url.pathname + url.search + url.hash;
+    // The returned value is checked too: dot-segments normalise, so "/.//host"
+    // or "/a/..//host" would come out as the protocol-relative "//host"
+    if (!/^\/(?![\/\\])/.test(out) || out.indexOf('\\') !== -1) return fb;
+    return out;
   }
 
   function loginUrlFor(path) {

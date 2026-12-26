@@ -28,6 +28,16 @@ test('anything else falls back to /admin/', () => {
   }
 });
 
+// Final review C1: dot-segments that normalise to "//host" (a protocol-relative
+// open redirect) must fall back too: the check applies to the returned value
+test('dot-segments that collapse to //host or /\\host fall back to /admin/', () => {
+  for (const p of ['/.//evil.example', '/a/..//evil.example', '/%2e//evil.example', '/%2E%2E//evil.example', '/./\\evil.example']) {
+    assert.equal(P.safeLocalPath(p), '/admin/', JSON.stringify(p));
+  }
+  // an ordinary dot-segment that stays on this site is still allowed, normalised
+  assert.equal(P.safeLocalPath('/admin/./settings.html'), '/admin/settings.html');
+});
+
 test('a custom fallback is used instead', () => {
   assert.equal(P.safeLocalPath('//x', '/'), '/');
 });
