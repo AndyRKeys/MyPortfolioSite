@@ -53,13 +53,38 @@
             <!-- This device (#549): one section per feature; pwa.js fills the install section -->
             <div id="device-card" class="admin-card device-card">
                 <h2 class="admin-card-title">This device</h2>
-                <p class="admin-card-intro">Install the admin as an app on this phone or computer.</p>
+                <p class="admin-card-intro">Install the admin as an app and get notifications on this phone or computer.</p>
                 <div id="device-install" class="device-section">
                     <p id="install-status" class="device-status" role="status">To install, open this page in Chrome on your phone, or use your browser's Install option.</p>
                     <div id="install-actions" class="form-actions" hidden>
                         <button id="install-app-btn" type="button" class="btn-primary">Install app</button>
                     </div>
                 </div>
+                <!-- Push notifications (#549): admin/push.js fills it -->
+                <div id="device-push" class="device-section">
+                    <p id="push-status" class="device-status" role="status"></p>
+                    <div id="push-actions" class="form-actions">
+                        <button id="push-enable-btn" type="button" class="btn-primary" hidden>Enable notifications</button>
+                        <button id="push-disable-btn" type="button" class="btn-secondary" hidden>Disable</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Notifications (#549): settings for every device -->
+            <div id="notifications-card" class="admin-card">
+                <h2 class="admin-card-title">Notifications</h2>
+                <p class="admin-card-intro">These settings apply to every device.</p>
+                <label class="push-switch"><input type="checkbox" id="push-login-alerts"> Login alerts</label>
+                <p class="hint">Push only. Home Assistant and email alerts keep working either way.</p>
+                <h3 class="saved-list-title">Devices</h3>
+                <div id="push-device-list">
+                    <p class="hint">Loading devices…</p>
+                </div>
+                <div class="form-actions push-test-actions">
+                    <button id="push-test-btn" type="button" class="btn-small">Send test</button>
+                </div>
+                <p id="push-test-result" class="push-test-result" role="status"></p>
+                <p id="notifications-message" class="admin-message"></p>
             </div>
         </section>
     </main>

@@ -303,6 +303,7 @@ Keys in use:
 | `ai_blog_covered_until` | ISO time the last saved-or-empty run covered activity up to; the next run starts here (#605). A Draft now run (#696) moves it too | `scheduler.js` |
 | `workspace_routines_last_run` | JSON `{ result, trigger, at, checked?, due?, created?, error? }`; result `ok` or `failed`, trigger `schedule` or `boot` (#552) | `utils/routinesJob.js` |
 | `security_alerts_last_send` | JSON `{ result, channel, event, at, webhookError?, reason?, error? }`; result `sent` or `failed`, channel `webhook`, `email` or `null`. The last login alert's outcome, for the Stats Security row (#684) | `utils/securityAlerts.js` |
+| `push_login_alerts` | `true` / `false`: login alerts on push (#549). Push only; the webhook and email are not affected. Unsaved: on in prod, off on dev | `PUT /api/push/settings` |
 
 Until `ai_blog_schedule_enabled` / `ai_blog_schedule_time` are saved, the nightly drafts follow `AI_BLOG_SCHEDULE` from `.env`.
 
@@ -395,6 +396,23 @@ Recurring chores in the admin Workspace (#552). Each one makes a task when it co
 | `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
 
 **Next due date.** Ticking the task for the current `next_due` moves it on by the interval from that due date, not from the day it was ticked, so the schedule doesn't drift. Months keep the day of the month, clamped to the month's end (31 Jan + 1 month = 28 Feb, or 29 in a leap year; the next step counts from that date, so it then stays on the 28th). If the new date has already gone by (the task was done late), it moves on again until it is after today, so a late chore doesn't leave a string of overdue tasks. Reopening and ticking the task again does not move it twice. The arithmetic is in `backend/utils/routineSchedule.js`.
+
+---
+
+### `push_subscriptions`
+
+Devices the owner turned push notifications on for (#549, migration `009`). Admin-only. Managed on Settings → This device and the Notifications card.
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | `UUID PK` | |
+| `user_id` | `UUID` | `REFERENCES users(id) ON DELETE CASCADE`. NULL for a device added with a token that names no user (the admin E2E's stub device) |
+| `endpoint` | `TEXT NOT NULL UNIQUE` | The push service URL the browser gave. Upserted on: subscribing again replaces the keys. Never logged or returned by the API (the device list gives a 16-character SHA-256 `endpointHash` instead) |
+| `p256dh`, `auth` | `TEXT NOT NULL` | The browser's keys the payload is encrypted with. Never logged or returned |
+| `label` | `TEXT NOT NULL` | "Chrome on Android", from the subscribing request's User-Agent |
+| `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+| `last_success_at` / `last_failure_at` | `TIMESTAMPTZ` | The last push the service accepted / refused |
+| `failure_count` | `INT NOT NULL DEFAULT 0` | Failures since the last success. A 404 or 410 from the push service deletes the row instead |
 
 ---
 

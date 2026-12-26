@@ -5,8 +5,10 @@
 import { requireAuth, setLogout } from './admin/auth.js';
 import { initDueNow }             from './admin/workspace/due-now.js';
 import { initServerStatusAlert }  from './admin/server-status.js';
+import { resyncPushSubscription } from './admin/push.js';
 
 requireAuth();
 setLogout();
 initDueNow();
 initServerStatusAlert();
+resyncPushSubscription();
