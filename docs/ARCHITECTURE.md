@@ -243,6 +243,8 @@ As an example of how the system works end-to-end:
 
 - `manifest.webmanifest` makes the site installable (scope `/`, opens on `/admin/`); every page links it, with `resources/js/pwa.js`, which registers `sw.js` and keeps the install prompt to the **Install app** button on the admin's Settings → This device card
 - `sw.js` (a classic worker) follows the rules in `resources/js/sw-rules.js`: public pages and the public post/travel/AI blog reads are cached for offline, admin pages and anything sent with a login never are. nginx writes the deploy commit into `sw.js`, so each deploy gets a fresh cache. Details: `docs/SECURITY.md` → Service worker cache
+- Push notifications (#549): the admin's Settings page (`resources/js/admin/push.js`, helpers in `resources/js/utils/push.js`) subscribes the browser with the site's VAPID public key and registers it through `/api/push/*` (`backend/routes/push.js`, table `push_subscriptions`). `backend/utils/push.js` checks each endpoint against the push-service allow-list and sends to every device in parallel. `sw.js` loads `resources/js/sw-push.js` to show each push and open its page on a tap, through `resources/js/safe-path.js` (the same check the login page uses for `?next=`)
+- Login alert delivery (#684, #549): `securityAlerts.js` formats an alert once, then sends push (`pushAlert`, behind the Login alerts switch in `app_settings`) and the webhook in parallel; email goes only if neither delivered. The outcome per channel is kept in `app_settings` for the Stats Security row
 - These three root files are single-file mounts in both compose files, like `index.html`
 
 ### How is the admin panel organised?

@@ -998,6 +998,35 @@ docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB
 
 On each phone or computer: Settings → **Enable notifications** (the page notices the key changed and subscribes afresh).
 
+**Turn push on for a phone:** install the app first (open the site in Chrome → Settings → This device → **Install app**, or Chrome's menu → *Add to Home screen*), open it, go to **Settings → This device → Enable notifications** and allow notifications when Chrome asks. The device appears under **Notifications → Devices** as e.g. `Chrome on Android`. **Send test** sends one notification to every listed device and reports `Sent to <n> device(s)`, plus any failed or removed (expired) ones. Logging out does not turn push off: only **Disable** on that device, or **Remove** in the list, does.
+
+**The Login alerts switch** (Notifications card) turns login alerts off for push only; the Home Assistant webhook and email keep working. It defaults to on in prod and off on dev.
+
+**Tapping a notification after the 1-hour login has ended** opens the login page; after logging in it goes back to the notification's page (`/login/?next=…`, same-site paths only).
+
+**Reading the logs** (no endpoint, key, IP or email is ever logged):
+
+```bash
+docker compose logs backend --since 1h | grep -E '\[push|\[security-alert\].*channel=push'
+# [push] sent — kind=test host=fcm.googleapis.com status=201
+# [push] removed — kind=security host=fcm.googleapis.com status=410      (device unsubscribed: removed from the list)
+# [push] failed — kind=security host=fcm.googleapis.com status=none reason=timeout
+# [push] done — kind=security sent=1 failed=0 removed=0
+# [security-alert] sent — event=auth.login_failed channel=push devices=1
+# [security-alert] skipped — event=auth.login_failed channel=push reason=off|no-devices|unset|invalid
+# [push] skipped — kind=security reason=no-devices|unset|invalid
+# [push/routes] subscribe refused — reason=host-not-allowed host=…
+```
+
+**No notification arrives:**
+
+1. Stats → **Security (login alerts)** row: `push-failed` (the last push reached no device), `push-invalid` (VAPID vars half set or malformed) or a `push error:` detail.
+2. Settings → Notifications → Devices: a device with `<n> failed` and no recent `last delivered` is failing at the push service. Remove it and enable again on that device.
+3. **Send test**, then the `[push]` log lines above. `status=401|403` means the keys changed (see *Rotate the keys*).
+4. On Android: Chrome's (or the app's) notification permission, and battery optimisation for Chrome (Settings → Apps → Chrome → Battery → *Unrestricted*), which can delay pushes for hours.
+
+**Testing on dev:** dev pushes start with `[dev] ` and dev's Login alerts switch defaults to off, so turn it on in the dev Notifications card first. A blocked login link request (a magic link for any other email) is the quickest real alert to trigger.
+
 ---
 
 ## When Something Is Broken

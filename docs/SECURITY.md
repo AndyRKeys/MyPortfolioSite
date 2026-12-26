@@ -218,13 +218,13 @@ The owner is told when someone tries to log in to the admin console. Code: `back
 | Event | Audit action | When |
 |---|---|---|
 | Failed login | `auth.login_failed` | Every failed passkey login (`invalid_challenge`, `unknown_credential`, `verification_failed`) and invalid magic link (`invalid_token`) |
-| Blocked login link request | `auth.login_blocked` | A magic-link request for an email that isn't `ADMIN_EMAIL`. Audited with a **masked** email only (`j***@g***.com`); the visitor still gets the same `{ sent: true }` (no enumeration) |
+| Blocked login link request | `auth.login_blocked` | A magic-link request for an email that isn't `ADMIN_EMAIL`. Audited with the **masked** email (`j***@g***.com`) and, for the owner's review, the full normalised address in `detail.email_full` (#549 owner decision); alerts, logs and the Stats row carry the masked email only. The visitor still gets the same `{ sent: true }` (no enumeration) |
 | Login rate limit hit | `auth.rate_limited` | The first blocked request per client per window on an `/api/auth/*` limiter (`email`, `email-verify`, `passkey`, `account`), so a client hammering a limit writes one row and one alert per window |
 | New login | `auth.login` | A successful login from an IP address **or** a browser (short form, e.g. `Chrome on Windows`, no version) that user hasn't logged in from in the last 90 days, looked up in `audit_log`. A repeat login from a known IP and browser doesn't alert; every login is still audited. The first login after this change alerts once, because older `auth.login` rows have no browser |
 
-**Where it goes:** a JSON POST to `SECURITY_WEBHOOK_URL` (a Home Assistant webhook automation that sends a phone notification; see RUNBOOK "Login security alerts") with a 5-second timeout; if that is unset, invalid or fails, an email to `ADMIN_EMAIL` through the normal mailer (Outlook Graph or SMTP). Push notifications come later with #549 (`TODO(#549)`).
+**Where it goes:** push notifications to the owner's devices (#549, when the VAPID keys are set and the **Login alerts** switch is on) and a JSON POST to `SECURITY_WEBHOOK_URL` (a Home Assistant webhook automation that sends a phone notification; see RUNBOOK "Login security alerts"), sent **in parallel**, each with a 5-second timeout. An email to `ADMIN_EMAIL` through the normal mailer (Outlook Graph or SMTP) goes only when neither delivered. Push counts as delivered when at least one device accepted it. The switch affects push only.
 
-**What's in an alert:** UK time, event, method, reason, IP (the audit log's value: nginx sets `X-Forwarded-For` to `$remote_addr`, the same as `X-Real-IP`), the short browser, the masked email or the limiter where relevant, and a link to `/admin/activity.html`. Never tokens, passkey data, JWTs, hashes or full email addresses. No geo-IP lookup (that would send visitor IPs to a third party).
+**What's in an alert:** UK time, event, method, reason, IP (the audit log's value: nginx sets `X-Forwarded-For` to `$remote_addr`, the same as `X-Real-IP`), the short browser, the masked email or the limiter where relevant, and a link to `/admin/activity.html`. Never tokens, passkey data, JWTs, hashes or full email addresses, on any channel. No geo-IP lookup (that would send visitor IPs to a third party). The push message is the same text without the link (a tap opens the Activity page), tagged `security-login` or `security-failure` so a new alert replaces the last one of its kind.
 
 **Flood control:** the first failure in a quiet period alerts straight away; further failures in the next 15 minutes are rolled into one summary (count, events, methods, reasons, distinct IPs), sent when the 15 minutes are up, after which the next 15 minutes start. At most 6 failure alerts an hour; anything over the cap is carried into the next summary, never dropped. New-login alerts are never held back. The state is in memory in the one backend process; a restart only means the next failure alerts straight away.
 
@@ -232,9 +232,29 @@ The owner is told when someone tries to log in to the admin console. Code: `back
 
 **The webhook URL is a secret** (it holds the Home Assistant webhook id). It is never logged, `redact_env` and the deploy report redact any key containing `WEBHOOK`, and it must be `https`, or plain `http` only for a host on the home network or the server itself (private IPv4 ranges, loopback, IPv6 unique-local, `localhost`, a single-label name, or `.local` / `.lan` / `.home.arpa` / `.internal`), with no `user:password@`. A set but invalid URL is never called: startup warns (`[startup] SECURITY_WEBHOOK_URL is not usable (…)`), alerts go by email, and the Stats row is red.
 
-**Seeing it:** the Stats page's **Security (login alerts)** row shows failed, blocked and rate-limited attempts in the last 24 hours, the last one's time and reason, and which channel alerts use. It is red when the last alert couldn't be sent (`alert-failed`), the webhook failed and email was used (`webhook-failed`), the URL is invalid (`webhook-invalid`) or nothing can send (`no-channel`); attempts alone never turn it red. The Activity page's **Security** filter (`GET /api/audit?type=security`) lists the three failure actions with method, reason, masked email, limiter and IP.
+**Seeing it:** the Stats page's **Security (login alerts)** row shows failed, blocked and rate-limited attempts in the last 24 hours, the last one's time and reason, which channels alerts use and which ones delivered the last alert. It is red, in this order, when the VAPID vars are half set or malformed (`push-invalid`), the webhook URL is invalid (`webhook-invalid`), nothing can send (`no-channel`), the last alert couldn't be sent (`alert-failed`), the last push reached no device (`push-failed`) or the webhook failed (`webhook-failed`); attempts alone never turn it red. The Activity page's **Security** filter (`GET /api/audit?type=security`) lists the three failure actions with method, reason, masked email, the submitted address of a blocked request (`submitted …`, escaped), limiter and IP.
 
-**Logs** (no IP, email or URL): `[security-alert] sent|summarised|suppressed|failed — event=… channel=…`, e.g. `failed — event=auth.login_failed channel=webhook reason=timeout — falling back to email`.
+**Logs** (no IP, email, URL or push endpoint): `[security-alert] sent|summarised|suppressed|failed — event=… channel=…`, e.g. `failed — event=auth.login_failed channel=webhook reason=timeout`; for push `sent — event=… channel=push devices=<n>`, `failed — … channel=push reason=…` and `skipped — … channel=push reason=off|no-devices|unset|invalid`.
+
+---
+
+## Push notifications (#549)
+
+The owner's phones and computers can get push notifications (login alerts now; the morning summary and task reminders in part 3). Code: `backend/utils/push.js` (validation, sending), `backend/routes/push.js` (`/api/push/*`), `resources/js/sw-push.js` (the worker), `resources/js/admin/push.js` (Settings).
+
+- **Keys:** a VAPID key pair per site, in that site's `.env` (`VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`); never committed, never logged, redacted by `redact_env` and the deploy report (any key containing `VAPID`). The private key signs a short-lived ES256 token per push; the public key is served to the admin page (`GET /api/push/public-key`). Unset, push is off; half set or malformed, push is off, startup warns and the Stats row is red. Rotation: RUNBOOK §15.
+- **What a subscription holds:** the browser's push service URL (`endpoint`, a capability URL: anyone holding it with the keys could notify that device), and the device's encryption keys (`p256dh`, `auth`). Stored in `push_subscriptions` only; the API lists devices by label, host and a 16-character hash of the endpoint, never the endpoint or keys, and logs and audit rows carry the host and label only.
+- **Endpoint allow-list:** the server POSTs to the endpoint, so a stolen admin token could otherwise turn the backend into a request relay to any host (including the home network). `validateSubscription` accepts only `https:` endpoints on the default port, with no credentials, on the known push services: `fcm.googleapis.com`, `updates.push.services.mozilla.com` and `*.push.services.mozilla.com`, `web.push.apple.com` and `*.push.apple.com`, `*.notify.windows.com`. Anything else is refused with `400 { reason }`. At most 20 devices.
+- **Sending:** encrypted with RFC 8291 (`aes128gcm`) by `web-push`'s request builder, sent with `fetch` and a 5-second timeout, all devices in parallel. A `404`/`410` answer removes the device; other failures are counted on the device (`failure_count`, `last_failure_at`).
+- **Payload rules:** JSON with `title` (≤120), `body` (≤1000), `url`, `tag` and `kind`, at most 3000 bytes; dev titles start `[dev] `. No secrets, tokens or full email addresses (blocked requests show the masked email).
+- **Taps go to this site only:** a payload `url` passes through the safe-path check below; anything else opens `/admin/`.
+- **Logging out keeps the device:** a phone should still get login alerts while logged out. Push stops only through **Disable** on the device or **Remove** in the list (or a `404`/`410` from the push service).
+- **API:** every `/api/push/*` route needs the admin JWT, is rate limited (30 a minute) and `no-store`; changes are audited (`push.subscribed`, `push.unsubscribed`, `push.device_removed`, `push.test`, `push.settings_updated`) with the label and host only.
+- **CSP:** no change. The admin page talks only to `/api/push/*` (same origin); the browser itself talks to its push service.
+
+### Safe target paths (`?next=` and notification taps)
+
+The login page goes back to the page that sent it there (`/login/?next=/admin/settings.html`, set by the admin's login redirect), and a notification tap opens its payload's page. Both go through one check, `PortfolioSafePath.safeLocalPath` in `resources/js/safe-path.js`, because an unchecked `next` would make the login page an open redirect (a phishing link on our domain that lands on someone else's site after a real login). A target is used only if it is a string of at most 2000 characters that starts with exactly one `/`, has no `\`, no encoded `/` or `\` (`%2f`, `%5c`, any case), no whitespace or control character, isn't the login page itself, and resolves to this site; it keeps its query and fragment. Anything else (`//evil.example`, `https://…`, `/\evil.example`, `javascript:…`, a loop back to `/login/`) gives `/admin/`. Tested in `scripts/tests/test-safe-path.mjs`, `test-sw-push.mjs` and admin E2E I15.
 
 ---
 
@@ -354,7 +374,10 @@ All response security headers come from one snippet, `scripts/config/nginx-secur
 | `OUTLOOK_CLIENT_ID/SECRET/REFRESH_TOKEN/EMAIL` | Outlook OAuth2 (Graph API) email sending — preferred method |
 | `SMTP_HOST/PORT/USER/PASS` | SMTP fallback for non-Outlook providers — used only if `OUTLOOK_*` absent |
 | `DEPLOY_REPORT_EMAIL` | Deploy report email after every deploy (#689): `all` (default), `failures` or `off`. The report goes into the backend container on stdin (never argv, so not in `ps`) and is redacted (emails, JWTs, Bearer tokens, secret-looking `KEY=value`) and HTML-escaped before it leaves the server |
-| `ADMIN_EMAIL` | The only address magic links are sent to; also where login alerts are emailed when the webhook is unset or fails |
-| `SECURITY_WEBHOOK_URL` | Optional. Login alerts go here first (#684). A secret (holds the webhook id): https, or http only for a LAN host; never logged |
+| `ADMIN_EMAIL` | The only address magic links are sent to; also where login alerts are emailed when neither push nor the webhook delivered |
+| `SECURITY_WEBHOOK_URL` | Optional. Login alerts go here, in parallel with push (#684, #549). A secret (holds the webhook id): https, or http only for a LAN host; never logged |
+| `VAPID_PUBLIC_KEY` | Optional (#549). Push notifications' public key (base64url, 65 bytes). All three VAPID vars or none |
+| `VAPID_PRIVATE_KEY` | Optional (#549). Signs every push. A secret: never logged, redacted everywhere |
+| `VAPID_SUBJECT` | Optional (#549). A contact for the push services: `https://andykeys.me` (a `mailto:` address is accepted) |
 
 Never commit `.env`. See `.env.example` and `.env.dev-server.example` for the full list.

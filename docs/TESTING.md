@@ -264,6 +264,30 @@ node --test scripts/tests/test-sw-tombstone.mjs   # expect: pass 2, fail 0
 
 In the browser: `backend/tests/e2e/pwa.spec.js` runs in the deploy's `test:public-pages` set (below), and admin E2E I13 checks a logged-in admin session. Two regression checks (below) cover what nginx serves.
 
+### Push notification tests (#549)
+
+**No test sends a real push.** Every send goes to a local fake push service or is answered by the test itself; the setup file `backend/tests/setup/isolate-external-services.js` strips `VAPID_*` and blocks every outside `fetch` (only `127.0.0.1`, the fake service, gets through).
+
+```bash
+# Sender and payload rules, against a local fake push service (backend/tests/helpers/fakePushService.js)
+# that checks the VAPID token and decrypts what it receives (RFC 8291)
+npx vitest run tests/utils/push.test.js tests/utils/vapidConfig.test.js
+# /api/push routes: auth, no-store, input refusals, "not configured" answers (mocked DB)
+npx vitest run tests/routes/push.test.js
+# Login alert delivery: push + webhook in parallel, email fallback, the switch, the Stats row
+npx vitest run tests/utils/securityAlerts.test.js tests/routes/auth-security-alerts.test.js
+# Real PostgreSQL: push_subscriptions, the settings, the sender's 404/410 removal, the routes end to end
+npx vitest run --config vitest.db.config.js tests/db/push.db.test.js tests/db/securityAlerts.db.test.js
+# Pure browser helpers, on GitHub in the PWA workflow (Node 22 or later)
+node --test scripts/tests/test-safe-path.mjs     # ?next= and notification taps: hostile shapes land on /admin/
+node --test scripts/tests/test-sw-push.mjs       # the worker's push, notificationclick and pushsubscriptionchange
+node --test scripts/tests/test-push-client.mjs   # decideResync, endpointHash (same as the server's), key helpers
+# redact_env hides every VAPID var (and the other secret patterns)
+bash scripts/tests/test-redact-env.sh            # expect: Passed: 6  Failed: 0
+```
+
+The regression run checks `GET /api/push/devices without auth returns 401` (dev total 51, prod 52). Admin E2E I15 (below) covers the Settings page, the login return and the Activity row in a browser.
+
 ### Workspace tests (#548, #550, #551, #552)
 
 The main backend tests fake the database, so they can't check ordering, dates or transactions. Two extra suites run on GitHub for every PR that touches the backend or the Workspace pages (`.github/workflows/workspace.yml`):
