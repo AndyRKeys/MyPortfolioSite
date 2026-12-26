@@ -77,8 +77,24 @@ test_template() {
   else
     fail "the versioned stylesheet address does not serve the stylesheet"
   fi
+  test_manifest "$scheme://localhost:$port"
   [ "$template" = nginx-portfolio.conf.template ] && test_www_redirect
   stop_nginx; sleep 1
+}
+
+# The web app manifest (#549): its own type, always revalidated, with the
+# security headers (a location that sets add_header must re-include them, #564)
+test_manifest() {
+  local headers
+  headers=$(curl -skf -D - -o "$WORK/manifest.out" "$1/manifest.webmanifest") || { fail "manifest is not served"; return; }
+  if grep -qi '^content-type: application/manifest+json' <<< "$headers" \
+     && grep -qi '^cache-control: no-cache' <<< "$headers" \
+     && grep -qi '^content-security-policy:' <<< "$headers" \
+     && cmp -s "$WORK/manifest.out" "$ROOT/manifest.webmanifest"; then
+    pass "manifest served as application/manifest+json, no-cache, with security headers"
+  else
+    fail "manifest headers wrong: $(grep -iE '^(content-type|cache-control|content-security-policy):' <<< "$headers" | cut -c1-60 | tr '\r\n' '  ')"
+  fi
 }
 
 # The prod template (DOMAIN=localhost here) sends www and plain HTTP to

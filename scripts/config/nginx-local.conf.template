@@ -54,6 +54,14 @@ server {
     location ~* \.(md|ya?ml|sh|ps1|py|sql|lock|example|bak|log|conf|template|env|toml)$ { return 404; }
     location ~ ^/(package(-lock)?\.json|Dockerfile|LICENSE)$ { return 404; }
 
+    # Web app manifest (#549): its own type, and always revalidated
+    location = /manifest.webmanifest {
+        default_type application/manifest+json;
+        add_header Cache-Control "no-cache";
+        include /etc/nginx/snippets/security-headers.conf;  # see note above (#564)
+        try_files $uri =404;
+    }
+
     # Uploaded media served directly by Nginx
     location /uploads/ {
         alias ${REPO_DIR}/uploads/;
