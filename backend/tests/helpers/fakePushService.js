@@ -27,6 +27,12 @@ export async function startFakePushService() {
       requests.push({ path: req.url, method: req.method, headers: req.headers, body: Buffer.concat(chunks) });
       const kind = req.url.split('/')[1];
       if (kind === 'slow') { hanging.add(res); return; }
+      // Final review M1: a push service that redirects elsewhere (here to a path that would answer 410)
+      if (kind === 'redirect') {
+        res.writeHead(302, { Location: `http://127.0.0.1:${server.address().port}/gone/redirected-target` });
+        res.end();
+        return;
+      }
       res.writeHead(REPLIES[kind] ?? 500, { 'Content-Type': 'text/plain' });
       res.end(kind);
     });

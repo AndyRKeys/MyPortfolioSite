@@ -133,6 +133,8 @@ async function sendOne(device, payload, { vapidDetails, ttl, urgency, fetchImpl,
     method: details.method,
     headers: details.headers,
     body: details.body,
+    // Never follow a redirect: the endpoint is allow-listed, its redirect target isn't (SSRF hardening)
+    redirect: 'manual',
     signal: AbortSignal.timeout(timeoutMs),
   });
   await res.arrayBuffer().catch(() => {});
@@ -190,6 +192,7 @@ export async function sendToAllDevices(message, {
       status = await sendOne(device, payload, { vapidDetails, ttl, urgency, fetchImpl: send, timeoutMs });
       if (status >= 200 && status < 300) result = 'sent';
       else if (status === 404 || status === 410) result = 'removed';
+      else if (status >= 300 && status < 400) { result = 'failed'; reason = `redirect-${status}`; }
       else { result = 'failed'; reason = `http-${status}`; }
     } catch (err) {
       result = 'failed';

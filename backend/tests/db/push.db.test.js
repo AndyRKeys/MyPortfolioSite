@@ -165,6 +165,22 @@ describe('sendToAllDevices', () => {
     expect(goneIds.map((id) => reasons[id])).toEqual(['removed', 'removed']);
   });
 
+  // Final review M1: the sender never follows a redirect (SSRF hardening); a 3xx is a
+  // failed send, counted on the device and logged, never a removal
+  it('a 3xx answer is not followed: a failure, the device kept, the target never hit', async () => {
+    const s = newTestSubscription(fake.url, 'redirect');
+    const id = await addSub(s);
+    const warn = vi.spyOn(logger, 'warn');
+    const r = await sendToAllDevices(MESSAGE, { env: ENV, fetchImpl: fetch, timeoutMs: 2000 });
+    const lines = JSON.stringify(warn.mock.calls);
+    warn.mockRestore();
+    expect(r).toMatchObject({ status: 'failed', sent: 0, failed: 1, removed: 0 });
+    expect(r.results[0]).toMatchObject({ result: 'failed', reason: 'redirect-302' });
+    expect(fake.requests.map((q) => q.path)).not.toContain('/gone/redirected-target');
+    expect((await row(id)).failure_count).toBe(1);
+    expect(lines).toMatch(/\[push\] failed — kind=test host=127\.0\.0\.1 status=302 reason=redirect-302/);
+  });
+
   it('one slow device does not hold up the rest', async () => {
     await addSub(newTestSubscription(fake.url, 'slow'));
     await addSub(newTestSubscription(fake.url, 'ok'));
