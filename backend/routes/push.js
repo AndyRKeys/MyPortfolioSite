@@ -8,8 +8,9 @@
  *   GET    /push/devices       the list (a hash of each endpoint, never the endpoint)
  *   DELETE /push/devices/:id   remove a device from the list
  *   POST   /push/test          a test notification to every device
- *   GET    /push/settings      { loginAlerts, source }
- *   PUT    /push/settings      { loginAlerts }
+ *   GET    /push/settings      { loginAlerts, morningSummary, summaryTime, taskReminders,
+ *                                routineEvents, overdueEvents, deployResults, source }
+ *   PUT    /push/settings      any non-empty subset of those (not source); answers with all
  *
  * Endpoints and subscription keys go in no log, response or audit detail: only
  * the push service's host and the device label do.
@@ -163,11 +164,11 @@ router.get('/settings', pushRateLimit, resolveUser, authenticate, noStore, async
 });
 
 router.put('/settings', pushRateLimit, resolveUser, authenticate, noStore, validate(PushSettingsSchema), async (req, res, next) => {
-  const { loginAlerts } = req.body;
+  const changes = req.body;   // validated: only known switches and the summary time
   try {
-    await savePushSettings({ loginAlerts });
-    logger.info(`${LOG} settings saved — loginAlerts=${loginAlerts}`);
-    await logAudit(req, 'push.settings_updated', 'app_settings', null, { loginAlerts });
+    await savePushSettings(changes);
+    logger.info(`${LOG} settings saved — ${Object.keys(changes).join(',')}`);
+    await logAudit(req, 'push.settings_updated', 'app_settings', null, changes);
     res.json(await readPushSettings());
   } catch (err) {
     logger.error({ err: err.message }, `${LOG} could not save the settings`);

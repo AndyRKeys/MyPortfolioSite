@@ -14,7 +14,7 @@ import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { createApp } from '../../app.js';
 import { pool, resetWorkspace, api } from './helpers.js';
-import { readPushSettings, savePushSettings, pushDefaults, PUSH_SETTINGS_KEYS } from '../../utils/pushSettings.js';
+import { readPushSettings, savePushSettings, pushDefaults, PUSH_SETTINGS_KEYS, DEPLOY_RESULTS_ON_DEV } from '../../utils/pushSettings.js';
 import { sendToAllDevices, buildPayload, endpointHash } from '../../utils/push.js';
 import { logger } from '../../utils/logger.js';
 import { startFakePushService, newTestSubscription, decryptPayload, verifyVapid } from '../helpers/fakePushService.js';
@@ -43,7 +43,7 @@ async function insertDevice({ userId = null, endpoint, label = 'Chrome on Androi
 beforeEach(async () => {
   await resetWorkspace();
   await pool.query('TRUNCATE push_subscriptions');
-  await pool.query('DELETE FROM app_settings WHERE key = $1', [PUSH_SETTINGS_KEYS.loginAlerts]);
+  await pool.query('DELETE FROM app_settings WHERE key = ANY($1)', [Object.values(PUSH_SETTINGS_KEYS)]);
   await pool.query('DELETE FROM users WHERE email LIKE $1', ['push-db-test%']);
 });
 
@@ -83,22 +83,51 @@ describe('push_subscriptions table', () => {
 });
 
 describe('push settings', () => {
-  it('defaults by site: on in prod, off on dev', async () => {
-    expect(pushDefaults({ DEPLOY_ENV: 'prod' })).toEqual({ loginAlerts: true });
-    expect(await readPushSettings({ env: { DEPLOY_ENV: 'prod' } })).toEqual({ loginAlerts: true, source: 'default' });
-    expect(await readPushSettings({ env: { DEPLOY_ENV: 'dev' } })).toEqual({ loginAlerts: false, source: 'default' });
+  const PROD_DEFAULTS = {
+    loginAlerts: true, morningSummary: true, summaryTime: '07:30', taskReminders: true,
+    routineEvents: false, overdueEvents: false, deployResults: true,
+  };
+
+  it('prod defaults', async () => {
+    expect(pushDefaults({ DEPLOY_ENV: 'prod' })).toEqual(PROD_DEFAULTS);
+    expect(await readPushSettings({ env: { DEPLOY_ENV: 'prod' } })).toEqual({ ...PROD_DEFAULTS, source: 'default' });
+  });
+
+  it('dev defaults: all off except Deploy results', async () => {
+    expect(DEPLOY_RESULTS_ON_DEV).toBe(true);   // owner decision 2026-12-26
+    expect(await readPushSettings({ env: { DEPLOY_ENV: 'dev' } })).toEqual({
+      loginAlerts: false, morningSummary: false, summaryTime: '07:30', taskReminders: false,
+      routineEvents: false, overdueEvents: false, deployResults: DEPLOY_RESULTS_ON_DEV, source: 'default',
+    });
   });
 
   it('saved settings win', async () => {
     await savePushSettings({ loginAlerts: false });
-    expect(await readPushSettings({ env: { DEPLOY_ENV: 'prod' } })).toEqual({ loginAlerts: false, source: 'db' });
+    expect(await readPushSettings({ env: { DEPLOY_ENV: 'prod' } })).toMatchObject({ loginAlerts: false, source: 'db' });
     await savePushSettings({ loginAlerts: true });
-    expect(await readPushSettings({ env: { DEPLOY_ENV: 'dev' } })).toEqual({ loginAlerts: true, source: 'db' });
+    expect(await readPushSettings({ env: { DEPLOY_ENV: 'dev' } })).toMatchObject({ loginAlerts: true, source: 'db' });
+  });
+
+  it('a partial save changes only those keys', async () => {
+    await savePushSettings({ routineEvents: true, summaryTime: '06:45' });
+    expect(await readPushSettings({ env: { DEPLOY_ENV: 'prod' } }))
+      .toEqual({ ...PROD_DEFAULTS, routineEvents: true, summaryTime: '06:45', source: 'db' });
+    const { rows } = await pool.query('SELECT key FROM app_settings WHERE key = ANY($1) ORDER BY key', [Object.values(PUSH_SETTINGS_KEYS)]);
+    expect(rows.map((r) => r.key)).toEqual(['push_event_routine_task', 'push_summary_time']);
+  });
+
+  it('an unknown field is refused', async () => {
+    await expect(savePushSettings({ volume: 11 })).rejects.toThrow(/unknown/i);
   });
 
   it('a junk saved value counts as unsaved', async () => {
     await pool.query('INSERT INTO app_settings (key, value) VALUES ($1, $2)', [PUSH_SETTINGS_KEYS.loginAlerts, 'maybe']);
-    expect(await readPushSettings({ env: { DEPLOY_ENV: 'prod' } })).toEqual({ loginAlerts: true, source: 'default' });
+    expect(await readPushSettings({ env: { DEPLOY_ENV: 'prod' } })).toMatchObject({ loginAlerts: true, source: 'default' });
+  });
+
+  it('a junk saved time falls back to 07:30', async () => {
+    await pool.query('INSERT INTO app_settings (key, value) VALUES ($1, $2)', [PUSH_SETTINGS_KEYS.summaryTime, '25:00']);
+    expect(await readPushSettings({ env: { DEPLOY_ENV: 'prod' } })).toMatchObject({ summaryTime: '07:30', source: 'default' });
   });
 });
 
@@ -332,10 +361,19 @@ describe('/push routes', () => {
   });
 
   it('saves and reads the login alerts switch', async () => {
-    expect((await userApi('put', '/push/settings').send({ loginAlerts: false })).body).toEqual({ loginAlerts: false, source: 'db' });
-    expect((await userApi('get', '/push/settings')).body).toEqual({ loginAlerts: false, source: 'db' });
-    expect((await userApi('put', '/push/settings').send({ loginAlerts: true })).body).toEqual({ loginAlerts: true, source: 'db' });
+    expect((await userApi('put', '/push/settings').send({ loginAlerts: false })).body).toMatchObject({ loginAlerts: false, source: 'db' });
+    expect((await userApi('get', '/push/settings')).body).toMatchObject({ loginAlerts: false, source: 'db' });
+    expect((await userApi('put', '/push/settings').send({ loginAlerts: true })).body).toMatchObject({ loginAlerts: true, source: 'db' });
     const { rows } = await pool.query(`SELECT detail FROM audit_log WHERE action = 'push.settings_updated' ORDER BY created_at`);
     expect(rows.map((r) => r.detail)).toEqual([{ loginAlerts: false }, { loginAlerts: true }]);
+  });
+
+  it('PUT saves only the keys sent and answers with all of them', async () => {
+    const res = await userApi('put', '/push/settings').send({ deployResults: false, summaryTime: '06:15' });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ deployResults: false, summaryTime: '06:15', source: 'db' });
+    expect(Object.keys(res.body).sort()).toEqual(['deployResults', 'loginAlerts', 'morningSummary', 'overdueEvents', 'routineEvents', 'source', 'summaryTime', 'taskReminders']);
+    const { rows } = await pool.query(`SELECT detail FROM audit_log WHERE action = 'push.settings_updated'`);
+    expect(rows[0].detail).toEqual({ deployResults: false, summaryTime: '06:15' });
   });
 });

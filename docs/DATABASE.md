@@ -304,6 +304,12 @@ Keys in use:
 | `workspace_routines_last_run` | JSON `{ result, trigger, at, checked?, due?, created?, error? }`; result `ok` or `failed`, trigger `schedule` or `boot` (#552) | `utils/routinesJob.js` |
 | `security_alerts_last_send` | JSON `{ result, channel, event, at, webhookError?, reason?, error? }`; result `sent` or `failed`, channel `webhook`, `email` or `null`. The last login alert's outcome, for the Stats Security row (#684) | `utils/securityAlerts.js` |
 | `push_login_alerts` | `true` / `false`: login alerts on push (#549). Push only; the webhook and email are not affected. Unsaved: on in prod, off on dev | `PUT /api/push/settings` |
+| `push_morning_summary` | `true` / `false`: the morning summary push (#549 part 3). Unsaved: on in prod, off on dev | `PUT /api/push/settings` |
+| `push_summary_time` | `HH:MM`, UK time: the summary's time; held events go then too. Unsaved or invalid: `07:30` | `PUT /api/push/settings` |
+| `push_task_reminders` | `true` / `false`: a push at each timed task's reminder time. Unsaved: on in prod, off on dev | `PUT /api/push/settings` |
+| `push_event_routine_task` | `true` / `false`: "routine added a task", held until the summary time. Unsaved: off | `PUT /api/push/settings` |
+| `push_event_task_overdue` | `true` / `false`: "task now overdue", held until the summary time. Unsaved: off | `PUT /api/push/settings` |
+| `push_deploy_results` | `true` / `false`: one push per deploy (complete, failed or rolled back). Unsaved: on in prod **and on dev** (owner decision; `DEPLOY_RESULTS_ON_DEV` in `utils/pushSettings.js`) | `PUT /api/push/settings` |
 
 Until `ai_blog_schedule_enabled` / `ai_blog_schedule_time` are saved, the nightly drafts follow `AI_BLOG_SCHEDULE` from `.env`.
 

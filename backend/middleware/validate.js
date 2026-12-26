@@ -303,6 +303,14 @@ export const PushUnsubscribeSchema = z.object({
   endpoint: z.string().min(1),
 });
 
+// Any subset of the switches and the summary time (#549 part 3); part 2's
+// { loginAlerts } alone still works
 export const PushSettingsSchema = z.object({
-  loginAlerts: z.boolean(),
-}).strict();
+  loginAlerts:    z.boolean().optional(),
+  morningSummary: z.boolean().optional(),
+  summaryTime:    z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Must be a time, as HH:MM').optional(),
+  taskReminders:  z.boolean().optional(),
+  routineEvents:  z.boolean().optional(),
+  overdueEvents:  z.boolean().optional(),
+  deployResults:  z.boolean().optional(),
+}).strict().refine(changes => Object.keys(changes).length > 0, 'Nothing to change');

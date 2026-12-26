@@ -13,6 +13,7 @@ import {
   EmailSendSchema,
   PasskeyRegisterFinishSchema,
   PasskeyLoginFinishSchema,
+  PushSettingsSchema,
 } from '../../middleware/validate.js';
 
 // Helper: run validate() middleware synchronously against a mock req.body
@@ -212,5 +213,23 @@ describe('PasskeyLoginFinishSchema', () => {
     });
     expect(res._status).toBe(400);
     expect(res._json.error).toMatch(/session_key/i);
+  });
+});
+
+// ── PushSettingsSchema (#549) ─────────────────────────────────────────────────
+
+describe('PushSettingsSchema', () => {
+  it('accepts summary times from 00:00 to 23:59', () => {
+    expect(PushSettingsSchema.safeParse({ summaryTime: '00:00' }).success).toBe(true);
+    expect(PushSettingsSchema.safeParse({ summaryTime: '23:59' }).success).toBe(true);
+  });
+
+  it('refuses 12:60 and an empty change', () => {
+    expect(PushSettingsSchema.safeParse({ summaryTime: '12:60' }).success).toBe(false);
+    expect(PushSettingsSchema.safeParse({}).success).toBe(false);
+  });
+
+  it('takes any subset of the switches', () => {
+    expect(PushSettingsSchema.safeParse({ morningSummary: true, overdueEvents: false }).success).toBe(true);
   });
 });
