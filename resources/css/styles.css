@@ -551,6 +551,11 @@ ul.nav {
 .push-device-meta { flex: 1; color: var(--color-text-secondary); font-size: 0.85rem; }
 .push-test-actions { margin-top: 1rem; }
 .push-test-result { min-height: 1.25em; margin-top: 0.5rem; font-size: 0.9rem; }
+/* Reminders (#549 part 3): the summary switch with its time box; reminder times in Workspace lists */
+.push-switch-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; }
+.push-time { display: flex; align-items: center; gap: 0.4rem; color: var(--color-text-secondary); }
+.push-time input[type=time] { width: auto; }
+.task-reminder, .routine-reminder { white-space: nowrap; }
 
 .saved-list-title {
     font-size: 1rem;

@@ -74,8 +74,20 @@
             <div id="notifications-card" class="admin-card">
                 <h2 class="admin-card-title">Notifications</h2>
                 <p class="admin-card-intro">These settings apply to every device.</p>
-                <label class="push-switch"><input type="checkbox" id="push-login-alerts"> Login alerts</label>
+                <label class="push-switch"><input type="checkbox" id="push-login-alerts" data-push-setting="loginAlerts"> Login alerts</label>
                 <p class="hint">Push only. Home Assistant and email alerts keep working either way.</p>
+                <!-- Reminders and deploy results (#549 part 3): admin/push.js saves each control on change -->
+                <div class="push-switch-row">
+                    <label class="push-switch"><input type="checkbox" id="push-morning-summary" data-push-setting="morningSummary"> Morning summary</label>
+                    <label class="push-time">at <input type="time" id="push-summary-time" data-push-setting="summaryTime" aria-label="Morning summary time"></label>
+                </div>
+                <p class="hint">Tasks due today and overdue, at this time. Events below are held until then.</p>
+                <label class="push-switch"><input type="checkbox" id="push-task-reminders" data-push-setting="taskReminders"> Task reminders</label>
+                <p class="hint">Only tasks with a reminder time.</p>
+                <label class="push-switch"><input type="checkbox" id="push-routine-events" data-push-setting="routineEvents"> Routine added a task</label>
+                <label class="push-switch"><input type="checkbox" id="push-overdue-events" data-push-setting="overdueEvents"> Task now overdue</label>
+                <label class="push-switch"><input type="checkbox" id="push-deploy-results" data-push-setting="deployResults"> Deploy results</label>
+                <p class="hint">Every dev and prod deploy: complete, failed or rolled back. The deploy email is unchanged.</p>
                 <h3 class="saved-list-title">Devices</h3>
                 <div id="push-device-list">
                     <p class="hint">Loading devices…</p>

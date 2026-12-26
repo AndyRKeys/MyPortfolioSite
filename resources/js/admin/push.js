@@ -271,26 +271,47 @@ async function sendTest() {
     }
 }
 
-async function initSwitch() {
-    const box = document.getElementById('push-login-alerts');
+// Each [data-push-setting] control (a switch, or the summary time) saves just
+// its own field on change (#549 part 3). The reply's value for that field is
+// shown, so a reply with only that field (I15's stub) is fine.
+const read = (el) => (el.type === 'checkbox' ? el.checked : el.value.slice(0, 5));
+const show = (el, value) => { if (el.type === 'checkbox') el.checked = Boolean(value); else el.value = value || ''; };
+
+function savedText(field, value) {
+    if (field === 'loginAlerts') return value ? 'Login alerts will be pushed.' : 'Login alerts will not be pushed.';
+    return 'Saved.';
+}
+
+async function initSwitches() {
+    const controls = [...document.querySelectorAll('[data-push-setting]')];
     const r = await getJson('/push/settings');
-    if (r.ok) box.checked = Boolean(r.body?.loginAlerts);
-    box.addEventListener('change', async () => {
-        const wanted = box.checked;
-        box.disabled = true;
-        setMessage('');
-        try {
-            const res = await getJson('/push/settings', { method: 'PUT', body: JSON.stringify({ loginAlerts: wanted }) });
-            if (!res.ok) throw new Error(res.body?.error || `could not save (${res.status})`);
-            box.checked = Boolean(res.body?.loginAlerts);
-            setMessage(box.checked ? 'Login alerts will be pushed.' : 'Login alerts will not be pushed.');
-        } catch (err) {
-            box.checked = !wanted;
-            setMessage(err.message || 'Could not save the setting.', true);
-        } finally {
-            box.disabled = false;
-        }
-    });
+    if (r.ok) controls.forEach((el) => show(el, r.body?.[el.dataset.pushSetting]));
+    for (const el of controls) {
+        let saved = read(el);
+        el.addEventListener('change', async () => {
+            const field = el.dataset.pushSetting;
+            const wanted = read(el);
+            if (field === 'summaryTime' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(wanted)) {
+                show(el, saved);
+                setMessage('Choose a time for the morning summary.', true);
+                return;
+            }
+            el.disabled = true;
+            setMessage('');
+            try {
+                const res = await getJson('/push/settings', { method: 'PUT', body: JSON.stringify({ [field]: wanted }) });
+                if (!res.ok) throw new Error(res.body?.error || `could not save (${res.status})`);
+                saved = res.body?.[field] ?? wanted;
+                show(el, saved);
+                setMessage(savedText(field, saved));
+            } catch (err) {
+                show(el, saved);
+                setMessage(err.message || 'Could not save the setting.', true);
+            } finally {
+                el.disabled = false;
+            }
+        });
+    }
 }
 
 /** Settings page: fills This device → push and the Notifications card. */
@@ -308,7 +329,7 @@ export async function initPushSettings() {
             showStatus(pushSupported() ? 'off' : 'unsupported');
         });
         renderDevices();
-        await initSwitch();
+        await initSwitches();
     } catch (err) {
         setMessage(err.message || 'Could not load the notification settings.', true);
     }

@@ -71,6 +71,8 @@ const TEST_SNIPPET_BODY = '  docker compose ps\n<script>window.e2eXss=1</script>
 const TEST_BOOKMARK = `${TEST_PREFIX} Workspace bookmark`;
 const TEST_BOOKMARK_URL = 'https://example.com/e2e-bookmark';
 const TEST_ROUTINE = `${TEST_PREFIX} Workspace routine`;
+const TEST_REMINDER_TASK = `${TEST_PREFIX} Reminder task`;
+const TEST_REMINDER_ROUTINE = `${TEST_PREFIX} Reminder routine`;
 
 // No userId: audit_log.user_id must match a real user, so audit rows record
 // `sub` as the actor instead, and the Activity page names it (#683)
@@ -2678,6 +2680,155 @@ try {
       } catch {}
       await pushPage.close().catch(() => {});
       await pushContext.close().catch(() => {});
+    }
+  }
+
+  // ── I18 (#549 part 3): reminder times and the notification switches ──────
+  // Its own page (the shared page's request handler is not edited) in the
+  // logged-in default context. Its task and routine are due in 2099, so no
+  // reminder can ever fire. Only ONE real setting is saved, Deploy results, and
+  // it is put back in `finally`; every other switch and time save is answered
+  // here, so this block can never cause a real reminder push on dev.
+  console.log('\n🔔 I18 — reminder times and notification switches');
+  {
+    const remPage = await browser.newPage();
+    const settingsPuts = [];
+    let interceptSettings = false;
+    const remErrors = [];
+    let realDeploy = null;
+    const ids = { task: null, routine: null };
+    const api = (method, path, body) => remPage.evaluate(async ({ method, path, body, token }) => {
+      const res = await fetch(path, {
+        method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      let json = null;
+      try { json = await res.json(); } catch {}
+      return { status: res.status, json };
+    }, { method, path, body, token: testToken });
+    try {
+      await remPage.setRequestInterception(true);
+      remPage.on('request', (req) => {
+        const url = new URL(req.url());
+        if (url.pathname === '/api/debug/errors') return req.respond({ status: 204, body: '' });
+        if (interceptSettings && req.method() === 'PUT' && url.pathname === '/api/push/settings') {
+          const body = req.postData() || '{}';
+          settingsPuts.push(body);
+          return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...JSON.parse(body), source: 'db' }) });
+        }
+        req.continue();
+      });
+      remPage.on('console', (msg) => { if (msg.type() === 'error') remErrors.push(msg.text()); });
+      remPage.on('pageerror', (err) => remErrors.push(err.message));
+      remPage.on('dialog', async (d) => { await d.accept(); });
+      await remPage.goto(`${baseUrl}/admin/workspace/tasks.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+
+      // (a) Task form: due 2099-12-31 with a reminder at 09:15
+      await remPage.type('#new-task-title', TEST_REMINDER_TASK);
+      await remPage.evaluate(() => {
+        const form = document.getElementById('new-task');
+        form.querySelector('details').open = true;
+        form.querySelector('input[type=date]').value = '2099-12-31';
+        form.querySelector('input[type=time]').value = '09:15';
+      });
+      const created = remPage.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/api/workspace/tasks'), { timeout: 10000 });
+      await remPage.click('#new-task button[type=submit]');
+      const createdTask = await (await created).json();
+      ids.task = createdTask.id;
+      await remPage.waitForFunction((t) => [...document.querySelectorAll('.task-title')].some((el) => el.textContent === t), { timeout: 10000 }, TEST_REMINDER_TASK);
+      const rowReminder = await remPage.evaluate((t) => {
+        const row = [...document.querySelectorAll('.task-title')].find((el) => el.textContent === t).closest('li');
+        return row.querySelector('.task-reminder')?.textContent ?? null;
+      }, TEST_REMINDER_TASK);
+      const saved = await api('GET', `/api/workspace/tasks/${ids.task}`);
+      interact('Reminders I18 (a) — a task saved with a reminder shows "Reminder 09:15" and the API has 09:15',
+        rowReminder === 'Reminder 09:15' && saved.json?.reminder_time === '09:15', JSON.stringify({ rowReminder, api: saved.json?.reminder_time }));
+
+      // ... and clearing it in the edit form saves null
+      await remPage.evaluate((t) => [...document.querySelectorAll('.task-title')].find((el) => el.textContent === t).click(), TEST_REMINDER_TASK);
+      await remPage.waitForSelector('.task-editor input[type=time]', { timeout: 5000 });
+      await remPage.evaluate(() => { document.querySelector('.task-editor input[type=time]').value = ''; });
+      const patched = remPage.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes(`/api/workspace/tasks/${ids.task}`), { timeout: 10000 });
+      await remPage.click('.task-editor button[type=submit]');
+      const patchedTask = await (await patched).json();
+      interact('Reminders I18 (a) — clearing the time in the edit form saves null', patchedTask.reminder_time === null, JSON.stringify(patchedTask.reminder_time));
+
+      // (b) Routine form: next due 2099-12-31 with a reminder at 07:00
+      await remPage.goto(`${baseUrl}/admin/workspace/routines.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await remPage.click('#new-routine');
+      await remPage.waitForSelector('.item-editor [data-field="reminder_time"]', { timeout: 5000 });
+      await remPage.evaluate((title) => {
+        const set = (key, value) => {
+          const input = document.querySelector(`.item-editor [data-field="${key}"]`);
+          input.value = value;
+          input.dispatchEvent(new Event('input'));
+        };
+        set('title', title); set('interval_count', '1'); set('next_due', '2099-12-31'); set('lead_days', '0'); set('reminder_time', '07:00');
+      }, TEST_REMINDER_ROUTINE);
+      const routineSaved = remPage.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/api/workspace/routines'), { timeout: 10000 });
+      await remPage.click('.item-editor button[type=submit]');
+      const routineBody = await (await routineSaved).json();
+      ids.routine = routineBody.id;
+      await remPage.waitForFunction((t) => [...document.querySelectorAll('.routine-title')].some((el) => el.textContent === t), { timeout: 10000 }, TEST_REMINDER_ROUTINE);
+      const routineLine = await remPage.evaluate((t) => {
+        const row = [...document.querySelectorAll('.routine-row')].find((r) => r.querySelector('.routine-title')?.textContent === t);
+        return row?.querySelector('.routine-schedule')?.textContent ?? '';
+      }, TEST_REMINDER_ROUTINE);
+      interact('Reminders I18 (b) — a routine saved with a reminder shows "Reminder 07:00"',
+        routineBody.reminder_time === '07:00' && routineLine.includes('Reminder 07:00'), JSON.stringify({ api: routineBody.reminder_time, routineLine }));
+
+      // (c) Settings: each new control shows the saved value
+      const real = await api('GET', '/api/push/settings');
+      realDeploy = real.json?.deployResults;
+      await remPage.goto(`${baseUrl}/admin/settings.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await remPage.waitForFunction(() => document.querySelectorAll('[data-push-setting]').length >= 7, { timeout: 8000 }).catch(() => {});
+      const shown = await remPage.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-push-setting]')]
+        .map((el) => [el.dataset.pushSetting, el.type === 'checkbox' ? el.checked : el.value])));
+      const fields = ['morningSummary', 'summaryTime', 'taskReminders', 'routineEvents', 'overdueEvents', 'deployResults', 'loginAlerts'];
+      interact('Reminders I18 (c) — every notification control shows the saved value',
+        real.status === 200 && fields.every((f) => shown[f] === real.json[f]), JSON.stringify({ shown, real: real.json }));
+
+      // (d) Intercepted saves send exactly the one field changed
+      interceptSettings = true;
+      await remPage.click('#push-task-reminders');
+      await remPage.waitForFunction(() => !document.getElementById('push-task-reminders').disabled, { timeout: 8000 }).catch(() => {});
+      await remPage.evaluate(() => {
+        const t = document.getElementById('push-summary-time');
+        t.value = '06:45';
+        t.dispatchEvent(new Event('change'));
+      });
+      await remPage.waitForFunction(() => !document.getElementById('push-summary-time').disabled, { timeout: 8000 }).catch(() => {});
+      interceptSettings = false;
+      interact('Reminders I18 (d) — a switch sends exactly { taskReminders: <flipped> } and the time { summaryTime: "06:45" }',
+        settingsPuts.length === 2 && settingsPuts[0] === JSON.stringify({ taskReminders: !real.json?.taskReminders })
+          && settingsPuts[1] === JSON.stringify({ summaryTime: '06:45' }), JSON.stringify(settingsPuts));
+
+      // (e) One real save: Deploy results, then a reload shows it (put back in finally)
+      const realSave = remPage.waitForResponse((r) => r.request().method() === 'PUT' && r.url().includes('/api/push/settings'), { timeout: 10000 });
+      await remPage.click('#push-deploy-results');
+      const realRes = await realSave;
+      await remPage.reload({ waitUntil: 'networkidle0', timeout: 20000 });
+      await remPage.waitForFunction(() => document.querySelectorAll('[data-push-setting]').length >= 7, { timeout: 8000 }).catch(() => {});
+      const afterReload = await remPage.$eval('#push-deploy-results', (el) => el.checked);
+      interact('Reminders I18 (e) — the Deploy results switch saves for real and survives a reload',
+        realRes.status() === 200 && afterReload === !realDeploy, JSON.stringify({ status: realRes.status(), afterReload, realDeploy }));
+
+      // (f) No console errors on these pages
+      const realErrors = remErrors.filter((e) => !e.includes('zlib'));
+      interact('Reminders I18 (f) — no console errors on these pages', realErrors.length === 0, realErrors.join('; '));
+    } catch (e) {
+      interact('Reminder times and switches (I18)', false, e.message);
+    } finally {
+      try {
+        if (typeof realDeploy === 'boolean') {
+          const restored = await api('PUT', '/api/push/settings', { deployResults: realDeploy });
+          interact('Reminders I18 (e) — the real Deploy results value is put back', restored.status === 200 && restored.json?.deployResults === realDeploy,
+            JSON.stringify(restored));
+        }
+        if (ids.task) await api('DELETE', `/api/workspace/tasks/${ids.task}`);
+        if (ids.routine) await api('DELETE', `/api/workspace/routines/${ids.routine}`);
+      } catch {}
+      await remPage.close().catch(() => {});
     }
   }
 
