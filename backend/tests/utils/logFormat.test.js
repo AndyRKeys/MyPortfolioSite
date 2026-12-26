@@ -181,6 +181,16 @@ describe('pino-http request line (createApp)', () => {
     expect(raw).not.toContain(SECRET);
   });
 
+  it('never writes a request body to the request line', async () => {
+    const app = createApp();
+    const read = captureLogs();
+    await request(app).post('/no-such-route').send({ email: 'body@example.com', password: SECRET });
+    const { raw, json } = read();
+    expect(json.filter((l) => l.msg === 'request completed')).toHaveLength(1);
+    expect(raw).not.toContain(SECRET);
+    expect(raw).not.toContain('body@example.com');
+  });
+
   it('logs /health at trace, so it is absent at the default info level', async () => {
     const app = createApp();
     const read = captureLogs();
