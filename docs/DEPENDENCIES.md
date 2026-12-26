@@ -149,7 +149,7 @@ The frontend has no build step and **loads no third-party script from a CDN**. C
 | Library | Path | Used by |
 |---------|------|---------|
 | Leaflet (JS, CSS, marker images) | `resources/vendor/leaflet@1.9.4/` | `travel/`, `travel/post/`, `admin/travel.html` |
-| marked (UMD, global `marked`), held on v9 | `resources/vendor/marked@9.1.6/marked.min.js` | `blog/post/`, `ai-blog/post/`, `admin/workspace/notes.html` |
+| marked (ESM) | `resources/vendor/marked@18.4.4/marked.esm.js` | `blog-post.js`, `ai-blog-post.js`, `admin/workspace/markdown.js` (Notes page) |
 | DOMPurify (ESM) | `resources/vendor/dompurify@3.5.2/purify.es.js` | `blog-post.js`, `ai-blog-post.js`, `admin/workspace/markdown.js` (Notes page) |
 | @simplewebauthn/browser (ESM), held on v7 | `resources/vendor/simplewebauthn-browser@7.4.0/index.js` | `login.js`, `admin/passkeys.js` |
 | exifr (full ESM build) | `resources/vendor/exifr@7.1.3/full.esm.js` | `admin/travel.js` |
@@ -158,12 +158,14 @@ ESM files are saved as `.js` rather than `.mjs`, so nginx serves them with a Jav
 
 ### Automatic updates
 
-1. **Every Monday, 06:00 UTC:** Dependabot checks `scripts/vendor/package.json` (`.github/dependabot.yml`). Minor and patch bumps arrive together in one PR to `dev`; majors arrive as separate PRs. It never proposes majors for **marked** (blog pages rely on v9's synchronous `parse()`) or **@simplewebauthn/browser** (it must change major together with the backend's `@simplewebauthn/server`, by hand).
+1. **Every Monday, 06:00 UTC:** Dependabot checks `scripts/vendor/package.json` (`.github/dependabot.yml`). Minor and patch bumps arrive together in one PR to `dev`; majors arrive as separate PRs. It never proposes majors for **@simplewebauthn/browser** (it must change major together with the backend's `@simplewebauthn/server`, by hand).
 2. **On that PR**, `.github/workflows/vendor-sync.yml` runs `sync-vendor.mjs`. It copies the new files into `resources/vendor/<slug>@<new>/`, rewrites every `vendor/<slug>@<old>/` reference in tracked files (HTML, JS, the regression script, these docs; never CHANGELOG/RELEASE_NOTES), deletes the old folder, and pushes the result to the PR. Packages are installed with `--ignore-scripts`, so the new code is copied, never run.
 3. **You review and merge.** After the dev deploy, load the pages that use the library with DevTools open: no 404s and no CSP violations. The regression run also checks the new paths return 200.
 4. **Drift guard:** any other PR touching vendor files, and a weekly scheduled run on `dev`, run `sync-vendor.mjs --check`. It fails if a vendored file differs from the npm package, an old version folder is left behind, or anything references a version the manifest doesn't pin.
 
 Security alerts for these packages come through Dependabot alerts, the same as the backend.
+
+**marked (#707 batch 4, 9.1.6 → 18.4.4).** Since v16 the package ships only `lib/marked.esm.js` and `lib/marked.umd.js` (no `marked.min.js`), so the pages import the ESM build (`import { marked } from '/resources/vendor/marked@<version>/marked.esm.js'`) instead of loading a global with a `<script>` tag; its licence file is now `LICENSE`. We pass no options and use no renderer, extension or hook, so the API changes in v13–v17 (renderers take token objects, `useNewRenderer` gone, list/checkbox tokens) don't touch us, and `parse()` still returns a string unless `async: true` is set. Rendered HTML always goes through DOMPurify. Before merging a marked major, run the characterisation test `backend/tests/e2e/markdown-render.spec.js` (it runs in the Workspace workflow): it renders a fixed set of inputs through the Notes wrapper and the blog post page and compares them with `markdown-render.expected.json`. Check every difference by eye, record again only if it's intended (the command is in the spec's header), and say why in the PR.
 
 ### Manual upgrade (majors, or adding a library)
 
