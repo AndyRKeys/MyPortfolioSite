@@ -130,20 +130,49 @@ export function parseAiResponse(raw) {
   return { title: '', body_markdown: rest };
 }
 
+// ── Day numbers (#696)
+
+// "Day 15 — ", "Day 15: ", "day 15 -" … at the start of a model's title.
+// The model is told not to number the day; anything it adds anyway is dropped.
+const DAY_PREFIX_RE = /^\s*day\s*\d+\s*(?:[-\u2013\u2014:|]\s*)?/i;
+
+/** A model title with any "Day N —" it invented removed. */
+export function stripDayPrefix(title) {
+  return String(title ?? '').replace(DAY_PREFIX_RE, '').trim();
+}
+
+/**
+ * The draft's title: "Day N — <description>" when the day number is known,
+ * else the description alone. Never a guessed number.
+ */
+export function composeDraftTitle(description, dayNumber) {
+  const desc = stripDayPrefix(description);
+  if (!dayNumber) return desc;
+  return `Day ${dayNumber} — ${desc || 'A small day'}`;
+}
+
+/** Slug of a numbered series post: ai-dev-day-<N>-<YYYY-MM-DD>. */
+export const seriesSlug = (dayNumber, date) => `ai-dev-day-${dayNumber}-${date}`;
+
 /**
  * Build the user prompt for the AI, with optional developer context.
+ * dayNumber: the real dev-day number, worked out by the backend (#696) —
+ * the model is told it but asked only for a short description.
+ * smallDay: only a commit or two — ask for a short post, no padding.
  */
-export function buildUserMessage(context = null) {
-  return `Write an AI dev blog post about today's session.
-${context ? `Context from the developer:\n${context}` : 'No specific context provided — generate a plausible draft based on common portfolio site development tasks.'}
+export function buildUserMessage(context = null, { dayNumber = null, smallDay = false } = {}) {
+  const dayLine = dayNumber
+    ? `This post is Day ${dayNumber} of the project. The site adds "Day ${dayNumber} — " to the title itself: give only the short description, with no day number.\n`
+    : 'Do not put a day number in the title: give only the short description.\n';
+  const sections = smallDay
+    ? `## What we worked on
 
-Your response MUST follow this exact format — the TITLE line and --- separator are required:
+One or two sentences on the small change.
 
-TITLE: Day N — [short description]
----
-_One-line italic summary of the session._
+## Next up
 
-## What we worked on
+One sentence.`
+    : `## What we worked on
 
 Brief description of the issue or feature tackled.
 
@@ -162,7 +191,21 @@ One insight worth capturing.
 
 ## Next up
 
-What is logically next based on what was built.
+What is logically next based on what was built.`;
+  const smallLine = smallDay
+    ? 'This was a small day: only a commit or two. Write a short "small day" post (a few sentences in all) and say plainly that it was a small day. Do not pad it out or invent work.\n'
+    : '';
+  return `Write an AI dev blog post about today's session.
+${context ? `Context from the developer:\n${context}` : 'No specific context provided — generate a plausible draft based on common portfolio site development tasks.'}
+
+${dayLine}${smallLine}
+Your response MUST follow this exact format — the TITLE line and --- separator are required:
+
+TITLE: [short description]
+---
+_One-line italic summary of the session._
+
+${sections}
 
 Output ONLY the formatted response above. No preamble, no explanation.`;
 }
@@ -174,12 +217,16 @@ Output ONLY the formatted response above. No preamble, no explanation.`;
  *
  * @param {string|null} context   Optional developer context for the post.
  * @param {string}      caller    Log prefix for the caller (e.g. 'route', 'scheduler').
- * @returns {Promise<{title: string, body_markdown: string}>}
+ * @param {object}      [opts]    { dayNumber, smallDay } for the prompt (#696).
+ * @returns {Promise<{title: string, body_markdown: string}>} title is the
+ *          model's short description, with any day number it added removed:
+ *          callers build the final title with composeDraftTitle.
  * @throws  {Error} when all providers fail.
  */
-export async function generateAiBlogPost(context = null, caller = 'generate') {
+export async function generateAiBlogPost(context = null, caller = 'generate', { dayNumber = null, smallDay = false } = {}) {
   const logPrefix   = `[ai-blog-generate/${caller}]`;
-  const userMessage = buildUserMessage(context);
+  const userMessage = buildUserMessage(context, { dayNumber, smallDay });
+  const finish = (parsed) => ({ ...parsed, title: stripDayPrefix(parsed.title) });
 
   // ── Priority 1: Ollama ────────────────────────────────────────────────────
   const ollamaHost  = process.env.OLLAMA_HOST  || 'http://host.docker.internal:11434';
@@ -213,9 +260,9 @@ export async function generateAiBlogPost(context = null, caller = 'generate') {
     } else {
       const data = await ollamaRes.json();
       const raw  = data?.message?.content || '';
-      const result = parseAiResponse(raw);
+      const result = finish(parseAiResponse(raw));
       logger.info(
-        { provider: 'ollama', model: ollamaModel, context: context || null, titleExtracted: !!result.title },
+        { provider: 'ollama', model: ollamaModel, context: context || null, titleExtracted: !!result.title, dayNumber, smallDay },
         `${logPrefix} Draft generated successfully`,
       );
       return result;
@@ -236,6 +283,9 @@ export async function generateAiBlogPost(context = null, caller = 'generate') {
       'anthropic-version': '2023-06-01',
       'content-type':      'application/json',
     },
+    // Same limit as Ollama: a hung API call must not hold a drafts run
+    // (and the Draft now button) forever (#696)
+    signal: AbortSignal.timeout(getAiGenerateTimeoutMs()),
     body: JSON.stringify({
       model:      process.env.ANTHROPIC_MODEL || DEFAULT_ANTHROPIC_MODEL,
       max_tokens: ANTHROPIC_MAX_TOKENS,
@@ -252,9 +302,9 @@ export async function generateAiBlogPost(context = null, caller = 'generate') {
 
   const apiData = await apiRes.json();
   const raw     = apiData?.content?.[0]?.text || '';
-  const result  = parseAiResponse(raw);
+  const result  = finish(parseAiResponse(raw));
   logger.info(
-    { provider: 'anthropic', context: context || null, titleExtracted: !!result.title },
+    { provider: 'anthropic', context: context || null, titleExtracted: !!result.title, dayNumber, smallDay },
     `${logPrefix} Draft generated successfully`,
   );
   return result;

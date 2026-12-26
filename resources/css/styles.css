@@ -2762,6 +2762,21 @@ details.deploy-run + details.deploy-run {
     max-width: 10rem;
 }
 
+/* Draft now (#696): the button, what it does, and how the run ended */
+.ai-drafts-run {
+    margin: 1rem 0 0.5rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--color-border);
+}
+
+.ai-drafts-run #ai-drafts-run-note {
+    margin-top: 0.5rem;
+}
+
+.ai-drafts-run #ai-drafts-run-result .btn-small {
+    margin-left: 0.5rem;
+}
+
 /* ── Login divider ──────────────────────────────────────────────────────────── */
 
 .login-divider {

@@ -14,19 +14,26 @@
  * at most 7 days), so moving the time never misses or repeats activity.
  * Drafts are never auto-published.
  *
+ * The admin's Draft now button (#696) runs the same job straight away
+ * (trigger=button): it ignores the switch, and one run at a time is enforced
+ * across the timer and the button. Titles are "Day N — …" with the real
+ * dev-day number from git (utils/aiDraftsCommits.js), never the model's.
+ *
  * Log prefix: [ai-drafts]
  */
 
 import cron from 'node-cron';
 import { pool }                from './db/pool.js';
 import { logger }              from './utils/logger.js';
-import { generateAiBlogPost }  from './utils/aiGenerate.js';
+import { generateAiBlogPost, composeDraftTitle, seriesSlug } from './utils/aiGenerate.js';
 import { slugify, findUniqueSlug } from './utils/slugify.js';
 import { GITHUB_REPO }         from './utils/constants.js';
 import {
   readDraftSettings, recordDraftRun, envDefault, timeToCron, DRAFTS_TIMEZONE,
 } from './utils/aiDraftsSettings.js';
-import { collectDraftCommits }  from './utils/aiDraftsCommits.js';
+import {
+  collectDraftCommits, readDevDays, devDayForWindow, logDayNumber, SMALL_DAY_MAX_COMMITS,
+} from './utils/aiDraftsCommits.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const FIRST_RUN_WINDOW_MS = DAY_MS;
@@ -37,7 +44,7 @@ const MAX_WINDOW_MS = 7 * DAY_MS;
 /**
  * Collect git commits (origin/dev, else the local checkout — see
  * utils/aiDraftsCommits.js) and merged GitHub PRs between since and until.
- * Returns a formatted context string, or null if there was no activity.
+ * Returns { text, commitCount, commitSource }, or null if there was no activity.
  * Failures are non-fatal: log a warning and carry on with what was found.
  */
 async function buildActivityContext(since, until) {
@@ -77,7 +84,7 @@ async function buildActivityContext(since, until) {
   const parts = [`Activity from ${sinceIso} to ${untilIso}.`];
   if (commits)     parts.push(`Commits:\n${commits}`);
   if (prCount > 0) parts.push(`Merged PRs:\n${mergedPrs.join('\n')}`);
-  return parts.join('\n\n');
+  return { text: parts.join('\n\n'), commitCount, commitSource };
 }
 
 // ── Internal helper ───────────────────────────────────────────────────────────
@@ -89,14 +96,13 @@ async function buildActivityContext(since, until) {
  */
 const ukDate = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: DRAFTS_TIMEZONE }).format(d); // YYYY-MM-DD
 
-async function saveDraft(title, body_markdown, now) {
-  const today  = ukDate(now);
-  const slug   = await findUniqueSlug(pool, slugify(title || 'untitled-draft'));
+async function saveDraft(title, body_markdown, postDate, slugBase) {
+  const slug   = await findUniqueSlug(pool, slugBase || slugify(title || 'untitled-draft'));
   const result = await pool.query(
     `INSERT INTO posts (post_type, title, slug, body_markdown, post_date, published_at)
      VALUES ($1, $2, $3, $4, $5, $6)
      RETURNING id, title, slug`,
-    ['ai-blog', (title || 'Untitled Draft').trim(), slug, body_markdown || '', today, null],
+    ['ai-blog', (title || 'Untitled Draft').trim(), slug, body_markdown || '', postDate, null],
   );
   return result.rows[0];
 }
@@ -119,7 +125,7 @@ export function scheduleDraftsJob(time) {
     draftsTask.stop();
     draftsTask.destroy?.();
   }
-  draftsTask = cron.schedule(expression, () => runScheduledDraft(), {
+  draftsTask = cron.schedule(expression, () => runScheduledDraft({ trigger: 'schedule' }), {
     timezone: DRAFTS_TIMEZONE, name: 'ai-drafts', noOverlap: true,
   });
   draftsTime = time;
@@ -160,21 +166,32 @@ export async function startScheduler() {
   }
 }
 
-/** The run itself. Returns { result } (also recorded for the admin pages). */
-export async function runScheduledDraft({ now = new Date() } = {}) {
+/** True while a run (timer or Draft now button) is in progress. */
+export function isDraftRunning() {
+  return running;
+}
+
+/**
+ * The run itself. Returns { result } (also recorded for the admin pages).
+ * trigger: 'schedule' (the timer) or 'button' (Draft now, #696). A button
+ * run ignores the switch and the stale-time check. `running` is set before
+ * the first await, so a caller that checked isDraftRunning() and then
+ * called this can't race another run.
+ */
+export async function runScheduledDraft({ now = new Date(), trigger = 'schedule' } = {}) {
   if (running) {
-    logger.warn('[ai-drafts] run skipped — the previous run is still going');
+    logger.warn({ trigger }, `[ai-drafts] run skipped — the previous run is still going (trigger=${trigger})`);
     return { result: 'overlap' };
   }
   running = true;
   try {
-    return await runOnce(now);
+    return await runOnce(now, trigger);
   } finally {
     running = false;
   }
 }
 
-async function runOnce(now) {
+async function runOnce(now, trigger) {
   let settings;
   try {
     settings = await readDraftSettings();
@@ -184,7 +201,7 @@ async function runOnce(now) {
     return { result: 'settings-unreadable' };
   }
 
-  if (draftsTime && settings.time !== draftsTime) {
+  if (trigger === 'schedule' && draftsTime && settings.time !== draftsTime) {
     // Fired at a time that is no longer the saved one (e.g. saved while the
     // boot read failed): move to the saved time and let that run do the work
     logger.warn({ scheduled: draftsTime, saved: settings.time }, '[ai-drafts] run skipped — job was at an old time, rescheduling');
@@ -192,7 +209,9 @@ async function runOnce(now) {
     return { result: 'rescheduled' };
   }
 
-  if (!settings.enabled) {
+  if (!settings.enabled && trigger === 'button') {
+    logger.info({ trigger }, '[ai-drafts] switched off, but Draft now runs anyway — the switch only controls the schedule');
+  } else if (!settings.enabled) {
     logger.info({ source: settings.source }, '[ai-drafts] run skipped — switched off');
     await recordDraftRun({ result: 'off', at: now });
     return { result: 'off' };
@@ -202,16 +221,28 @@ async function runOnce(now) {
   const since = settings.coveredUntil
     ? new Date(Math.max(settings.coveredUntil.getTime(), floor))
     : new Date(now.getTime() - FIRST_RUN_WINDOW_MS);
-  logger.info({ since: since.toISOString(), until: now.toISOString(), source: settings.source }, '[ai-drafts] run started');
+  logger.info({ trigger, since: since.toISOString(), until: now.toISOString(), source: settings.source },
+    `[ai-drafts] run started — trigger=${trigger}`);
 
   try {
-    const context = await buildActivityContext(since, now);
-    if (!context) {
+    const activity = await buildActivityContext(since, now);
+    if (!activity) {
       logger.info('[ai-drafts] run finished — no git or PR activity, no draft');
       await recordDraftRun({ result: 'no-activity', at: now, coveredUntil: now });
       return { result: 'no-activity' };
     }
-    let { title, body_markdown } = await generateAiBlogPost(context, 'scheduler');
+    // Real day number (#696): the latest dev day in the window, read from the
+    // ref collectDraftCommits just fetched (no second fetch)
+    const { text: context, commitCount, commitSource } = activity;
+    const history = commitSource === 'none'
+      ? { days: [], source: 'none' }
+      : await readDevDays({ fetch: false });
+    const { date: postDate, dayNumber } = devDayForWindow(history.days, since, now);
+    logDayNumber({ date: postDate, dayNumber, source: history.source, caller: 'scheduler', devDays: history.days.length });
+    const smallDay = commitCount > 0 && commitCount <= SMALL_DAY_MAX_COMMITS;
+    if (smallDay) logger.info({ commitCount }, '[ai-drafts] small day — asking for a short post');
+
+    let { title, body_markdown } = await generateAiBlogPost(context, 'scheduler', { dayNumber, smallDay });
     if (!title) {
       // Model didn't return a TITLE: line — derive from first commit subject.
       const firstCommit = context.match(/^[a-f0-9]+ (.+)$/m);
@@ -219,16 +250,17 @@ async function runOnce(now) {
         ? firstCommit[1].replace(/^(feat|fix|refactor|chore|docs|test|style)(\([^)]+\))?:\s*/i, '')
         : null;
       title = subject
-        ? `Dev Session — ${subject.slice(0, 60)}`
-        : `Dev Session — ${ukDate(now)}`;
+        ? (dayNumber ? subject.slice(0, 60) : `Dev Session — ${subject.slice(0, 60)}`)
+        : (dayNumber ? '' : `Dev Session — ${ukDate(now)}`);
       logger.info({ title }, '[ai-drafts] model did not return a title — derived fallback from commit context');
     }
-    const draft = await saveDraft(title, body_markdown, now);
-    logger.info({ draftId: draft.id, slug: draft.slug }, '[ai-drafts] run finished — draft saved, review and publish via admin panel');
+    title = composeDraftTitle(title, dayNumber);
+    const draft = await saveDraft(title, body_markdown, postDate, dayNumber ? seriesSlug(dayNumber, postDate) : null);
+    logger.info({ trigger, draftId: draft.id, slug: draft.slug, dayNumber }, '[ai-drafts] run finished — draft saved, review and publish via admin panel');
     await recordDraftRun({ result: 'saved', at: now, draftId: draft.id, coveredUntil: now });
     return { result: 'saved', draftId: draft.id };
   } catch (err) {
-    logger.error({ err: err.message }, '[ai-drafts] run failed — draft was not saved');
+    logger.error({ trigger, err: err.message }, '[ai-drafts] run failed — draft was not saved');
     await recordDraftRun({ result: 'failed', at: now, error: err.message });
     return { result: 'failed' };
   }

@@ -19,7 +19,9 @@ vi.mock('../../utils/logger.js', () => ({
 
 const { execFileSync } = await import('child_process');
 const { logger } = await import('../../utils/logger.js');
-const { collectDraftCommits, DRAFTS_GIT_BRANCH } = await import('../../utils/aiDraftsCommits.js');
+const {
+  collectDraftCommits, DRAFTS_GIT_BRANCH, readDevDays, dayNumberFor, devDayForWindow, logDayNumber,
+} = await import('../../utils/aiDraftsCommits.js');
 
 const SINCE = new Date('2026-12-24T23:59:00Z');
 const UNTIL = new Date('2026-12-25T23:59:00Z');
@@ -121,5 +123,68 @@ describe('collectDraftCommits', () => {
     expect(r).toEqual({ commits: '', source: 'none', count: 0 });
     expect(logger.warn).toHaveBeenCalledTimes(2);
     expect(logger.warn.mock.calls[1][1]).toContain('[ai-drafts] local git log failed');
+  });
+});
+
+// ── Dev days (#696)
+describe('readDevDays (git faked)', () => {
+  // 2026-12-25 10:00Z and 23:30Z (one UK day), 2026-12-26 00:30Z (the next)
+  const LOG = '1798192800 aaa1111 feat: morning\n1798241400 bbb2222 fix: late\n1798245000 ccc3333 docs: after midnight\n';
+
+  it('fetches dev, reads origin/dev with committer times, groups by UK date', async () => {
+    fakeGit({ originLog: LOG });
+    const r = await readDevDays({ repoDir: REPO });
+    expect(r.source).toBe('origin/dev');
+    expect(r.days).toEqual(['2026-12-25', '2026-12-26']);
+    expect(r.commitsByDay.get('2026-12-25')).toEqual(['aaa1111 feat: morning', 'bbb2222 fix: late']);
+    const [fetchCall, logCall] = execFileSync.mock.calls;
+    expect(fetchCall[1][0]).toBe('fetch');
+    expect(logCall[1]).toEqual(['log', 'origin/dev', '--format=%ct %h %s']);
+  });
+
+  it('fetch: false skips the fetch (the scheduler has just fetched)', async () => {
+    fakeGit({ originLog: LOG });
+    await readDevDays({ repoDir: REPO, fetch: false });
+    expect(execFileSync.mock.calls.map(([, a]) => a[0])).toEqual(['log']);
+  });
+
+  it('fetch fails: local HEAD log, warns; both fail: source none, no days, never throws', async () => {
+    fakeGit({ fetch: gitError('no network'), localLog: LOG });
+    expect((await readDevDays({ repoDir: REPO })).source).toBe('local');
+    expect(logger.warn.mock.calls[0][1]).toContain('[ai-drafts] dev days: could not read origin/dev');
+    fakeGit({ fetch: gitError('no network'), localLog: gitError('not a git repository') });
+    const r = await readDevDays({ repoDir: REPO });
+    expect(r).toMatchObject({ source: 'none', days: [] });
+  });
+});
+
+describe('dayNumberFor / devDayForWindow / logDayNumber', () => {
+  const days = ['2026-12-20', '2026-12-22', '2026-12-25', '2026-12-26'];
+
+  it('Day N counts dev days up to and including the date; null for a day with no commit', () => {
+    expect(dayNumberFor('2026-12-20', days)).toBe(1);
+    expect(dayNumberFor('2026-12-26', days)).toBe(4);
+    expect(dayNumberFor('2026-12-24', days)).toBeNull();
+  });
+
+  it('a window is numbered for its latest dev day (UK dates)', () => {
+    // 23:59 UK run covering the day
+    expect(devDayForWindow(days, new Date('2026-12-25T23:59:00Z'), new Date('2026-12-26T23:59:00Z')))
+      .toEqual({ date: '2026-12-26', dayNumber: 4 });
+    // a run just after midnight still numbers yesterday's work
+    expect(devDayForWindow(days, new Date('2026-12-24T23:59:00Z'), new Date('2026-12-26T00:05:00Z')))
+      .toEqual({ date: '2026-12-26', dayNumber: 4 });
+    expect(devDayForWindow(days, new Date('2026-12-22T23:00:00Z'), new Date('2026-12-24T12:00:00Z')))
+      .toEqual({ date: '2026-12-22', dayNumber: 2 });
+    // no dev day in the window: no number, dated the run's UK day
+    expect(devDayForWindow(days, new Date('2026-12-23T00:00:00Z'), new Date('2026-12-24T12:00:00Z')))
+      .toEqual({ date: '2026-12-24', dayNumber: null });
+  });
+
+  it('logs "[ai-drafts] day number — N=… source=…", with the reason when there is none', () => {
+    logDayNumber({ date: '2026-12-26', dayNumber: 41, source: 'origin/dev', caller: 'route', devDays: 41 });
+    logDayNumber({ date: '2026-12-27', dayNumber: null, source: 'none', caller: 'route', devDays: 0 });
+    expect(logger.info.mock.calls[0][1]).toBe('[ai-drafts] day number — N=41 source=origin/dev');
+    expect(logger.info.mock.calls[1][1]).toMatch(/^\[ai-drafts\] day number — N=none source=none \(git could not be read; title has no Day N\)$/);
   });
 });

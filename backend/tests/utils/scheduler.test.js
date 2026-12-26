@@ -34,7 +34,7 @@ vi.mock('node-cron', () => ({
   },
 }));
 
-vi.mock('../../utils/aiGenerate.js', () => ({ generateAiBlogPost: vi.fn() }));
+vi.mock('../../utils/aiGenerate.js', async (importOriginal) => ({ ...(await importOriginal()), generateAiBlogPost: vi.fn() }));
 
 const db = vi.hoisted(() => ({ settings: {}, fail: false, draft: { id: 99, title: 'Day 42', slug: 'day-42' } }));
 const mockQuery = vi.hoisted(() => vi.fn());
@@ -49,9 +49,13 @@ vi.mock('../../utils/logger.js', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn() },
 }));
 
-// git (#682): `git fetch` prints nothing; `git log` gives one commit
+// git (#682): `git fetch` prints nothing; `git log` gives one commit. The
+// dev-days log (#696, `--format=%ct …`) gives commits on three UK days:
+// 2026-12-20, 2026-12-22 and 2026-12-25 (so 2026-12-25 is Day 3)
 vi.mock('child_process', () => ({
-  execFileSync: vi.fn((cmd, args) => (args[0] === 'fetch' ? '' : 'abc1234 feat: test commit')),
+  execFileSync: vi.fn((cmd, args) => (args[0] === 'fetch' ? ''
+    : args.includes('--format=%ct %h %s') ? '1798200000 abc1234 feat: test commit\n1797940800 ddd4444 x\n1797768000 eee5555 y\n'
+    : 'abc1234 feat: test commit')),
 }));
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -185,14 +189,17 @@ describe('runScheduledDraft', () => {
     const { runScheduledDraft } = await ready();
     const { generateAiBlogPost } = await import('../../utils/aiGenerate.js');
     const { logger } = await import('../../utils/logger.js');
-    generateAiBlogPost.mockResolvedValueOnce({ title: 'Day 42', body_markdown: 'body' });
+    generateAiBlogPost.mockResolvedValueOnce({ title: 'Built things', body_markdown: 'body' });
 
     const out = await runScheduledDraft({ now: NOW });
 
     expect(out.result).toBe('saved');
-    expect(generateAiBlogPost).toHaveBeenCalledWith(expect.stringContaining('Commits:'), 'scheduler');
+    // One commit: a small day; 2026-12-25 is the third dev day (#696)
+    expect(generateAiBlogPost).toHaveBeenCalledWith(expect.stringContaining('Commits:'), 'scheduler', { dayNumber: 3, smallDay: true });
     expect(mockQuery).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO posts'),
-      expect.arrayContaining(['ai-blog', 'Day 42', null]));
+      ['ai-blog', 'Day 3 — Built things', 'ai-dev-day-3-2026-12-25', 'body', '2026-12-25', null]);
+    expect(logged(logger, 'info', '[ai-drafts] day number — N=3 source=origin/dev')).toBe(true);
+    expect(logged(logger, 'info', '[ai-drafts] run started — trigger=schedule')).toBe(true);
     expect(lastRun()).toMatchObject({ result: 'saved', draftId: 99, at: NOW.toISOString() });
     expect(db.settings[KEYS.coveredUntil]).toBe(NOW.toISOString());
     expect(logged(logger, 'info', '[ai-drafts] run started')).toBe(true);
@@ -354,7 +361,7 @@ describe('runScheduledDraft', () => {
 
     expect(out.result).toBe('saved');
     expect(logArgs(execFileSync)[1]).toBe('HEAD');
-    expect(generateAiBlogPost).toHaveBeenCalledWith(expect.stringContaining('abc1234 feat: test commit'), 'scheduler');
+    expect(generateAiBlogPost).toHaveBeenCalledWith(expect.stringContaining('abc1234 feat: test commit'), 'scheduler', expect.any(Object));
     expect(logger.warn).toHaveBeenCalledWith(expect.objectContaining({ step: 'fetch', reason: expect.stringContaining('Could not resolve host') }),
       expect.stringContaining('[ai-drafts] could not read origin/dev — falling back to the local checkout'));
     expect(logger.info).toHaveBeenCalledWith(expect.objectContaining({ commitSource: 'local', commitCount: 1 }),
@@ -388,6 +395,72 @@ describe('runScheduledDraft', () => {
 
     expect(second.result).toBe('overlap');
     expect(generateAiBlogPost).toHaveBeenCalledTimes(1);
+  });
+
+  // ── Draft now (#696) and real day numbers
+  it('Draft now (trigger=button) runs even when switched off, and logs the trigger', async () => {
+    const { runScheduledDraft } = await ready({ [KEYS.enabled]: 'false', [KEYS.time]: '23:59' });
+    const { generateAiBlogPost } = await import('../../utils/aiGenerate.js');
+    const { logger } = await import('../../utils/logger.js');
+    generateAiBlogPost.mockResolvedValueOnce({ title: 'Manual run', body_markdown: 'b' });
+
+    const out = await runScheduledDraft({ now: NOW, trigger: 'button' });
+
+    expect(out.result).toBe('saved');
+    expect(logged(logger, 'info', 'Draft now runs anyway')).toBe(true);
+    expect(logged(logger, 'info', '[ai-drafts] run started — trigger=button')).toBe(true);
+    expect(db.settings[KEYS.coveredUntil]).toBe(NOW.toISOString());   // the next nightly starts here
+  });
+
+  it('Draft now ignores a stale job time (the reschedule check is for the timer only)', async () => {
+    const { runScheduledDraft } = await ready({ [KEYS.enabled]: 'true', [KEYS.time]: '23:59' });
+    const { generateAiBlogPost } = await import('../../utils/aiGenerate.js');
+    db.settings[KEYS.time] = '07:00';
+    generateAiBlogPost.mockResolvedValueOnce({ title: 'x', body_markdown: 'b' });
+    expect((await runScheduledDraft({ now: NOW, trigger: 'button' })).result).toBe('saved');
+  });
+
+  it('isDraftRunning is true during a run, whichever started it', async () => {
+    const { runScheduledDraft, isDraftRunning } = await ready();
+    const { generateAiBlogPost } = await import('../../utils/aiGenerate.js');
+    let release;
+    generateAiBlogPost.mockImplementationOnce(() => new Promise((r) => { release = r; }));
+    expect(isDraftRunning()).toBe(false);
+    const first = runScheduledDraft({ now: NOW, trigger: 'schedule' });
+    expect(isDraftRunning()).toBe(true);   // set before the first await
+    await vi.waitFor(() => expect(generateAiBlogPost).toHaveBeenCalled());
+    expect((await runScheduledDraft({ now: NOW, trigger: 'button' })).result).toBe('overlap');
+    release({ title: 'T', body_markdown: 'b' });
+    await first;
+    expect(isDraftRunning()).toBe(false);
+  });
+
+  it('more than two commits: the normal prompt, not a small day', async () => {
+    const { runScheduledDraft } = await ready();
+    const { execFileSync } = await import('child_process');
+    const { generateAiBlogPost } = await import('../../utils/aiGenerate.js');
+    execFileSync.mockReturnValueOnce('').mockReturnValueOnce('a1 one\nb2 two\nc3 three');
+    generateAiBlogPost.mockResolvedValueOnce({ title: 'Busy day', body_markdown: 'b' });
+    await runScheduledDraft({ now: NOW });
+    expect(generateAiBlogPost.mock.calls[0][2]).toEqual({ dayNumber: 3, smallDay: false });
+  });
+
+  it('git unreadable: the title has no Day N and the slug is the usual one — never a guess', async () => {
+    const { runScheduledDraft } = await ready();
+    const { execFileSync } = await import('child_process');
+    const { generateAiBlogPost } = await import('../../utils/aiGenerate.js');
+    const { logger } = await import('../../utils/logger.js');
+    // fetch fails, local log fails: no commits; a merged PR makes the activity
+    const notRepo = () => { throw new Error('not a git repository'); };
+    execFileSync.mockImplementationOnce(notRepo).mockImplementationOnce(notRepo);
+    fetch.mockResolvedValueOnce({ ok: true, json: async () => [{ number: 7, title: 'PR', merged_at: '2026-12-25T12:00:00Z' }] });
+    generateAiBlogPost.mockResolvedValueOnce({ title: 'Day 24 — Wrapping up', body_markdown: 'b' });
+
+    expect((await runScheduledDraft({ now: NOW })).result).toBe('saved');
+    expect(generateAiBlogPost.mock.calls[0][2]).toEqual({ dayNumber: null, smallDay: false });
+    expect(mockQuery).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO posts'),
+      ['ai-blog', 'Wrapping up', 'wrapping-up', 'b', '2026-12-25', null]);
+    expect(logged(logger, 'info', '[ai-drafts] day number — N=none source=none')).toBe(true);
   });
 
   it('the cron callback runs the draft job', async () => {

@@ -97,6 +97,22 @@ function buildRow(entry) {
 
 // ── Data operations ───────────────────────────────────────────────────────────
 
+/** Reload the All entries list (used by the Draft now card, #696). */
+export async function reloadAiBlogList() {
+    await loadAll();
+}
+
+/** Open the entry with this id in the form (Draft now's "Edit draft", #696). */
+export async function editAiBlogEntry(id) {
+    try {
+        const r = await authFetch(`/ai-blog/admin/${encodeURIComponent(id)}`);
+        if (!r.ok) throw new Error();
+        await loadForEdit(await r.json());
+    } catch {
+        setMessage('Could not open that draft — find it under All entries.', true);
+    }
+}
+
 async function loadAll() {
     const list = document.getElementById('ai-blog-admin-list');
     list.innerHTML = '<p class="hint">Loading…</p>';
