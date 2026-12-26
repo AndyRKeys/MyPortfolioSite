@@ -74,6 +74,25 @@ describe('runRoutinesJob', () => {
     expect(lastRun()).toEqual({ result: 'ok', checked: 2, due: 1, created: 1, trigger: 'schedule', at: NOW.toISOString() });
   });
 
+  it('queues a routine-task event for each task it makes (#549)', async () => {
+    db.made = [{ id: 't1', routine_id: 'r1', title: 'Server updates', due_date: '2026-12-26' },
+      { id: 't2', routine_id: 'r2', title: 'Bins', due_date: '2026-12-27' }];
+    const { runRoutinesJob } = await load();
+    await runRoutinesJob({ now: NOW });
+    const queued = mockQuery.mock.calls.filter(([sql]) => /INSERT INTO notification_sends/.test(sql));
+    expect(queued.map(([, p]) => p)).toEqual([['routine-task', 't1', '2026-12-26'], ['routine-task', 't2', '2026-12-26']]);
+    expect(queued[0][0]).toMatch(/'queued'/);
+  });
+
+  it('a failed event insert is logged, and the run is still ok', async () => {
+    db.made = [{ id: 't1', routine_id: 'r1', title: 'Server updates', due_date: '2026-12-26' }];
+    mockQuery.mockImplementation((sql, params) => (/INSERT INTO notification_sends/.test(sql)
+      ? Promise.reject(new Error('relation does not exist')) : routeQuery(sql, params)));
+    const { runRoutinesJob, logger } = await load();
+    expect(await runRoutinesJob({ now: NOW })).toMatchObject({ result: 'ok', created: 1 });
+    expect(logged(logger, 'warn', '[scheduler/routines] could not queue the routine event')).toBe(true);
+  });
+
   it('uses the UK date: 23:30 UTC in summer is already tomorrow', async () => {
     const { runRoutinesJob } = await load();
     await runRoutinesJob({ now: new Date('2027-07-01T23:30:00Z') });

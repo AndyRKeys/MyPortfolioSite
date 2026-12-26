@@ -9,7 +9,7 @@ import { runMigrations } from './db/migrate.js';
 import { initBoss }            from './utils/boss.js';
 import { registerMediaWorker } from './workers/mediaProcessor.js';
 import { ensureUploadDirs }    from './utils/paths.js';
-import { startScheduler, startRoutinesJob } from './scheduler.js';
+import { startScheduler, startRoutinesJob, startRemindersJob } from './scheduler.js';
 
 // Fail fast if any required env var is missing/empty — catches vars defined in
 // .env but not bridged into the container's compose `environment` block (#357).
@@ -52,6 +52,10 @@ await startScheduler();
 // Register the daily Workspace routines job (#552) and catch up on any routine
 // that came due while the server was down. Never crashes startup.
 startRoutinesJob();
+
+// Push reminders, the morning summary and held events (#549 part 3): one tick a
+// minute; each send happens at most once. Never crashes startup.
+startRemindersJob();
 
 server = app.listen(PORT, () => {
   logger.info({ port: PORT }, `[startup] Backend listening on http://localhost:${PORT}`);

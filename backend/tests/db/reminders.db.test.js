@@ -15,6 +15,8 @@ import { pool, resetWorkspace, api, createTask, createRoutine } from './helpers.
 import { savePushSettings, PUSH_SETTINGS_KEYS } from '../../utils/pushSettings.js';
 import { sendDueReminders, sendMorningSummaryIfDue } from '../../utils/reminders.js';
 import { queueEvent, NOTIFY_KINDS } from '../../utils/notificationSends.js';
+import { runRoutinesJob } from '../../utils/routinesJob.js';
+import { makeTaskNow } from '../../utils/workspaceRoutines.js';
 import { startFakePushService, newTestSubscription, decryptPayload } from '../helpers/fakePushService.js';
 
 const sqlFile = (path) => readFile(new URL(`../../db/${path}`, import.meta.url), 'utf8');
@@ -335,6 +337,17 @@ describe('morning summary and events', () => {
     await api('patch', `/workspace/routines/${r.id}`).send({ active: false }).expect(200);
     expect(await summary(at('07:30'))).toMatchObject({ result: 'empty' });
     expect(fake.requests).toHaveLength(0);
+  });
+
+  it("a routine task made by the daily job reaches the next summary; Run now's never does", async () => {
+    await addDevice();
+    await savePushSettings({ morningSummary: false, routineEvents: true });
+    await createRoutine({ title: 'Bins', interval_unit: 'week', interval_count: 1, next_due: '2027-01-04' });
+    const manual = await createRoutine({ title: 'Boiler service', interval_unit: 'month', interval_count: 12, next_due: '2027-06-01' });
+    expect(await runRoutinesJob({ now: at('00:05'), trigger: 'schedule', db: pool })).toMatchObject({ result: 'ok', created: 1 });
+    expect((await makeTaskNow(manual.id)).created).toBe(true);
+    expect(await summary(at('07:30'))).toMatchObject({ result: 'sent' });
+    expect(payloads()).toEqual([expect.objectContaining({ title: 'New from routines', body: 'Bins' })]);
   });
 
   it('a failed summary releases it and its events for the next tick', async () => {

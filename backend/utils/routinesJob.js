@@ -11,7 +11,9 @@
  * job. Each run's result is kept in app_settings (workspace_routines_last_run)
  * for the Stats page's Scheduled jobs panel (utils/jobStatus.js).
  *
- * Push reminders are not sent yet: they come with #549 (see the TODO below).
+ * Each task it makes is queued as a "routine added a task" event (#549), held
+ * in notification_sends until the morning summary time (utils/reminders.js).
+ * Run now (routes/workspace/routines.js) queues none: the owner pressed it.
  *
  * Log prefix: [scheduler/routines]
  */
@@ -21,6 +23,7 @@ import { logger } from './logger.js';
 import { logAudit } from './audit.js';
 import { ukDate } from './ukDate.js';
 import { makeDueTasks } from './workspaceRoutines.js';
+import { queueEvent, NOTIFY_KINDS } from './notificationSends.js';
 import { routineSchedule, ROUTINES_TIMEZONE } from './routineSchedule.js';
 
 export const ROUTINES_LAST_RUN_KEY = 'workspace_routines_last_run';
@@ -60,7 +63,12 @@ export async function runRoutinesJob({ now = new Date(), trigger = 'schedule', d
     for (const task of created) {
       logger.info({ routineId: task.routine_id, taskId: task.id, due: task.due_date }, '[scheduler/routines] task created');
       await logAudit(JOB_ACTOR, 'workspace.routine.task', 'task', task.id, { title: task.title, routine: task.routine_id });
-      // TODO(#549): send the push reminder for this task here, once push notifications exist
+      // #549: held until the summary time; a failure here never fails the run
+      try {
+        await queueEvent(db, { kind: NOTIFY_KINDS.routineTask, itemId: task.id, forDate: today });
+      } catch (err) {
+        logger.warn({ err: err.message, taskId: task.id }, `[scheduler/routines] could not queue the routine event — taskId=${task.id}`);
+      }
     }
     logger.info({ trigger, today, checked, due, created: created.length, alreadyThere: due - created.length },
       `[scheduler/routines] run finished — ${checked} active routine(s) checked, ${created.length} task(s) created`);
