@@ -1,5 +1,6 @@
 import { authFetch, todayIso } from './auth.js';
 import { escapeHtml } from '../utils/html.js';
+import { markdownToPlainText } from '../utils/format.js';
 import { createMessenger } from '../utils/messenger.js';
 
 // ── Entry body template ───────────────────────────────────────────────────────
@@ -48,7 +49,7 @@ function buildRow(entry) {
     div.className = 'saved-memory-row';
 
     const info = document.createElement('div');
-    info.className = 'saved-memory-info';
+    info.className = 'saved-memory-info ai-blog-row-info';
     const statusLabel = entry.published_at
         ? '<span class="post-status published">Published</span>'
         : '<span class="post-status draft">Draft</span>';
@@ -57,6 +58,16 @@ function buildRow(entry) {
     dateSpan.className = 'saved-memory-date';
     dateSpan.textContent = ' · ' + new Date(entry.created_at).toLocaleDateString();
     info.append(dateSpan);
+
+    // Plain-text preview of the excerpt, so drafts don't look empty (#682).
+    // textContent only: the excerpt is raw Markdown from the model.
+    const previewText = markdownToPlainText(entry.excerpt);
+    if (previewText) {
+        const preview = document.createElement('p');
+        preview.className = 'ai-blog-preview';
+        preview.textContent = previewText;
+        info.append(preview);
+    }
 
     const actions = document.createElement('div');
     actions.className = 'post-admin-actions';
@@ -85,6 +96,22 @@ function buildRow(entry) {
 }
 
 // ── Data operations ───────────────────────────────────────────────────────────
+
+/** Reload the All entries list (used by the Draft now card, #696). */
+export async function reloadAiBlogList() {
+    await loadAll();
+}
+
+/** Open the entry with this id in the form (Draft now's "Edit draft", #696). */
+export async function editAiBlogEntry(id) {
+    try {
+        const r = await authFetch(`/ai-blog/admin/${encodeURIComponent(id)}`);
+        if (!r.ok) throw new Error();
+        await loadForEdit(await r.json());
+    } catch {
+        setMessage('Could not open that draft — find it under All entries.', true);
+    }
+}
 
 async function loadAll() {
     const list = document.getElementById('ai-blog-admin-list');

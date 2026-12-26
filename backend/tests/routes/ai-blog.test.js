@@ -12,6 +12,12 @@ const mockQuery = vi.hoisted(() => vi.fn());
 vi.mock('../../db/pool.js', () => ({
   pool: { query: mockQuery },
 }));
+// Day numbers (#696): git faked here — in the backend container /repo is the live checkout
+const devDays = vi.hoisted(() => ({ days: [], source: 'none' }));
+vi.mock('../../utils/aiDraftsCommits.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  readDevDays: vi.fn(async () => ({ days: devDays.days, commitsByDay: new Map(), source: devDays.source })),
+}));
 
 const app = createApp();
 
@@ -251,7 +257,9 @@ describe('POST /ai-blog/generate', () => {
         .set('Authorization', `Bearer ${makeToken()}`)
         .send({ context: 'worked on metrics' });
       expect(res.status).toBe(200);
-      expect(res.body.title).toBe('Day 5 — Metrics feature');
+      // git unreadable here: no number, and the model's invented "Day 5" is dropped (#696)
+      expect(res.body.title).toBe('Metrics feature');
+      expect(res.body.dayNumber).toBeNull();
       expect(res.body.body_markdown).toContain('_We added metrics tracking today._');
     } finally {
       vi.unstubAllGlobals();
@@ -276,10 +284,51 @@ describe('POST /ai-blog/generate', () => {
         .set('Authorization', `Bearer ${makeToken()}`)
         .send({ context: 'tested ollama' });
       expect(res.status).toBe(200);
-      expect(res.body.title).toBe('Day 5 — Ollama test');
+      expect(res.body.title).toBe('Ollama test');
       expect(res.body.body_markdown).toContain('_We tested Ollama-first generation._');
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('uses today\'s real dev-day number (#696): the prompt gets it, the title is "Day N — …"', async () => {
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(new Date());
+    devDays.days = ['2026-05-02', '2026-05-03', today];
+    devDays.source = 'origin/dev';
+    let prompt = '';
+    vi.stubGlobal('fetch', async (url, opts) => {
+      prompt = JSON.parse(opts.body).messages[1].content;
+      return { ok: true, json: async () => ({ message: { content: 'TITLE: Day 15 — Real numbers\n---\nbody' } }) };
+    });
+    try {
+      const res = await request(app)
+        .post('/ai-blog/generate')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .send({ context: 'day numbers' });
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ title: 'Day 3 — Real numbers', dayNumber: 3 });
+      expect(prompt).toContain('This post is Day 3 of the project');
+    } finally {
+      vi.unstubAllGlobals();
+      devDays.days = [];
+      devDays.source = 'none';
+    }
+  });
+
+  it('today has no commit on dev yet: no Day N in the title, never a guess (#696)', async () => {
+    devDays.days = ['2026-05-02'];
+    devDays.source = 'origin/dev';
+    vi.stubGlobal('fetch', async () => ({ ok: true, json: async () => ({ message: { content: 'TITLE: Day 9 — Early start\n---\nbody' } }) }));
+    try {
+      const res = await request(app)
+        .post('/ai-blog/generate')
+        .set('Authorization', `Bearer ${makeToken()}`)
+        .send({});
+      expect(res.body).toMatchObject({ title: 'Early start', dayNumber: null });
+    } finally {
+      vi.unstubAllGlobals();
+      devDays.days = [];
+      devDays.source = 'none';
     }
   });
 });

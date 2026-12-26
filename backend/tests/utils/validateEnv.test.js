@@ -114,3 +114,23 @@ describe('warnRecommendedEnv (#654)', () => {
     exit.mockRestore();
   });
 });
+
+// #684: SECURITY_WEBHOOK_URL is optional, but a set value must be usable
+describe('warnInvalidOptionalEnv', () => {
+  it('says nothing when SECURITY_WEBHOOK_URL is unset or valid', async () => {
+    const { warnInvalidOptionalEnv } = await import('../../utils/validateEnv.js');
+    const logger = { warn: vi.fn() };
+    expect(warnInvalidOptionalEnv(logger, {})).toEqual([]);
+    expect(warnInvalidOptionalEnv(logger, { SECURITY_WEBHOOK_URL: 'http://192.168.1.20:8123/api/webhook/abc' })).toEqual([]);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('warns, naming the var and the rule but never the value, and never exits', async () => {
+    const { warnInvalidOptionalEnv } = await import('../../utils/validateEnv.js');
+    const logger = { warn: vi.fn() };
+    expect(warnInvalidOptionalEnv(logger, { SECURITY_WEBHOOK_URL: 'http://ha.example.com/api/webhook/secret-id-9' })).toEqual(['SECURITY_WEBHOOK_URL']);
+    const msg = logger.warn.mock.calls[0][0];
+    expect(msg).toMatch(/SECURITY_WEBHOOK_URL is not usable \(not-https\)/);
+    expect(msg).not.toContain('secret-id-9');
+  });
+});

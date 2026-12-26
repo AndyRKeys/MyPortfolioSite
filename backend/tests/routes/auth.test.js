@@ -76,7 +76,29 @@ describe('POST /auth/email/send — magic link find-or-create', () => {
       .send({ email: 'attacker@evil.com' });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ sent: true });
-    expect(pool.query).toHaveBeenCalledTimes(1); // only the rate limiter
+    const sqls = pool.query.mock.calls.map(([sql]) => sql);
+    expect(sqls.some((sql) => /users|email_tokens/.test(sql))).toBe(false);
+  });
+
+  // #684: the blocked request is audited with a masked email only, never the address
+  it('audits a non-admin request as auth.login_blocked with a masked email', async () => {
+    const { pool } = vi.mocked(await import('../../db/pool.js'));
+    pool.query.mockResolvedValueOnce({ rows: [{ count: 1 }] }); // rate limiter
+    await request(app).post('/auth/email/send').send({ email: 'attacker@evil.com' });
+    const insert = pool.query.mock.calls.find(([sql]) => /INSERT INTO audit_log/.test(sql));
+    expect(insert[1][1]).toBe('auth.login_blocked');
+    expect(JSON.parse(insert[1][4])).toEqual({ method: 'email_magic_link', reason: 'not_admin_email', email: 'a***@e***.com' });
+    expect(JSON.stringify(pool.query.mock.calls)).not.toContain('attacker@evil.com');
+  });
+
+  it('does not audit a blocked request for the admin email itself', async () => {
+    const { pool } = vi.mocked(await import('../../db/pool.js'));
+    pool.query
+      .mockResolvedValueOnce({ rows: [{ count: 1 }] })
+      .mockResolvedValueOnce({ rows: [{ id: 'uuid-1', created: false }] })
+      .mockResolvedValueOnce({ rows: [] });
+    await request(app).post('/auth/email/send').send({ email: ADMIN });
+    expect(pool.query.mock.calls.some(([sql, p]) => /INSERT INTO audit_log/.test(sql) && p?.[1] === 'auth.login_blocked')).toBe(false);
   });
 
   it('creates user and issues token when no user exists (fresh DB)', async () => {

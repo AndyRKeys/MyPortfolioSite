@@ -59,11 +59,12 @@ load_env() {
 }
 
 # Print the current .env with secret values masked.
-# Keys matching *SECRET*|*TOKEN*|*PASS*|*KEY*|*REFRESH*|*CREDENTIAL*|*EMAIL*|*_ID have their
-# value replaced with [redacted]. Safe to include in deploy logs.
+# Keys matching *SECRET*|*TOKEN*|*PASS*|*KEY*|*REFRESH*|*CREDENTIAL*|*EMAIL*|*_ID|*WEBHOOK* have their
+# value replaced with [redacted]. Safe to include in deploy logs. WEBHOOK (#684):
+# a webhook URL carries its id (SECURITY_WEBHOOK_URL, ERROR_WEBHOOK_URL).
 redact_env() {
   local file="${1:-$ENV_FILE}"
-  local sensitive_pattern='SECRET|TOKEN|PASS|KEY|REFRESH|CREDENTIAL|EMAIL|_ID'
+  local sensitive_pattern='SECRET|TOKEN|PASS|KEY|REFRESH|CREDENTIAL|EMAIL|_ID|WEBHOOK'
 
   while IFS= read -r line; do
     # Pass through blank lines and comments unchanged

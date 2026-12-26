@@ -10,9 +10,8 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK=$(mktemp -d)
 trap 'chmod -R u+w "$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT
-PASS=0; FAIL=0
-pass() { PASS=$((PASS+1)); echo "  ✅ $1"; }
-fail() { FAIL=$((FAIL+1)); echo "  ❌ $1"; }
+# shellcheck source=scripts/tests/lib-common.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-common.sh"
 assert() { if eval "$2"; then pass "$1"; else fail "$1  [$2]"; fi; }
 
 export HOME="$WORK/home"
@@ -414,5 +413,4 @@ kill -TERM "$DPID"; wait "$DPID" 2>/dev/null
 assert "status.json removed on SIGTERM" '[ ! -e "$Q/status.json" ] && grep -q "stopping on SIGTERM" "$WORK/err"'
 
 echo
-echo "Passed: $PASS  Failed: $FAIL"
-[ "$FAIL" -eq 0 ]
+test_summary

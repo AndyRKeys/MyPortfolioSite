@@ -10,9 +10,10 @@ import { logger } from '../utils/logger.js';
 import { EXCERPT_LENGTH, POST_LIST_ORDER, POSTS_RATE_WINDOW_MS, POSTS_RATE_LIMIT } from '../utils/constants.js';
 import { publicCache, noStore } from '../middleware/cacheHeaders.js';
 import { logAudit } from '../utils/audit.js';
-import { generateAiBlogPost } from '../utils/aiGenerate.js';
+import { generateAiBlogPost, composeDraftTitle } from '../utils/aiGenerate.js';
+import { readDevDays, dayNumberFor, ukDate, logDayNumber } from '../utils/aiDraftsCommits.js';
 import { readDraftSettings, saveDraftSettings, DRAFTS_TIMEZONE } from '../utils/aiDraftsSettings.js';
-import { scheduleDraftsJob, getDraftsJob } from '../scheduler.js';
+import { scheduleDraftsJob, getDraftsJob, runScheduledDraft, isDraftRunning } from '../scheduler.js';
 
 const router = Router();
 
@@ -51,6 +52,7 @@ async function draftsView() {
     source:    s.source,
     nextRunAt: next instanceof Date ? next.toISOString() : null,
     lastRun:   s.lastRun,
+    running:   isDraftRunning(),
   };
 }
 
@@ -137,6 +139,33 @@ router.put('/schedule', aiBlogRateLimit, resolveUser, authenticate, noStore, val
   }
 });
 
+// Admin: Draft now (#696) — run the nightly drafts job straight away. It runs
+// even when the nightly switch is off (the switch controls the schedule, not
+// the button). Generation can take minutes (Ollama, then Anthropic), longer
+// than nginx waits for a reply, so the run is started and the route answers
+// 202 at once; the card polls GET /schedule until running is false and shows
+// lastRun. One run at a time: 409 while a run (timer or button) is going.
+router.post('/schedule/run-now', aiBlogRateLimit, resolveUser, authenticate, noStore, async (req, res, next) => {
+  try {
+    if (isDraftRunning()) {
+      logger.warn('[ai-drafts] draft now refused — a run is already in progress');
+      return res.status(409).json({ error: 'A drafts run is already in progress. Wait for it to finish.' });
+    }
+    const startedAt = new Date();
+    // Not awaited: runScheduledDraft sets its running flag before its first
+    // await, so a second request from here on gets the 409 above
+    runScheduledDraft({ now: startedAt, trigger: 'button' })
+      .then(({ result }) => logger.info({ result, startedAt: startedAt.toISOString() }, `[ai-drafts] draft now finished — result=${result}`))
+      .catch((err) => logger.error({ err: err.message }, '[ai-drafts] draft now crashed — see the run lines above'));
+    logger.info({ startedAt: startedAt.toISOString() }, '[ai-drafts] draft now started by admin');
+    await logAudit(req, 'ai_blog.draft_now', 'ai-blog', null, { startedAt: startedAt.toISOString() });
+    res.status(202).json({ started: true, startedAt: startedAt.toISOString(), ...(await draftsView()) });
+  } catch (err) {
+    logger.error({ err: err.message }, '[ai-drafts] draft now could not start');
+    next(err);
+  }
+});
+
 // Public: single AI dev blog post by slug
 router.get('/:slug', aiBlogRateLimit, resolveUser, publicCache(300), async (req, res, next) => {
   try {
@@ -214,8 +243,13 @@ router.put('/:id', aiBlogRateLimit, resolveUser, authenticate, validate(UpdatePo
 router.post('/generate', aiBlogRateLimit, resolveUser, authenticate, async (req, res, next) => {
   const { context } = req.body || {};
   try {
-    const { title, body_markdown } = await generateAiBlogPost(context || null, 'route');
-    res.json({ title, body_markdown });
+    // Today's real dev-day number (#696), or none: never a guessed one
+    const today = ukDate(new Date());
+    const history = await readDevDays();
+    const dayNumber = dayNumberFor(today, history.days);
+    logDayNumber({ date: today, dayNumber, source: history.source, caller: 'route', devDays: history.days.length });
+    const { title, body_markdown } = await generateAiBlogPost(context || null, 'route', { dayNumber });
+    res.json({ title: composeDraftTitle(title, dayNumber), body_markdown, dayNumber });
   } catch (err) {
     // Provider not available — 503; all other fetch errors bubble as 502
     if (err.message?.includes('No AI provider available')) {

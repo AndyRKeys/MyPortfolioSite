@@ -10,7 +10,9 @@
  *                 edit, filter and delete a Workspace task; write, preview,
  *                 pin, search, filter and delete a Workspace note; add,
  *                 copy, search, filter and delete a Workspace snippet; add,
- *                 open, search and delete a Workspace bookmark.
+ *                 open, search and delete a Workspace bookmark; add a
+ *                 Workspace routine, run it now, tick its task (the routine
+ *                 moves on), pause, resume and delete it.
  *
  * Auth: mints a short-lived admin JWT from JWT_SECRET and injects it into
  * localStorage.adminToken — no passkey ceremony needed. This is a listed
@@ -68,8 +70,12 @@ const TEST_SNIPPET = `${TEST_PREFIX} Workspace snippet`;
 const TEST_SNIPPET_BODY = '  docker compose ps\n<script>window.e2eXss=1</script><img src=x onerror="window.e2eXss=1">\n\tdone';
 const TEST_BOOKMARK = `${TEST_PREFIX} Workspace bookmark`;
 const TEST_BOOKMARK_URL = 'https://example.com/e2e-bookmark';
+const TEST_ROUTINE = `${TEST_PREFIX} Workspace routine`;
 
-const testToken = jwt.sign({ userId: 'e2e-test' }, JWT_SECRET, { expiresIn: '5m' });
+// No userId: audit_log.user_id must match a real user, so audit rows record
+// `sub` as the actor instead, and the Activity page names it (#683)
+const E2E_ACTOR = 'admin-e2e';
+const testToken = jwt.sign({ sub: E2E_ACTOR }, JWT_SECRET, { expiresIn: '5m' });
 
 // ── Counters ──────────────────────────────────────────────────────────────────
 
@@ -178,6 +184,7 @@ async function deleteTestData(browser) {
   await checkAndDelete(`${baseUrl}/api/workspace/notes`, `${baseUrl}/api/workspace/notes`);
   await checkAndDelete(`${baseUrl}/api/workspace/snippets`, `${baseUrl}/api/workspace/snippets`);
   await checkAndDelete(`${baseUrl}/api/workspace/bookmarks`, `${baseUrl}/api/workspace/bookmarks`);
+  await checkAndDelete(`${baseUrl}/api/workspace/routines`, `${baseUrl}/api/workspace/routines`);
   await checkAndDelete(`${baseUrl}/api/workspace/tags`, `${baseUrl}/api/workspace/tags`);
   await cleanupPage.close();
 }
@@ -239,12 +246,23 @@ try {
   let statsSystemReply = null;
   // I7b (#615): GET /api/audit is answered with this when set
   let auditReply = null;
+  // I7c (#684): every GET /api/audit URL, to check the Security filter's query
+  const auditRequests = [];
   // I5i (#605): GET /api/ai-blog/schedule is answered with this when set. PUTs to
   // it are ALWAYS answered here, never sent: a real save would change when (and
   // whether) the dev site generates its nightly AI drafts
-  let aiDraftsReply = null;
+  let aiDraftsReply = null;     // an object, or a function returning one per GET
   let aiDraftsPutReply = null;
   const aiDraftsRequests = [];
+  // I5k (#696): POST /api/ai-blog/schedule/run-now WITH a login is ALWAYS
+  // answered here (409 unless set), never sent: a real Draft now would call
+  // the AI model and save a real draft on every dev deploy. Without a login
+  // it goes to the server, which must answer 401 (nothing can start).
+  let aiDraftsRunReply = null;
+  const aiDraftsRunRequests = [];
+  // I5j (#682): GET /api/ai-blog/all (the admin AI Dev Blog list) is answered
+  // with this when set (read-only route; real data is used otherwise)
+  let aiBlogAllReply = null;
   await page.setRequestInterception(true);
   page.on('request', (req) => {
     const aiLabPath = new URL(req.url()).pathname.replace(/\/+$/, '');
@@ -271,6 +289,12 @@ try {
       }
     }
     const reqPath = new URL(req.url()).pathname.replace(/\/+$/, '');
+    if (reqPath === '/api/ai-blog/schedule/run-now' && req.headers().authorization) {
+      aiDraftsRunRequests.push({ method: req.method() });
+      const reply = aiDraftsRunReply || { status: 409, body: { error: 'A drafts run is already in progress. Wait for it to finish.' } };
+      req.respond({ status: reply.status, contentType: 'application/json', body: JSON.stringify(reply.body) });
+      return;
+    }
     if (reqPath === '/api/ai-blog/schedule') {
       if (req.method() !== 'GET') {
         aiDraftsRequests.push({ method: req.method(), body: req.postData() || '' });
@@ -279,9 +303,14 @@ try {
         return;
       }
       if (aiDraftsReply) {
-        req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(aiDraftsReply) });
+        const view = typeof aiDraftsReply === 'function' ? aiDraftsReply() : aiDraftsReply;
+        req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(view) });
         return;
       }
+    }
+    if (aiBlogAllReply && req.method() === 'GET' && reqPath === '/api/ai-blog/all') {
+      req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(aiBlogAllReply) });
+      return;
     }
     if (statsJobsReply && req.method() === 'GET' && reqPath === '/api/stats/jobs') {
       req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(statsJobsReply) });
@@ -295,6 +324,7 @@ try {
       req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(statsSystemReply) });
       return;
     }
+    if (req.method() === 'GET' && reqPath === '/api/audit') auditRequests.push(req.url());
     if (auditReply && req.method() === 'GET' && reqPath === '/api/audit') {
       req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(auditReply) });
       return;
@@ -475,6 +505,7 @@ try {
     ['Notes page', '/admin/workspace/notes.html', '#note-search'],
     ['Snippets page', '/admin/workspace/snippets.html', '#snippet-search'],
     ['Bookmarks page', '/admin/workspace/bookmarks.html', '#bookmark-search'],
+    ['Routines page', '/admin/workspace/routines.html', '#routine-search'],
   ]) {
     consoleErrors.length = 0;
     await page.goto(`${baseUrl}${path}`, { waitUntil: 'networkidle0', timeout: 20000 });
@@ -1006,16 +1037,22 @@ try {
     const realSystem = await page.$eval('#system-cpu', n => n.textContent);
     interact('Server card (real) — CPU, memory meter and the rest fill from /api/stats/system', /cores/.test(realSystem), realSystem);
     const realRows = await page.$$eval('#jobs-table tr[data-job]', rows => rows.map(r => r.dataset.job));
-    interact('Scheduled jobs (real) — every job has a row', ['backup', 'ai-drafts', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'settings'].every(id => realRows.includes(id)), JSON.stringify(realRows));
+    interact('Scheduled jobs (real) — every job has a row', ['backup', 'ai-drafts', 'routines', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'security', 'settings'].every(id => realRows.includes(id)), JSON.stringify(realRows));
+    const realSecurity = await page.$eval('#jobs-table tr[data-job="security"]', tr => tr.textContent).catch(() => '');
+    interact('Security row (real, #684) — shows the 24-hour counts', /Last 24 h: \d+ failed, \d+ blocked, \d+ rate limited/.test(realSecurity), realSecurity);
 
     statsJobsReply = jobsView('dev', [
       jobRow('backup', 'Prod backup', 'fail', 'failed', { failedParts: 'db', note: 'Covers prod only' }, new Date().toISOString()),
       jobRow('ai-drafts', 'AI blog drafts', 'off', 'off'),
+      jobRow('routines', 'Workspace routines', 'ok', 'ok', { time: '00:05', source: 'default', created: 2, checked: 5 }, new Date().toISOString()),
       jobRow('tls-cert', '<img src=x onerror=alert(1)>', 'ok', 'ok', { daysLeft: 74 }),
       jobRow('deploy-daemon', 'Deploy daemon', 'ok', 'ok', { heartbeatAgeSeconds: 8, queued: 0, oldestQueuedSeconds: null }),
       jobRow('containers', 'Containers', 'fail', 'containers-down', { total: 7, running: 6, problems: 'ollama:exited' }, new Date().toISOString()),
       jobRow('ai-lab', 'AI Lab daemon', 'ok', 'ok', { heartbeatAgeSeconds: 12, sessionRunning: false, windows: 0 }),
       jobRow('log-rotate', 'Log rotation', 'ok', 'ok', {}, new Date().toISOString()),
+      jobRow('security', 'Security (login alerts)', 'fail', 'alert-failed', { failed24h: 4, blocked24h: 2, rateLimited24h: 1,
+        lastAction: 'auth.login_failed', lastReason: 'invalid_token', lastMethod: 'email_magic_link', channel: 'webhook', emailFallback: true,
+        webhookError: 'timeout', lastSendResult: 'failed', lastSendChannel: null, lastSendAt: new Date().toISOString() }, new Date().toISOString()),
       jobRow('settings', 'Settings (env vars)', 'fail', 'partial', { missing: [], partial: ['OUTLOOK_REFRESH_TOKEN'], optionalUnset: ['GITHUB_TOKEN'], email: 'smtp', serviceSecretReused: false }),
       jobRow('dev-cert', 'Dev certificate renewal', 'unknown', 'missing'),
     ]);
@@ -1039,6 +1076,13 @@ try {
       rows.settings?.badge === 'Failed' && /not set: OUTLOOK_REFRESH_TOKEN/.test(rows.settings.text) && /email via SMTP/.test(rows.settings.text)
         && /optional, not set: GITHUB_TOKEN/.test(rows.settings.text), JSON.stringify(rows.settings));
     interact('Scheduled jobs — AI drafts switched off shows Off', rows['ai-drafts']?.badge === 'Off', JSON.stringify(rows['ai-drafts']));
+    interact('Security row (#684) — alerts failing shows Failed (red) with the counts, last attempt and the webhook error',
+      rows.security?.badge === 'Failed' && /job-state-fail/.test(rows.security.cls) && /could not be sent/.test(rows.security.text)
+        && /Last 24 h: 4 failed, 2 blocked, 1 rate limited/.test(rows.security.text) && /failed login \(invalid_token\)/.test(rows.security.text)
+        && /webhook error: timeout/.test(rows.security.text), JSON.stringify(rows.security));
+    interact('Scheduled jobs — Workspace routines shows OK, what the last run did and its time (#552)',
+      rows.routines?.badge === 'OK' && /2 tasks created/.test(rows.routines.text) && /5 active routines checked/.test(rows.routines.text)
+        && /Daily at 00:05 UK/.test(rows.routines.text), JSON.stringify(rows.routines));
     const imgs = await page.$$eval('#jobs-card img', els => els.length);
     smoke('Scheduled jobs — a hostile label renders as text (no <img> in the card)', imgs === 0 && /<img src=x/.test(rows['tls-cert']?.text || ''));
     const storage = await page.evaluate(() => ({
@@ -1157,6 +1201,118 @@ try {
   } finally {
     aiDraftsReply = null;
     aiDraftsPutReply = null;
+  }
+
+  // ── I5k: Draft now button (#696) ─────────────────────────────────────────
+  // Draft now with a login is ALWAYS answered by the interceptor (see above):
+  // the E2E runs on every dev deploy and must never call the AI model or pile
+  // up real drafts. The route itself (saved / skipped / failed / 409 / 401 /
+  // audit) is covered by tests/routes/ai-blog-draft-now.test.js. One real
+  // request is sent: without a login, which the server must refuse (401).
+  console.log('\n▶️  I5k — Draft now button (runs intercepted)');
+  const runCard = () => page.evaluate(() => ({
+    btnText: document.getElementById('ai-drafts-run-btn')?.textContent || '',
+    btnDisabled: document.getElementById('ai-drafts-run-btn')?.disabled,
+    note: document.getElementById('ai-drafts-run-note')?.textContent || '',
+    result: document.getElementById('ai-drafts-run-result')?.textContent || '',
+    resultColor: document.getElementById('ai-drafts-run-result')?.style.color || '',
+    editBtn: !!document.getElementById('ai-drafts-run-edit'),
+    imgs: document.querySelectorAll('#ai-drafts-card img').length,
+  }));
+  const STARTED = '2027-01-14T10:00:00.000Z';
+  const viewWith = (running, lastRun) => ({
+    enabled: false, time: '23:59', timezone: 'Europe/London', source: 'db', nextRunAt: null, lastRun, running,
+  });
+  try {
+    await page.goto(`${baseUrl}/admin/ai-blog.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForFunction(() => { const b = document.getElementById('ai-drafts-run-btn'); return b && !b.disabled; }, { timeout: 10000 });
+    const idle = await runCard();
+    interact('Draft now — the button is on the Nightly AI drafts card and enabled', idle.btnText === 'Draft now' && idle.btnDisabled === false, JSON.stringify(idle));
+    interact('Draft now — says it runs even when off and covers the whole day',
+      /even when it is switched off/.test(idle.note) && /covers the whole of today/.test(idle.note), idle.note);
+
+    // The real route without a login: refused, nothing started
+    const unauthStatus = await page.evaluate(async () => (await fetch('/api/ai-blog/schedule/run-now', { method: 'POST' })).status);
+    smoke('Draft now (real) — POST /api/ai-blog/schedule/run-now without a login is 401', unauthStatus === 401, `status ${unauthStatus}`);
+
+    // A run already in progress: 409, the reason is shown, the button comes back
+    aiDraftsRunReply = null;
+    const sentBefore = aiDraftsRunRequests.length;
+    await page.click('#ai-drafts-run-btn');
+    await waitForText(page, '#ai-drafts-run-result', 'already in progress');
+    const busy = await runCard();
+    interact('Draft now — a 409 says a run is already in progress (intercepted, not sent)',
+      aiDraftsRunRequests.length === sentBefore + 1 && aiDraftsRunRequests.at(-1).method === 'POST' && busy.btnDisabled === false, JSON.stringify(busy));
+
+    // Started (202): the card polls GET /schedule; running, then a saved draft
+    let polls = 0;
+    aiDraftsReply = () => (++polls === 1 ? viewWith(true, null)
+      : viewWith(false, { result: 'saved', at: STARTED, draftId: 900003 }));
+    aiDraftsRunReply = { status: 202, body: { started: true, startedAt: STARTED, ...viewWith(true, null) } };
+    await page.click('#ai-drafts-run-btn');
+    await waitForText(page, '#ai-drafts-run-result', 'Drafting');
+    const working = await runCard();
+    interact('Draft now — shows it is working and disables the button while it runs', working.btnDisabled === true && /Drafting/.test(working.btnText), JSON.stringify(working));
+    await waitForText(page, '#ai-drafts-run-result', 'Draft saved', 20000);
+    const saved = await runCard();
+    interact('Draft now — a saved run says "Draft saved" with an Edit draft button', saved.editBtn && saved.btnDisabled === false, JSON.stringify(saved));
+
+    // A failed run shows the reason, as text
+    polls = 0;
+    aiDraftsReply = () => (++polls === 1 ? viewWith(true, null)
+      : viewWith(false, { result: 'failed', at: STARTED, error: '<img src=x onerror=alert(1)> No AI provider available' }));
+    await page.click('#ai-drafts-run-btn');
+    await waitForText(page, '#ai-drafts-run-result', 'Failed', 20000);
+    const failed = await runCard();
+    interact('Draft now — a failed run shows the reason in red', /No AI provider available/.test(failed.result) && /error/.test(failed.resultColor), JSON.stringify(failed));
+    smoke('Draft now — a hostile error renders as text (no <img> in the card)', failed.imgs === 0 && /<img src=x/.test(failed.result), JSON.stringify(failed));
+  } catch (e) {
+    interact('Draft now — button', false, e.message);
+  } finally {
+    aiDraftsReply = null;
+    aiDraftsRunReply = null;
+  }
+
+  // ── I5j: AI Dev Blog list shows a text preview per post (#682) ─────────────
+  // The list is stubbed: a draft with a Markdown excerpt, and one whose excerpt
+  // is hostile HTML, which must render as text.
+  console.log('\n📝 I5j — AI Dev Blog list previews (list stubbed)');
+  try {
+    aiBlogAllReply = [{
+      id: 900001, title: 'E2E preview draft', slug: 'e2e-preview-draft', post_date: '2027-01-14',
+      published_at: null, created_at: '2027-01-14T23:59:00.000Z',
+      excerpt: '_We fixed the **deploy** page._\n\n## What we worked on\n\n- Read [the logs](https://example.com/x)\n',
+    }, {
+      id: 900002, title: 'E2E hostile excerpt', slug: 'e2e-hostile-excerpt', post_date: '2027-01-13',
+      published_at: '2027-01-13T23:59:00.000Z', created_at: '2027-01-13T23:59:00.000Z',
+      excerpt: '<img src=x onerror=alert(1)> and <script>window.__e2eXss = 1</script>',
+    }];
+    await page.goto(`${baseUrl}/admin/ai-blog.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForFunction(() => document.querySelectorAll('#ai-blog-admin-list .ai-blog-preview').length >= 2, { timeout: 10000 });
+    const rows = await page.evaluate(() => ({
+      previews: [...document.querySelectorAll('#ai-blog-admin-list .saved-memory-row')].map((row) => ({
+        title: row.querySelector('strong')?.textContent || '',
+        preview: row.querySelector('.ai-blog-preview')?.textContent || '',
+        lines: (() => {
+          const p = row.querySelector('.ai-blog-preview');
+          if (!p) return 0;
+          return Math.round(p.getBoundingClientRect().height / parseFloat(getComputedStyle(p).lineHeight || '16'));
+        })(),
+      })),
+      imgs: document.querySelectorAll('#ai-blog-admin-list img').length,
+      scripts: document.querySelectorAll('#ai-blog-admin-list script').length,
+      xss: window.__e2eXss === 1,
+    }));
+    const [draftRow, hostileRow] = rows.previews;
+    interact('AI Dev Blog list — a draft shows a plain-text preview under its title',
+      draftRow?.title === 'E2E preview draft' && draftRow.preview === 'We fixed the deploy page. Read the logs', JSON.stringify(draftRow));
+    interact('AI Dev Blog list — the preview is at most two lines', rows.previews.every((r) => r.lines <= 2), JSON.stringify(rows.previews));
+    smoke('AI Dev Blog list — a hostile excerpt renders as text (no <img>/<script> added, nothing ran)',
+      rows.imgs === 0 && rows.scripts === 0 && !rows.xss && /<img src=x onerror=alert\(1\)>/.test(hostileRow?.preview || ''), JSON.stringify(rows));
+  } catch (e) {
+    interact('AI Dev Blog list — text previews', false, e.message);
+  } finally {
+    aiBlogAllReply = null;
   }
 
   // ── I5f: AI Lab page (#642) ──────────────────────────────────────────────
@@ -1434,6 +1590,25 @@ try {
     interact('Search — results container populated', false, e.message);
   }
 
+  // ── I7a (#683): the test's own audited actions are recorded, with its actor ──
+  // I1–I4 created and deleted TEST_TITLE / TEST_TRAVEL; their rows must name
+  // E2E_ACTOR. Before #683 these inserts failed (user_id is a UUID column).
+  console.log('\n📋 I7a — activity log records the test as its actor');
+  try {
+    await page.goto(`${baseUrl}/admin/activity.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForFunction(
+      (title, actor) => [...document.querySelectorAll('#activity-tbody tr')].some((tr) =>
+        tr.querySelector('.activity-detail')?.textContent.includes(title)
+        && tr.querySelector('.activity-user')?.textContent.trim() === actor),
+      { timeout: 10000 },
+      TEST_TITLE, E2E_ACTOR,
+    );
+    interact(`Activity log — the test's post row is recorded with actor ${E2E_ACTOR}`, true);
+  } catch (e) {
+    const seen = await page.$$eval('#activity-tbody tr', (trs) => trs.slice(0, 5).map((tr) => tr.textContent.replace(/\s+/g, ' ').trim())).catch(() => []);
+    interact(`Activity log — the test's post row is recorded with actor ${E2E_ACTOR}`, false, `${e.message} — first rows: ${JSON.stringify(seen)}`);
+  }
+
   // ── I7: activity log shows entries written by I1–I4 (#154/#155) ──────────
   console.log('\n📋 I7 — activity log has entries');
   await page.goto(`${baseUrl}/admin/activity.html`, { waitUntil: 'networkidle0', timeout: 20000 });
@@ -1471,6 +1646,48 @@ try {
       imgs === 0 && users[2] === '<img src=x onerror=window.e2eXss=1>', JSON.stringify({ imgs, actor: users[2] }));
   } catch (e) {
     interact('Activity log — names service tokens', false, e.message);
+  } finally {
+    auditReply = null;
+  }
+
+  // ── I7c (#684): the Security filter asks for login security events only ───
+  console.log('\n🔐 I7c — activity log Security filter');
+  try {
+    // Real data first: the filter answers and every row is a login security event
+    await page.goto(`${baseUrl}/admin/activity.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    auditRequests.length = 0;
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/audit') && r.url().includes('type=security'), { timeout: 10000 }),
+      page.click('[data-activity-filter="security"]'),
+    ]);
+    await page.waitForFunction(() => !/Loading/.test(document.getElementById('activity-tbody')?.textContent || ''), { timeout: 8000 });
+    const realActions = await page.$$eval('#activity-tbody .activity-badge', (els) => els.map((e) => e.getAttribute('title')));
+    const allowed = ['auth.login_failed', 'auth.login_blocked', 'auth.rate_limited'];
+    interact('Activity Security filter (real) — asks for type=security and shows only failed/blocked/rate-limited logins',
+      auditRequests.some((u) => new URL(u).searchParams.get('type') === 'security') && realActions.every((a) => allowed.includes(a)),
+      JSON.stringify({ requests: auditRequests, realActions }));
+    const active = await page.$eval('[data-activity-filter="security"]', (b) => b.classList.contains('active'));
+    interact('Activity Security filter — its button is marked active', active, `active: ${active}`);
+
+    // Stubbed rows: method, reason, masked email, limiter and IP in the detail column
+    const at = new Date().toISOString();
+    auditReply = [
+      { id: 's1', action: 'auth.login_blocked', entity_type: null, entity_id: null, ip: '203.0.113.7', created_at: at, username: null,
+        detail: { method: 'email_magic_link', reason: 'not_admin_email', email: 'j***@g***.com' } },
+      { id: 's2', action: 'auth.rate_limited', entity_type: null, entity_id: null, ip: '198.51.100.2', created_at: at, username: null,
+        detail: { limiter: 'email-verify', method: 'POST', path: '/api/auth/email/verify' } },
+      { id: 's3', action: 'auth.login_failed', entity_type: null, entity_id: null, ip: '203.0.113.7', created_at: at, username: null,
+        detail: { method: 'passkey', reason: '<img src=x onerror=window.e2eXss=1>' } },
+    ];
+    await page.click('[data-activity-filter="security"]');
+    await page.waitForFunction(() => /j\*\*\*@g\*\*\*\.com/.test(document.getElementById('activity-tbody')?.textContent || ''), { timeout: 8000 });
+    const details = await page.$$eval('#activity-tbody td.activity-detail', (tds) => tds.map((td) => td.textContent));
+    const imgs = await page.$$eval('#activity-tbody img', (els) => els.length);
+    interact('Activity Security filter — rows show method, reason, masked email, limiter and IP; a hostile reason stays text',
+      /email_magic_link · not_admin_email · j\*\*\*@g\*\*\*\.com · IP 203\.0\.113\.7/.test(details[0]) && /limit email-verify/.test(details[1])
+        && /IP 198\.51\.100\.2/.test(details[1]) && imgs === 0 && /<img src=x/.test(details[2]), JSON.stringify({ details, imgs }));
+  } catch (e) {
+    interact('Activity Security filter', false, e.message);
   } finally {
     auditReply = null;
   }
@@ -1811,6 +2028,116 @@ try {
     interact('Workspace bookmark — deleted', true);
   } catch (e) {
     interact('Workspace bookmark', false, e.message);
+  }
+
+  // ── I12: a Workspace routine from start to finish (#552) ─────────────────
+  // Create → Run now → the task appears in Tasks with a routine badge → tick
+  // it → next due moves on a month (from the due date, clamped to month end)
+  // → pause and resume → delete. Run now is used rather than the daily job,
+  // so the test doesn't depend on the time of day.
+  console.log('\n↻ I12 — Workspace routine');
+  try {
+    const ukDay = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+    const today = ukDay(new Date());
+    // The next due date a month on, as routineSchedule.js works it out
+    const [y, m, d] = today.split('-').map(Number);
+    const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+    const nextMonth = new Date(Date.UTC(y, m, Math.min(d, lastDay)));
+    const expectedNext = nextMonth.toISOString().slice(0, 10);
+    const readRoutine = (title) => page.evaluate(async (token, t) => {
+      const r = await fetch('/api/workspace/routines', { headers: { Authorization: `Bearer ${token}` } });
+      return (await r.json()).find(x => x.title === t) || null;
+    }, testToken, title);
+
+    await page.goto(`${baseUrl}/admin/workspace/routines.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.click('#new-routine');
+    await page.waitForSelector('.item-editor [data-field="interval_unit"]', { timeout: 5000 });
+    await fillItemEditor({ title: TEST_ROUTINE, interval_count: '1', next_due: today, lead_days: '0' }, TEST_TAG);
+    await page.select('.item-editor [data-field="interval_unit"]', 'month');
+    const created = awaitItemRequest('POST', 'routines');
+    await page.click('.item-editor button[type=submit]');
+    const createRes = await created;
+    if (!createRes.ok()) throw new Error(`create failed: HTTP ${createRes.status()} ${await createRes.text()}`);
+    await waitForRow('.routine-title', TEST_ROUTINE);
+    const shown = await page.evaluate((t) => {
+      const row = [...document.querySelectorAll('.routine-row')].find(r => r.querySelector('.routine-title')?.textContent === t);
+      return { interval: row.querySelector('.routine-interval')?.textContent, run: !!row.querySelector('.routine-run') };
+    }, TEST_ROUTINE);
+    interact('Workspace routine — created, shown as "Every month" with Run now', shown.interval === 'Every month' && shown.run, JSON.stringify(shown));
+
+    const ran = awaitItemRequest('POST', 'routines/');
+    await page.evaluate((t) => {
+      const row = [...document.querySelectorAll('.routine-row')].find(r => r.querySelector('.routine-title')?.textContent === t);
+      row.querySelector('.routine-run').click();
+    }, TEST_ROUTINE);
+    const runRes = await ran;
+    const runBody = await runRes.json();
+    interact('Workspace routine — Run now creates the task', runRes.status() === 201 && runBody.created === true
+      && runBody.task?.due_date === today, `HTTP ${runRes.status()} ${JSON.stringify(runBody)}`);
+    await page.waitForFunction((t) => {
+      const row = [...document.querySelectorAll('.routine-row')].find(r => r.querySelector('.routine-title')?.textContent === t);
+      return row && row.querySelector('.routine-task-link') && !row.querySelector('.routine-run');
+    }, { timeout: 10000 }, TEST_ROUTINE);
+    // A second Run now (straight to the API) must not make a second task
+    const again = await page.evaluate(async (token, id) => {
+      const r = await fetch(`/api/workspace/routines/${id}/run-now`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+      return { status: r.status, created: (await r.json()).created };
+    }, testToken, runBody.routine.id);
+    interact('Workspace routine — Run now again makes no second task', again.status === 200 && again.created === false, JSON.stringify(again));
+
+    // The task is on the Tasks page, due today, with a routine badge
+    await page.goto(`${baseUrl}/admin/workspace/tasks.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForFunction((t) => [...document.querySelectorAll('.task-title')].filter(el => el.textContent === t).length === 1,
+      { timeout: 10000 }, TEST_ROUTINE);
+    const task = await page.evaluate((t) => {
+      const title = [...document.querySelectorAll('.task-title')].find(el => el.textContent === t);
+      const row = title.closest('li');
+      return { group: title.closest('ul').previousElementSibling?.textContent, badge: row.querySelector('.routine-badge')?.textContent };
+    }, TEST_ROUTINE);
+    interact('Workspace routine — its task is in Tasks under Today, with a routine badge',
+      task.group === 'Today' && task.badge === '↻ Routine', JSON.stringify(task));
+
+    const ticked = page.waitForResponse(r => r.request().method() === 'PATCH' && r.url().includes('/api/workspace/tasks/'), { timeout: 10000 });
+    await page.click(`input[aria-label="Done: ${TEST_ROUTINE}"]`);
+    const tickRes = await ticked;
+    if (!tickRes.ok()) throw new Error(`tick failed: HTTP ${tickRes.status()}`);
+    const after = await readRoutine(TEST_ROUTINE);
+    interact('Workspace routine — ticking the task moves next due on a month', after?.next_due === expectedNext
+      && after.last_done_at && !after.open_task_id, `next_due ${after?.next_due}, expected ${expectedNext}`);
+
+    await page.goto(`${baseUrl}/admin/workspace/routines.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await waitForRow('.routine-title', TEST_ROUTINE);
+    const paused = awaitItemRequest('PATCH', 'routines/');
+    await page.evaluate((t) => {
+      const row = [...document.querySelectorAll('.routine-row')].find(r => r.querySelector('.routine-title')?.textContent === t);
+      row.querySelector('.routine-toggle').click();
+    }, TEST_ROUTINE);
+    if ((await (await paused).json()).active !== false) throw new Error('pause did not save');
+    await page.waitForFunction((t) => {
+      const row = [...document.querySelectorAll('.routine-row')].find(r => r.querySelector('.routine-title')?.textContent === t);
+      return row?.classList.contains('is-paused') && row.querySelector('.routine-toggle')?.textContent === 'Resume';
+    }, { timeout: 10000 }, TEST_ROUTINE);
+    const resumed = awaitItemRequest('PATCH', 'routines/');
+    await page.evaluate((t) => {
+      const row = [...document.querySelectorAll('.routine-row')].find(r => r.querySelector('.routine-title')?.textContent === t);
+      row.querySelector('.routine-toggle').click();
+    }, TEST_ROUTINE);
+    if ((await (await resumed).json()).active !== true) throw new Error('resume did not save');
+    interact('Workspace routine — paused and resumed', true);
+
+    await page.evaluate((t) => {
+      const row = [...document.querySelectorAll('.routine-row')].find(r => r.querySelector('.routine-title')?.textContent === t);
+      row.querySelector('.routine-title').click();
+    }, TEST_ROUTINE);
+    await page.waitForSelector('.item-editor .btn-delete', { timeout: 5000 });
+    const deleted = awaitItemRequest('DELETE', 'routines');
+    await page.click('.item-editor .btn-delete');   // the confirm() is accepted above
+    const deleteRes = await deleted;
+    if (!deleteRes.ok()) throw new Error(`delete failed: HTTP ${deleteRes.status()}`);
+    await waitForRow('.routine-title', TEST_ROUTINE, false);
+    interact('Workspace routine — deleted', true);
+  } catch (e) {
+    interact('Workspace routine', false, e.message);
   }
 
   // S-final: no unhandled JS exceptions fired during interactions (#397)

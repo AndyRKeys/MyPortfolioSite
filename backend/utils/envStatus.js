@@ -22,12 +22,15 @@ const SMTP_LOGIN = ['SMTP_USER', 'SMTP_PASS'];
 // Each switches one feature on; unset is a legitimate choice
 export const OPTIONAL_ENV = [
   'ERROR_WEBHOOK_URL',   // error alerts to a webhook
+  'SECURITY_WEBHOOK_URL', // login alerts to a Home Assistant webhook (#684); unset = email only
   'SERVICE_KEY',         // regression runner's rate-limit exemption
   'SERVICE_JWT_SECRET',  // scoped service tokens: deploy webhook, regression run (#615)
   'ANTHROPIC_API_KEY',   // AI drafts fallback when Ollama is down
   'GITHUB_TOKEN',        // higher GitHub API limit for the scheduler
   'GITHUB_READ_TOKEN',   // AI Lab GitHub card (#654); unset shares 60 req/h with the homepage widget
   'ALLOW_TEST_RUNNER_TOKENS', // test-runner tokens off the dev site (#615); unset = dev only
+  'WORKSPACE_ROUTINE_SCHEDULE', // Workspace routines daily job time (#552); unset runs it at 00:05 UK
+  'DEPLOY_REPORT_EMAIL', // deploy report email all|failures|off, read by deploy.sh (#689); unset = all
 ];
 
 const isSet = (env, k) => env[k] !== undefined && env[k] !== null && String(env[k]).trim() !== '';

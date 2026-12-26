@@ -11,7 +11,9 @@
 #
 # --insecure   Pass -k to curl (required for self-signed dev certs).
 # --token      Token to use directly (skips minting; the test-runner scope
-#              checks are skipped, as the token's scope is unknown).
+#              checks are skipped, as the token's scope is unknown). For manual
+#              runs only: the value is on this script's own command line. The
+#              deploy never passes it.
 # --service    Docker Compose service name to mint the token in (default: backend).
 
 set -euo pipefail
@@ -72,6 +74,25 @@ if [ -z "$BASE_URL" ]; then
   exit 1
 fi
 
+# ── Secret headers (#690) ────────────────────────────────────────────────────────
+# Secrets never go on a command line: any process on the host can read one
+# through `ps` or /proc/<pid>/cmdline. The service key and the test-runner
+# token reach curl as `-H @file` (curl 7.55+), one header per file, in a 0700
+# folder from mktemp -d that the EXIT trap removes. Files are written with the
+# printf builtin under umask 077 and never printed.
+
+SECRET_DIR=$(mktemp -d)
+chmod 700 "$SECRET_DIR"
+_cleanup_secrets() { [ -n "${SECRET_DIR:-}" ] && rm -rf "$SECRET_DIR"; return 0; }
+trap _cleanup_secrets EXIT
+# Signals end the script through exit, so the EXIT trap (and the clean-up) runs
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+
+# write_secret_header <file> <header line>: builtin only, so the value is never an argument
+write_secret_header() {
+  ( umask 077; printf '%s\n' "$2" > "$1" )
+}
+
 # ── Test-runner token (#615) ─────────────────────────────────────────────────────
 # Minted inside the backend container by backend/scripts/mint-test-token.js,
 # signed with SERVICE_JWT_SECRET: scope test-runner, 30 min. It can manage
@@ -119,9 +140,18 @@ if [ -n "$COMPOSE_FILE" ]; then
   fi
 fi
 
-# Array form so it expands to nothing when SERVICE_KEY is empty
+# Array form so it expands to nothing when SERVICE_KEY is empty. The header
+# files hold the secrets; the arrays hold only their paths (#690).
 SKEY_HEADER=()
-[ -n "$SERVICE_KEY" ] && SKEY_HEADER=(-H "X-Service-Key: $SERVICE_KEY")
+if [ -n "$SERVICE_KEY" ]; then
+  write_secret_header "$SECRET_DIR/service-key.hdr" "X-Service-Key: $SERVICE_KEY"
+  SKEY_HEADER=(-H "@$SECRET_DIR/service-key.hdr")
+fi
+AUTH_HEADER=()
+if [ -n "$TOKEN" ]; then
+  write_secret_header "$SECRET_DIR/token.hdr" "Authorization: Bearer $TOKEN"
+  AUTH_HEADER=(-H "@$SECRET_DIR/token.hdr")
+fi
 
 # ── Docker bridge gateway detection (#410) ───────────────────────────────────────
 # When curl connects to the host via loopback (e.g. 127.0.0.1:443 on prod),
@@ -174,7 +204,7 @@ reset_rate_limits() {
   fi
 }
 
-trap 'rm -f "$TMPFILE" "$TMPERR"; reset_rate_limits' EXIT
+trap 'rm -f "$TMPFILE" "$TMPERR"; _cleanup_secrets; reset_rate_limits' EXIT
 
 check() {
   local name="$1" method="$2" url="$3" expect_status="$4" expect_body="${5:-}"
@@ -227,7 +257,7 @@ check_auth() {
   fi
 
   check "$name" "$method" "$url" "$expect_status" "$expect_body" \
-    -H "Authorization: Bearer $TOKEN" "${extra[@]}"
+    "${AUTH_HEADER[@]}" "${extra[@]}"
 }
 
 # Like check_auth, but only with a token minted here and accepted by this site:
@@ -239,7 +269,7 @@ check_runner_refused() {
     SKIP=$((SKIP + 1))
     return
   fi
-  check "$name" "$method" "$url" 403 "scope" -H "Authorization: Bearer $TOKEN"
+  check "$name" "$method" "$url" 403 "scope" "${AUTH_HEADER[@]}"
 }
 
 # ── Header ───────────────────────────────────────────────────────────────────────
@@ -459,7 +489,7 @@ check_runner_refused "GET /api/auth/passkeys with the test-runner token returns 
 if [ "$TOKEN_ENABLED" = "false" ]; then
   check "POST /api/posts with a test-runner token is refused where they are off (403)" \
     POST "$BASE_URL/api/posts" 403 "not enabled" \
-    -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{}'
+    "${AUTH_HEADER[@]}" -H "Content-Type: application/json" -d '{}'
 fi
 
 say ""

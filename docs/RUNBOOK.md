@@ -234,9 +234,10 @@ If either fails, go to **Check logs** below.
 | AI Lab daemon | the AI Lab daemon (`claude-lab`) hasn't updated its status for over a minute. Claude itself being stopped is fine | `systemctl --user status claude-lab`; `journalctl --user -u claude-lab -n 50`; RUNBOOK §9 |
 | Log rotation | the 03:17 ops log rotation failed or hasn't run for 26 hours | `~/logs/log-rotate.log`; `crontab -l` for the `rotate-ops-logs.sh` line |
 | Settings (env vars) | a required var is missing, no email login is set, a group is half set (Details names the vars), or `SERVICE_JWT_SECRET` equals `JWT_SECRET` | `redact_env` on the `.env` (CLAUDE.md), then the backend's `environment:` block in `docker-compose.yml`; a change needs `docker compose up -d backend`. Optional vars listed as not set are fine |
+| Security (login alerts) | the last login alert couldn't be sent by webhook or email (`alert-failed`), the webhook failed and the alert went by email (`webhook-failed`, Details shows e.g. `webhook error: timeout`), `SECURITY_WEBHOOK_URL` is set but not usable (`webhook-invalid`), or nothing can send (`no-channel`). Failed attempts alone never turn it red; Details shows the 24-hour counts and the last one | [§13 Login security alerts](#13-login-security-alerts-684); `docker compose logs backend \| grep '\[security-alert\]'` |
 | Dev certificate renewal (dev only) | the 04:17 renew failed (Details names the step), hasn't run for 26 hours, or under 14 days are left | `~/logs/dev-cert-renew.log`; `bash scripts/infra/dev-cert.sh status` |
 
-Grey **No information** is not a failure: there is nothing to read yet. Examples: the backup status file appears once a release puts this code in the prod checkout and the 02:00 backup has run; the dev certificate row after the next renew; **Containers** and **Log rotation** until a clean prod deploy of `main` has installed their cron lines (`[deploy:ops-crons] status=ok`), then the next 5-minute check or 03:17 run. There is no health monitor row: the old `monitor.sh` cron monitor targeted the pre-Docker setup and was removed in #671. This page's Server, Storage and Containers rows, Glances with Home Assistant (#348) and Docker's restart policy cover what it did. **AI blog drafts** is grey until the first run after it was switched on, then shows the last run (see [§11](#11-nightly-ai-blog-drafts-605)). The **Server** card shows the whole server's CPU, load, memory, swap and uptime, read live from `/proc`. The dashboard warns on Server memory (≥ 90% used: `docker stats --no-stream` for the biggest container, then restart it), Server swap (≥ 50%) or Server load (5-minute load ≥ 2 per core: `top`, `docker stats`). A boot in the last 24 hours is highlighted but doesn't warn; check `journalctl -b -1 -n 50` for why it rebooted. The route logs `[stats/system] alert` with the figures. Storage figures are cached for 5 minutes. "N unreadable, not counted" under Uploads means folders the backend couldn't read (check their ownership). The routes log `[stats/jobs] job not ok`, `[stats/jobs] certificate probe failed` and `[stats/storage] part failed`, each with the reason.
+Grey **No information** is not a failure: there is nothing to read yet. Examples: the backup status file appears once a release puts this code in the prod checkout and the 02:00 backup has run; the dev certificate row after the next renew; **Containers** and **Log rotation** until a clean prod deploy of `main` has installed their cron lines (`[deploy:ops-crons] status=ok`), then the next 5-minute check or 03:17 run. There is no health monitor row: the old `monitor.sh` cron monitor targeted the pre-Docker setup and was removed in #671. This page's Server, Storage and Containers rows, Glances with Home Assistant (#348) and Docker's restart policy cover what it did. **AI blog drafts** is grey until the first run after it was switched on, then shows the last run (see [§11](#11-nightly-ai-blog-drafts-605)). **Workspace routines** shows the routines job's last run: it also runs at every backend start, so it fills in after a deploy (see [§12](#12-workspace-routines-552)). The **Server** card shows the whole server's CPU, load, memory, swap and uptime, read live from `/proc`. The dashboard warns on Server memory (≥ 90% used: `docker stats --no-stream` for the biggest container, then restart it), Server swap (≥ 50%) or Server load (5-minute load ≥ 2 per core: `top`, `docker stats`). A boot in the last 24 hours is highlighted but doesn't warn; check `journalctl -b -1 -n 50` for why it rebooted. The route logs `[stats/system] alert` with the figures. Storage figures are cached for 5 minutes. "N unreadable, not counted" under Uploads means folders the backend couldn't read (check their ownership). The routes log `[stats/jobs] job not ok`, `[stats/jobs] certificate probe failed` and `[stats/storage] part failed`, each with the reason.
 
 ---
 
@@ -350,6 +351,31 @@ This will:
 - Run automated backend tests and regression checks as part of the deploy (see **docs/TESTING.md**)
 
 If the script reports a failure, it will roll back; check the backend logs on the server.
+
+#### The deploy report email (#689)
+
+Every dev and prod deploy ends by emailing its report to `ADMIN_EMAIL`, whatever the verdict:
+
+| Subject | Means |
+|---|---|
+| `✅ <env> deploy COMPLETE — <branch>@<sha>` | Every check passed; the commit is serving |
+| `❌ <env> deploy FAILED — <branch>@<sha>` | A check failed and nothing was rolled back (or the rollback failed too) |
+| `↩️ <env> deploy ROLLED BACK <from> → <to>` | A check failed; `<to>`, the previous commit, is serving again |
+
+The body has the start and finish time (UK), the duration, every `[deploy:…]` line (the same rows as the report box), the run's warnings and failures (`[WARN]` / `[ERROR]` / `[FAIL]` lines and failed test names, first 100) and next steps the deploy printed, e.g. `sudo systemctl restart deploy-daemon` after `[deploy:daemon-install] restart=needed`. The full log stays on the server: `~/logs/{dev,prod}-deploy.log`.
+
+On prod the email is also the **mail delivery check**: no email after a prod deploy means magic-link and alert mail are broken too. The deploy log says why:
+
+```bash
+# The report email's status line from the last runs (dev: dev-deploy.log)
+grep '\[deploy:report-email\]' ~/logs/prod-deploy.log | tail -3
+# expect: [deploy:report-email] step=… status=ok verdict=COMPLETE
+# skipped reason=no-backend: the deploy failed before any backend ran; the log is the record
+# skipped reason=off / failures-only: DEPLOY_REPORT_EMAIL is turned down
+# failed reason=invalid_grant…: renew the Outlook token (§6)
+```
+
+It never changes the verdict or the exit code, and dry runs never mail. **Turning it down** (if dev mail gets noisy): set `DEPLOY_REPORT_EMAIL` in that environment's `.env` (`micro ~/MyPortfolioSite-dev/.env`) to `failures` (FAILED and ROLLED BACK only) or `off`; `all` is the default. The next deploy reads it, no restart needed. Leave prod on `all`, or you lose the mail check on clean deploys.
 
 ---
 
@@ -490,6 +516,7 @@ foreach ($n in 'JWT_SECRET','SERVICE_JWT_SECRET','SERVICE_KEY','DB_PASSWORD') { 
 | `OUTLOOK_REFRESH_TOKEN` | §6 above (`node scripts/generate-outlook-refresh-token.js` on Windows, with Docker Desktop stopped so port 3001 is free) |
 | `SMTP_PASS` | Mail provider → app passwords |
 | `ERROR_WEBHOOK_URL` | Delete and recreate the webhook (Discord/Slack) |
+| `SECURITY_WEBHOOK_URL` | Home Assistant → Settings → Automations → the login alert automation → its Webhook trigger: set a new webhook ID (the old URL stops working at once), then put the new URL in `.env` and `docker compose up -d backend` (§13) |
 
 `unauthorized_client … not enabled for consumers` from the Outlook script means the wrong ID was entered, or the app is in another directory or doesn't allow personal accounts. Use the **Application (client) ID** (it should match `grep ^OUTLOOK_CLIENT_ID= .env`), check _Switch directory_, and on the app's Overview check that _Supported account types_ includes personal Microsoft accounts.
 
@@ -695,7 +722,7 @@ docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB
 
 ### 11. Nightly AI blog drafts (#605)
 
-The backend generates an AI dev blog draft once a day (never published automatically) from the git commits and merged PRs since the last run. Control it on the admin **AI Dev Blog** page, **Nightly AI drafts** card: a switch and a daily time in UK time. Save takes effect straight away (the job is rescheduled in-process, no restart) and survives restarts and deploys. Dev and prod are set separately (each site's own database).
+The backend generates an AI dev blog draft once a day (never published automatically) from the git commits and merged PRs of the whole UK day it runs on, plus anything older since the last successful run (a missed or failed night, at most 7 days). Control it on the admin **AI Dev Blog** page, **Nightly AI drafts** card: a switch and a daily time in UK time. Save takes effect straight away (the job is rescheduled in-process, no restart) and survives restarts and deploys. Dev and prod are set separately (each site's own database).
 
 **Which setting wins:** `AI_BLOG_SCHEDULE` in `.env` is only the starting value. Until something is saved in the portal, a once-a-day value (`59 23 * * *`) means on at 23:59 UK time, and `off`, empty, invalid or any other pattern means off. Once saved, the portal settings always win and `.env` is ignored. The card says which one is in use. To go back to the `.env` value, delete the two saved keys (below) and restart the backend.
 
@@ -712,7 +739,61 @@ SQL
 docker compose logs backend | grep '\[ai-drafts\]' | tail -20
 ```
 
-**Logs to grep** (`[ai-drafts]`): `schedule loaded from db|env` and `job scheduled` (boot, with the time and next run), `setting changed by admin` and `rescheduled` (a save), `run started` (with the activity window), `activity collected`, `run finished — draft saved` / `— no git or PR activity`, `run skipped — switched off`, `run skipped — could not read settings from db`, `run failed — draft was not saved` (with the error), `could not record the run result`.
+**Where the commits come from (#682):** `/repo` in the backend container is the site's own checkout (`main` on prod), so each run first runs `git fetch --quiet --no-tags origin +refs/heads/dev:refs/remotes/origin/dev` and reads the commits from `origin/dev`. That way prod drafts include the day's work on `dev`, not just what has been released. The fetch only updates `origin/dev` and `FETCH_HEAD`; it never checks out, resets or changes the working tree or the current branch. git runs as the repo's owner, like the Deploy page's fetch (#627), so nothing in `.git` ends up owned by root. If the fetch or reading `origin/dev` fails (no network, GitHub down, a 30-second timeout, root-owned files in `.git`), the run warns `[ai-drafts] could not read origin/dev — falling back to the local checkout` with the step and reason, and uses the local `HEAD` log instead, so a draft is still written. Merged PR titles come from the GitHub API as before.
+
+```bash
+# Which source the last runs used, and how many commits each found
+docker compose logs backend | grep '\[ai-drafts\] activity collected' | tail -5
+# expected: "... — N commit(s) from origin/dev, M merged PR(s)"; "from local" means the fetch failed (see the warning just before it)
+docker compose logs backend | grep '\[ai-drafts\] could not read origin/dev' | tail -5
+```
+
+**Logs to grep** (`[ai-drafts]`): `schedule loaded from db|env` and `job scheduled` (boot, with the time and next run), `setting changed by admin` and `rescheduled` (a save), `run started — trigger=schedule|button` (with the activity window), `draft now started by admin` / `draft now finished — result=…` / `draft now refused — a run is already in progress` / `switched off, but Draft now runs anyway` (#696), `day number — N=… source=origin/dev|local|none`, `small day — asking for a short post`, `dev days: could not read origin/dev — falling back to the local checkout`, `activity collected — N commit(s) from origin/dev|local|none, M merged PR(s)`, `could not read origin/dev — falling back to the local checkout` (with `step` and `reason`), `local git log failed — skipping commit context`, `run finished — draft saved` / `— no git or PR activity`, `run skipped — switched off`, `run skipped — could not read settings from db`, `run failed — draft was not saved` (with the error), `could not record the run result`.
+
+**Titles and the list (#682):** a draft whose reply opened with a `---` line used to be titled `---`; the parser now skips leading `---` and blank lines and never uses a dashes-only title (with no title at all, the run names it `Dev Session — <first commit subject>`). The admin **All entries** list shows a two-line plain-text preview of each post under its title, so you can see what a draft says without opening it.
+
+**Draft now (#696):** the **Draft now** button on the same card runs the job straight away, the same way the nightly run does (fetch `dev`, the commits and merged PRs of the whole UK day plus anything older left uncovered, generate, save an unpublished draft). It runs even when the switch is off: the switch only controls the schedule. Every run starts at UK midnight at the latest, so a Draft now at 10:00 doesn't shorten the nightly run, and deleting the day's draft then pressing Draft now redoes the whole day (it saves a second draft if the first wasn't deleted). One run at a time: while a run (timer or button) is going, the button gets 409 and starts nothing. The route (`POST /api/ai-blog/schedule/run-now`, audited `ai_blog.draft_now`) answers 202 at once, because generation can take minutes (Ollama up to `AI_GENERATE_TIMEOUT_MS`, 150 s by default, then the same again for the Anthropic fallback) and nginx would give up waiting; the card polls `GET /api/ai-blog/schedule` (`running`) every 5 s and shows the result, giving up after 15 minutes. If the card says it is still running, check the logs:
+
+```bash
+# Draft now: who started it, how it ended
+docker compose logs backend | grep -E '\[ai-drafts\] (draft now|run started|run finished|run failed|day number)' | tail -10
+# expected: "draft now started by admin", "run started — trigger=button", "day number — N=41 source=origin/dev", "run finished — draft saved …", "draft now finished — result=saved"
+```
+
+**Day numbers (#696):** a dev day is any UK date (Europe/London, committer date) with a commit on `dev`. Day N is the number of distinct dev days on `origin/dev` up to and including the day the post covers, read from git each time (nothing is stored), so dev and prod always agree (2026-12-26 is Day 41). The backend sets the number: the title is `Day N — <the model's short description>` and the slug `ai-dev-day-N-<YYYY-MM-DD>`; any number the model writes is dropped. A nightly or Draft now draft is numbered and dated for the latest dev day in its window (normally the run's own date). Generate with AI uses today's number. A day with one or two commits gets a short "small day" post. If git can't be read, or the day has no commit on `dev` yet, the title has no `Day N` (never a guessed one) and `[ai-drafts] day number — N=none source=… (reason …)` says why. To see the numbers git gives:
+
+```bash
+# Day number for a date, from origin/dev, as the backend works it out
+docker compose exec -T backend node --input-type=module -e "import { readDevDays, dayNumberFor } from './utils/aiDraftsCommits.js'; const h = await readDevDays(); console.log(h.source, h.days.length, dayNumberFor('2026-12-26', h.days))"
+# expected (2026-12-26): origin/dev 41 41 — or later counts as more dev days pass
+```
+
+**One-off: fill the missing dev days and renumber the series (#697).** The regenerated series (seeded 2026-12-25) skipped five commit days (2026-05-26, 07-02, 07-12, 07-16, 07-29), so every post from 2026-05-27 is numbered too low. `backend/scripts/ai-blog-dev-days.js` fixes that: it writes an unpublished small-day draft for each dev day between the first and last series post that has none (from that day's commits, Ollama first, then Anthropic), and renumbers the title's `Day N` and the slug of series posts (`ai-dev-day-<N>-<YYYY-MM-DD>` only) to the real numbers. Other AI blog posts are never touched (e.g. `day-24-wrapping-up-holiday-release` or `pairing-with-claude`: delete those by hand). It is a dry run unless given `--apply`. It refuses (writes nothing, lists the rows, exits 1) if any post it would change is published, two series posts share a date or a slug is taken, and refuses with exit 2 if it can't read `origin/dev`. All drafts are generated first, then everything is written in one transaction. A second run plans nothing. **Run it on dev first, then on prod after the release that contains it.** On prod, publish nothing past Day 16 until it has run.
+
+```bash
+# Prod: cd ~/MyPortfolioSite (dev: cd ~/MyPortfolioSite-dev, and skip the backup)
+cd ~/MyPortfolioSite
+# 1. Backup first (prod): the nightly backup script, run now; check it ends without [db-backup] ERROR
+./scripts/backup/db-backup.sh && ls -lt ~/backups/prod/ | head -3
+# 2. Dry run: prints the plan, changes nothing
+docker compose exec -T backend node scripts/ai-blog-dev-days.js
+# expected: "dev days on origin/dev: 41 …" (or more), 5 INSERT lines (Day 17 2026-05-26, Day 25 07-02, Day 30 07-12,
+# Day 32 07-16, Day 35 07-29), RENAME lines Day 17 → 18 … Day 35 → 40, then
+# "plan — inserts=5 renames=19 skipped=0 blocked=0 conflicts=0" and "dry run — nothing changed"
+# 3. Apply (a few minutes: five AI generations, then one transaction)
+docker compose exec -T backend node scripts/ai-blog-dev-days.js --apply
+# expected: five "generating small-day draft Day N …" lines, then "applied — inserted=5 renamed=19"
+# 4. Run again: nothing left to do
+docker compose exec -T backend node scripts/ai-blog-dev-days.js
+# expected: "plan — inserts=0 renames=0 …" and "nothing to do — the series already matches the dev days"
+# 5. Check the series
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT post_date, slug, title, published_at IS NOT NULL AS published
+  FROM posts WHERE post_type = 'ai-blog' AND slug LIKE 'ai-dev-day-%' ORDER BY post_date;
+SQL
+```
+
+If it stops with `refusing: N published post(s) would change`, unpublish those posts in the admin AI Dev Blog page (or fix them by hand) and run it again. If the AI generation fails (`failed — nothing written: No AI provider available …`), start Ollama or set `ANTHROPIC_API_KEY` and run it again. To undo an applied run, restore the backup from step 1 (docs/BACKUP.md).
 
 **The Stats page row** reads the same settings: **Off** when switched off, grey **No information** until the first run while on, **OK** after a saved draft or a run with no activity, red **Failed** after a failed run (usually no AI provider: Ollama down and no `ANTHROPIC_API_KEY`). Switch it off in the portal if a site has no AI provider.
 
@@ -723,6 +804,112 @@ docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB
 DELETE FROM app_settings WHERE key IN ('ai_blog_schedule_enabled', 'ai_blog_schedule_time');
 SQL
 docker compose restart backend
+```
+
+### 12. Workspace routines (#552)
+
+A routine on the admin **Workspace → Routines** page is a recurring chore (every N days, weeks or months). When it comes due (its next due date, less its lead days) the backend adds it to **Tasks**, with the routine's title, details and tags and a **↻ Routine** badge. Ticking that task moves the routine on to its next due date, counted from the due date, not the day it was done. A paused routine makes no tasks; **Run now** adds the task for the next due date straight away, paused or not.
+
+**How it runs:** one job in the backend (`backend/utils/routinesJob.js`, registered at boot through `scheduler.js`), daily at 00:05 UK time, and once more each time the backend starts, so a day the server was down is caught up. Each routine gets at most one task per due date: the database refuses a second (unique `routine_id, routine_due` index), so running the job twice, two runs at once, or a restart half way through never makes a duplicate. Change the time with `WORKSPACE_ROUTINE_SCHEDULE` in `.env` (a once-a-day cron `M H * * *`, UK time; `off` stops the daily job, Run now still works; anything else logs a warning and uses 00:05), then `docker compose up -d backend` (a `restart` doesn't reload `.env`).
+
+**Reminders:** none yet. Push reminders when a routine's task is made come with #549 (push notifications); the place they go is marked `TODO(#549)` in `routinesJob.js`. Until then the task appears in Tasks and the dashboard's **Due now** list.
+
+**Did the job run?** The Stats page **Workspace routines** row: **OK** with how many tasks the last run made and how many active routines it checked, red **Failed** with the error, red after 26 hours without a run, **Off** when `WORKSPACE_ROUTINE_SCHEDULE=off`. From the server:
+
+```bash
+# Dev (prod: cd ~/MyPortfolioSite)
+cd ~/MyPortfolioSite-dev
+# Each run: started, a line per task made, finished with the counts (or failed with the error)
+docker compose logs backend | grep '\[scheduler/routines\]' | tail -20
+# expect after a boot: "job scheduled" (time, nextRunAt), "run started" trigger=boot, "run finished — N active routine(s) checked, M task(s) created"
+# The last run as the Stats page sees it, and the routines with their next due dates
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT value, updated_at FROM app_settings WHERE key = 'workspace_routines_last_run';
+SELECT title, interval_count, interval_unit, next_due, lead_days, active FROM workspace_routines ORDER BY next_due;
+SQL
+```
+
+**Logs to grep** (`[scheduler/routines]`): `job scheduled`, `run started` (trigger `schedule` or `boot`, UK date), `task created` (routine and task ids, due date; never details), `run finished` (checked, due, created, alreadyThere), `run skipped — the previous run is still going`, `run failed — no tasks were created by this run` (with the error), `could not record the run result`, `WORKSPACE_ROUTINE_SCHEDULE is not a once-a-day …`, `daily job switched off`. The routes log `[workspace/routines] Created|Updated|Deleted`, `Run now — task created|task already there`, and `Task done — next due date moved on` (from, to). The activity log has `workspace.routine.*` rows with titles only, including `workspace.routine.task` (actor `routines-job`) for each task the job made.
+
+**A routine's task was deleted, not ticked:** the routine still has the same next due date, so the next run makes the task again. To skip a due date, tick the task (or edit the routine's next due date).
+
+### 13. Login security alerts (#684)
+
+The backend tells you when someone tries to log in: every failed login, a magic-link request for an email that isn't `ADMIN_EMAIL`, an auth rate-limit hit, and a successful login from an IP or browser not seen in the last 90 days. What's sent and why: [SECURITY.md → Login security alerts](SECURITY.md#login-security-alerts-684). Alerts go to `SECURITY_WEBHOOK_URL` (Home Assistant → phone notification) and fall back to email to `ADMIN_EMAIL` when it's unset or fails. A burst gives one alert straight away and one summary 15 minutes later.
+
+**Set up the Home Assistant webhook (once per site):**
+
+1. Home Assistant → Settings → Automations & scenes → Create automation → ⋮ → Edit in YAML, and paste (replace the phone's notify service):
+
+   ```yaml
+   alias: andykeys.me login alert
+   mode: queued
+   triggers:
+     - trigger: webhook
+       webhook_id: "<long random id: HA suggests one; treat it as a password>"
+       allowed_methods: [POST]
+       local_only: true   # the server is on the home network; keeps the id off the internet
+   actions:
+     - action: notify.mobile_app_<your_phone>
+       data:
+         title: "{{ trigger.json.title }}"
+         message: "{{ trigger.json.message }}"
+         data:
+           url: "{{ trigger.json.link }}"           # iOS: tap opens the Activity page
+           clickAction: "{{ trigger.json.link }}"   # Android
+   ```
+
+   The JSON also carries `kind` (`failure`, `summary`, `login`), `event`, `method`, `reason`, `ip`, `browser`, `count`, `time` (UK) and `site`, if you want conditions (e.g. a different sound for `kind: login`).
+2. Save. The webhook URL is `http://<HA LAN IP>:8123/api/webhook/<webhook_id>`. Plain http is accepted only for a LAN or local host; anything else must be https.
+3. On the server, add it to the site's `.env` (never paste it into a command line, chat or log; `redact_env` hides it):
+
+   ```bash
+   # Dev (prod: cd ~/MyPortfolioSite)
+   cd ~/MyPortfolioSite-dev
+   micro .env          # SECURITY_WEBHOOK_URL=http://<HA LAN IP>:8123/api/webhook/<webhook_id>
+   docker compose up -d backend     # restart alone doesn't reload .env
+   # Confirm it reached the container without printing it
+   docker compose exec backend sh -c 'test -n "$SECURITY_WEBHOOK_URL" && echo set || echo unset'
+   # A bad URL is reported at startup (never the value)
+   docker compose logs backend | grep 'SECURITY_WEBHOOK_URL is not usable' || echo 'no warning'
+   ```
+
+**Test an alert** (dev shown; prod is the same at `https://andykeys.me`, which you may prefer not to):
+
+```bash
+# A magic-link login with a made-up token: one "Failed login" alert within seconds
+curl -sk -X POST https://localhost:3001/api/auth/email/verify -H 'Content-Type: application/json' -d '{"token":"not-a-real-token"}'
+# expect {"error":"Invalid or expired link"}, then a phone notification (or an email to ADMIN_EMAIL with no webhook)
+# What the backend did with it
+docker compose logs --since 2m backend | grep '\[security-alert\]'
+# expect: [security-alert] sent — event=auth.login_failed channel=webhook   (or channel=email)
+```
+
+A second failure within 15 minutes is held for the summary (`summarised — event=… pending=N`), so the next test arrives up to 15 minutes later; `docker compose restart backend` clears the in-memory flood state if you want to test again at once.
+
+**If alerts don't arrive:** check the Stats **Security (login alerts)** row and the log lines:
+
+| Log line | Meaning |
+|---|---|
+| `failed — event=… channel=webhook reason=timeout` | HA didn't answer in 5 s: is it up, is the IP right? Falls back to email |
+| `failed — … reason=http-<code>` | HA (or a proxy in front of it) refused the request, e.g. `http-405` when the trigger doesn't allow POST |
+| `sent — … channel=webhook` but no notification | Home Assistant answers 200 even for a webhook id it doesn't know, so a wrong id or a disabled automation looks sent: check the id, that the automation is on, and its trace (Automations → ⋮ → Traces) |
+| `failed — … reason=ECONNREFUSED` / `ENOTFOUND` | Wrong host or port, or a hostname the container can't resolve: use the LAN IP |
+| `failed — … reason=invalid-url` | `SECURITY_WEBHOOK_URL` isn't https or a LAN http URL; startup also warned |
+| `failed — event=… channel=email — alert not delivered` | Email failed too (Outlook token? see §6); the Stats row is red |
+| `suppressed — … reason=no-channel` | No webhook and no email settings: nothing can send |
+| `suppressed — event=summary … reason=hourly-cap` | Over 6 failure alerts this hour: carried into the next summary |
+| `suppressed — event=auth.login … reason=known-ip-and-browser` | A login from a known IP and browser: no alert, by design |
+
+The full trail is on the Activity page's **Security** filter (failed, blocked and rate-limited logins with method, reason, masked email, limiter and IP), or:
+
+```bash
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT created_at, action, detail, ip FROM audit_log
+ WHERE action IN ('auth.login_failed', 'auth.login_blocked', 'auth.rate_limited', 'auth.login')
+ ORDER BY created_at DESC LIMIT 20;
+SELECT value, updated_at FROM app_settings WHERE key = 'security_alerts_last_send';
+SQL
 ```
 
 ---

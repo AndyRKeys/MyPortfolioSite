@@ -14,9 +14,8 @@ LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../deploy" && pwd)"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-PASS=0; FAIL=0
-pass() { PASS=$((PASS+1)); echo "  ✅ $1"; }
-fail() { FAIL=$((FAIL+1)); echo "  ❌ $1"; }
+# shellcheck source=scripts/tests/lib-common.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-common.sh"
 assert_eq() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 (expected '$3', got '$2')"; fi; }
 
 # ── Fixture repo: c1 (old good) → c2 (previously deployed) → c3 (new, failing)
@@ -154,5 +153,4 @@ sed -n '/^if \[ -n "\$ROLLBACK_SHA" \]; then/,/^fi/p' "$DEPLOY_SH" | grep -q "pr
   && pass "manual --rollback path prints the rolled-back verdict" || fail "manual --rollback path does not use print_rolled_back_verdict"
 
 echo
-echo "Passed: $PASS  Failed: $FAIL"
-[ "$FAIL" -eq 0 ]
+test_summary

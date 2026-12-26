@@ -62,7 +62,15 @@ const env = (over = {}) => ({ ...fullEnv(), DEPLOY_ENV: 'prod', SITE_HOST: 'andy
 // The AI drafts settings (#605) come from app_settings; a stub stands in for the DB
 const drafts = (over = {}) => ({ enabled: true, time: '23:59', source: 'env', lastRun: null, coveredUntil: null, ...over });
 const draftsReader = (over = {}) => async () => drafts(over);
-const read = (over = {}) => readJobStatuses({ now: NOW, logsDir, queueDir, aiLabDir, certProbe: certOk, env: env(), aiDrafts: draftsReader(), ...over });
+// The routines job's schedule and last run (#552) also come from app_settings
+const routinesStatus = (lastRun = null, schedule = {}) => async () => ({
+  schedule: { enabled: true, time: '00:05', cron: '5 0 * * *', source: 'default', ...schedule }, lastRun,
+});
+// Login security status (#684) comes from audit_log and app_settings; a stub stands in
+const securityStatus = async () => ({ counts: { failed: 0, blocked: 0, rateLimited: 0 }, last: null, lastSend: null });
+const read = (over = {}) => readJobStatuses({
+  now: NOW, logsDir, queueDir, aiLabDir, certProbe: certOk, env: env(), aiDrafts: draftsReader(), routines: routinesStatus(), security: securityStatus, ...over,
+});
 const row = (res, id) => res.jobs.find((j) => j.id === id);
 
 beforeEach(() => {
@@ -100,15 +108,15 @@ describe('readStatusFile', () => {
 });
 
 describe('rows and their order', () => {
-  it('prod: backup, ai-drafts, tls-cert, deploy-daemon, containers, ai-lab, log-rotate (no dev-cert)', async () => {
+  it('prod: backup, ai-drafts, routines, tls-cert, deploy-daemon, containers, ai-lab, log-rotate (no dev-cert)', async () => {
     const res = await read();
-    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'settings']);
+    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'routines', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'security', 'settings']);
     expect(res.env).toBe('prod');
     expect(res.generatedAt).toBe(new Date(NOW).toISOString());
   });
   it('dev adds dev-cert last', async () => {
     const res = await read({ env: env({ DEPLOY_ENV: 'dev' }) });
-    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'settings', 'dev-cert']);
+    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'routines', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'security', 'settings', 'dev-cert']);
   });
   it('every row has id, label, state, reason, lastRunAt and details', async () => {
     for (const j of (await read()).jobs) {
@@ -191,6 +199,38 @@ describe('ai-drafts row (#605: the portal setting and the last run)', () => {
   });
 });
 
+describe('routines row (#552: the daily Workspace routines job)', () => {
+  const ran = (over = {}) => ({ result: 'ok', at: iso(NOW - 2 * H), trigger: 'schedule', checked: 3, due: 1, created: 1, ...over });
+
+  it('nothing run yet → unknown, no result recorded, time shown', async () => {
+    const r = row(await read(), 'routines');
+    expect(r).toMatchObject({ state: 'unknown', reason: 'no-result-recorded', label: 'Workspace routines', lastRunAt: null });
+    expect(r.details).toMatchObject({ time: '00:05', source: 'default' });
+  });
+  it('ran in the last 26 hours → ok with what it did', async () => {
+    const r = row(await read({ routines: routinesStatus(ran()) }), 'routines');
+    expect(r).toMatchObject({ state: 'ok', reason: 'ok', lastRunAt: iso(NOW - 2 * H), details: { created: 1, checked: 3 } });
+  });
+  it('last ran 27 hours ago → fail stale', async () => {
+    const res = await read({ routines: routinesStatus(ran({ at: iso(NOW - 27 * H) })) });
+    expect(row(res, 'routines')).toMatchObject({ state: 'fail', reason: 'stale' });
+    expect(res.anyFailed).toBe(true);
+  });
+  it('last run failed → fail with the error', async () => {
+    const r = row(await read({ routines: routinesStatus({ result: 'failed', at: iso(NOW - H), error: 'ECONNREFUSED' }) }), 'routines');
+    expect(r).toMatchObject({ state: 'fail', reason: 'failed', details: { error: 'ECONNREFUSED' } });
+  });
+  it('WORKSPACE_ROUTINE_SCHEDULE=off → off', async () => {
+    const r = row(await read({ routines: routinesStatus(ran(), { enabled: false, time: null, source: 'off' }) }), 'routines');
+    expect(r).toMatchObject({ state: 'off', reason: 'off' });
+  });
+  it('status unreadable → unknown, other rows still present', async () => {
+    const res = await read({ routines: async () => { throw new Error('ECONNREFUSED'); } });
+    expect(row(res, 'routines')).toMatchObject({ state: 'unknown', reason: 'settings-unreadable' });
+    expect(row(res, 'backup')).toBeTruthy();
+  });
+});
+
 describe('tls-cert row', () => {
   it('89 days left → ok', async () => {
     expect(row(await read(), 'tls-cert')).toMatchObject({ state: 'ok', details: { daysLeft: 89 } });
@@ -202,7 +242,7 @@ describe('tls-cert row', () => {
   it('probe fails → unknown unreachable, other rows still present', async () => {
     const res = await read({ certProbe: async () => { throw new Error('timeout'); } });
     expect(row(res, 'tls-cert')).toMatchObject({ state: 'unknown', reason: 'unreachable' });
-    expect(res.jobs).toHaveLength(8);
+    expect(res.jobs).toHaveLength(10);
   });
   it('probes nginx on 443 for prod and 3001 for dev, with the site name', async () => {
     const calls = [];

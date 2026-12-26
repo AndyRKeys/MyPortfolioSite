@@ -16,6 +16,7 @@ import { exemptIfServiceAccount } from '../utils/serviceKey.js';
 import { sendMagicLink } from '../utils/email.js';
 import { logger }   from '../utils/logger.js';
 import { logAudit } from '../utils/audit.js';
+import { notifyAuthFailure, notifyLogin, maskEmail, shortUserAgent } from '../utils/securityAlerts.js';
 import {
   validate,
   EmailSendSchema,
@@ -282,6 +283,7 @@ router.post('/passkey/login/finish', passkeyRateLimit, validate(PasskeyLoginFini
     );
     if (!challengeRow.rows.length) {
       await logAudit(req, 'auth.login_failed', null, null, { method: 'passkey', reason: 'invalid_challenge' });
+      notifyAuthFailure(req, { event: 'auth.login_failed', method: 'passkey', reason: 'invalid_challenge' });
       return res.status(400).json({ error: 'Invalid or expired challenge' });
     }
     await pool.query('DELETE FROM webauthn_challenges WHERE session_key = $1', [sessionKey]);
@@ -296,6 +298,7 @@ router.post('/passkey/login/finish', passkeyRateLimit, validate(PasskeyLoginFini
     );
     if (!passkeyRow.rows.length) {
       await logAudit(req, 'auth.login_failed', null, null, { method: 'passkey', reason: 'unknown_credential' });
+      notifyAuthFailure(req, { event: 'auth.login_failed', method: 'passkey', reason: 'unknown_credential' });
       return res.status(400).json({ error: 'Unknown credential' });
     }
 
@@ -318,6 +321,7 @@ router.post('/passkey/login/finish', passkeyRateLimit, validate(PasskeyLoginFini
 
     if (!verification.verified) {
       await logAudit(req, 'auth.login_failed', null, null, { method: 'passkey', reason: 'verification_failed' });
+      notifyAuthFailure(req, { event: 'auth.login_failed', method: 'passkey', reason: 'verification_failed' });
       return res.status(401).json({ error: 'Authentication failed' });
     }
 
@@ -327,7 +331,10 @@ router.post('/passkey/login/finish', passkeyRateLimit, validate(PasskeyLoginFini
     ]);
 
     const token = signJWT({ id: passkey.user_id, email: passkey.email, username: passkey.username });
-    await logAudit(req, 'auth.login', 'user', passkey.user_id, { method: 'passkey' }, { userId: passkey.user_id });
+    // browser: for the login alert's "seen before" check (#684)
+    const auditId = await logAudit(req, 'auth.login', 'user', passkey.user_id,
+      { method: 'passkey', browser: shortUserAgent(req.headers['user-agent']) }, { userId: passkey.user_id });
+    notifyLogin(req, { userId: passkey.user_id, method: 'passkey', auditId });
     res.json({ token, user: { id: passkey.user_id, email: passkey.email, username: passkey.username } });
   } catch (err) {
     logger.error({ err }, '[auth] passkey login finish failed');
@@ -358,6 +365,10 @@ router.post('/email/send', emailRateLimit, validate(EmailSendSchema), async (req
     // Gate magic link to admin email only — prevents email bombing/enumeration
     if (normalizedEmail !== normalizedAdmin) {
       logger.info('[auth/email/send] Gate blocked — submitted email does not match ADMIN_EMAIL');
+      // Audited and alerted with a masked email only (#684)
+      const masked = maskEmail(normalizedEmail);
+      await logAudit(req, 'auth.login_blocked', null, null, { method: 'email_magic_link', reason: 'not_admin_email', email: masked });
+      notifyAuthFailure(req, { event: 'auth.login_blocked', method: 'email_magic_link', reason: 'not_admin_email', email: masked });
       return res.json({ sent: true });
     }
 
@@ -481,6 +492,7 @@ router.post('/email/verify', emailVerifyRateLimit, validate(EmailVerifySchema), 
         );
       }
       await logAudit(req, 'auth.login_failed', null, null, { method: 'email_magic_link', reason: 'invalid_token' });
+      notifyAuthFailure(req, { event: 'auth.login_failed', method: 'email_magic_link', reason: 'invalid_token' });
       return res.status(400).json({ error: 'Invalid or expired link' });
     }
 
@@ -488,7 +500,9 @@ router.post('/email/verify', emailVerifyRateLimit, validate(EmailVerifySchema), 
     logger.info({ userId: row.user_id }, '[auth/email/verify] Match — token consumed atomically; issuing JWT');
 
     const jwtToken = signJWT({ id: row.user_id, email: row.email, username: row.username });
-    await logAudit(req, 'auth.login', 'user', row.user_id, { method: 'email_magic_link' }, { userId: row.user_id });
+    const auditId = await logAudit(req, 'auth.login', 'user', row.user_id,
+      { method: 'email_magic_link', browser: shortUserAgent(req.headers['user-agent']) }, { userId: row.user_id });
+    notifyLogin(req, { userId: row.user_id, method: 'email_magic_link', auditId });
     res.json({ token: jwtToken, user: { id: row.user_id, email: row.email, username: row.username } });
   } catch (err) {
     // Log the failure reason (not the token) so crypt/DB errors are diagnosable.

@@ -172,6 +172,7 @@ init_log_banner() {
   # Record where this run starts in the (append-only) log so the final report
   # only includes checkpoints from THIS deploy, not every prior run.
   DEPLOY_LOG_START=$([ -f "$LOG_FILE" ] && wc -l < "$LOG_FILE" || echo 0)
+  DEPLOY_STARTED_AT=$(date +%s)  # start time for the report email (#689)
   # Always printed regardless of DEPLOY_QUIET — provides run context in all modes
   _print_box "${DEPLOY_CYAN}${DEPLOY_BOLD}" "🚀 ${title} — $(_deploy_timestamp)"
 }

@@ -10,10 +10,17 @@ const mockQuery = vi.hoisted(() => vi.fn());
 vi.mock('../../db/pool.js', () => ({ pool: { query: mockQuery } }));
 
 const defaultJob = () => ({ time: '23:59', nextRunAt: new Date('2026-12-25T23:59:00Z') });
-const sched = vi.hoisted(() => ({ scheduleDraftsJob: vi.fn(), getDraftsJob: vi.fn() }));
+const sched = vi.hoisted(() => ({
+  scheduleDraftsJob: vi.fn(), getDraftsJob: vi.fn(), runScheduledDraft: vi.fn(), isDraftRunning: vi.fn(() => false),
+}));
 vi.mock('../../scheduler.js', () => sched);
 
-vi.mock('../../utils/aiGenerate.js', () => ({ generateAiBlogPost: vi.fn() }));
+vi.mock('../../utils/aiGenerate.js', async (importOriginal) => ({ ...(await importOriginal()), generateAiBlogPost: vi.fn() }));
+// Day numbers (#696): no real git (in the backend container /repo is the live checkout)
+vi.mock('../../utils/aiDraftsCommits.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  readDevDays: vi.fn(async () => ({ days: [], commitsByDay: new Map(), source: 'none' })),
+}));
 
 import { createApp } from '../../app.js';
 import { generateAiBlogPost } from '../../utils/aiGenerate.js';
@@ -63,7 +70,7 @@ describe('GET /ai-blog/schedule', () => {
     expect(res.headers['cache-control']).toMatch(/no-store/);
     expect(res.body).toEqual({
       enabled: true, time: '23:59', timezone: 'Europe/London', source: 'env',
-      nextRunAt: '2026-12-25T23:59:00.000Z', lastRun: null,
+      nextRunAt: '2026-12-25T23:59:00.000Z', lastRun: null, running: false,
     });
   });
 
@@ -115,7 +122,8 @@ describe('PUT /ai-blog/schedule', () => {
     expect(sched.scheduleDraftsJob).not.toHaveBeenCalled(); // same time: the job stays as it is
     const [audit] = auditCalls();
     expect(audit[1][1]).toBe('ai_blog.schedule_update');
-    expect(JSON.parse(audit[1][4])).toEqual({ enabled: false, time: '23:59', previous: { enabled: true, time: '23:59', source: 'env' } });
+    // The test token's userId isn't a UUID, so audit.js records it as the actor (#683)
+    expect(JSON.parse(audit[1][4])).toEqual({ actor: 'test-user', enabled: false, time: '23:59', previous: { enabled: true, time: '23:59', source: 'env' } });
   });
 
   it('changing the time reschedules the job in-process (no restart)', async () => {
@@ -151,6 +159,6 @@ describe('Generate with AI still works when nightly drafts are off', () => {
     generateAiBlogPost.mockResolvedValueOnce({ title: 'T', body_markdown: 'b' });
     const res = await auth(request(app).post('/ai-blog/generate')).send({ context: 'x' });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ title: 'T', body_markdown: 'b' });
+    expect(res.body).toEqual({ title: 'T', body_markdown: 'b', dayNumber: null });
   });
 });

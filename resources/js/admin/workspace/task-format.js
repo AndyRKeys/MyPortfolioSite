@@ -19,11 +19,16 @@ export function formatDay(timestamp) {
     return DAY.format(new Date(timestamp));
 }
 
+// A YYYY-MM-DD date with its weekday, e.g. "Fri 8 Jan 2027"
+export function dayText(date) {
+    return `${WEEKDAY.format(new Date(date))} ${formatDay(date)}`;
+}
+
 export function dueText(task) {
     if (task.due_state === 'overdue') return `${plural(task.days_overdue, 'day')} overdue`;
     if (task.due_state === 'today') return 'Due today';
     if (!task.due_date) return '';
-    return `${WEEKDAY.format(new Date(task.due_date))} ${formatDay(task.due_date)}`;
+    return dayText(task.due_date);
 }
 
 // task.group is set to keep a task where it is after it's ticked

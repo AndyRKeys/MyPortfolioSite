@@ -12,6 +12,8 @@ import { escapeHtml } from '../utils/html.js';
 const ACTION_CLASS = {
   'auth.login':          'activity-success',
   'auth.login_failed':   'activity-danger',
+  'auth.login_blocked':  'activity-danger',
+  'auth.rate_limited':   'activity-warn',
   'post.create':         'activity-success',
   'post.publish':        'activity-success',
   'post.update':         'activity-info',
@@ -43,6 +45,13 @@ const ACTION_CLASS = {
   'workspace.bookmark.create': 'activity-success',
   'workspace.bookmark.update': 'activity-info',
   'workspace.bookmark.delete': 'activity-danger',
+  'workspace.routine.create': 'activity-success',
+  'workspace.routine.update': 'activity-info',
+  'workspace.routine.pause':  'activity-info',
+  'workspace.routine.resume': 'activity-info',
+  'workspace.routine.run':    'activity-success',
+  'workspace.routine.task':   'activity-success',
+  'workspace.routine.delete': 'activity-danger',
   'workspace.tag.rename':    'activity-info',
   'workspace.tag.delete':    'activity-danger',
   'seed.add':                'activity-success',
@@ -58,6 +67,8 @@ function actionClass(action) {
 const ACTION_ICON = {
   'auth.login':        '✓',
   'auth.login_failed': '✗',
+  'auth.login_blocked': '⊘',
+  'auth.rate_limited': '⏱',
   'post.create':       '+',
   'post.publish':      '▶',
   'post.update':       '✎',
@@ -89,6 +100,13 @@ const ACTION_ICON = {
   'workspace.bookmark.create': '+',
   'workspace.bookmark.update': '✎',
   'workspace.bookmark.delete': '✗',
+  'workspace.routine.create': '+',
+  'workspace.routine.update': '✎',
+  'workspace.routine.pause':  '⏸',
+  'workspace.routine.resume': '▶',
+  'workspace.routine.run':    '↻',
+  'workspace.routine.task':   '↻',
+  'workspace.routine.delete': '✗',
   'workspace.tag.rename':    '✎',
   'workspace.tag.delete':    '✗',
   'seed.add':                '+',
@@ -122,7 +140,16 @@ function absoluteTime(dateStr) {
 
 // ── Detail summary ────────────────────────────────────────────────────────────
 
-function detailSummary(detail) {
+// Login security events (#684): method, reason, masked email or limiter, and the IP
+function authSummary(r) {
+  const d = r.detail || {};
+  const parts = [d.method, d.reason, d.email, d.limiter && `limit ${d.limiter}`, d.browser, r.ip && `IP ${r.ip}`]
+    .filter((v) => typeof v === 'string' && v);
+  return parts.length ? escapeHtml(parts.join(' · ')) : '';
+}
+
+function detailSummary(detail, r = {}) {
+  if (typeof r.action === 'string' && r.action.startsWith('auth.')) return authSummary(r);
   if (!detail) return '';
   if (detail.title) return escapeHtml(detail.title);
   if (detail.sha)   return escapeHtml(detail.sha.slice(0, 8));
@@ -153,7 +180,7 @@ function renderRows(rows) {
     const icon    = actionIcon(r.action);
     const rel     = relativeTime(r.created_at);
     const abs     = absoluteTime(r.created_at);
-    const detail  = detailSummary(r.detail);
+    const detail  = detailSummary(r.detail, r);
     const entity  = r.entity_type ? escapeHtml(r.entity_type) : '';
     return `<tr class="${escapeHtml(cls)}">
       <td class="activity-ts" title="${escapeHtml(abs)}">${escapeHtml(rel)}</td>

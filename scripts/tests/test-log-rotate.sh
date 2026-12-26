@@ -12,9 +12,8 @@ OPS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../ops" && pwd)"
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-PASS=0; FAIL=0
-pass() { PASS=$((PASS+1)); echo "  ✅ $1"; }
-fail() { FAIL=$((FAIL+1)); echo "  ❌ $1"; }
+# shellcheck source=scripts/tests/lib-common.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-common.sh"
 assert() { if eval "$2"; then pass "$1"; else fail "$1  [$2]"; fi; }
 
 L="$WORK/test.log"
@@ -60,5 +59,4 @@ bash "$OPS_DIR/rotate-log.sh" >/dev/null 2>&1; rc=$?
 assert "no arguments → usage, exit 2" '[ "$rc" -eq 2 ]'
 
 echo
-echo "Passed: $PASS  Failed: $FAIL"
-[ "$FAIL" -eq 0 ]
+test_summary

@@ -1,8 +1,9 @@
-// Text and grouping used by the Workspace pages (#548).
+// Text and grouping used by the Workspace pages (#548, #552).
 // Usage: node --test scripts/tests/test-workspace-format.mjs   (Node 22 or later)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dueText, groupTasks, parseTags, extractLinks, countText, formatDay } from '../../resources/js/admin/workspace/task-format.js';
+import { dueText, dayText, groupTasks, parseTags, extractLinks, countText, formatDay } from '../../resources/js/admin/workspace/task-format.js';
+import { intervalText, nextDueText, leadText, routineCountText } from '../../resources/js/admin/workspace/routine-format.js';
 
 test('dueText says when a task is due', () => {
   assert.equal(dueText({ due_state: 'overdue', days_overdue: 1 }), '1 day overdue');
@@ -81,4 +82,30 @@ test('languagesOf lists each language once, sorted; byLanguage filters', () => {
   assert.deepEqual(languagesOf(items), ['bash', 'sql']);
   assert.equal(byLanguage(items, 'sql').length, 2);
   assert.equal(byLanguage(items, '').length, 4);
+});
+
+// ── Routines (#552)
+
+test('intervalText says how often a routine comes round', () => {
+  assert.equal(intervalText({ interval_unit: 'day', interval_count: 1 }), 'Every day');
+  assert.equal(intervalText({ interval_unit: 'week', interval_count: 2 }), 'Every 2 weeks');
+  assert.equal(intervalText({ interval_unit: 'month', interval_count: 3 }), 'Every 3 months');
+  assert.equal(intervalText({ interval_unit: 'day', interval_count: 60 }), 'Every 60 days');
+});
+
+test('nextDueText and dayText give the weekday and UK date', () => {
+  assert.equal(dayText('2027-01-08'), 'Fri 8 Jan 2027');
+  assert.equal(nextDueText({ next_due: '2027-02-28' }), 'Next due Sun 28 Feb 2027');
+});
+
+test('leadText is empty without lead days', () => {
+  assert.equal(leadText({ lead_days: 0 }), '');
+  assert.equal(leadText({ lead_days: 1 }), 'Task made 1 day early');
+  assert.equal(leadText({ lead_days: 7 }), 'Task made 7 days early');
+});
+
+test('routineCountText counts routines for the Workspace page', () => {
+  assert.equal(routineCountText({ active: 0, paused: 0 }), 'No routines yet');
+  assert.equal(routineCountText({ active: 1, paused: 0 }), '1 routine');
+  assert.equal(routineCountText({ active: 2, paused: 1 }), '3 routines, 1 paused');
 });

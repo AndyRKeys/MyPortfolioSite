@@ -1,6 +1,7 @@
 import { PostgresStore } from './postgresStore.js';
 import { exemptIfTrusted } from '../utils/serviceKey.js';
 import { logger } from '../utils/logger.js';
+import { notifyRateLimited, AUTH_LIMITERS } from '../utils/securityAlerts.js';
 
 // ── Shared rate-limiter options (#522 M2)
 // Single source of truth for the ~10-line options block previously duplicated
@@ -49,6 +50,9 @@ export function rateLimiterOptions({
         { keyType, limit, windowMs, method: req.method, path: req.originalUrl.split('?')[0], resetTime: req.rateLimit?.resetTime },
         `[rateLimit] Blocked — ${keyType} limit (${limit}/${Math.round(windowMs / 60000)} min) exceeded`,
       );
+      // Login alerts (#684): a block on an /api/auth/* limiter is audited and
+      // alerted, once per client per window. Never waits, never throws.
+      if (AUTH_LIMITERS.has(keyType)) notifyRateLimited(req, { keyType, limit });
       res.status(options.statusCode).json(options.message);
     },
   };
