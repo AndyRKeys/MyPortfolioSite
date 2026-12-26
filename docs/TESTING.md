@@ -282,6 +282,7 @@ npx vitest run --config vitest.db.config.js tests/db/push.db.test.js tests/db/se
 node --test scripts/tests/test-safe-path.mjs     # ?next= and notification taps: hostile shapes land on /admin/
 node --test scripts/tests/test-sw-push.mjs       # the worker's push, notificationclick and pushsubscriptionchange
 node --test scripts/tests/test-push-client.mjs   # decideResync, endpointHash (same as the server's), key helpers
+node --test scripts/tests/test-pwa-register.mjs  # a browser refusing service workers is not reported to client_errors; a real failure is, once
 # redact_env hides every VAPID var (and the other secret patterns)
 bash scripts/tests/test-redact-env.sh            # expect: Passed: 6  Failed: 0
 ```

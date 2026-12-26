@@ -16,6 +16,7 @@ on:
       - 'scripts/tests/test-safe-path.mjs'
       - 'scripts/tests/test-sw-push.mjs'
       - 'scripts/tests/test-push-client.mjs'
+      - 'scripts/tests/test-pwa-register.mjs'
       - 'docs/RUNBOOK.md'
       - 'scripts/config/**'
       - '.github/workflows/pwa.yml'
@@ -33,6 +34,7 @@ on:
       - 'scripts/tests/test-safe-path.mjs'
       - 'scripts/tests/test-sw-push.mjs'
       - 'scripts/tests/test-push-client.mjs'
+      - 'scripts/tests/test-pwa-register.mjs'
       - 'docs/RUNBOOK.md'
       - 'scripts/config/**'
       - '.github/workflows/pwa.yml'
@@ -61,3 +63,5 @@ jobs:
         run: node --test scripts/tests/test-sw-push.mjs
       - name: Admin push helpers (#549)
         run: node --test scripts/tests/test-push-client.mjs
+      - name: Service worker refusals stay out of the error log (#549)
+        run: node --test scripts/tests/test-pwa-register.mjs
