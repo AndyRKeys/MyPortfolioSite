@@ -110,10 +110,16 @@ Files moved to scripts/config/ in #130 but compose file wasn't updated.
 
 Co-Authored-By: <actual model name> <noreply@anthropic.com>"
 
-# One branch at a time for SECURITY work — do not run multiple
-# security (auth/tokens/secrets/rate-limit) branches in parallel;
-# finish + PR + merge one before starting the next. Ops/infra and
-# other work may parallelise freely.
+# SECURITY work may run in parallel only when it doesn't overlap:
+# each security branch declares its files and behaviour up front;
+# no two share a file (except adding own sections to docs, styles.css,
+# test-admin-e2e.js), and only one at a time may touch the shared
+# security core (routes/auth.js, middleware/authenticate.js,
+# utils/serviceToken.js, JWT/session/passkey handling, rate limiters,
+# nginx-security-headers.conf, .env/secret handling). Dev deploys and
+# merges of security PRs stay one at a time: each later one is updated
+# from the new dev and re-tested before it merges. Full rule: docs/AI.md.
+# Ops/infra and other work may parallelise freely.
 
 # Push and create PR
 # PR creation is the DEFAULT: once the branch is pushed and the work is
