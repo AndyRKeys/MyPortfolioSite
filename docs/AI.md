@@ -95,7 +95,14 @@ feature/* or fix/* (per GitHub issue)
 
 **Critical guardrails:**
 
-- **One branch at a time for security work.** Do not open or develop multiple branches simultaneously when the work touches security (auth, tokens, secrets, rate limiting). These changes are interdependent and easy to get subtly wrong in parallel — finish, PR, and get one merged before starting the next. Ops/infra and other work may proceed in parallel; this restriction is specific to security.
+- **Security work runs in parallel only when it doesn't overlap.** Security work is anything touching auth, tokens, secrets, rate limiting, crypto, CSP, or untrusted input reaching a shell. There's no fixed limit on how many security branches can be open. These conditions apply instead; they exist because several overlapping security changes at once made a login or token bug impossible to trace to one change.
+  1. **Declare the area first.** Before starting, each security branch states in its issue (or the lane brief) the files and behaviour it will touch.
+  2. **No shared files.** Two open security branches never touch the same file.
+  3. **The shared core is one at a time.** Only one open security branch at a time may touch the shared security core: `backend/routes/auth.js`, `backend/middleware/authenticate.js`, `backend/utils/serviceToken.js`, JWT, session or passkey handling, rate limiters, `scripts/config/nginx-security-headers.conf` (CSP), and `.env`/secret handling.
+  4. **Stay inside the declared area.** If a branch finds it needs a file outside that area, it stops and reports. It doesn't quietly widen the area, so the overlap check can run again.
+  5. **Deploy and merge one at a time.** Each security PR goes to dev, is verified and merged on its own. Any other open security branch is then updated from the new `dev`, and runs its full suite and a dev deploy again before it merges.
+
+  Ops/infra and other work may proceed in parallel freely.
 - **Always develop on a feature or fix branch** (`feature/issue-N-*` or `fix/issue-N-*`). Never commit directly to `dev` or `main`.
 - **Pull requests** go `feature|fix/* → dev` for integration testing and review.
 - **Release branches** go `release/YYYY-MM-DD → main` when you instruct the AI to prepare a release.
