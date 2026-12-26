@@ -26,9 +26,9 @@ function headOf(html) {
   return m ? m[1] : '';
 }
 
-function readManifest() {
-  const path = join(ROOT, 'manifest.webmanifest');
-  assert.ok(existsSync(path), 'manifest.webmanifest exists at the site root');
+function readManifest(name = 'manifest.webmanifest') {
+  const path = join(ROOT, name);
+  assert.ok(existsSync(path), `${name} exists at the site root`);
   return JSON.parse(readFileSync(path, 'utf8'));
 }
 
@@ -94,4 +94,26 @@ test('manifest icons exist at their declared sizes', () => {
 test('the favicon and apple-touch-icon files are the right size', () => {
   assert.equal(pngSize(join(ROOT, 'resources/img/icons/favicon-32.png')), '32x32');
   assert.equal(pngSize(join(ROOT, 'resources/img/icons/apple-touch-icon.png')), '180x180');
+});
+
+// ── The dev site's manifest (#549): an orange "AK dev" app, so it can't be mistaken for prod
+test('the dev manifest is the prod one with a dev name, orange theme and dev icons', () => {
+  const prod = readManifest();
+  const dev = readManifest('manifest.dev.webmanifest');
+  for (const field of ['id', 'start_url', 'scope', 'display', 'background_color']) {
+    assert.equal(dev[field], prod[field], field);
+  }
+  assert.equal(dev.short_name, 'AK dev');
+  assert.match(dev.name, /dev/);
+  assert.doesNotMatch(prod.name + prod.short_name, /dev/i);
+  assert.equal(dev.theme_color, '#ff8c00');
+  const has = (sizes, purpose) => dev.icons.some((i) => i.sizes === sizes && (i.purpose || 'any').split(' ').includes(purpose));
+  assert.ok(has('192x192', 'any') && has('512x512', 'any') && has('512x512', 'maskable'), 'dev icons: 192, 512, maskable 512');
+  for (const icon of dev.icons) {
+    assert.match(icon.src, /^\/resources\/img\/icons\/icon-dev-[a-z0-9-]+\.png$/);
+    const file = join(ROOT, icon.src);
+    assert.ok(existsSync(file), `${icon.src} exists`);
+    assert.equal(pngSize(file), icon.sizes, `${icon.src} is ${icon.sizes}`);
+  }
+  assert.equal(pngSize(join(ROOT, 'resources/img/icons/apple-touch-icon-dev.png')), '180x180');
 });

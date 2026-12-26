@@ -89,6 +89,9 @@ services:
       # (DEPLOY_VERSION changes), so it always picks up the current file.
       - ./index.html:/usr/share/nginx/html/index.html:ro
       - ./manifest.webmanifest:/usr/share/nginx/html/manifest.webmanifest:ro
+      # The dev site's manifest (#549). Mounted everywhere (prod and dev share this
+      # file) but only the dev and local nginx templates serve it.
+      - ./manifest.dev.webmanifest:/usr/share/nginx/html/manifest.dev.webmanifest:ro
       - ./sw.js:/usr/share/nginx/html/sw.js:ro
       - ./offline.html:/usr/share/nginx/html/offline.html:ro
       - ./admin:/usr/share/nginx/html/admin:ro

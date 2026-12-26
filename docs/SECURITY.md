@@ -242,7 +242,7 @@ The owner is told when someone tries to log in to the admin console. Code: `back
 
 nginx serves the public site straight from disk, so **anything mounted into its web root is public**. Since #560 (2026-12-20 incident, see `docs/INCIDENTS.md`):
 
-- `docker-compose.yml` / `docker-compose.local.yml` mount only `index.html`, `manifest.webmanifest`, `sw.js`, `offline.html` (#549) and the public page directories (`admin`, `ai-blog`, `blog`, `github`, `login`, `resources`, `search`, `setup`, `travel`) plus the uploads volume. **Never mount the repo root (`.`) into nginx.** It holds `.env`, `.git` and backend source. A new top-level public page directory or root file must be added to both compose files.
+- `docker-compose.yml` / `docker-compose.local.yml` mount only `index.html`, `manifest.webmanifest`, `manifest.dev.webmanifest`, `sw.js`, `offline.html` (#549) and the public page directories (`admin`, `ai-blog`, `blog`, `github`, `login`, `resources`, `search`, `setup`, `travel`) plus the uploads volume. **Never mount the repo root (`.`) into nginx.** It holds `.env`, `.git` and backend source. A new top-level public page directory or root file must be added to both compose files.
 - The nginx templates keep fail-closed deny rules as a backstop. Dot-paths (except `/.well-known/acme-challenge/`), `backend|scripts|docs|tests|node_modules`, and internal file types (`.md`, `.yml`, `.sh`, `.env`, `.sql`, `.template` …) return 404. They are regex locations, so they must stay above the caching regexes; `/api/` is `^~` so they never apply to API paths.
 - `scripts/tests/test-regression.sh` asserts on every deploy that internal paths return 404, using HEAD requests only so a failure can't copy file contents into the deploy log.
 

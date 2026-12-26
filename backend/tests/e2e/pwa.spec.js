@@ -295,3 +295,23 @@ test('a site that no longer loads pwa.js retires the worker (rollback past #549)
     return { registered: Boolean(reg), caches: ours.length };
   }), { timeout: 10_000 }).toEqual({ registered: false, caches: 0 });
 });
+
+test('the dev site installs as the orange "AK dev" app, prod as "Andy Keys"', async ({ page }) => {
+  // The same spec runs on dev (https://nginx:3001) and prod (https://nginx):
+  // the site's own isDev rule says which manifest and colours to expect
+  await page.goto('/');
+  const isDev = await page.evaluate(async () => (await import('/resources/js/config.js')).isDev);
+  const manifest = await page.evaluate(async () => (await fetch('/manifest.webmanifest')).json());
+  const theme = page.locator('meta[name="theme-color"]');
+  const touchIcon = page.locator('link[rel="apple-touch-icon"]');
+  if (isDev) {
+    expect(manifest.short_name).toBe('AK dev');
+    expect(manifest.theme_color).toBe('#ff8c00');
+    await expect(theme).toHaveAttribute('content', '#ff8c00');
+    await expect(touchIcon).toHaveAttribute('href', /\/resources\/img\/icons\/apple-touch-icon-dev\.png$/);
+  } else {
+    expect(manifest.short_name).toBe('Andy Keys');
+    await expect(theme).toHaveAttribute('content', '#1a1a1a');
+    await expect(touchIcon).toHaveAttribute('href', /\/resources\/img\/icons\/apple-touch-icon\.png/);
+  }
+});

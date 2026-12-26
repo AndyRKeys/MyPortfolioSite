@@ -927,6 +927,8 @@ The site is an installable app (a PWA). It opens on the admin (`start_url` `/adm
 
 **Install on Android (Chrome):** log in on the phone, open the admin dashboard and tap **Install app** (above the dashboard cards). The button only appears when Chrome offers to install and the app isn't installed already. Without it: Chrome menu ⋮ → **Add to Home screen** → **Install**. The app opens on `/admin/`; the 1-hour login still applies, so it often lands on the login page first. Public pages never show visitors an install prompt.
 
+**Dev installs as a different app:** on the dev site (and local Docker) nginx serves `manifest.dev.webmanifest` at `/manifest.webmanifest`, so the app is called **AK dev** and has an orange (`#ff8c00`) icon with the white A|K mark; the browser bar is orange too (`dev-env.js`). Prod stays **Andy Keys**, dark grey. A dev app installed before this change picks up the new name and icon when Chrome next checks the manifest, which can take a day; uninstall and reinstall it to get them at once.
+
 **Which worker version is live?** nginx writes the deploy's commit into the first line of `sw.js`; it should match the `?v=` on the page's scripts:
 
 ```bash
