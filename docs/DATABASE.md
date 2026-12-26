@@ -326,6 +326,7 @@ Tasks in the admin Workspace (#548).
 | `is_sample` | `BOOLEAN NOT NULL DEFAULT false` | Dev sample data (#616) |
 | `routine_id` | `UUID FK → workspace_routines(id)` | The routine that made the task (#552). `ON DELETE SET NULL`: deleting the routine keeps its tasks |
 | `routine_due` | `DATE` | The routine due date the task was made for. Stays put if the task's own `due_date` is edited |
+| `reminder_time` | `TIME` | Optional push reminder time, UK local time (#549, migration `010`). Sent on the due date only; ignored when there's no due date. The API takes and returns `HH:MM` |
 
 Unique index `workspace_tasks_routine_due` on (`routine_id`, `routine_due`): one task per routine per due date, enforced by the database, so the daily job can run any number of times (or twice at once, or be cut off by a restart) without making a second task. Tasks not made by a routine have `NULL` in both, which the index allows any number of.
 
@@ -392,6 +393,7 @@ Recurring chores in the admin Workspace (#552). Each one makes a task when it co
 | `lead_days` | `INT NOT NULL DEFAULT 0` | `>= 0` (CHECK); the API allows 0 to 90. The task is made this many days before `next_due` |
 | `active` | `BOOLEAN NOT NULL DEFAULT true` | Paused routines (`false`) make no tasks on their own; Run now still works |
 | `last_done_at` | `TIMESTAMPTZ` | When its task was last ticked |
+| `reminder_time` | `TIME` | Optional; copied onto each task the routine makes (#549, migration `010`). `HH:MM` in the API |
 | `is_sample` | `BOOLEAN NOT NULL DEFAULT false` | Dev sample data (#616); the tasks a sample routine makes are flagged too |
 | `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
 
@@ -413,6 +415,24 @@ Devices the owner turned push notifications on for (#549, migration `009`). Admi
 | `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
 | `last_success_at` / `last_failure_at` | `TIMESTAMPTZ` | The last push the service accepted / refused |
 | `failure_count` | `INT NOT NULL DEFAULT 0` | Failures since the last success. A 404 or 410 from the push service deletes the row instead |
+
+---
+
+### `notification_sends`
+
+One row per push reminder, summary or event (#549 part 3, migration `010`). It makes each one go out at most once: the reminders tick claims a send by inserting (or, for a failed one, re-claiming) its row in one statement **before** the push, so a double tick, a restart or a second backend instance never sends twice. It is also the record to read when a reminder didn't arrive (RUNBOOK §15).
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | `UUID PK` | |
+| `kind` | `TEXT NOT NULL` | `task-reminder`, `morning-summary`, `routine-task` (a routine made a task) or `task-overdue` (CHECK) |
+| `item_id` | `UUID` | The task. `NULL` for the summary. No foreign key: a task can be deleted after its send |
+| `for_date` | `DATE NOT NULL` | The UK day the send belongs to (for `routine-task`, the day the event was queued) |
+| `state` | `TEXT NOT NULL` | `queued` (an event waiting for the summary time), `claimed` (being sent, or cut off by a crash: never retried), `sent`, `failed` (no device took it: re-claimed on a later tick, 3 attempts in all) or `skipped` (switched off, empty, or no devices: final) |
+| `attempts` | `INT NOT NULL DEFAULT 0` | Claims so far |
+| `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+
+Constraint `notification_sends_once`: `UNIQUE NULLS NOT DISTINCT (kind, item_id, for_date)` (PostgreSQL 15+), so the summary's `NULL` item is still one per day. Index on (`kind`, `state`).
 
 ---
 
