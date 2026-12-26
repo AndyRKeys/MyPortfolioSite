@@ -796,6 +796,8 @@ When adding a new route or middleware:
 4. Use `jwt.sign({ userId: 'test-user' }, process.env.JWT_SECRET, ...)` for authenticated requests — `JWT_SECRET` is injected by `vitest.config.js`
 5. Run `. scripts\dev\dev-local.ps1 test` to verify
 
+> **Vitest 5 defaults (#707).** Mock call history is cleared before every test (`clearMocks` is on by default), so assert on calls made inside the test itself, not in `beforeAll` or at module top level; implementations set with `mockImplementation` are kept. `vi.mock`, `vi.unmock` and `vi.hoisted` must sit at the top level of the file: inside a function, `describe` or test they throw (`vi.doMock` is fine anywhere). Always `await` `.resolves` / `.rejects`, since an unawaited one now fails the test.
+
 ### Test file template
 
 ```js
