@@ -1,6 +1,6 @@
 /**
- * - sendDeployTestEmail (#566 follow-up): the post-deploy mail check builds the
- *   message correctly and escapes branch names in HTML.
+ * - sendDeployReportEmail (#689, replaced #566's prod-only deploy test email):
+ *   sends the built report through the live transport to the given admin.
  * - Test isolation: real mail credentials are stripped and real fetch is
  *   blocked for every test file (tests/setup/isolate-external-services.js).
  */
@@ -22,7 +22,7 @@ describe('test isolation (setup file)', () => {
   });
 });
 
-describe('sendDeployTestEmail', () => {
+describe('sendDeployReportEmail', () => {
   beforeEach(() => {
     sendMail.mockClear();
     process.env.SMTP_HOST = 'smtp.example.com';
@@ -30,25 +30,24 @@ describe('sendDeployTestEmail', () => {
     process.env.SMTP_PASS = 'pass';
   });
 
-  it('sends to the given admin with env, branch and commit in the subject', async () => {
-    const { sendDeployTestEmail } = await import('../../utils/email.js');
+  it('sends the given subject, text and HTML to the admin, from the SMTP user', async () => {
+    const { sendDeployReportEmail } = await import('../../utils/email.js');
 
-    await sendDeployTestEmail({ to: 'admin@example.com', env: 'prod', commit: 'abc1234', branch: 'main' });
+    await sendDeployReportEmail({ to: 'admin@example.com', subject: '✅ prod deploy COMPLETE — main@abc1234', text: 'T', html: '<p>H</p>' });
 
     expect(sendMail).toHaveBeenCalledTimes(1);
     const msg = sendMail.mock.calls[0][0];
     expect(msg.to).toBe('admin@example.com');
-    expect(msg.subject).toBe('✅ prod deploy OK — main@abc1234');
-    expect(msg.text).toContain('Commit: abc1234');
+    expect(msg.from).toContain('deploy@example.com');
+    expect(msg.subject).toBe('✅ prod deploy COMPLETE — main@abc1234');
+    expect(msg.text).toBe('T');
+    expect(msg.html).toBe('<p>H</p>');
   });
 
-  it('escapes the branch name in the HTML body', async () => {
-    const { sendDeployTestEmail } = await import('../../utils/email.js');
+  it('passes a transport error up so the send script can report status=failed', async () => {
+    const { sendDeployReportEmail } = await import('../../utils/email.js');
+    sendMail.mockRejectedValueOnce(new Error('connection refused'));
 
-    await sendDeployTestEmail({ to: 'a@example.com', env: 'prod', commit: 'c', branch: '<img src=x onerror=alert(1)>' });
-
-    const { html } = sendMail.mock.calls[0][0];
-    expect(html).not.toContain('<img');
-    expect(html).toContain('&lt;img');
+    await expect(sendDeployReportEmail({ to: 'a@example.com', subject: 's', text: 't', html: 'h' })).rejects.toThrow('connection refused');
   });
 });

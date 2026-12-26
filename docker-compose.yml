@@ -94,6 +94,8 @@ services:
       ERROR_WEBHOOK_URL: ${ERROR_WEBHOOK_URL:-}
       SERVICE_JWT_SECRET: ${SERVICE_JWT_SECRET:-}
       ALLOW_TEST_RUNNER_TOKENS: ${ALLOW_TEST_RUNNER_TOKENS:-}
+      # Read by deploy.sh on the host (#689); passed in only so the Stats page's Settings row can show it
+      DEPLOY_REPORT_EMAIL: ${DEPLOY_REPORT_EMAIL:-}
     volumes:
       - uploads_data:/app/uploads
       - .:/repo  # repo root — needed by deploy route for git commands and deploy script

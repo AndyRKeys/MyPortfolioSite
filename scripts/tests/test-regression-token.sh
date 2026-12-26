@@ -14,9 +14,8 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-PASS=0; FAIL=0
-pass() { PASS=$((PASS+1)); echo "  ✅ $1"; }
-fail() { FAIL=$((FAIL+1)); echo "  ❌ $1"; }
+# shellcheck source=scripts/tests/lib-common.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-common.sh"
 assert() { if eval "$2"; then pass "$1"; else fail "$1  [$2]"; fi; }
 
 export DOCKER_LOG="$WORK/docker.log" CURL_LOG="$WORK/curl.log"
@@ -44,7 +43,10 @@ curl() {
     case "$prev" in
       -o) out="$a" ;;
       -X) method="$a" ;;
-      -H) [[ "$a" == Authorization:* ]] && auth="${a#Authorization: Bearer }" ;;
+      # Literal header, or -H @file as test-regression.sh sends secrets (#690)
+      -H) local h="$a"
+          [[ "$a" == @* ]] && h=$(< "${a#@}")
+          [[ "$h" == Authorization:* ]] && auth="${h#Authorization: Bearer }" ;;
     esac
     prev="$a"
     [[ "$a" == http* ]] && url="$a"
@@ -115,5 +117,4 @@ assert "does not mint, runs the auth checks with the given token, skips the scop
   '! grep -q mint-test-token "$DOCKER_LOG" && [[ "$OUT" == *"[PASS]"*"POST /api/posts missing title returns 400"* ]] && [[ "$OUT" == *"[SKIP]"*"GET /api/deploy/status with the test-runner token returns 403"* ]]'
 
 echo
-echo "Passed: $PASS  Failed: $FAIL"
-[ "$FAIL" -eq 0 ]
+test_summary

@@ -1,51 +1,14 @@
-import { API_BASE } from './config.js';
 import DOMPurify from '/resources/vendor/dompurify@3.5.2/purify.es.js';
+import { formatPostDate } from './utils/date.js';
+import { loadPostDetail, setPostTitle } from './utils/postDetailPage.js';
 
-function getSlug() {
-    const params = new URLSearchParams(window.location.search);
-    return params.get('slug');
-}
+async function renderEntry(entry) {
+    setPostTitle(entry.title, ' | AI Dev Blog | AK Portfolio');
+    document.getElementById('post-date').textContent = formatPostDate(entry);
 
-async function loadEntry() {
-    const slug = getSlug();
-    if (!slug) {
-        showError();
-        return;
-    }
-
-    try {
-        const res = await fetch(API_BASE + '/ai-blog/' + encodeURIComponent(slug));
-        if (!res.ok) throw new Error('not found');
-        const entry = await res.json();
-
-        document.title = entry.title + ' | AI Dev Blog | AK Portfolio';
-        document.getElementById('post-header-title').textContent = entry.title;
-        document.getElementById('post-title').textContent = entry.title;
-
-        const rawDate = entry.post_date
-            ? String(entry.post_date).slice(0, 10) + 'T00:00:00'
-            : entry.published_at;
-        const dateObj = rawDate ? new Date(rawDate) : null;
-        document.getElementById('post-date').textContent =
-            (dateObj && !isNaN(dateObj))
-                ? dateObj.toLocaleDateString('en-GB', { year: 'numeric', month: 'long', day: 'numeric' })
-                : '';
-
-        const md = entry.body_markdown || '';
-        const html = await Promise.resolve(marked.parse(md));
-        document.getElementById('post-markdown').innerHTML = DOMPurify.sanitize(html);
-
-        document.getElementById('post-loading').classList.add('hidden');
-        document.getElementById('post-body').classList.remove('hidden');
-    } catch {
-        showError();
-    }
-}
-
-function showError() {
-    document.getElementById('post-loading').classList.add('hidden');
-    document.getElementById('post-error').classList.remove('hidden');
+    const html = await Promise.resolve(marked.parse(entry.body_markdown || ''));
+    document.getElementById('post-markdown').innerHTML = DOMPurify.sanitize(html);
 }
 
 // Modules are deferred by default — DOM is ready when this executes.
-loadEntry();
+loadPostDetail({ param: 'slug', apiPath: '/ai-blog/', render: renderEntry });

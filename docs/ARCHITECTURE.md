@@ -148,7 +148,7 @@ resources/
 ├── js/                     ← JavaScript ES modules
 │   ├── config.js           ← API_BASE, dev-environment detection
 │   ├── script.js           ← Homepage only (GitHub widget, contact form, visit counter)
-│   ├── blog.js, blog-post.js        ← Blog listing and post pages
+│   ├── blog.js, blog-post.js        ← Blog listing and post pages (post pages share utils/postDetailPage.js)
 │   ├── travel.js, travel-post.js    ← Travel listing and post pages
 │   ├── ai-blog.js, ai-blog-post.js  ← AI dev blog pages
 │   ├── github.js, search.js, login.js  ← One file per page
@@ -169,7 +169,8 @@ resources/
 │   │   ├── stats.js        ← Visit/error stats
 │   │   └── workspace/      ← Tasks, notes (Markdown preview), snippets, bookmarks, routines, tags, Due now list
 │   ├── darkmode.js, nav.js ← Theme and navigation toggles
-│   └── utils/              ← html.js, date.js, dom.js, lightbox.js, messenger.js, stats.js
+│   └── utils/              ← html.js, date.js, dom.js, lightbox.js, messenger.js, stats.js,
+│                             postDetailPage.js (shared loader for the blog, AI blog and travel post pages)
 ├── css/
 │   ├── normalize.css, reset.css
 │   └── styles.css          ← All styling (button variants, layout, theme)

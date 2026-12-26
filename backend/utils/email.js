@@ -153,31 +153,23 @@ export function buildMagicLinkEmail(url) {
   return { html, text };
 }
 
-// ── Post-deploy email smoke test (prod). Sends a REAL email to the admin so
-// every prod deploy proves the live mail path (Graph or SMTP) end to end.
-// Called by backend/scripts/send-deploy-email.js from deploy.sh — never by tests.
-export async function sendDeployTestEmail({ to, env, commit, branch }) {
+// ── Deploy report email (#689). Sends the deploy's report (built by
+// utils/deployReport.js) to the admin after every dev and prod deploy, through
+// the live transport (Graph or SMTP); on prod it is also the mail delivery
+// check. Called by backend/scripts/send-deploy-report.js from deploy.sh —
+// never by tests (they pass their own send function).
+export async function sendDeployReportEmail({ to, subject, text, html }) {
   const from = isOAuth2Configured()
     ? process.env.OUTLOOK_EMAIL
     : (process.env.SMTP_FROM || process.env.SMTP_USER);
-  const when    = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
-  const subject = `✅ ${env} deploy OK — ${branch}@${commit}`;
-  const text    = `Deploy to ${env} finished and passed its checks.\n\nBranch: ${branch}\nCommit: ${commit}\nTime:   ${when}\n\nThis email is the deploy's mail check: if it arrived, magic-link and alert emails can be delivered too.`;
-  const html    = `<p>Deploy to <strong>${escapeHtml(env)}</strong> finished and passed its checks.</p>
-    <table style="font-family:monospace;font-size:13px">
-      <tr><td>Branch&nbsp;</td><td>${escapeHtml(branch)}</td></tr>
-      <tr><td>Commit&nbsp;</td><td>${escapeHtml(commit)}</td></tr>
-      <tr><td>Time&nbsp;</td><td>${when}</td></tr>
-    </table>
-    <p style="color:#666;font-size:12px;">This email is the deploy's mail check: if it arrived, magic-link and alert emails can be delivered too.</p>`;
 
-  logger.info({ provider: isOAuth2Configured() ? 'graph' : 'smtp', to: redactEmail(to), env, commit }, '[email] Sending deploy test email');
+  logger.info({ provider: isOAuth2Configured() ? 'graph' : 'smtp', to: redactEmail(to) }, '[email] Sending deploy report email');
   if (isOAuth2Configured()) {
     await sendViaGraph({ from, to, subject, text, html });
   } else {
     await getSmtpTransporter().sendMail({ from: `"AK Portfolio" <${from}>`, to, subject, text, html });
   }
-  logger.info('[email] Deploy test email sent');
+  logger.info('[email] Deploy report email sent');
 }
 
 export async function sendMagicLink(to, token) {

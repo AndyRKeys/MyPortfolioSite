@@ -22,9 +22,8 @@ LIB_DIR="$ROOT/scripts/deploy"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-PASS=0; FAIL=0
-pass() { PASS=$((PASS+1)); echo "  ✅ $1"; }
-fail() { FAIL=$((FAIL+1)); echo "  ❌ $1"; }
+# shellcheck source=scripts/tests/lib-common.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-common.sh"
 check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
 
 # ── Stub docker: containers live in $STATE/containers as
@@ -325,5 +324,4 @@ check "migration-restore.sh uses the shared settings" 'grep -q "config/ollama.sh
 check "no deploy script runs docker system prune any more" '! grep -rqE "^[^#]*docker (system|container) prune" "$ROOT/scripts/deploy"'
 
 echo
-echo "Passed: $PASS  Failed: $FAIL"
-[ "$FAIL" -eq 0 ]
+test_summary

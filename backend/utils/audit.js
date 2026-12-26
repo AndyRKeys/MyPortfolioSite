@@ -21,15 +21,29 @@ import { logger } from './logger.js';
  * @param {object|null}                            detail      - Structured context (no secrets)
  * @param {{ userId?: string|number|null }}        [opts]      - Optional overrides (e.g. userId for login routes that lack req.user)
  */
+// audit_log.user_id is a UUID referencing users(id)
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function logAudit(req, action, entityType = null, entityId = null, detail = null, opts = {}) {
-  const userId = opts.userId ?? req.user?.userId ?? req.user?.id ?? null;
+  let userId = opts.userId ?? req.user?.userId ?? req.user?.id ?? null;
   const ip     = req.headers['x-forwarded-for']?.split(',')[0]?.trim()
               ?? req.socket?.remoteAddress
               ?? null;
 
-  // Service tokens carry no numeric user_id; record their identity via sub so
+  // Service tokens carry no user id; record their identity via sub so
   // deploy actions are traceable even when user_id is null.
-  const actor = req.user?.sub ?? null;
+  let actor = req.user?.sub ?? null;
+
+  // A user id that isn't a UUID (e.g. a hand-signed test token, #683) can't go
+  // in user_id: the insert would fail and the action go unrecorded. Store NULL
+  // and keep the id as the actor instead.
+  if (userId !== null && !UUID_RE.test(String(userId))) {
+    actor = actor ?? String(userId);
+    logger.debug({ action, entityType, actor },
+      `[audit] user id is not a UUID — stored as detail.actor, user_id NULL — action=${action} actor=${actor}`);
+    userId = null;
+  }
+
   const enrichedDetail = actor
     ? JSON.stringify({ actor, ...(detail ?? {}) })
     : (detail ? JSON.stringify(detail) : null);

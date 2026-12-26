@@ -174,6 +174,12 @@ Every other protected route refuses both scopes with 403: deploys (for `test-run
 - Magic-link verification logs token *presence* and a diagnostic count breakdown, never the raw bearer token (see `/auth/email/verify`).
 - Email addresses (PII) are masked via `redactEmail()` before logging; the admin-gate logs only lengths and a match boolean, never the raw address.
 - Log level is controlled by `LOG_LEVEL` (default `info`); production emits JSON, non-production pretty-prints.
+- **No secrets on command lines (#681, #690).** A process's arguments are readable by any local user or process through `ps` or `/proc/<pid>/cmdline` for as long as it runs, so a secret (key, token, password, JWT) is never passed as an argument to anything: not to `curl`, not to `docker compose exec -e`, not to `psql -c`. Pass it through a file or stdin instead:
+  - `curl -H @file`, one header per line (curl 7.55+): a `mktemp -d` folder (0700), the file written with the shell's `printf` builtin under `umask 077`, removed by an `EXIT` trap, never printed. `scripts/tests/test-regression.sh` sends `SERVICE_KEY` and the test-runner token this way.
+  - A secret the backend container already holds stays in it: `docker compose exec` inherits the container's environment, so run the command there with no `-e`. Reading one out (`docker compose exec … printenv SERVICE_KEY`) is fine, as long as the value then only travels through files or stdin.
+  - Shell builtins (`printf`, `echo`, `[`) don't start a process, so a secret in their arguments isn't visible; a pipe to an external command (`printf '%s' "$x" | tr …`) sends it on stdin, which is fine.
+  - `scripts/tests/test-deploy-no-secret-argv.sh` enforces this for `scripts/deploy/*.sh`, the deploy's admin E2E steps and a full `test-regression.sh` run (every command it starts is logged and checked for sentinel secrets).
+  - Known exceptions, manual only: `test-regression.sh --token <jwt>` and the PowerShell smoke tests' `-Token` parameter put the token on that script's own command line when you pass one by hand (the scripts then send it to `curl` in a header file). The deploy never uses them.
 
 ---
 
@@ -298,6 +304,7 @@ All response security headers come from one snippet, `scripts/config/nginx-secur
 | `WEBAUTHN_ORIGIN` | Full origin — must match exactly (`https://andykeys.me`, `https://dev.andykeys.me:3001` or `http://localhost`) |
 | `OUTLOOK_CLIENT_ID/SECRET/REFRESH_TOKEN/EMAIL` | Outlook OAuth2 (Graph API) email sending — preferred method |
 | `SMTP_HOST/PORT/USER/PASS` | SMTP fallback for non-Outlook providers — used only if `OUTLOOK_*` absent |
+| `DEPLOY_REPORT_EMAIL` | Deploy report email after every deploy (#689): `all` (default), `failures` or `off`. The report goes into the backend container on stdin (never argv, so not in `ps`) and is redacted (emails, JWTs, Bearer tokens, secret-looking `KEY=value`) and HTML-escaped before it leaves the server |
 | `ADMIN_EMAIL` | The only address magic links are sent to |
 
 Never commit `.env`. See `.env.example` and `.env.dev-server.example` for the full list.

@@ -1,5 +1,5 @@
 # Tests for the deploy (#579, seeding #548, read-only dry run #616, install host scripts #652, every installer listed #665), the deploy daemon (#627) and its installer, log rotation (#559), backup (#592), restore (#597)
-# and client error clean-up (#593) scripts, the dev site certificate (#626), Glances setup (#668), the Claude Code session launcher (#641), Ollama container safety (#650, #651), the Stats page's status files and cron lines (#606), no secret on a deploy command line (#681), and for the nginx templates (#612).
+# and client error clean-up (#593) scripts, the dev site certificate (#626), Glances setup (#668), the Claude Code session launcher (#641), Ollama container safety (#650, #651), the Stats page's status files and cron lines (#606), no secret on a deploy command line (#681), the deploy report email (#689), and for the nginx templates (#612).
 #
 # The backend suite runs inside the deployed container (see ci.yml), but the
 # deploy scripts' own logic — e.g. which commit a failed deploy rolls back to —
@@ -33,11 +33,15 @@ on:
       - 'scripts/tests/test-prune-client-errors.sh'
       - 'scripts/tests/test-deploy-messages.sh'
       - 'scripts/tests/lib-postgres.sh'
+      - 'scripts/tests/lib-common.sh'
       - 'scripts/tests/test-nginx-versions.sh'
       - 'scripts/tests/test-deploy-seed.sh'
       - 'scripts/tests/test-regression.sh'
       - 'scripts/tests/test-regression-token.sh'
       - 'scripts/tests/test-deploy-no-secret-argv.sh'
+      - 'scripts/tests/test-deploy-report-email.sh'
+      - 'backend/scripts/send-deploy-report.js'
+      - 'backend/utils/deployReport.js'
       - 'scripts/tests/test-deploy-host-scripts.sh'
       - 'scripts/tests/test-ssl-cert-names.sh'
       - 'scripts/tests/test-certbot-hooks.sh'
@@ -104,9 +108,12 @@ jobs:
       # Real test-regression.sh with stub docker and curl: the scoped test-runner token
       - name: Regression run's test-runner token (#615)
         run: bash scripts/tests/test-regression-token.sh
-      # Static scan of scripts/deploy/*.sh plus the real admin E2E steps with a stub docker
-      - name: No secret on a deploy command line (#681)
+      # Static scan of scripts/deploy/*.sh, the real admin E2E steps with a stub docker, and a full test-regression.sh run with every command logged (#690)
+      - name: No secret on a deploy command line (#681, #690)
         run: bash scripts/tests/test-deploy-no-secret-argv.sh
+      # Real verdict functions, the real EXIT trap and an early-failing deploy.sh; stub docker, nothing mailed
+      - name: Deploy report email after every deploy (#689)
+        run: bash scripts/tests/test-deploy-report-email.sh
       # Real deploy.sh checks and install_host_scripts; stub installer, real allowlisted installers with a failing sudo
       - name: Install host scripts from a dev deploy (#652)
         run: bash scripts/tests/test-deploy-host-scripts.sh
