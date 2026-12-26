@@ -54,6 +54,19 @@ async function registerSubscription(subscription) {
     return r.body;
 }
 
+// A subscription the server refused for good (400: unsupported push service or
+// bad keys; 409: device limit) is dropped in the browser too, so later page
+// loads don't retry it and report the same failure every time. Logged with
+// console.info, which error-logger.js doesn't send to client_errors.
+const REFUSED = [400, 409];
+const isRefusal = (err) => REFUSED.includes(err?.status);
+
+async function dropRefused(subscription, err) {
+    console.info(`[push] subscription refused by the server (${err.status}${err.reason ? ` ${err.reason}` : ''}) — removed from this browser`);
+    try { await subscription.unsubscribe(); } catch { /* already gone */ }
+    localStorage.removeItem(STORED_HASH);
+}
+
 // ── This browser's state
 
 async function currentSubscription() {
@@ -84,7 +97,14 @@ export async function resyncPushSubscription() {
         const key = await getPublicKey();
         if (!key.ok || !key.body?.configured) return;
         const { decision } = await resyncDecision(subscription, urlBase64ToUint8Array(key.body.publicKey), await getDevices());
-        if (decision === 'register') await registerSubscription(subscription);
+        if (decision === 'register') {
+            try {
+                await registerSubscription(subscription);
+            } catch (err) {
+                if (!isRefusal(err)) throw err;
+                await dropRefused(subscription, err);
+            }
+        }
     } catch (err) {
         console.warn('[push] resync failed — ' + (err?.message || err));
     }
@@ -108,7 +128,13 @@ async function refreshDevice() {
     state.thisHash = decision === 'ok' ? currentHash : null;
     if (Notification.permission === 'denied') return showStatus('denied', { disable: Boolean(subscription) });
     if (decision === 'register') {
-        await registerSubscription(subscription);
+        try {
+            await registerSubscription(subscription);
+        } catch (err) {
+            if (!isRefusal(err)) throw err;
+            await dropRefused(subscription, err);
+            return showStatus(err.reason === 'host-not-allowed' ? 'hostRefused' : 'off', { enable: err.reason !== 'host-not-allowed' });
+        }
         state.devices = await getDevices();
         state.thisHash = currentHash;
         renderDevices();
@@ -134,7 +160,12 @@ async function enablePush() {
             subscription = null;
         }
         subscription ??= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
-        await registerSubscription(subscription);
+        try {
+            await registerSubscription(subscription);
+        } catch (err) {
+            if (isRefusal(err)) await dropRefused(subscription, err);
+            throw err;
+        }
         state.devices = await getDevices();
         renderDevices();
         await refreshDevice();
