@@ -77,6 +77,9 @@ const results = { passed: 0, failed: 0 };
 
 test.afterAll(() => {
   const total = results.passed + results.failed;
+  // A failed test restarts the worker, and the new worker's afterAll would print
+  // an empty "status=OK passed=0" line last, which the deploy reads (#714)
+  if (total === 0) return;
   const status = results.failed === 0 ? 'OK' : 'FAIL';
   console.log(`[public-pages] status=${status} passed=${results.passed} failed=${results.failed} total=${total}`);
 });
@@ -180,4 +183,99 @@ test('all public pages load without unhandled JS errors', async ({ page, baseURL
 
   // Playwright assertion — makes the test red in the runner if any page failed
   expect(allPassed, 'One or more pages had JS errors or HTTP failures — see console output above').toBe(true);
+});
+
+// ── Header home link (#714) ───────────────────────────────────────────────────
+
+// Every page that carries the site header, outside the admin (the admin pages
+// redirect a logged-out browser, so test-admin-e2e.js I17 covers them). The
+// post pages need no slug: the header is static markup either way.
+const HEADER_PAGES = [
+  '/', '/blog/', '/blog/post/', '/travel/', '/travel/post/', '/ai-blog/', '/ai-blog/post/',
+  '/github/', '/search/', '/login/', '/setup/', '/offline.html',
+];
+
+// What the header offers: the logo and the name each sit in a link to /, the
+// point at their centre lands in that link (so nothing covers them), and only
+// one of the header's home links is in the tab order and the accessibility tree.
+function readHeader(page) {
+  return page.evaluate(() => {
+    const header = document.querySelector('body > header');
+    const homeLink = (el) => {
+      const a = el && el.closest('a');
+      return a && a.getAttribute('href') === '/' && header.contains(a) ? a : null;
+    };
+    const hit = (el) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      return Boolean(homeLink(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)));
+    };
+    const logo = header && header.querySelector('h1');
+    const name = header && header.querySelector('h2');
+    const links = header ? [...header.querySelectorAll('a[href="/"]')] : [];
+    const label = document.querySelector('.nav-toggle-label');
+    return {
+      header: Boolean(header),
+      logoText: logo ? logo.textContent.trim() : null,
+      nameText: name ? name.textContent.trim() : null,
+      logoLinked: Boolean(logo && homeLink(logo.firstElementChild || logo)),
+      nameLinked: Boolean(name && homeLink(name.firstElementChild || name)),
+      logoHit: hit(logo && logo.firstElementChild),
+      nameHit: hit(name && name.firstElementChild),
+      announced: links.filter((a) => a.tabIndex >= 0 && a.getAttribute('aria-hidden') !== 'true').length,
+      toggleLabelInLink: Boolean(label && label.closest('a')),
+    };
+  });
+}
+
+test('the header logo and name link to the homepage on every public page (#714)', async ({ page, baseURL }) => {
+  test.setTimeout(HEADROOM_MS + HEADER_PAGES.length * PER_PAGE_BUDGET_MS);
+  await page.route('**/api/debug/errors', (route) => {
+    if (route.request().method() === 'POST') {
+      route.fulfill({ status: 200, contentType: 'application/json', body: '{"received":true}' });
+    } else {
+      route.continue();
+    }
+  });
+
+  const failedPages = [];
+  for (const path of HEADER_PAGES) {
+    await page.goto(`${baseURL}${path}`, { waitUntil: 'domcontentloaded', timeout: 15000 });
+    const h = await readHeader(page);
+    const ok = h.header && h.logoText === 'A|K' && h.nameText === 'Andy | Keys'
+      && h.logoLinked && h.nameLinked && h.logoHit && h.nameHit
+      && h.announced === 1 && !h.toggleLabelInLink;
+    if (ok) {
+      results.passed++;
+      console.log(`  [header-home] PASS ${path}`);
+    } else {
+      results.failed++;
+      failedPages.push(path);
+      console.log(`  [header-home] FAIL ${path} — ${JSON.stringify(h)}`);
+    }
+  }
+  expect(failedPages, 'Header home link missing or wrong on these pages — see [header-home] lines above').toEqual([]);
+});
+
+test('clicking the header logo or name goes to the homepage (#714)', async ({ page, baseURL }) => {
+  await page.goto(`${baseURL}/blog/`, { waitUntil: 'domcontentloaded' });
+  await page.locator('body > header h1 a').click();
+  await expect(page).toHaveURL(`${baseURL}/`);
+
+  await page.goto(`${baseURL}/login/`, { waitUntil: 'domcontentloaded' });
+  await page.locator('body > header h2').first().locator('a').click();
+  await expect(page).toHaveURL(`${baseURL}/`);
+});
+
+test('on a phone the menu button still opens and closes the menu and stays out of any link (#714)', async ({ page, baseURL }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${baseURL}/blog/`, { waitUntil: 'domcontentloaded' });
+  const toggle = page.locator('.nav-toggle');
+  await expect(toggle).toBeVisible();
+  expect(await toggle.evaluate((el) => Boolean(el.closest('a')))).toBe(false);
+  await toggle.click();
+  await expect(page.locator('ul.nav')).toHaveClass(/nav-open/);
+  await expect(page).toHaveURL(`${baseURL}/blog/`);
+  await toggle.click();
+  await expect(page.locator('ul.nav')).not.toHaveClass(/nav-open/);
 });
