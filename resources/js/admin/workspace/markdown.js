@@ -1,5 +1,6 @@
-// Markdown to safe HTML, for notes (#550). The page loads marked's UMD build,
-// which sets the global `marked`, before this module.
+// Markdown to safe HTML, for notes (#550). marked's ESM build (#707); its
+// parse() returns a string, since nothing here turns on its async mode.
+import { marked } from '/resources/vendor/marked@18.4.4/marked.esm.js';
 import DOMPurify from '/resources/vendor/dompurify@3.5.2/purify.es.js';
 
 const OPTIONS = {
