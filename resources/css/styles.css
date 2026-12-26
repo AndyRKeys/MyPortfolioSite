@@ -2179,7 +2179,7 @@ details.deploy-run + details.deploy-run {
     -webkit-line-clamp: 2;
     line-clamp: 2;
     overflow: hidden;
-    overflow-wrap: anywhere;
+    white-space: nowrap;
 }
 
 /* ── Blog (Issue #7) ──────────────────────────────────────────────────────── */
@@ -3747,7 +3747,7 @@ a.travel-card:visited {
     line-height: 1.4;
     text-align: left;
     text-decoration: none;
-    overflow-wrap: anywhere;
+    white-space: nowrap;
     cursor: pointer;
 }
 .workspace :is(.task-title, .note-title):hover { color: var(--color-link); }
@@ -3901,3 +3901,24 @@ a.travel-card:visited {
     display: inline-block;
     text-decoration: none;
 }
+
+/* ── AI Lab Security alerts card (#695) */
+
+.dependabot-counts {
+    font-size: 0.9rem;
+    font-weight: 500;
+    color: var(--color-text-secondary);
+}
+
+.dependabot-sub {
+    font-size: 0.8rem;
+    color: var(--color-text-muted);
+}
+
+.dependabot-manifest {
+    font-family: 'Courier New', ui-monospace, monospace;
+    font-size: 0.8rem;
+    white-space: nowrap;
+}
+
+.activity-badge.dependabot-critical { font-weight: 700; text-transform: uppercase; }
