@@ -146,6 +146,8 @@ services:
       # (DEPLOY_VERSION changes), so it always picks up the current file.
       - ./index.html:/usr/share/nginx/html/index.html:ro
       - ./manifest.webmanifest:/usr/share/nginx/html/manifest.webmanifest:ro
+      - ./sw.js:/usr/share/nginx/html/sw.js:ro
+      - ./offline.html:/usr/share/nginx/html/offline.html:ro
       - ./admin:/usr/share/nginx/html/admin:ro
       - ./ai-blog:/usr/share/nginx/html/ai-blog:ro
       - ./blog:/usr/share/nginx/html/blog:ro

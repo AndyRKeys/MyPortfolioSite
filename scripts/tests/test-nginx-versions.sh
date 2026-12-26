@@ -78,7 +78,8 @@ test_template() {
     fail "the versioned stylesheet address does not serve the stylesheet"
   fi
   test_manifest "$scheme://localhost:$port"
-  [ "$template" = nginx-portfolio.conf.template ] && test_www_redirect
+  test_service_worker "$scheme://localhost:$port" "$version"
+  [ "$template"= nginx-portfolio.conf.template ] && test_www_redirect
   stop_nginx; sleep 1
 }
 
@@ -94,6 +95,25 @@ test_manifest() {
     pass "manifest served as application/manifest+json, no-cache, with security headers"
   else
     fail "manifest headers wrong: $(grep -iE '^(content-type|cache-control|content-security-policy):' <<< "$headers" | cut -c1-60 | tr '\r\n' '  ')"
+  fi
+}
+
+# The service worker (#549): nginx writes the deploy version into its first
+# line, and the browser must always revalidate it so a deploy is picked up
+test_service_worker() {
+  local headers first
+  headers=$(curl -skf -D - -o "$WORK/sw.out" "$1/sw.js") || { fail "sw.js is not served"; return; }
+  first=$(head -n 1 "$WORK/sw.out")
+  if [ "$first" = "const DEPLOY_VERSION = '$2';" ] && ! grep -q '__DEPLOY_VERSION__' "$WORK/sw.out"; then
+    pass "sw.js carries the deploy version ($2)"
+  else
+    fail "sw.js first line is '$first', expected version $2"
+  fi
+  if grep -qi '^cache-control: no-cache' <<< "$headers" && grep -qi '^content-security-policy:' <<< "$headers" \
+     && grep -qiE '^content-type: (application|text)/javascript' <<< "$headers"; then
+    pass "sw.js served as JavaScript, no-cache, with security headers"
+  else
+    fail "sw.js headers wrong: $(grep -iE '^(content-type|cache-control):' <<< "$headers" | tr '\r\n' '  ')"
   fi
 }
 
