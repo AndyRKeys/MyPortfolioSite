@@ -241,6 +241,24 @@ CREATE TABLE IF NOT EXISTS app_settings (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- ── Push notifications (#549, migration 009) ────────────────────────────────
+-- One row per device with notifications on. endpoint, p256dh and auth are never
+-- logged or returned by the API. user_id is NULL for devices added with a token
+-- that names no user (the admin E2E's).
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id              UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id         UUID        REFERENCES users(id) ON DELETE CASCADE,
+  endpoint        TEXT        NOT NULL UNIQUE,
+  p256dh          TEXT        NOT NULL,
+  auth            TEXT        NOT NULL,
+  label           TEXT        NOT NULL,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  last_success_at TIMESTAMPTZ,
+  last_failure_at TIMESTAMPTZ,
+  failure_count   INT         NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS push_subscriptions_created ON push_subscriptions (created_at);
+
 -- ── Audit log (#154) ─────────────────────────────────────────────────────────
 -- Records admin actions with user, timestamp, action type, and structured detail.
 -- Provides a security trail and powers the admin activity dashboard (#155).
