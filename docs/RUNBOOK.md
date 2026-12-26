@@ -838,7 +838,8 @@ A second failure within 15 minutes is held for the summary (`summarised — even
 | Log line | Meaning |
 |---|---|
 | `failed — event=… channel=webhook reason=timeout` | HA didn't answer in 5 s: is it up, is the IP right? Falls back to email |
-| `failed — … reason=http-404` / `http-405` | Wrong webhook id, or the automation is off / not allowing POST |
+| `failed — … reason=http-<code>` | HA (or a proxy in front of it) refused the request, e.g. `http-405` when the trigger doesn't allow POST |
+| `sent — … channel=webhook` but no notification | Home Assistant answers 200 even for a webhook id it doesn't know, so a wrong id or a disabled automation looks sent: check the id, that the automation is on, and its trace (Automations → ⋮ → Traces) |
 | `failed — … reason=ECONNREFUSED` / `ENOTFOUND` | Wrong host or port, or a hostname the container can't resolve: use the LAN IP |
 | `failed — … reason=invalid-url` | `SECURITY_WEBHOOK_URL` isn't https or a LAN http URL; startup also warned |
 | `failed — event=… channel=email — alert not delivered` | Email failed too (Outlook token? see §6); the Stats row is red |
