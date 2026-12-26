@@ -58,7 +58,10 @@ const LIBS = {
 };
 
 // Changelogs record history; never rewrite old version numbers there.
+// History is never rewritten: the changelog, release notes and archived plans
+// name the versions that were current when they were written
 const NO_REWRITE = new Set(['docs/CHANGELOG.md', 'docs/RELEASE_NOTES.md']);
+const NO_REWRITE_DIRS = ['docs/archive/'];
 const TEXT_EXT   = /\.(html|js|mjs|css|md|sh|ps1|conf|template|json|ya?ml)$/i;
 
 const problems = [];
@@ -87,7 +90,8 @@ const STATIC_IMPORT = /(?:^|[;}\s])(?:import\s*(?:[\w$*{][^;'"]*?\bfrom\s*)?|exp
 function trackedTextFiles() {
   const out = execFileSync('git', ['ls-files'], { cwd: REPO, encoding: 'utf8' });
   return out.split('\n').filter(f =>
-    f && TEXT_EXT.test(f) && !f.startsWith('resources/vendor/') && !f.startsWith('scripts/vendor/') && !NO_REWRITE.has(f));
+    f && TEXT_EXT.test(f) && !f.startsWith('resources/vendor/') && !f.startsWith('scripts/vendor/') && !NO_REWRITE.has(f)
+    && !NO_REWRITE_DIRS.some(d => f.startsWith(d)));
 }
 
 // ── Main
