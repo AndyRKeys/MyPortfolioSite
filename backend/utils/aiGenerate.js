@@ -263,7 +263,7 @@ export async function generateAiBlogPost(context = null, caller = 'generate', { 
       const raw  = data?.message?.content || '';
       const result = finish(parseAiResponse(raw), 'ollama');
       logger.info(
-        { provider: 'ollama', model: ollamaModel, context: context || null, titleExtracted: !!result.title, dayNumber, smallDay },
+        { provider: 'ollama', model: ollamaModel, contextLength: context ? context.length : 0, titleExtracted: !!result.title, dayNumber, smallDay },
         `${logPrefix} Draft generated successfully`,
       );
       return result;
@@ -305,7 +305,7 @@ export async function generateAiBlogPost(context = null, caller = 'generate', { 
   const raw     = apiData?.content?.[0]?.text || '';
   const result  = finish(parseAiResponse(raw), 'anthropic');
   logger.info(
-    { provider: 'anthropic', context: context || null, titleExtracted: !!result.title, dayNumber, smallDay },
+    { provider: 'anthropic', contextLength: context ? context.length : 0, titleExtracted: !!result.title, dayNumber, smallDay },
     `${logPrefix} Draft generated successfully`,
   );
   return result;
