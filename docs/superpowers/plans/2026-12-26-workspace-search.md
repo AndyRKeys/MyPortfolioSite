@@ -714,3 +714,7 @@ Commit `test: add Test-PR<N>.ps1 for Workspace search (#621)`, push, and add its
 4. **Due now isn't on this page.** It is on `/admin/` (the admin dashboard), not `/admin/workspace/`, so "above the counts and Due now" can't be followed literally. The Workspace page has the app cards (which show the counts) and the Tags card. The box goes above the cards, and results replace the cards and Tags.
 5. **No 401 redirect exists.** The Workspace pages show the shared "Your login has expired. Log in again" link (`showError`) on a 401, so the spec's "normal admin redirect to login" has nothing to follow. The plan uses `showError`, plus whatever #711 changes there (precondition).
 6. **`authenticate` doesn't cover a 429.** The spec says `authenticate` sets no-store "on everything behind the login", but a 429 from the limiter is sent before `authenticate` runs. The route keeps `router.use(noStore)` (Decision 6).
+
+## Owner decision after planning (2026-12-26)
+
+nginx's access log keeps the full request line, including `?q=`. It is host-only (Docker stdout; `docker logs` needs the `docker` group, which only `modnar3` is in) and the owner wants it for investigating any break-in. No task strips it, and no reviewer should flag it. The no-query-text rule covers the backend's logs (pino and pino-http), audit, client errors and alerts. Note it in SECURITY.md's Workspace search paragraph in Task 6.

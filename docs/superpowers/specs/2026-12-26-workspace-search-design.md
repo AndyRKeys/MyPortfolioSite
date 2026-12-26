@@ -198,3 +198,4 @@ Text sketch (phone):
 - Used on both phone and computer; the box goes in the Workspace section, on its dashboard (2026-12-26).
 - Approach 2, one endpoint (2026-12-26).
 - Fold the three search-related duplicates into this work; the rest go in #712 (2026-12-26).
+- **nginx's access log keeps the full request line, search text included** (2026-12-26). It's readable only by someone already authenticated on the server: nginx logs to the container's stdout, kept by Docker under `/var/lib/docker/containers` (root only) and shown by `docker logs` to members of the `docker` group (only `modnar3`). The owner wants it kept, because it would help investigate if someone unauthorised ever got in. So "never the query text" applies to the backend's logs (pino and pino-http), the audit log, client error reports and alerts, not to nginx's access log. Don't add a `log_format` that strips it.
