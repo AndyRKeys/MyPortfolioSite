@@ -1,5 +1,54 @@
 # Release Notes
 
+## Release 2026-12-26
+
+**Released:** 2026-12-26  
+**Branch:** release/2026-12-26  
+**PR:** #700  
+**Closes:** #552, #648, #681, #682, #683, #684, #689, #690, #696, #697
+
+### Summary
+
+**Login alerts:** the owner now hears about failed logins, magic-link requests for other addresses, login rate-limit hits and logins from a new IP or browser (Home Assistant webhook, email fallback), with flood control and a Security row on Stats. Every deploy **emails its full report**. The Workspace gains **Routines** (recurring chores that add tasks). **AI dev blog drafts** get real titles and day numbers, previews in the admin list, commits read from `dev`, and a **Draft now** button. Auth token checks are hardened and secrets are kept off command lines in deploy and regression scripts. The admin browser test's audit rows are fixed and duplicated code is shared.
+
+### Features
+
+- feat(#684): **Login security alerts**: failed logins, blocked magic-link requests (masked address), auth rate-limit hits, and new IP or browser logins; optional `SECURITY_WEBHOOK_URL` (Home Assistant) with email fallback; 15-minute coalescing and an hourly cap; Stats **Security** row; Activity **Security** filter (#698)
+- feat(#552): Workspace **Routines**: every N days/weeks/months, lead days, Run now, pause; a daily job adds each due task exactly once; Stats **Workspace routines** row; migration `008` (#691)
+- feat(#696): **Draft now** button on the Nightly AI drafts card; **real day numbers** (a dev day is any UK date with a commit on `dev`; the backend sets `Day N` and the slug); every run covers the whole UK day (#685)
+- feat(#689): **every dev and prod deploy emails its full report**: COMPLETE, FAILED or ROLLED BACK, with warnings, failures and next steps; `DEPLOY_REPORT_EMAIL=all|failures|off`; replaces the prod-only deploy test email (#694)
+- chore(#697): one-off script to fill missing dev days and renumber the AI dev blog series (`backend/scripts/ai-blog-dev-days.js`, dry run by default) (#685)
+
+### Security
+
+- security(#681): one admin-token check and Bearer helper everywhere, HS256 only; `JWT_SECRET` kept off command lines in the deploy tests (#687)
+- security(#690): the regression run sends `SERVICE_KEY` and the test-runner token from temporary header files, never on curl's command line (#693)
+- security(#684): `redact_env` and the deploy report email now hide any setting with `WEBHOOK` in its name (covers `SECURITY_WEBHOOK_URL` and `ERROR_WEBHOOK_URL`) (#698)
+
+### Bug Fixes
+
+- fix(#682): AI drafts no longer get `---` as a title; the admin AI blog list shows plain-text previews; the nightly job reads commits from `origin/dev` (prod no longer misses dev work); git runs as the repo owner, never root (#685)
+- fix(#683): the admin browser test's actions reach the activity log (actor `admin-e2e`) and stop flooding backend warnings (#692)
+
+### Ops / Infra
+
+- refactor(#648): shared post-detail loader for blog, AI blog and travel pages, and shared test helpers; `backend/scripts/seed-blog-posts.js` removed (#692)
+- Anthropic fallback for AI generation now has the same timeout as Ollama (`AI_GENERATE_TIMEOUT_MS`, 150 s) (#685)
+
+### Breaking Changes / Deployment Notes
+
+One migration (`008_workspace_routines.sql`), applied automatically at boot. The image is rebuilt as usual.
+
+1. **New optional settings:** `SECURITY_WEBHOOK_URL`, `DEPLOY_REPORT_EMAIL` (default `all`) and `WORKSPACE_ROUTINE_SCHEDULE` (empty = 00:05 UK). The deploy's env sync adds them to the prod `.env` from the template. Nothing needs setting before deploying. Without `SECURITY_WEBHOOK_URL`, login alerts go by email to `ADMIN_EMAIL`.
+2. **First login after deploying:** expect one "New login" alert. Older login rows have no browser recorded, so the first login from each browser counts as new once.
+3. **Deploy report email (#689):** this prod deploy should end with the report email (`[deploy:report-email] status=ok`). It replaces the old "prod deploy test" email and is still the mail delivery check.
+4. **AI dev blog (#697):** the fill-and-renumber fix is **already applied on prod** (2026-12-26, by SQL after a backup). Running `ai-blog-dev-days.js` there now should print "nothing to do". From this release, prod's nightly drafts read `dev`, get real day numbers and cover the whole UK day.
+5. **Routines (#552):** the daily job runs at 00:05 UK and once at every backend start. Prod has no routines yet, so it does nothing until one is added. The Stats **Workspace routines** row is grey until its first run.
+6. **Stats Security row (#684):** OK by email until a webhook is set; red only if an alert can't be delivered.
+7. Roll back as usual.
+
+---
+
 ## Release 2026-12-25-2
 
 **Released:** 2026-12-25  
