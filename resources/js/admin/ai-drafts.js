@@ -69,7 +69,7 @@ function showRunOutcome(last) {
         }
         reloadAiBlogList();
     } else if (last.result === 'no-activity') {
-        setRunResult('Skipped: no git or PR activity since the last run, so no draft.', 'skipped');
+        setRunResult('Skipped: no git or PR activity today, so no draft.', 'skipped');
     } else {
         const words = LAST_RESULT_TEXT[last.result] || String(last.result);
         const error = last.error ? `: ${String(last.error)}` : '';

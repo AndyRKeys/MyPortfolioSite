@@ -298,6 +298,22 @@ describe('runScheduledDraft', () => {
     expect(args).toContain(`--until=${now.toISOString()}`);
   });
 
+  it('a run always covers the whole UK day, even after an earlier run that day (deleted draft, Draft now again)', async () => {
+    const { runScheduledDraft } = await ready({ [KEYS.enabled]: 'true', [KEYS.time]: '23:59', [KEYS.coveredUntil]: '2026-12-26T10:27:48.274Z' });
+    const { execFileSync } = await import('child_process');
+    noCommits(execFileSync);
+    await runScheduledDraft({ now: new Date('2026-12-26T11:14:12Z'), trigger: 'button' });
+    expect(logArgs(execFileSync)).toContain('--since=2026-12-26T00:00:00.000Z');   // UK midnight (GMT)
+  });
+
+  it('the whole-day window uses UK midnight in summer time (23:00 UTC the day before)', async () => {
+    const { runScheduledDraft } = await ready({ [KEYS.enabled]: 'true', [KEYS.time]: '23:59', [KEYS.coveredUntil]: '2026-07-10T12:00:00.000Z' });
+    const { execFileSync } = await import('child_process');
+    noCommits(execFileSync);
+    await runScheduledDraft({ now: new Date('2026-07-10T15:00:00Z') });
+    expect(logArgs(execFileSync)).toContain('--since=2026-07-09T23:00:00.000Z');   // 00:00 BST
+  });
+
   it('first run ever covers the last 24 hours', async () => {
     const { runScheduledDraft } = await ready();
     const { execFileSync } = await import('child_process');
@@ -320,7 +336,7 @@ describe('runScheduledDraft', () => {
     const { generateAiBlogPost } = await import('../../utils/aiGenerate.js');
     noCommits(execFileSync);
     fetch.mockResolvedValueOnce({ ok: true, json: async () => ([
-      { number: 1, title: 'before window', merged_at: '2026-12-25T08:59:59Z' },
+      { number: 1, title: 'before window', merged_at: '2026-12-24T23:59:59Z' },   // before UK midnight, the window's start
       { number: 2, title: 'inside window', merged_at: '2026-12-25T12:00:00Z' },
       { number: 3, title: 'closed unmerged', merged_at: null },
     ]) });

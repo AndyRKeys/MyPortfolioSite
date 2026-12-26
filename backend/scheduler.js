@@ -10,8 +10,9 @@
  * settings before calling GitHub or the AI model, and logs that it skipped.
  * It runs in UK time (Europe/London), so summer time is handled.
  *
- * Each run covers the activity since the last run (24 hours on the first,
- * at most 7 days), so moving the time never misses or repeats activity.
+ * Each run covers the whole UK day it runs on, plus any older activity since
+ * the last run (24 hours on the first, at most 7 days), so moving the time
+ * never misses activity and Draft now after deleting a day's draft redoes it.
  * Drafts are never auto-published.
  *
  * The admin's Draft now button (#696) runs the same job straight away
@@ -95,6 +96,13 @@ async function buildActivityContext(since, until) {
  * through the admin UI after the user reviews the generated draft.
  */
 const ukDate = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: DRAFTS_TIMEZONE }).format(d); // YYYY-MM-DD
+
+// The instant the UK day containing `d` began (00:00 GMT or 00:00 BST).
+export function ukMidnight(d) {
+  const utcMidnight = Date.parse(`${ukDate(d)}T00:00:00Z`);
+  const ukHour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: DRAFTS_TIMEZONE, hour: '2-digit', hourCycle: 'h23' }).format(utcMidnight));
+  return new Date(utcMidnight - ukHour * 60 * 60 * 1000);
+}
 
 async function saveDraft(title, body_markdown, postDate, slugBase) {
   const slug   = await findUniqueSlug(pool, slugBase || slugify(title || 'untitled-draft'));
@@ -217,10 +225,14 @@ async function runOnce(now, trigger) {
     return { result: 'off' };
   }
 
+  // Posts are one per dev day, so a run always covers the whole UK day it runs
+  // on (a deleted draft is redone by Draft now), plus anything older a missed
+  // or failed run left uncovered (7-day cap).
   const floor = now.getTime() - MAX_WINDOW_MS;
-  const since = settings.coveredUntil
-    ? new Date(Math.max(settings.coveredUntil.getTime(), floor))
-    : new Date(now.getTime() - FIRST_RUN_WINDOW_MS);
+  const sinceLastRun = settings.coveredUntil
+    ? Math.max(settings.coveredUntil.getTime(), floor)
+    : now.getTime() - FIRST_RUN_WINDOW_MS;
+  const since = new Date(Math.min(sinceLastRun, ukMidnight(now).getTime()));
   logger.info({ trigger, since: since.toISOString(), until: now.toISOString(), source: settings.source },
     `[ai-drafts] run started — trigger=${trigger}`);
 

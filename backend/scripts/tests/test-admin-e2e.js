@@ -1216,8 +1216,8 @@ try {
     await page.waitForFunction(() => { const b = document.getElementById('ai-drafts-run-btn'); return b && !b.disabled; }, { timeout: 10000 });
     const idle = await runCard();
     interact('Draft now — the button is on the Nightly AI drafts card and enabled', idle.btnText === 'Draft now' && idle.btnDisabled === false, JSON.stringify(idle));
-    interact('Draft now — says it runs even when off and moves the next nightly window',
-      /even when it is switched off/.test(idle.note) && /next nightly run only covers what happens after it/.test(idle.note), idle.note);
+    interact('Draft now — says it runs even when off and covers the whole day',
+      /even when it is switched off/.test(idle.note) && /covers the whole of today/.test(idle.note), idle.note);
 
     // The real route without a login: refused, nothing started
     const unauthStatus = await page.evaluate(async () => (await fetch('/api/ai-blog/schedule/run-now', { method: 'POST' })).status);
