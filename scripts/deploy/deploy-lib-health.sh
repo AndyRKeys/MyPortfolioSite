@@ -2,6 +2,21 @@
 # This file is sourced by deploy-lib.sh — do not execute directly.
 # set -euo pipefail is inherited from the parent shell.
 
+# ── IP addresses out of container log captures (#717) ──────────────────────────
+# A failed deploy copies the last lines of nginx's and the backend's logs into
+# the deploy log, which is rotated by size, not age. /privacy/ promises server
+# logs (with visitors' IPs) are kept 30 days at most, so captures go through
+# this filter: IPv4, IPv4-mapped and IPv6 addresses become [ip]. Times
+# (hh:mm:ss) and versions (1.2.3) are left alone.
+mask_ips() {
+  sed -E \
+    -e 's/(^|[^0-9.])([0-9]{1,3}\.){3}[0-9]{1,3}([^0-9.]|$)/\1[ip]\3/g' \
+    -e 's/(^|[^0-9.])([0-9]{1,3}\.){3}[0-9]{1,3}([^0-9.]|$)/\1[ip]\3/g' \
+    -e 's/::ffff:\[ip\]/[ip]/g' \
+    -e 's/([0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}/[ip]/g' \
+    -e 's/([0-9A-Fa-f]{1,4}:)+:[0-9A-Fa-f]{0,4}(:[0-9A-Fa-f]{1,4})*/[ip]/g'
+}
+
 _poll_health() {
   # Poll HEALTH_URL up to max_attempts times, returning 0 on first 200.
   local max_attempts="${1:-12}" interval="${2:-5}"
@@ -83,13 +98,13 @@ wait_for_health() {
       dfail ""
 
       dfail "Backend logs — $backend_service (last 50 lines):"
-      dc logs --tail=50 "$backend_service" 2>&1 | tee -a "$LOG_FILE" || true
+      dc logs --tail=50 "$backend_service" 2>&1 | mask_ips | tee -a "$LOG_FILE" || true
 
       # Nginx logs are critical for diagnosing SSL/config failures
       if [ -n "${NGINX_SERVICE:-}" ]; then
         dfail ""
         dfail "Nginx logs — $NGINX_SERVICE (last 30 lines):"
-        dc logs --tail=30 "$NGINX_SERVICE" 2>&1 | tee -a "$LOG_FILE" || true
+        dc logs --tail=30 "$NGINX_SERVICE" 2>&1 | mask_ips | tee -a "$LOG_FILE" || true
       fi
 
       _do_rollback "health check timed out"
