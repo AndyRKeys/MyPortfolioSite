@@ -23,9 +23,14 @@ for (const key of Object.keys(process.env)) {
 // ── Real network calls: fail loudly. Tests that need fetch stub it
 // (vi.stubGlobal('fetch', …) or global.fetch = …); vi.unstubAllGlobals()
 // restores this guard, not the real fetch.
+// Loopback (127.0.0.1) is let through: it can't reach an outside service, and
+// the fake push service (tests/helpers/fakePushService.js, #549) listens there.
 const realFetch = globalThis.fetch;
-globalThis.fetch = async (input) => {
+globalThis.fetch = async (input, init) => {
   const url = typeof input === 'string' ? input : input?.url ?? String(input);
+  let host = null;
+  try { host = new URL(url).hostname; } catch { /* not a URL: blocked below */ }
+  if (host === '127.0.0.1') return realFetch(input, init);
   throw new Error(`[test] real network call blocked: ${url} — stub fetch in this test`);
 };
 afterAll(() => { globalThis.fetch = realFetch; });
