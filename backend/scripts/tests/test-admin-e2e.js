@@ -246,6 +246,8 @@ try {
   let statsSystemReply = null;
   // I7b (#615): GET /api/audit is answered with this when set
   let auditReply = null;
+  // I7c (#684): every GET /api/audit URL, to check the Security filter's query
+  const auditRequests = [];
   // I5i (#605): GET /api/ai-blog/schedule is answered with this when set. PUTs to
   // it are ALWAYS answered here, never sent: a real save would change when (and
   // whether) the dev site generates its nightly AI drafts
@@ -302,6 +304,7 @@ try {
       req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(statsSystemReply) });
       return;
     }
+    if (req.method() === 'GET' && reqPath === '/api/audit') auditRequests.push(req.url());
     if (auditReply && req.method() === 'GET' && reqPath === '/api/audit') {
       req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(auditReply) });
       return;
@@ -1014,7 +1017,9 @@ try {
     const realSystem = await page.$eval('#system-cpu', n => n.textContent);
     interact('Server card (real) — CPU, memory meter and the rest fill from /api/stats/system', /cores/.test(realSystem), realSystem);
     const realRows = await page.$$eval('#jobs-table tr[data-job]', rows => rows.map(r => r.dataset.job));
-    interact('Scheduled jobs (real) — every job has a row', ['backup', 'ai-drafts', 'routines', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'settings'].every(id => realRows.includes(id)), JSON.stringify(realRows));
+    interact('Scheduled jobs (real) — every job has a row', ['backup', 'ai-drafts', 'routines', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'security', 'settings'].every(id => realRows.includes(id)), JSON.stringify(realRows));
+    const realSecurity = await page.$eval('#jobs-table tr[data-job="security"]', tr => tr.textContent).catch(() => '');
+    interact('Security row (real, #684) — shows the 24-hour counts', /Last 24 h: \d+ failed, \d+ blocked, \d+ rate limited/.test(realSecurity), realSecurity);
 
     statsJobsReply = jobsView('dev', [
       jobRow('backup', 'Prod backup', 'fail', 'failed', { failedParts: 'db', note: 'Covers prod only' }, new Date().toISOString()),
@@ -1025,6 +1030,9 @@ try {
       jobRow('containers', 'Containers', 'fail', 'containers-down', { total: 7, running: 6, problems: 'ollama:exited' }, new Date().toISOString()),
       jobRow('ai-lab', 'AI Lab daemon', 'ok', 'ok', { heartbeatAgeSeconds: 12, sessionRunning: false, windows: 0 }),
       jobRow('log-rotate', 'Log rotation', 'ok', 'ok', {}, new Date().toISOString()),
+      jobRow('security', 'Security (login alerts)', 'fail', 'alert-failed', { failed24h: 4, blocked24h: 2, rateLimited24h: 1,
+        lastAction: 'auth.login_failed', lastReason: 'invalid_token', lastMethod: 'email_magic_link', channel: 'webhook', emailFallback: true,
+        webhookError: 'timeout', lastSendResult: 'failed', lastSendChannel: null, lastSendAt: new Date().toISOString() }, new Date().toISOString()),
       jobRow('settings', 'Settings (env vars)', 'fail', 'partial', { missing: [], partial: ['OUTLOOK_REFRESH_TOKEN'], optionalUnset: ['GITHUB_TOKEN'], email: 'smtp', serviceSecretReused: false }),
       jobRow('dev-cert', 'Dev certificate renewal', 'unknown', 'missing'),
     ]);
@@ -1048,6 +1056,10 @@ try {
       rows.settings?.badge === 'Failed' && /not set: OUTLOOK_REFRESH_TOKEN/.test(rows.settings.text) && /email via SMTP/.test(rows.settings.text)
         && /optional, not set: GITHUB_TOKEN/.test(rows.settings.text), JSON.stringify(rows.settings));
     interact('Scheduled jobs — AI drafts switched off shows Off', rows['ai-drafts']?.badge === 'Off', JSON.stringify(rows['ai-drafts']));
+    interact('Security row (#684) — alerts failing shows Failed (red) with the counts, last attempt and the webhook error',
+      rows.security?.badge === 'Failed' && /job-state-fail/.test(rows.security.cls) && /could not be sent/.test(rows.security.text)
+        && /Last 24 h: 4 failed, 2 blocked, 1 rate limited/.test(rows.security.text) && /failed login \(invalid_token\)/.test(rows.security.text)
+        && /webhook error: timeout/.test(rows.security.text), JSON.stringify(rows.security));
     interact('Scheduled jobs — Workspace routines shows OK, what the last run did and its time (#552)',
       rows.routines?.badge === 'OK' && /2 tasks created/.test(rows.routines.text) && /5 active routines checked/.test(rows.routines.text)
         && /Daily at 00:05 UK/.test(rows.routines.text), JSON.stringify(rows.routines));
@@ -1502,6 +1514,48 @@ try {
       imgs === 0 && users[2] === '<img src=x onerror=window.e2eXss=1>', JSON.stringify({ imgs, actor: users[2] }));
   } catch (e) {
     interact('Activity log — names service tokens', false, e.message);
+  } finally {
+    auditReply = null;
+  }
+
+  // ── I7c (#684): the Security filter asks for login security events only ───
+  console.log('\n🔐 I7c — activity log Security filter');
+  try {
+    // Real data first: the filter answers and every row is a login security event
+    await page.goto(`${baseUrl}/admin/activity.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    auditRequests.length = 0;
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/audit') && r.url().includes('type=security'), { timeout: 10000 }),
+      page.click('[data-activity-filter="security"]'),
+    ]);
+    await page.waitForFunction(() => !/Loading/.test(document.getElementById('activity-tbody')?.textContent || ''), { timeout: 8000 });
+    const realActions = await page.$$eval('#activity-tbody .activity-badge', (els) => els.map((e) => e.getAttribute('title')));
+    const allowed = ['auth.login_failed', 'auth.login_blocked', 'auth.rate_limited'];
+    interact('Activity Security filter (real) — asks for type=security and shows only failed/blocked/rate-limited logins',
+      auditRequests.some((u) => new URL(u).searchParams.get('type') === 'security') && realActions.every((a) => allowed.includes(a)),
+      JSON.stringify({ requests: auditRequests, realActions }));
+    const active = await page.$eval('[data-activity-filter="security"]', (b) => b.classList.contains('active'));
+    interact('Activity Security filter — its button is marked active', active, `active: ${active}`);
+
+    // Stubbed rows: method, reason, masked email, limiter and IP in the detail column
+    const at = new Date().toISOString();
+    auditReply = [
+      { id: 's1', action: 'auth.login_blocked', entity_type: null, entity_id: null, ip: '203.0.113.7', created_at: at, username: null,
+        detail: { method: 'email_magic_link', reason: 'not_admin_email', email: 'j***@g***.com' } },
+      { id: 's2', action: 'auth.rate_limited', entity_type: null, entity_id: null, ip: '198.51.100.2', created_at: at, username: null,
+        detail: { limiter: 'email-verify', method: 'POST', path: '/api/auth/email/verify' } },
+      { id: 's3', action: 'auth.login_failed', entity_type: null, entity_id: null, ip: '203.0.113.7', created_at: at, username: null,
+        detail: { method: 'passkey', reason: '<img src=x onerror=window.e2eXss=1>' } },
+    ];
+    await page.click('[data-activity-filter="security"]');
+    await page.waitForFunction(() => /j\*\*\*@g\*\*\*\.com/.test(document.getElementById('activity-tbody')?.textContent || ''), { timeout: 8000 });
+    const details = await page.$$eval('#activity-tbody td.activity-detail', (tds) => tds.map((td) => td.textContent));
+    const imgs = await page.$$eval('#activity-tbody img', (els) => els.length);
+    interact('Activity Security filter — rows show method, reason, masked email, limiter and IP; a hostile reason stays text',
+      /email_magic_link · not_admin_email · j\*\*\*@g\*\*\*\.com · IP 203\.0\.113\.7/.test(details[0]) && /limit email-verify/.test(details[1])
+        && /IP 198\.51\.100\.2/.test(details[1]) && imgs === 0 && /<img src=x/.test(details[2]), JSON.stringify({ details, imgs }));
+  } catch (e) {
+    interact('Activity Security filter', false, e.message);
   } finally {
     auditReply = null;
   }

@@ -24,11 +24,20 @@ import { logger } from './logger.js';
 // audit_log.user_id is a UUID referencing users(id)
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+// The client IP as audit rows record it. nginx sets X-Forwarded-For to
+// $remote_addr (the same value as X-Real-IP), so a client can't forge it.
+// Login alerts (#684) use the same value.
+export function clientIp(req) {
+  return req.headers?.['x-forwarded-for']?.split(',')[0]?.trim()
+      ?? req.socket?.remoteAddress
+      ?? null;
+}
+
+// Returns the new row's id, or null if it could not be written (#684: a login
+// alert leaves the current login out of its "seen before" lookup by id).
 export async function logAudit(req, action, entityType = null, entityId = null, detail = null, opts = {}) {
   let userId = opts.userId ?? req.user?.userId ?? req.user?.id ?? null;
-  const ip     = req.headers['x-forwarded-for']?.split(',')[0]?.trim()
-              ?? req.socket?.remoteAddress
-              ?? null;
+  const ip     = clientIp(req);
 
   // Service tokens carry no user id; record their identity via sub so
   // deploy actions are traceable even when user_id is null.
@@ -49,15 +58,18 @@ export async function logAudit(req, action, entityType = null, entityId = null, 
     : (detail ? JSON.stringify(detail) : null);
 
   try {
-    await pool.query(
+    const result = await pool.query(
       `INSERT INTO audit_log (user_id, action, entity_type, entity_id, detail, ip)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING id`,
       [userId, action, entityType, entityId ? String(entityId) : null,
        enrichedDetail, ip]
     );
+    return result?.rows?.[0]?.id ?? null;
   } catch (err) {
     // Audit failures are non-fatal — log and continue
     logger.warn({ err, action, entityType, entityId }, '[audit] Failed to write audit log row');
+    return null;
   }
 }
 

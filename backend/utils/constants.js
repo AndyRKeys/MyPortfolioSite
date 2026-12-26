@@ -44,6 +44,15 @@ export const WEBAUTHN_CHALLENGE_TTL = '5 minutes';
 // is valid. Changing this requires updating auth.js email/verify query too.
 export const MAGIC_LINK_TTL = '15 minutes';
 
+// Login security alerts (#684, utils/securityAlerts.js). After a failure alert,
+// more failures within the window go into one summary; failure alerts (immediate
+// and summaries) are capped per hour. A login from an IP or browser not seen for
+// that user in SECURITY_LOGIN_SEEN_DAYS alerts (audit_log keeps 90 days).
+export const SECURITY_ALERT_SUMMARY_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
+export const SECURITY_ALERT_HOURLY_CAP        = 6;
+export const SECURITY_ALERT_WEBHOOK_TIMEOUT_MS = 5 * 1000;
+export const SECURITY_LOGIN_SEEN_DAYS         = 90;
+
 // ── GitHub ────────────────────────────────────────────────────────────────────
 
 // Repository (owner/name) used by the GitHub activity proxy and scheduler.

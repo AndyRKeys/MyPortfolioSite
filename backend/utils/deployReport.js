@@ -75,7 +75,7 @@ export function parseDeployReport(input) {
 
 // ── Redaction (same key patterns as redact_env in deploy-lib-env.sh, plus JWTs)
 
-const SECRET_KV = /\b([A-Z0-9_]*(?:SECRET|TOKEN|PASS|KEY|REFRESH|CREDENTIAL)[A-Z0-9_]*)=("[^"]*"|'[^']*'|\S+)/g;
+const SECRET_KV = /\b([A-Z0-9_]*(?:SECRET|TOKEN|PASS|KEY|REFRESH|CREDENTIAL|WEBHOOK)[A-Z0-9_]*)=("[^"]*"|'[^']*'|\S+)/g;
 const JWT = /\beyJ[\w-]+\.[\w-]+\.[\w-]+/g;
 const BEARER = /\bBearer\s+[\w.~+/=-]+/gi;
 const EMAIL = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;

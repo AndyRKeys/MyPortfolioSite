@@ -90,7 +90,7 @@ describe('logAudit user id and actor', () => {
 
   it('still warns, without throwing, when the insert itself fails', async () => {
     mockQuery.mockRejectedValueOnce(new Error('connection refused'));
-    await expect(logAudit(reqFor({ userId: USER_UUID }), 'post.create')).resolves.toBeUndefined();
+    await expect(logAudit(reqFor({ userId: USER_UUID }), 'post.create')).resolves.toBeNull(); // no id (#684)
     expect(log.warn).toHaveBeenCalledWith(expect.objectContaining({ action: 'post.create' }), '[audit] Failed to write audit log row');
   });
 });

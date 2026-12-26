@@ -22,6 +22,7 @@ const SMTP_LOGIN = ['SMTP_USER', 'SMTP_PASS'];
 // Each switches one feature on; unset is a legitimate choice
 export const OPTIONAL_ENV = [
   'ERROR_WEBHOOK_URL',   // error alerts to a webhook
+  'SECURITY_WEBHOOK_URL', // login alerts to a Home Assistant webhook (#684); unset = email only
   'SERVICE_KEY',         // regression runner's rate-limit exemption
   'SERVICE_JWT_SECRET',  // scoped service tokens: deploy webhook, regression run (#615)
   'ANTHROPIC_API_KEY',   // AI drafts fallback when Ollama is down

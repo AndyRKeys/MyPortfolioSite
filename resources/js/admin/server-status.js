@@ -34,7 +34,15 @@ const REASON_TEXT = {
     'email-not-set':      'No email login set: login links cannot be sent',
     'partial':            'Some settings in a group are missing',
     'service-secret-reused': 'SERVICE_JWT_SECRET is the same as JWT_SECRET, so service tokens are refused',
+    // Security (login alerts, #684)
+    'alert-failed':       'Last login alert could not be sent (webhook and email both failed)',
+    'webhook-failed':     'Webhook failed: the last login alert went by email instead',
+    'webhook-invalid':    'SECURITY_WEBHOOK_URL is not usable (must be https, or http for a LAN host)',
+    'no-channel':         'No way to send login alerts: set SECURITY_WEBHOOK_URL or email',
+    'audit-unreadable':   'Could not read the audit log',
 };
+
+const SECURITY_ACTION_TEXT = { 'auth.login_failed': 'failed login', 'auth.login_blocked': 'blocked link request', 'auth.rate_limited': 'rate limit hit' };
 
 function formatWhen(iso) {
     const d = new Date(iso);
@@ -95,6 +103,19 @@ function jobDetails(job) {
                 parts.push(d.sessionRunning ? `Claude running (${d.windows ?? 0} windows)` : 'Claude stopped');
             }
             break;
+        case 'security': {
+            const n = (v) => (Number.isInteger(v) ? v : 0);
+            parts.push(`Last 24 h: ${n(d.failed24h)} failed, ${n(d.blocked24h)} blocked, ${n(d.rateLimited24h)} rate limited`);
+            if (d.lastAction) {
+                const what = SECURITY_ACTION_TEXT[d.lastAction] || String(d.lastAction);
+                parts.push(`last: ${what}${d.lastReason ? ` (${d.lastReason})` : ''}`);
+            }
+            if (d.channel === 'webhook') parts.push(d.emailFallback ? 'alerts by webhook, email fallback' : 'alerts by webhook (no email fallback)');
+            else if (d.channel === 'email') parts.push('alerts by email (no webhook set)');
+            if (d.webhookError) parts.push(`webhook error: ${d.webhookError}`);
+            if (d.lastSendAt) parts.push(`last alert ${d.lastSendResult === 'sent' ? `sent by ${d.lastSendChannel}` : 'not sent'} ${formatWhen(d.lastSendAt)}`);
+            break;
+        }
         case 'settings': {
             const names = (list) => (Array.isArray(list) ? list.map(String).join(', ') : '');
             if (d.missing?.length) parts.push(`missing: ${names(d.missing)}`);

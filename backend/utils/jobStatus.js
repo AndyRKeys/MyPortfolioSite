@@ -12,7 +12,8 @@
  * (/app/logs, read-only), the deploy daemon's heartbeat and queue in
  * /deploy-queue, the certificate nginx is serving, the AI drafts settings and
  * last run in app_settings (#605), the Workspace routines job's last run in
- * app_settings (#552), and the AI Lab daemon's status.json in /ai-lab-queue (#642).
+ * app_settings (#552), the AI Lab daemon's status.json in /ai-lab-queue (#642),
+ * and login security alerts: audit_log and the last alert send in app_settings (#684).
  */
 import fsPromises from 'fs/promises';
 import path from 'path';
@@ -24,6 +25,7 @@ import { readStatus as readAiLabStatus, queueDir as aiLabQueueDir } from './aiLa
 import { envRow } from './envStatus.js';
 import { readDraftSettings } from './aiDraftsSettings.js';
 import { readRoutinesJobStatus } from './routinesJob.js';
+import { readSecurityStatus, alertChannels } from './securityAlerts.js';
 import {
   JOB_BACKUP_MAX_AGE_MS, JOB_DEV_CERT_MAX_AGE_MS, JOB_ROUTINES_MAX_AGE_MS, JOB_LOG_ROTATE_MAX_AGE_MS, JOB_CONTAINERS_MAX_AGE_MS,
   JOB_CERT_WARN_DAYS, JOB_DAEMON_STALE_MS,
@@ -197,6 +199,37 @@ async function routinesRow({ routines, now }) {
   return jobRow('routines', label, 'ok', 'ok', run.at, details);
 }
 
+// ── Security: login alerts (#684)
+// Failed, blocked and rate-limited login attempts in the last 24 hours, the last
+// one, and whether alerts can be sent. Red only when alerts can't get through
+// (attempts alone never turn it red: the alert itself tells the owner).
+
+async function securityRow({ security, env }) {
+  const label = 'Security (login alerts)';
+  let s;
+  try {
+    s = await security();
+  } catch (err) {
+    logger.warn({ err: err.message }, '[stats/jobs] could not read the login security status');
+    return jobRow('security', label, 'unknown', 'audit-unreadable');
+  }
+  const channels = alertChannels(env);
+  const details = {
+    failed24h: s.counts.failed, blocked24h: s.counts.blocked, rateLimited24h: s.counts.rateLimited,
+    lastAction: s.last?.action ?? null, lastReason: s.last?.reason ?? null, lastMethod: s.last?.method ?? null,
+    channel: channels.webhook === 'ok' ? 'webhook' : (channels.email ? 'email' : null),
+    emailFallback: channels.webhook === 'ok' && channels.email,
+    lastSendResult: s.lastSend?.result ?? null, lastSendChannel: s.lastSend?.channel ?? null, lastSendAt: s.lastSend?.at ?? null,
+  };
+  if (s.lastSend?.webhookError) details.webhookError = String(s.lastSend.webhookError).slice(0, 40);
+  const row = (state, reason) => jobRow('security', label, state, reason, s.last?.at ?? null, details);
+  if (channels.webhook === 'invalid') return row('fail', 'webhook-invalid');
+  if (channels.webhook !== 'ok' && !channels.email) return row('fail', 'no-channel');
+  if (s.lastSend?.result === 'failed') return row('fail', 'alert-failed');
+  if (s.lastSend?.webhookError && channels.webhook === 'ok') return row('fail', 'webhook-failed');
+  return row('ok', 'ok');
+}
+
 // ── TLS certificate
 
 /**
@@ -304,10 +337,10 @@ async function daemonRow({ now, queueDir }) {
 export async function readJobStatuses({
   now = Date.now(), logsDir = DEFAULT_LOGS_DIR, queueDir = defaultQueueDir(), aiLabDir = aiLabQueueDir(),
   certProbe = probeServedCert, env = process.env, aiDrafts = () => readDraftSettings({ env }),
-  routines = () => readRoutinesJobStatus({ env }),
+  routines = () => readRoutinesJobStatus({ env }), security = () => readSecurityStatus(),
 } = {}) {
-  const ctx = { now, logsDir, queueDir, aiLabDir, certProbe, env, aiDrafts, routines };
-  const tasks = [backupRow(ctx), aiDraftsRow(ctx), routinesRow(ctx), tlsCertRow(ctx), daemonRow(ctx), containersRow(ctx), aiLabRow(ctx), logRotateRow(ctx), envRow(env)];
+  const ctx = { now, logsDir, queueDir, aiLabDir, certProbe, env, aiDrafts, routines, security };
+  const tasks = [backupRow(ctx), aiDraftsRow(ctx), routinesRow(ctx), tlsCertRow(ctx), daemonRow(ctx), containersRow(ctx), aiLabRow(ctx), logRotateRow(ctx), securityRow(ctx), envRow(env)];
   if (env.DEPLOY_ENV === 'dev') tasks.push(devCertRow(ctx));
   const jobs = await Promise.all(tasks);
   for (const j of jobs) {

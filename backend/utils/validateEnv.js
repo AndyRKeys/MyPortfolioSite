@@ -11,6 +11,7 @@
  * asserts every var it actually reads is present and non-empty, and fails loud
  * (exit 1) rather than booting with broken config and serving traffic.
  */
+import { checkWebhookUrl } from './webhookUrl.js';
 
 // Vars the app genuinely reads at runtime. Keep in sync with usage in
 // app.js (CORS/FRONTEND_URL/SITE_HOST), db/pool.js (DB_*), auth.js
@@ -75,6 +76,23 @@ const RECOMMENDED_REASONS = {
 };
 
 export const RECOMMENDED_ENV = Object.keys(RECOMMENDED_REASONS);
+
+/**
+ * Optional vars with a format rule: warn (never exit) when one is set but
+ * unusable, naming the var and the rule, never the value. Returns the names.
+ * SECURITY_WEBHOOK_URL (#684): https, or http only for a LAN host; login
+ * alerts then go by email only until it is fixed.
+ */
+export function warnInvalidOptionalEnv(logger, env = process.env) {
+  const bad = [];
+  const check = checkWebhookUrl(env.SECURITY_WEBHOOK_URL);
+  if (!check.ok && check.reason !== 'unset') {
+    bad.push('SECURITY_WEBHOOK_URL');
+    logger.warn(`[startup] SECURITY_WEBHOOK_URL is not usable (${check.reason}) — it must be https, or http only for a LAN host, `
+      + 'with no user:password. Login alerts go by email until it is fixed (RUNBOOK, login alerts).');
+  }
+  return bad;
+}
 
 /**
  * Warn once per recommended var that is missing or empty, and return them.
