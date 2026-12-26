@@ -73,6 +73,10 @@ export const SUMMARY_CATCH_UP_MS   = 4 * 60 * 60 * 1000; // 4 hours
 export const SUMMARY_TITLES_MAX    = 3;
 export const REMINDER_TTL_S        = 3600;
 export const SUMMARY_TTL_S         = 4 * 3600;
+// Deploy results by push (#549 part 3, utils/deployReportPush.js): bounded well
+// inside the deploy's own DEPLOY_REPORT_PUSH_TIMEOUT (30 s) so it never holds the lock.
+export const DEPLOY_PUSH_TIMEOUT_MS = 20 * 1000;
+export const DEPLOY_PUSH_TTL_S      = 3600;
 
 // ── GitHub ────────────────────────────────────────────────────────────────────
 

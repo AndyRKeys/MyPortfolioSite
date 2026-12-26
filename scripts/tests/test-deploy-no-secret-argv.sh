@@ -18,6 +18,10 @@
 #      every command it starts logged; a sentinel SERVICE_KEY and test-runner
 #      token must appear in no process's arguments, yet still reach curl
 #      (through -H @file) on the same requests as before.
+#   4. Behaviour (#549): the real send_deploy_report_push (deploy-lib-report.sh)
+#      runs with a stub `docker`; sentinel VAPID_PRIVATE_KEY, JWT_SECRET and
+#      DB_PASSWORD values must be in no docker argument, and the push must still
+#      run in the backend service with the report on stdin.
 #
 # Usage:  bash scripts/tests/test-deploy-no-secret-argv.sh   (needs bash, grep, coreutils)
 
@@ -186,6 +190,32 @@ leak_checks "prod (tokens off)"
 assert "prod (tokens off): the refusal check sends the minted token" \
   '[ "$(grep -c "^REQ POST /api/posts skey=no auth=token$" "$CURL_REQ")" -eq 1 ]'
 assert "prod (tokens off): test count with the #549 checks (52)" '[[ "$OUT" == *"[regression] status="*" total=52 "* ]]'
+
+echo "── behaviour: the deploy push keeps every secret off the command line (#549)"
+PUSH_ARGS="$WORK/push-args"; PUSH_STDIN="$WORK/push-stdin"; : > "$PUSH_ARGS"
+PUSH_OUT=$(env -i PATH="$PATH" HOME="$WORK" PUSH_ARGS="$PUSH_ARGS" PUSH_STDIN="$PUSH_STDIN" \
+  VAPID_PRIVATE_KEY="sentinel-vapid-$$-do-not-leak" JWT_SECRET="sentinel-jwt-$$-do-not-leak" DB_PASSWORD="sentinel-db-$$-do-not-leak" \
+  LOG_FILE="$WORK/push.log" COMPOSE_FILE=docker-compose.yml BACKEND_SERVICE=backend DEPLOY_ENV=dev BRANCH=dev REPO_DIR="$WORK" \
+  bash -c '
+    set -euo pipefail
+    : > "$LOG_FILE"
+    source "$1"
+    docker() {
+      printf "%s\n" "$*" >> "$PUSH_ARGS"
+      case "$*" in
+        *" ps -q "*) echo cid123 ;;
+        *send-deploy-push.js*) cat > "$PUSH_STDIN"; echo "[deploy-report-push] status=sent reason=sent devices=1" ;;
+      esac
+    }
+    timeout() { shift; "$@"; }
+    send_deploy_report_push COMPLETE
+    cat "$LOG_FILE"' _ "$ROOT/scripts/deploy/deploy-lib.sh" 2>&1)
+assert "the push ran (status sent)" '[[ "$PUSH_OUT" == *"[deploy:report-push]"*"status=sent"* ]]'
+assert "it ran node scripts/send-deploy-push.js in the backend service" \
+  'grep -qE "exec -T backend node scripts/send-deploy-push.js$" "$PUSH_ARGS"'
+assert "the report went in on stdin" 'grep -q "^DEPLOY-REPORT v1$" "$PUSH_STDIN"'
+assert "no secret value in any docker argument" '! grep -qE "sentinel-(vapid|jwt|db)-" "$PUSH_ARGS"'
+assert "no -e / --env at all on the push call" '! grep -E "send-deploy-push" "$PUSH_ARGS" | grep -qE -- "(^| )(-e|--env)( |=)"'
 
 echo
 echo "Passed: $PASS  Failed: $FAIL"

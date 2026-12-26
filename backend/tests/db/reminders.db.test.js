@@ -17,6 +17,7 @@ import { sendDueReminders, sendMorningSummaryIfDue } from '../../utils/reminders
 import { queueEvent, NOTIFY_KINDS } from '../../utils/notificationSends.js';
 import { runRoutinesJob } from '../../utils/routinesJob.js';
 import { makeTaskNow } from '../../utils/workspaceRoutines.js';
+import { runDeployReportPush } from '../../utils/deployReportPush.js';
 import { startFakePushService, newTestSubscription, decryptPayload } from '../helpers/fakePushService.js';
 
 const sqlFile = (path) => readFile(new URL(`../../db/${path}`, import.meta.url), 'utf8');
@@ -361,5 +362,33 @@ describe('morning summary and events', () => {
     expect((await sends()).map((r) => [r.kind, r.state, r.attempts])).toEqual([
       ['routine-task', 'failed', 2], ['morning-summary', 'failed', 2],
     ]);
+  });
+});
+
+describe('deploy results', () => {
+  const REPORT = 'DEPLOY-REPORT v1\nverdict: COMPLETE\nenv: dev\nbranch: dev\nsha: 1234abcdef\n@@report\n'
+    + '[deploy:vitest] step=5 status=ok tests=812 passed=812 failed=0\n@@problems\nFAIL tests/x.test.js > secret test name\n';
+  beforeEach(async () => { fake = await startFakePushService(); subs.length = 0; });
+  afterEach(async () => { await fake.close(); });
+
+  it('one deploy push reaches the fake push service, [dev]-titled on dev', async () => {
+    await addDevice();
+    await savePushSettings({ deployResults: true });
+    expect(await runDeployReportPush({ input: REPORT, env: { ...ENV, DEPLOY_ENV: 'dev' } })).toEqual({ status: 'sent', reason: 'sent', devices: 1 });
+    expect(payloads()).toEqual([{
+      title: '[dev] Deploy COMPLETE — dev', body: 'dev@1234abc\nVitest 812 passed, 0 failed', url: '/admin/deploy.html', tag: 'deploy', kind: 'deploy',
+    }]);
+  });
+
+  it('switched off: nothing reaches the push service', async () => {
+    await addDevice();
+    await savePushSettings({ deployResults: false });
+    expect(await runDeployReportPush({ input: REPORT, env: ENV })).toEqual({ status: 'skipped', reason: 'off', devices: 0 });
+    expect(fake.requests).toHaveLength(0);
+  });
+
+  it('unsaved on dev: on by default (owner decision), so it is sent', async () => {
+    await addDevice();
+    expect((await runDeployReportPush({ input: REPORT, env: { ...ENV, DEPLOY_ENV: 'dev' } })).status).toBe('sent');
   });
 });
