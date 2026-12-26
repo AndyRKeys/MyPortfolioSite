@@ -37,9 +37,9 @@ The public site search (`/api/search`) already covers blog, travel and AI-blog p
 ## Constraints
 
 - **No build step.** Vanilla ES modules served by nginx; CSP `script-src 'self'`, no inline code. Reuse `resources/js/utils/` and the Workspace modules (`api.js`, `item-format.js`, `task-format.js`, `routine-format.js`).
-- **Backend route chain as for every Workspace route:** an inline rate limiter first (CodeQL's detector needs it inline, before `resolveUser`/`authenticate`), then `resolveUser`, `authenticate`, `validateQuery`. Since #704, `authenticate` sets `Cache-Control: no-store` on everything behind the login. `tests/routes/admin-no-store.test.js` picks the new route up automatically.
+- **Backend route chain as for every Workspace route:** an inline rate limiter first (CodeQL's detector needs it inline, before `resolveUser`/`authenticate`), then `resolveUser`, `authenticate`, `validateQuery`. Since #704, `authenticate` sets `Cache-Control: no-store` on everything behind the login. `tests/routes/admin-no-store.test.js` picks the new route up automatically. A 429 from the limiter is sent before `authenticate` runs, so the search router also keeps `router.use(noStore)`.
 - **Parameterised queries only.** Search terms go through the existing `likePattern()` (`backend/utils/likePattern.js`) so `%`, `_` and `\` match literally.
-- **Query length:** trimmed, 1 to 200 characters, the same rule as `ListNotesSchema.q`. Reuse it; don't write a new one.
+- **Query length:** trimmed, at most 200 characters, as `ListNotesSchema.q` already does. Extract that rule once and share it across the five apps and the search. Only the search also requires at least 1 character, because an empty `q` means "no search" in the apps.
 - **Security core rule (#709):** the `X-Robots-Tag` header goes in `scripts/config/nginx-security-headers.conf` (or alongside it in the shared nginx include), not in per-location blocks. That file is shared security core, so this work starts after PR #711 merges. `robots.txt` is a new static file and isn't core.
 - **Docs and tests in the same PR:** Vitest route tests, real-database tests, the admin E2E (a new self-contained block, numbered after the last one on `dev`), `SECURITY.md`, `ARCHITECTURE.md` if it lists routes, `TESTING.md`, `CHANGELOG.md`, and `DATABASE.md` only if the schema changes (it shouldn't).
 
@@ -98,18 +98,18 @@ The five Workspace route files switch to these helpers for their list queries, s
 - **Order within a group:** title matches first, then most recently updated, then id. Done tasks come after open tasks.
 - **Excerpt:** plain text, at most about 160 characters, taken from the first searched field that matched and centred on the first match. Markdown and code are returned as plain text, never HTML. If only the title matched, the excerpt is the start of the body (or empty).
 - One SQL query per group, run in parallel. Fine at this scale: prod has an empty Workspace and dev a few dozen items.
-- **Logging:** one `logger.info` with `[workspace/search]`, `q_length` and the per-group totals. Never the query text. No audit-log row: it's a read.
+- **Logging:** one `logger.info` with `[workspace/search]`, `q_length` and the per-group totals. Never the query text. No audit-log row: it's a read. pino-http's per-request line logs the URL and query by default, so `q` is redacted from it for `/workspace/` paths. That also covers the apps' own `?q=` searches.
 
 ### The dashboard box
 
-- At the top of `/admin/workspace/`, above the counts and Due now, a full-width search field (`role="search"`, `aria-label="Search the Workspace"`, `placeholder="Search tasks, notes, snippets…"`, `maxlength="200"`, `autocomplete="off"`, `enterkeyhint="search"`).
-- **As you type:** debounced with the same delay the apps use (`SEARCH_DELAY_MS`), at least 1 character. Results replace the dashboard's lower sections while there's text in the box; clearing it (✕ button or Escape) brings the dashboard back. A newer request supersedes an older one, so stale results never overwrite fresh ones.
+- At the top of `/admin/workspace/`, above the app cards (which show the counts), a full-width search field (`role="search"`, `aria-label="Search the Workspace"`, `placeholder="Search tasks, notes, snippets…"`, `maxlength="200"`, `autocomplete="off"`, `enterkeyhint="search"`).
+- **As you type:** debounced with the same delay the apps use (`SEARCH_DELAY_MS`), at least 1 character. Results replace the app cards and the Tags card while there's text in the box (Due now lives on `/admin/`, not here); clearing it (✕ button or Escape) brings the dashboard back. A newer request supersedes an older one, so stale results never overwrite fresh ones.
 - **Results:** grouped under the app's name and count ("Notes · 12"). Each row shows the title, the excerpt with the matching text highlighted, and tags; plus a done tick or due badge for tasks, a paused badge for routines, and the host name for bookmarks. Empty groups are hidden; "No matches in the Workspace" if all are empty. "Show all 12 in Notes" links to that app with its own search filled in (`?q=` on the app page, which the app reads on load, if that's simple to add; otherwise the link just opens the app).
 - **Tapping a row** opens the item in its app via the "opens at" URL. Enter on a focused row does the same.
 - **Highlighting** is built with DOM text nodes and `<mark>`, never `innerHTML` with user text. Everything goes through `textContent` and `escapeHtml`.
 - **The query is not put in the dashboard's address**, so it doesn't sit in history. The "show all" link carrying `?q=` to an app page is acceptable, because it's the same origin and behind login. The builder may choose not to.
 - **Phone:** the box and rows are full width, rows have at least 44 px tap height, and the keyboard's search key closes the keyboard.
-- **Errors:** a failed search shows the shared alert message under the box and leaves the dashboard usable. 401 follows the normal admin redirect to login (with return-to once #711 has merged).
+- **Errors:** a failed search shows the shared alert message under the box and leaves the dashboard usable. A 401 shows the Workspace pages' existing "Your login has expired. Log in again" link, plus whatever return-to #711 adds.
 
 Text sketch (phone):
 ```
@@ -133,7 +133,7 @@ Text sketch (phone):
 ### Keeping the admin out of search engines
 
 - **Only `/admin/` and `/api/` get `X-Robots-Tag: noindex, nofollow`. The public pages must stay indexable.** The shared headers file (`scripts/config/nginx-security-headers.conf`) is included at server level and again in every location with its own `add_header`. So a plain header line there would noindex the homepage, blog and travel too, which would be a serious SEO regression.
-  - Do it the way `$hsts_header` already works. Add a `map $uri $robots_tag { ~^/(admin|api)/ "noindex, nofollow"; default ""; }` to each of the three templates (`nginx-local`, `nginx-dev-server` and `nginx-portfolio`). nginx doesn't allow `map` inside the included snippet.
+  - Do it the way `$hsts_header` already works. Add a `map $request_uri $robots_tag { ~^/(admin|api)(/|\?|$) "noindex, nofollow"; default ""; }` (`$request_uri`, not `$uri`: the `/api/` location rewrites `$uri` before headers are sent, so a `$uri` map would miss every API response) to each of the three templates (`nginx-local`, `nginx-dev-server` and `nginx-portfolio`). nginx doesn't allow `map` inside the included snippet.
   - Then add one line, `add_header X-Robots-Tag $robots_tag always;`, to the shared headers file. nginx leaves out a header whose value is empty, so public pages carry none.
   - *(My call: it's "set once" through the shared file, and the map sits beside it in the templates. The shared file is security core, so this still waits for #711.)*
 - **Admin JS under `/resources/js/admin/` doesn't get the header.** It's public, data-free script that search engines don't index as pages. *(My call.)*
