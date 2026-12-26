@@ -7,10 +7,34 @@
 // (loaded in the head) keeps it and fills that card itself.
 
 // ── Service worker registration
-if ('serviceWorker' in navigator && window.isSecureContext) {
-    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function (err) {
+// error-logger.js reports every console.warn to /api/debug/client-errors. A
+// browser that refuses service workers on purpose (privacy mode, workers turned
+// off, a policy, an insecure page) would do that on every page view, so those
+// go to console.info, which it doesn't capture. A genuine failure (network, a
+// script error in sw.js, a 404) still warns: once per page load.
+var SW_REFUSALS = ['SecurityError', 'NotSupportedError', 'InvalidStateError'];
+
+function isServiceWorkerRefusal(err) {
+    var name = err && err.name;
+    var message = String((err && err.message) || '');
+    return SW_REFUSALS.indexOf(name) !== -1 || /operation is insecure/i.test(message);
+}
+
+function onRegisterFailed(err) {
+    if (isServiceWorkerRefusal(err)) {
+        console.info('[pwa] service worker not available — ' + ((err && err.name) || 'Error') + ': ' + ((err && err.message) || ''));
+    } else {
         console.warn('[pwa] service worker registration failed — ' + (err && err.message));
-    });
+    }
+}
+
+try {
+    if ('serviceWorker' in navigator && window.isSecureContext && navigator.serviceWorker) {
+        navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(onRegisterFailed);
+    }
+} catch (err) {
+    // Reading navigator.serviceWorker, or register() itself, can throw at once
+    onRegisterFailed(err);
 }
 
 // ── Install prompt

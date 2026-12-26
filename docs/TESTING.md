@@ -268,6 +268,33 @@ node --test scripts/tests/test-sw-tombstone.mjs   # expect: pass 2, fail 0
 
 In the browser: `backend/tests/e2e/pwa.spec.js` runs in the deploy's `test:public-pages` set (below), and admin E2E I13 checks a logged-in admin session. Two regression checks (below) cover what nginx serves.
 
+### Push notification tests (#549)
+
+**No test sends a real push.** Every send goes to a local fake push service or is answered by the test itself; the setup file `backend/tests/setup/isolate-external-services.js` strips `VAPID_*` and blocks every outside `fetch` (only `127.0.0.1`, the fake service, gets through).
+
+```bash
+# Sender and payload rules, against a local fake push service (backend/tests/helpers/fakePushService.js)
+# that checks the VAPID token and decrypts what it receives (RFC 8291)
+npx vitest run tests/utils/push.test.js tests/utils/vapidConfig.test.js
+# /api/push routes: auth, no-store, input refusals, "not configured" answers (mocked DB)
+npx vitest run tests/routes/push.test.js
+# Login alert delivery: push + webhook in parallel, email fallback, the switch, the Stats row
+npx vitest run tests/utils/securityAlerts.test.js tests/routes/auth-security-alerts.test.js
+# Real PostgreSQL: push_subscriptions, the settings, the sender's 404/410 removal, the routes end to end
+npx vitest run --config vitest.db.config.js tests/db/push.db.test.js tests/db/securityAlerts.db.test.js
+# Pure browser helpers, on GitHub in the PWA workflow (Node 22 or later)
+node --test scripts/tests/test-safe-path.mjs     # ?next= and notification taps: hostile shapes land on /admin/
+node --test scripts/tests/test-sw-push.mjs       # the worker's push, notificationclick and pushsubscriptionchange
+node --test scripts/tests/test-push-client.mjs   # decideResync, endpointHash (same as the server's), key helpers
+node --test scripts/tests/test-pwa-register.mjs  # a browser refusing service workers is not reported to client_errors; a real failure is, once
+# redact_env hides every VAPID var (and the other secret patterns)
+bash scripts/tests/test-redact-env.sh            # expect: Passed: 6  Failed: 0
+# vapid-keys.sh: real openssl; keys valid and matching, private key never printed, refuses to overwrite without --force (CI: deploy-scripts)
+bash scripts/tests/test-vapid-keys.sh            # expect: Passed: 21  Failed: 0
+```
+
+The regression run checks `GET /api/push/devices without auth returns 401` (dev total 51, prod 52). Admin E2E I15 (below) covers the Settings page, the login return and the Activity row in a browser.
+
 ### Workspace tests (#548, #550, #551, #552)
 
 The main backend tests fake the database, so they can't check ordering, dates or transactions. Two extra suites run on GitHub for every PR that touches the backend or the Workspace pages (`.github/workflows/workspace.yml`):
@@ -506,6 +533,7 @@ Runs a full authenticated Puppeteer session against the admin panel and exercise
 | I12 | Workspace routine (#552) | Add a monthly routine due today tagged `[E2E] tag` → listed as "Every month" with Run now → Run now answers 201 with a task due today, and a second Run now (API) answers 200 with no new task → the task is in Tasks under Today with a **↻ Routine** badge → tick it → the routine's next due date is a month on (clamped to month end) with no open task → pause (shown Paused) and resume → delete |
 | I13 | Installable app (#549) | After the admin pages above: the service worker controls the admin → exactly one cache, `portfolio-<version>` → no cached `/admin/` page and no cached `/api/` response outside the public allow-list (checked with the real `sw-rules.js`) → the dashboard has no install button → Settings has the **This device** card, showing the "To install, open this page in Chrome…" hint and no button (headless Chrome makes no offer) → a stand-in `beforeinstallprompt` shows **Install app**; a click prompts once, then "Not installed…" with no button → an accepted offer shows "Installed — you're using the app." → no console errors |
 | I14 | AI Lab Security alerts card (#695) | Right after the AI Lab block (I5f): the card renders whatever the real `GET /api/ai-lab/dependabot` answers (on dev, no `GITHUB_READ_TOKEN`: "not set", GitHub not asked) from a plain GET, with the GitHub card stubbed → with the route stubbed (never sent to GitHub): heading counts, hostile package and summary escaped, rows in server order with severity badges, scope, manifest, ids, `no fix yet`, alert link with `noopener`, non-GitHub url as plain text, the first-100 note → no open alerts → no permission → 502 reason with Refresh usable |
+| I15 | Push notifications (#549) | On its own page and request interception. Logged out, `/admin/settings.html` goes to `/login/?next=%2Fadmin%2Fsettings.html` → the magic link still works: `#token=` and the legacy `?token=` are POSTed in the body (the verify is answered here, never sent) and cleared from the address bar → logged in, `/login/?next=/admin/settings.html` lands on Settings; `?next=//evil.example`, `https://evil.example/`, `%2F%5Cevil.example` and `javascript:alert(1)` land on `/admin/` → the dashboard registers no subscription → Settings shows the push status in **This device** and the **Notifications** card → `GET /api/push/public-key` answers `no-store` → with VAPID keys set, a stub device on `push.invalid` is subscribed through the real API, listed by its hash (neither endpoint nor key in the page) and removed through the UI; without keys these two record "push not configured" → **Send test** is always answered here ("Sent to 1 device, 1 failed"; a hostile label stays text) → the **Login alerts** switch shows the saved value and a change sends exactly `{ loginAlerts }` (answered here), then the real value is put back → Activity shows a blocked request's `submitted <full address>` as text, never markup → no console errors. Clean-up deletes the stub device |
 
 Test records are prefixed `[E2E]` (tags included) and cleaned up through the API at the start and end of each run. Cleanup is also attempted on failure to avoid data pollution.
 

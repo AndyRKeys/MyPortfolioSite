@@ -3,15 +3,18 @@
  *
  * Tells the owner when someone tries to log in to the admin console:
  *   - every failed login (auth.login_failed),
- *   - a magic-link request for an email that isn't ADMIN_EMAIL (auth.login_blocked,
- *     audited with a masked email only),
+ *   - a magic-link request for an email that isn't ADMIN_EMAIL (auth.login_blocked).
+ *     Blocked requests are audited with the masked email and, for the owner's
+ *     review, the full address in detail.email_full; alerts and logs carry the
+ *     masked email only,
  *   - a rate-limit hit on /api/auth/* (auth.rate_limited, first block per window),
  *   - a successful login from an IP address or browser not seen for that user
  *     in the last 90 days (looked up in audit_log).
  *
- * Channels: SECURITY_WEBHOOK_URL (a Home Assistant webhook, which sends a phone
- * notification) first; email to ADMIN_EMAIL through the existing mailer when the
- * webhook is unset or fails. TODO(#549): add push notifications as a channel.
+ * Channels: push notifications to the owner's devices (#549, VAPID_* set and the
+ * "Login alerts" switch on) and SECURITY_WEBHOOK_URL (a Home Assistant webhook,
+ * which sends a phone notification), sent in parallel; email to ADMIN_EMAIL
+ * through the existing mailer only when neither delivered.
  *
  * Flood control (failures only; a login alert is never held back): the first
  * failure in a quiet period alerts straight away; more failures within 15 minutes
@@ -25,15 +28,20 @@
  * error is caught and logged. The webhook has a timeout.
  *
  * Never in an alert or a log line: tokens, passkey data, JWTs, hashes, full email
- * addresses or the webhook URL (it holds the Home Assistant webhook id, a secret).
- * Log lines carry no IP or email either:
+ * addresses, the webhook URL (it holds the Home Assistant webhook id, a secret)
+ * or a push endpoint. Log lines carry no IP or email either:
  *   [security-alert] sent|summarised|suppressed|failed — event=… channel=…
+ *   [security-alert] sent — event=… channel=push devices=<n>
+ *   [security-alert] failed|skipped — event=… channel=push reason=…
  */
 import { pool } from '../db/pool.js';
 import { logger } from './logger.js';
 import { clientIp, logAudit } from './audit.js';
 import { isEmailConfigured, sendSecurityAlertEmail } from './email.js';
 import { checkWebhookUrl } from './webhookUrl.js';
+import { checkVapidEnv } from './vapidConfig.js';
+import { sendToAllDevices } from './push.js';
+import { readPushSettings } from './pushSettings.js';
 import {
   SECURITY_ALERT_SUMMARY_WINDOW_MS, SECURITY_ALERT_HOURLY_CAP,
   SECURITY_ALERT_WEBHOOK_TIMEOUT_MS, SECURITY_LOGIN_SEEN_DAYS,
@@ -148,16 +156,56 @@ export function formatAlert(alert, { env = process.env } = {}) {
     };
   }
   const message = [...lines, link].join('\n');
-  return { title, message, payload: { title, message, ...payload, site, link } };
+  // Push (#549): five fields only; the tap opens the Activity page
+  const push = { title, body: lines.join('\n'), url: '/admin/activity.html', tag: alert.kind === 'login' ? 'security-login' : 'security-failure', kind: 'security' };
+  return { title, message, payload: { title, message, ...payload, site, link }, push };
 }
 
-// ── Delivery: webhook first, email as the fallback
+// ── Delivery: push and the webhook together, email as the fallback
 
-/** Which channels could send: { webhook: 'ok' | 'unset' | 'invalid', email: boolean } */
+/** Which channels could send: { push, webhook: 'ok' | 'unset' | 'invalid', email: boolean } */
 export function alertChannels(env = process.env) {
+  const vapid = checkVapidEnv(env);
+  const push = vapid.ok ? 'ok' : (vapid.reason === 'unset' ? 'unset' : 'invalid');
   const check = checkWebhookUrl(env.SECURITY_WEBHOOK_URL);
   const webhook = check.ok ? 'ok' : (check.reason === 'unset' ? 'unset' : 'invalid');
-  return { webhook, email: Boolean(String(env.ADMIN_EMAIL || '').trim()) && isEmailConfigured(env) };
+  return { push, webhook, email: Boolean(String(env.ADMIN_EMAIL || '').trim()) && isEmailConfigured(env) };
+}
+
+/**
+ * Sends a formatted alert's push message to every device (#549), unless push
+ * isn't configured or the "Login alerts" switch is off. A switch that can't be
+ * read sends anyway: alerting wins. Never throws.
+ */
+export async function pushAlert(formatted, { env = process.env, readSettings = readPushSettings, send = sendToAllDevices } = {}) {
+  const channel = alertChannels(env).push;
+  if (channel !== 'ok') return { status: 'skipped', reason: channel, sent: 0, failed: 0, removed: 0 };
+  try {
+    const settings = await readSettings({ env });
+    if (settings?.loginAlerts === false) return { status: 'skipped', reason: 'off', sent: 0, failed: 0, removed: 0 };
+  } catch (err) {
+    logger.warn({ err: err?.message }, `${LOG} could not read the push switch — sending the push anyway`);
+  }
+  try {
+    return await send(formatted.push, { env, ttl: 86400, urgency: 'high' });
+  } catch (err) {
+    logger.error({ err: err?.message }, `${LOG} push send threw`);
+    return { status: 'failed', reason: 'error', sent: 0, failed: 0, removed: 0 };
+  }
+}
+
+// The push outcome kept with the send: counts and why, never a device or endpoint
+function pushSummary(r) {
+  return {
+    status: r?.status ?? 'failed', ...(r?.reason ? { reason: r.reason } : {}),
+    sent: r?.sent ?? 0, failed: r?.failed ?? 0, removed: r?.removed ?? 0,
+  };
+}
+
+function logPush(event, push) {
+  if (push.status === 'sent') logger.info(`${LOG} sent — event=${event} channel=push devices=${push.sent}`);
+  else if (push.status === 'failed') logger.warn(`${LOG} failed — event=${event} channel=push reason=${push.reason ?? 'error'}`);
+  else logger.info(`${LOG} skipped — event=${event} channel=push reason=${push.reason ?? 'unknown'}`);
 }
 
 function webhookErrorReason(err) {
@@ -193,47 +241,59 @@ export async function recordLastSend(entry, db = pool) {
 }
 
 /**
- * Sends one formatted alert: webhook if set and valid, else (or if it fails)
- * email. Returns { result: 'sent' | 'failed', channel, webhookError?, reason? }
- * and records it. Never throws.
+ * Sends one formatted alert: push (#549) and the webhook in parallel; email only
+ * if neither delivered. Returns { result: 'sent' | 'failed', channel, delivered?,
+ * push, pushError?, webhookError?, reason? } and records it. Never throws.
  */
 export async function deliverAlert(formatted, {
-  env = process.env, fetchImpl = globalThis.fetch, sendEmail = sendSecurityAlertEmail, record = recordLastSend,
+  env = process.env, fetchImpl = globalThis.fetch, sendEmail = sendSecurityAlertEmail, record = recordLastSend, sendPush = pushAlert,
   timeoutMs = SECURITY_ALERT_WEBHOOK_TIMEOUT_MS, event = formatted.payload?.event ?? formatted.payload?.kind, now = () => new Date(),
 } = {}) {
   const channels = alertChannels(env);
-  let webhookError;
+  const pushRun = Promise.resolve()
+    .then(() => sendPush(formatted, { env }))
+    .catch((err) => ({ status: 'failed', reason: String(err?.message || 'error').slice(0, 40) }));
+  const webhookRun = channels.webhook === 'unset' ? Promise.resolve(undefined)
+    : channels.webhook === 'invalid' ? Promise.resolve('invalid-url')
+      : postWebhook(String(env.SECURITY_WEBHOOK_URL).trim(), { title: formatted.title, message: formatted.message, ...formatted.payload }, { fetchImpl, timeoutMs });
+  const [pushRaw, webhookError] = await Promise.all([pushRun, webhookRun]);
 
+  const push = pushSummary(pushRaw);
+  logPush(event, push);
+  const pushError = push.status === 'failed' ? (push.reason ?? 'error') : undefined;
+  const delivered = [];
+  if (push.status === 'sent') delivered.push('push');
   if (channels.webhook !== 'unset') {
-    webhookError = channels.webhook === 'invalid' ? 'invalid-url'
-      : await postWebhook(String(env.SECURITY_WEBHOOK_URL).trim(), { title: formatted.title, message: formatted.message, ...formatted.payload }, { fetchImpl, timeoutMs });
-    if (!webhookError) {
-      logger.info(`${LOG} sent — event=${event} channel=webhook`);
-      const out = { result: 'sent', channel: 'webhook' };
-      await record({ ...out, event, at: now().toISOString() });
-      return out;
-    }
-    logger.warn(`${LOG} failed — event=${event} channel=webhook reason=${webhookError}${channels.email ? ' — falling back to email' : ''}`);
+    if (webhookError) logger.warn(`${LOG} failed — event=${event} channel=webhook reason=${webhookError}`);
+    else { delivered.push('webhook'); logger.info(`${LOG} sent — event=${event} channel=webhook`); }
   }
+  const extras = { push, ...(pushError ? { pushError } : {}), ...(webhookError ? { webhookError } : {}) };
 
-  if (!channels.email) {
-    const out = { result: 'failed', channel: null, reason: 'no-channel', ...(webhookError ? { webhookError } : {}) };
-    if (webhookError) logger.error(`${LOG} failed — event=${event} channel=none reason=no-email-fallback — alert not delivered`);
-    else logger.warn(`${LOG} suppressed — event=${event} channel=none reason=no-channel — set SECURITY_WEBHOOK_URL or the mail settings`);
+  if (delivered.length) {
+    const out = { result: 'sent', channel: delivered.join('+'), delivered, ...extras };
     await record({ ...out, event, at: now().toISOString() });
     return out;
   }
 
+  if (!channels.email) {
+    const out = { result: 'failed', channel: null, reason: 'no-channel', ...extras };
+    if (pushError || webhookError) logger.error(`${LOG} failed — event=${event} channel=none reason=no-email-fallback — alert not delivered`);
+    else logger.warn(`${LOG} suppressed — event=${event} channel=none reason=no-channel — set up push, SECURITY_WEBHOOK_URL or the mail settings`);
+    await record({ ...out, event, at: now().toISOString() });
+    return out;
+  }
+
+  if (pushError || webhookError) logger.warn(`${LOG} falling back to email — event=${event}`);
   try {
     await sendEmail({ to: env.ADMIN_EMAIL, subject: `[${env.SITE_HOST || 'portfolio'}] ${formatted.title}`, text: formatted.message });
     logger.info(`${LOG} sent — event=${event} channel=email`);
-    const out = { result: 'sent', channel: 'email', ...(webhookError ? { webhookError } : {}) };
+    const out = { result: 'sent', channel: 'email', delivered: ['email'], ...extras };
     await record({ ...out, event, at: now().toISOString() });
     return out;
   } catch (err) {
     const reason = String(err?.message || 'error').slice(0, 120);
     logger.error({ err: reason }, `${LOG} failed — event=${event} channel=email — alert not delivered`);
-    const out = { result: 'failed', channel: null, reason: 'email-failed', ...(webhookError ? { webhookError } : {}) };
+    const out = { result: 'failed', channel: null, reason: 'email-failed', ...extras };
     await record({ ...out, event, at: now().toISOString(), error: reason });
     return out;
   }

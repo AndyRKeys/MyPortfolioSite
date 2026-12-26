@@ -1,4 +1,5 @@
 import { API_BASE } from '../config.js';
+import '../safe-path.js'; // globalThis.PortfolioSafePath (#549)
 
 export function getToken() {
     return localStorage.getItem('adminToken');
@@ -15,8 +16,11 @@ export function isAuthenticated() {
     }
 }
 
+// No or expired login: go to the login page, which comes back here after (#549)
 export function requireAuth() {
-    if (!isAuthenticated()) location.replace('/login/');
+    if (!isAuthenticated()) {
+        location.replace(globalThis.PortfolioSafePath.loginUrlFor(location.pathname + location.search + location.hash));
+    }
 }
 
 export function setLogout() {

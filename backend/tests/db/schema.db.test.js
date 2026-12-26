@@ -25,6 +25,8 @@ describe('Workspace tables', () => {
     await pool.query(await sqlFile('migrations/006_sample_data_flag.sql'));
     await pool.query(await sqlFile('migrations/007_workspace_snippets_bookmarks.sql'));
     await pool.query(await sqlFile('migrations/008_workspace_routines.sql'));
+    await pool.query(await sqlFile('migrations/009_push_subscriptions.sql'));
+    await pool.query(await sqlFile('migrations/009_push_subscriptions.sql'));   // #549: re-runnable
     const { rows } = await pool.query('SELECT count(*)::int AS n FROM workspace_tasks');
     expect(rows[0].n).toBe(0);
   });

@@ -969,6 +969,63 @@ On a phone, open the site once. Chrome DevTools → **Application** → **Servic
 
 **Logs to grep:** the worker logs nothing about requests. A failed registration logs `[pwa] service worker registration failed — <reason>` in the browser console, which the client error logger sends to `/api/debug/errors` (Stats → client errors). `[pwa] install prompt answered — accepted|dismissed` is logged in the browser console when the Install app button on Settings → This device is used. The worker's own console (DevTools → Application → Service workers → inspect) logs `[pwa] the site no longer loads pwa.js — removing this service worker and its caches` when it retires after a rollback.
 
+
+### 15. Push notifications (#549)
+
+Push notifications are part 2 of #549. Login alerts go to the owner's devices by push first (with the Home Assistant webhook in parallel, and email only if neither delivered). Each site has its own VAPID key pair; without one, push is simply off.
+
+**Set up the keys (once per site):**
+
+```bash
+# Dev: writes the key pair straight into .env. The private key is never printed
+# and never on a command line (openssl on the host, so it works before push is deployed).
+bash ~/MyPortfolioSite-dev/scripts/setup/vapid-keys.sh ~/MyPortfolioSite-dev/.env
+# Prod: its own pair (run from the dev checkout, which has the script)
+bash ~/MyPortfolioSite-dev/scripts/setup/vapid-keys.sh ~/MyPortfolioSite/.env
+```
+
+It fills `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`, and sets `VAPID_SUBJECT=https://andykeys.me` if it is empty. If keys are already set it changes nothing and exits 1. `--force` replaces them, after which every subscribed device has to press Enable again (see "Rotating the keys"). Don't generate keys with `npx web-push generate-vapid-keys`: it prints the private key to the terminal.
+
+`VAPID_SUBJECT` is a contact URL the push services can use; it doesn't need to be an email. Use `https://andykeys.me` on both dev and prod. (A `mailto:` address is accepted, but it is sent to Google and Mozilla with every push, so it's not recommended.) Then redeploy. The startup line `[startup] push notifications are off — …` disappears, and the Stats page's Settings row no longer lists the three vars as unset. A half-set or malformed group logs `[startup] VAPID settings are not usable (<reason>: <vars>) …` and keeps push off; the Settings row shows `partial`.
+
+**Rotate the keys:** run the script above with `--force` and redeploy. Every existing subscription was made with the old key, so the push services refuse it (shown as failures in the device list). Clear them and re-enable each device:
+
+```bash
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "DELETE FROM push_subscriptions;"'
+# expect: DELETE <n>
+```
+
+On each phone or computer: Settings → **Enable notifications** (the page notices the key changed and subscribes afresh).
+
+**Turn push on for a phone:** install the app first (open the site in Chrome → Settings → This device → **Install app**, or Chrome's menu → *Add to Home screen*), open it, go to **Settings → This device → Enable notifications** and allow notifications when Chrome asks. The device appears under **Notifications → Devices** as e.g. `Chrome on Android`. **Send test** sends one notification to every listed device and reports `Sent to <n> device(s)`, plus any failed or removed (expired) ones. Logging out does not turn push off: only **Disable** on that device, or **Remove** in the list, does.
+
+**The Login alerts switch** (Notifications card) turns login alerts off for push only; the Home Assistant webhook and email keep working. It defaults to on in prod and off on dev.
+
+**Tapping a notification after the 1-hour login has ended** opens the login page; after logging in it goes back to the notification's page (`/login/?next=…`, same-site paths only).
+
+**Reading the logs** (no endpoint, key, IP or email is ever logged):
+
+```bash
+docker compose logs backend --since 1h | grep -E '\[push|\[security-alert\].*channel=push'
+# [push] sent — kind=test host=fcm.googleapis.com status=201
+# [push] removed — kind=security host=fcm.googleapis.com status=410      (device unsubscribed: removed from the list)
+# [push] failed — kind=security host=fcm.googleapis.com status=none reason=timeout
+# [push] done — kind=security sent=1 failed=0 removed=0
+# [security-alert] sent — event=auth.login_failed channel=push devices=1
+# [security-alert] skipped — event=auth.login_failed channel=push reason=off|no-devices|unset|invalid
+# [push] skipped — kind=security reason=no-devices|unset|invalid
+# [push/routes] subscribe refused — reason=host-not-allowed host=…
+```
+
+**No notification arrives:**
+
+1. Stats → **Security (login alerts)** row: `push-failed` (the last push reached no device), `push-invalid` (VAPID vars half set or malformed) or a `push error:` detail.
+2. Settings → Notifications → Devices: a device with `<n> failed` and no recent `last delivered` is failing at the push service. Remove it and enable again on that device.
+3. **Send test**, then the `[push]` log lines above. `status=401|403` means the keys changed (see *Rotate the keys*).
+4. On Android: Chrome's (or the app's) notification permission, and battery optimisation for Chrome (Settings → Apps → Chrome → Battery → *Unrestricted*), which can delay pushes for hours.
+
+**Testing on dev:** dev pushes start with `[dev] ` and dev's Login alerts switch defaults to off, so turn it on in the dev Notifications card first. A blocked login link request (a magic link for any other email) is the quickest real alert to trigger.
+
 ---
 
 ## When Something Is Broken
