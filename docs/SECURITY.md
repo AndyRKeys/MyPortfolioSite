@@ -266,6 +266,8 @@ The site registers a service worker (`sw.js`, scope `/`) so it installs as an ap
 - **Install prompt (D9):** the app is for the owner. Public pages swallow `beforeinstallprompt`; only the **Install app** button on the admin's Settings → This device card prompts.
 - **Checks:** `pwa.spec.js` (deploy, public-pages set) asserts the caches hold no admin page and no non-allow-listed API response; admin E2E I13 checks the same after a logged-in admin session.
 
+**Browser HTTP cache (#549):** the service worker never stores authenticated requests, but the browser's own HTTP cache follows the server's headers. Every response that goes through the admin bearer check (`authenticate`/`authenticateAllowing` in `backend/middleware/authenticate.js`), refusals included, is sent with `Cache-Control: no-store`, set once in that check so no route can forget it. The deploy log streams send `no-store` too. `backend/tests/routes/admin-no-store.test.js` walks every GET route in the app, treats any that refuse an anonymous request (401) as admin routes, and fails if one answers an admin request without `no-store`.
+
 ---
 
 ## Security headers & CSP
