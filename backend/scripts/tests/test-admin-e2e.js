@@ -2476,7 +2476,11 @@ try {
   console.log('\n📣 I15 — push notifications');
   {
     const { createECDH, randomBytes, createHash } = await import('node:crypto');
-    const pushPage = await browser.newPage();
+    // A fresh browser profile: the shared one is logged in by the blocks above,
+    // and (i) needs a logged-out start (first dev deploy of #711 failed on this).
+    // --ignore-certificate-errors is browser-wide, so the dev cert still passes.
+    const pushContext = await browser.createBrowserContext();
+    const pushPage = await pushContext.newPage();
     const ecdh = createECDH('prime256v1'); ecdh.generateKeys();
     const stub = {
       endpoint: `https://push.invalid/e2e-${Date.now()}`,
@@ -2673,6 +2677,7 @@ try {
         }
       } catch {}
       await pushPage.close().catch(() => {});
+      await pushContext.close().catch(() => {});
     }
   }
 
