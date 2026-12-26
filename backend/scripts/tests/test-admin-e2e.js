@@ -239,6 +239,12 @@ try {
   // so the card does not depend on GitHub; every request to it is recorded
   let aiLabGithubReply = null;
   const aiLabGithubRequests = [];
+  // I14 (#695): GET /api/ai-lab/dependabot is answered with this { status, body } when
+  // set, so stubbed alerts never reach GitHub; with it null the real route answers
+  // (dev has no GITHUB_READ_TOKEN, so it says "not set" without asking GitHub).
+  // Every request to it is recorded.
+  let dependabotReply = null;
+  const dependabotRequests = [];
   // I5h (#606, #534): GET /api/stats/jobs and /api/stats/storage are answered
   // with these when set (read-only routes; real data is used otherwise)
   let statsJobsReply = null;
@@ -274,6 +280,13 @@ try {
   page.on('request', (req) => {
     const aiLabPath = new URL(req.url()).pathname.replace(/\/+$/, '');
     if (aiLabPath.startsWith('/api/ai-lab/')) {
+      if (aiLabPath === '/api/ai-lab/dependabot') {
+        dependabotRequests.push({ method: req.method(), url: req.url(), body: req.postData() || '' });
+        if (dependabotReply) {
+          req.respond({ status: dependabotReply.status, contentType: 'application/json', body: JSON.stringify(dependabotReply.body) });
+          return;
+        }
+      }
       if (aiLabPath === '/api/ai-lab/github') {
         aiLabGithubRequests.push({ method: req.method(), url: req.url(), body: req.postData() || '' });
         if (aiLabGithubReply) {
@@ -1644,6 +1657,150 @@ try {
     interact('AI Lab — page works', false, e.message);
   } finally {
     aiLabStatusReply = null;
+    aiLabGithubReply = null;
+  }
+
+  // ── I14: AI Lab Security alerts card (#695) ──────────────────────────────
+  // First the real route (dev has no GITHUB_READ_TOKEN: "not set", GitHub never
+  // asked), then stubbed replies, answered above and never sent to GitHub.
+  console.log('\n🛡 I14 — AI Lab Security alerts card (Dependabot)');
+  try {
+    const DEPENDABOT_TEXT = {
+      no_token:  'GITHUB_READ_TOKEN is not set',
+      no_access: 'The token cannot read Dependabot alerts',
+      empty:     'No open Dependabot alerts.',
+    };
+    const readDependabot = () => page.evaluate(() => {
+      const card = document.getElementById('ai-lab-dependabot-card');
+      const stateEl = document.getElementById('ai-lab-dependabot-state');
+      const table = document.getElementById('ai-lab-dependabot-table');
+      return {
+        title:   card?.querySelector('h2.admin-card-title')?.textContent.trim(),
+        counts:  document.getElementById('ai-lab-dependabot-counts')?.textContent,
+        meta:    document.getElementById('ai-lab-dependabot-meta')?.textContent,
+        state:   stateEl && !stateEl.classList.contains('hidden') ? stateEl.textContent : '',
+        error:   document.getElementById('ai-lab-dependabot-error')?.textContent,
+        tableShown: Boolean(table && !table.classList.contains('hidden')),
+        limitedShown: !document.getElementById('ai-lab-dependabot-limited')?.classList.contains('hidden'),
+        rows: [...document.querySelectorAll('#ai-lab-dependabot-table tbody tr')].map(tr => [...tr.cells].map(td => td.textContent.trim())),
+        links: [...document.querySelectorAll('#ai-lab-dependabot-table tbody tr')].map(tr => {
+          const a = tr.querySelector('a');
+          return a ? { href: a.getAttribute('href'), rel: a.getAttribute('rel'), target: a.getAttribute('target') } : null;
+        }),
+        badges: [...document.querySelectorAll('#ai-lab-dependabot-table tbody .activity-badge')].map(b => b.className),
+        imgs:    card ? card.querySelectorAll('img').length : -1,
+        scripts: card ? card.querySelectorAll('script').length : -1,
+      };
+    });
+    const waitRendered = () => page.waitForFunction(() => {
+      const meta = document.getElementById('ai-lab-dependabot-meta')?.textContent;
+      const btn = document.getElementById('ai-lab-dependabot-refresh');
+      return meta !== 'Loading…' && btn && !btn.disabled;
+    }, { timeout: 15000 });
+
+    // The GitHub card on the same page is stubbed, so this block spends none of the
+    // unauthenticated GitHub budget the public homepage widget shares
+    aiLabGithubReply = { status: 200, body: { repo: 'AndyRKeys/MyPortfolioSite', authenticated: true, fetchedAt: new Date().toISOString(),
+      partial: false, rateLimited: false, issuesLimited: false, detailsLimited: false, issues: [], pulls: [] } };
+
+    // Real route: whatever the server answers, the card shows that state
+    dependabotReply = null;
+    dependabotRequests.length = 0;
+    consoleErrors.length = 0;
+    const realResponse = page.waitForResponse(r => new URL(r.url()).pathname === '/api/ai-lab/dependabot', { timeout: 20000 });
+    await page.goto(`${baseUrl}/admin/ai-lab.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    const realRes = await realResponse;
+    const realBody = await realRes.json().catch(() => ({}));
+    await waitRendered();
+    const real = await readDependabot();
+    const realReq = dependabotRequests[0];
+    interact('Security alerts — the card is on the AI Lab page',
+      real.title?.startsWith('Security alerts (Dependabot)'), JSON.stringify(real));
+    interact('Security alerts — the page sends a plain GET with no body or query string',
+      dependabotRequests.length >= 1 && realReq.method === 'GET' && realReq.body === '' && new URL(realReq.url).search === '', JSON.stringify(dependabotRequests));
+    let realOk;
+    if (realRes.status() !== 200) realOk = real.error.length > 0;
+    else if (realBody.state === 'no_token') realOk = real.state.includes(DEPENDABOT_TEXT.no_token) && !real.tableShown;
+    else if (realBody.state === 'no_access') realOk = real.state.includes(DEPENDABOT_TEXT.no_access) && !real.tableShown;
+    else if (realBody.state === 'ok') realOk = realBody.total === 0 ? real.state === DEPENDABOT_TEXT.empty : real.rows.length === realBody.alerts.length;
+    interact(`Security alerts — real route (HTTP ${realRes.status()}, state ${realBody.state ?? '—'}) renders that state`,
+      realOk === true, JSON.stringify({ status: realRes.status(), state: realBody.state, real }));
+    const dependabotErrors = consoleErrors.filter(e => !e.includes('zlib') && !e.includes('502'));
+    interact('Security alerts — no console errors on load', dependabotErrors.length === 0, dependabotErrors.join('; '));
+
+    // Stubbed alerts: hostile text escaped, sorted rows kept in order, GitHub-only links
+    const ALERT_URL = 'https://github.com/AndyRKeys/MyPortfolioSite/security/dependabot/9001';
+    dependabotReply = { status: 200, body: {
+      repo: 'AndyRKeys/MyPortfolioSite', state: 'ok', fetchedAt: new Date().toISOString(),
+      total: 3, limited: true, cached: false,
+      counts: { critical: 1, high: 0, medium: 2, low: 0, unknown: 0 },
+      alerts: [
+        { number: 9001, severity: 'critical', package: '<img src=x onerror=alert(1)>', ecosystem: 'npm', scope: 'runtime',
+          manifest: 'backend/package-lock.json', summary: '<script>alert(2)</script> bad', ghsaId: 'GHSA-e2e0-0000-0001',
+          cveId: 'CVE-2026-9001', fixedIn: null, createdAt: new Date().toISOString(), url: ALERT_URL },
+        { number: 9002, severity: 'medium', package: '@vitest/mocker', ecosystem: 'npm', scope: 'development',
+          manifest: 'backend/package-lock.json', summary: 'Code injection', ghsaId: 'GHSA-e2e0-0000-0002',
+          cveId: null, fixedIn: '4.1.12', createdAt: new Date().toISOString(), url: 'https://github.com/AndyRKeys/MyPortfolioSite/security/dependabot/9002' },
+        { number: 9003, severity: 'medium', package: 'left-pad', ecosystem: 'npm', scope: null,
+          manifest: 'package-lock.json', summary: 'Not a GitHub link', ghsaId: null,
+          cveId: null, fixedIn: '2.0.0', createdAt: new Date().toISOString(), url: 'https://evil.example/alert' },
+      ],
+    } };
+    await page.click('#ai-lab-dependabot-refresh');
+    await page.waitForSelector('#ai-lab-dependabot-table tbody tr', { timeout: 8000 });
+    const stub = await readDependabot();
+    const [crit, med, plain] = stub.rows;
+    interact('Security alerts — heading shows the counts by severity',
+      stub.counts === '— 1 critical · 2 medium', JSON.stringify(stub.counts));
+    interact('Security alerts — package and advisory text are escaped (no element created)',
+      stub.imgs === 0 && stub.scripts === 0 && crit?.[1] === '<img src=x onerror=alert(1)> (npm)' && crit?.[4].startsWith('<script>alert(2)</script> bad'), JSON.stringify(crit));
+    interact('Security alerts — rows in the server order, severity badges, critical marked',
+      stub.rows.length === 3 && crit?.[0] === 'critical' && med?.[0] === 'medium' && stub.badges[0].includes('dependabot-critical'), JSON.stringify({ rows: stub.rows, badges: stub.badges }));
+    interact('Security alerts — dependency scope, manifest, ids and fixed version in words',
+      crit?.[2] === 'Runtime' && med?.[2] === 'Development' && plain?.[2] === '—' && crit?.[3] === 'backend/package-lock.json'
+        && crit?.[4].includes('GHSA-e2e0-0000-0001 · CVE-2026-9001') && crit?.[5] === 'no fix yet' && med?.[5] === '4.1.12', JSON.stringify(stub.rows));
+    interact('Security alerts — advisory links to the alert on GitHub in a new tab with noopener',
+      stub.links[0]?.href === ALERT_URL && (stub.links[0]?.rel || '').includes('noopener') && stub.links[0]?.target === '_blank', JSON.stringify(stub.links));
+    interact('Security alerts — a non-GitHub url is plain text, never a link',
+      stub.links[2] === null && plain?.[4] === 'Not a GitHub link', JSON.stringify(stub.links));
+    interact('Security alerts — a full page says only the first 100 are shown',
+      stub.limitedShown === true, JSON.stringify(stub));
+
+    // No open alerts: says so plainly
+    dependabotReply = { status: 200, body: { ...dependabotReply.body, total: 0, limited: false, counts: { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }, alerts: [] } };
+    await page.click('#ai-lab-dependabot-refresh');
+    await page.waitForFunction(() => document.getElementById('ai-lab-dependabot-table').classList.contains('hidden'), { timeout: 8000 }).catch(() => {});
+    const none = await readDependabot();
+    interact('Security alerts — no open alerts: says so, counts "none open", no table',
+      none.state === DEPENDABOT_TEXT.empty && none.counts === '— none open' && !none.tableShown && !none.limitedShown, JSON.stringify(none));
+
+    // Token without the permission (GitHub 403/404)
+    dependabotReply = { status: 200, body: { repo: 'AndyRKeys/MyPortfolioSite', state: 'no_access', githubStatus: 403, fetchedAt: new Date().toISOString(),
+      total: 0, limited: false, counts: { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }, alerts: [], cached: false } };
+    await page.click('#ai-lab-dependabot-refresh');
+    await page.waitForFunction((t) => document.getElementById('ai-lab-dependabot-state').textContent.includes(t), { timeout: 8000 }, DEPENDABOT_TEXT.no_access).catch(() => {});
+    const noAccess = await readDependabot();
+    interact('Security alerts — token lacks the permission: says so, no table',
+      noAccess.state.includes(DEPENDABOT_TEXT.no_access) && noAccess.state.includes('Dependabot alerts: read-only') && !noAccess.tableShown && noAccess.counts === '', JSON.stringify(noAccess));
+
+    // GitHub unavailable: Refresh shows the server's reason; the rest of the page still works
+    dependabotReply = { status: 502, body: { error: 'Could not reach GitHub (HTTP 503)' } };
+    await page.click('#ai-lab-dependabot-refresh');
+    await page.waitForFunction(() => document.getElementById('ai-lab-dependabot-error').textContent.includes('HTTP 503'), { timeout: 8000 }).catch(() => {});
+    const failed = await page.evaluate(() => ({
+      error: document.getElementById('ai-lab-dependabot-error').textContent,
+      wake:  Boolean(document.getElementById('ai-lab-wake-btn')),
+      refreshEnabled: !document.getElementById('ai-lab-dependabot-refresh').disabled,
+    }));
+    interact('Security alerts — 502: shows the server reason, Refresh usable again',
+      failed.error === 'Could not reach GitHub (HTTP 503)' && failed.refreshEnabled && failed.wake, JSON.stringify(failed));
+
+    // Leave the page so the AI Lab status poll stops
+    await page.goto(`${baseUrl}/admin/`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+  } catch (e) {
+    interact('Security alerts card', false, e.message);
+  } finally {
+    dependabotReply = null;
     aiLabGithubReply = null;
   }
 

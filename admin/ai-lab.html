@@ -143,6 +143,33 @@
                 </div>
                 <p id="ai-lab-github-limited" class="hint hidden">Checks, reviews and merge state are shown for the 10 most recently updated pull requests.</p>
             </div>
+
+            <div class="admin-card" id="ai-lab-dependabot-card">
+                <h2 class="admin-card-title">Security alerts (Dependabot) <span id="ai-lab-dependabot-counts" class="dependabot-counts"></span></h2>
+                <p id="ai-lab-dependabot-meta" class="hint">Loading…</p>
+                <div class="form-actions">
+                    <button type="button" id="ai-lab-dependabot-refresh" class="btn-small">Refresh</button>
+                </div>
+                <p id="ai-lab-dependabot-error" class="admin-message" role="status" aria-live="polite"></p>
+                <p id="ai-lab-dependabot-state" class="hint hidden"></p>
+                <div class="ai-lab-table-wrap">
+                    <table id="ai-lab-dependabot-table" class="activity-table hidden">
+                        <thead>
+                            <tr>
+                                <th>Severity</th>
+                                <th>Package</th>
+                                <th>Dependency</th>
+                                <th>Manifest</th>
+                                <th>Advisory</th>
+                                <th>Fixed in</th>
+                                <th>Opened</th>
+                            </tr>
+                        </thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+                <p id="ai-lab-dependabot-limited" class="hint hidden">Showing the first 100 open alerts; see the repo's Security tab for the rest.</p>
+            </div>
         </section>
     </main>
 
