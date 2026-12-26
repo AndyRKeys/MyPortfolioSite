@@ -189,15 +189,16 @@ The public notice is [`/privacy/`](../privacy/index.html). What the site records
 
 | What | Where | Kept | Kept by |
 |---|---|---|---|
-| Every request: IP, page (with any search words), browser | nginx access log and the backend's request lines, in Docker's `json-file` logs | up to 30 days | `scripts/ops/log-retention.sh` (nightly, via `rotate-ops-logs.sh`); deploys recreate the containers anyway. RUNBOOK §2, "Server log age limit" |
-| Failed or blocked logins: IP, browser; the full email on a blocked magic-link request | `audit_log` (Activity page) | 90 days | hourly `[retention]` job (`backend/utils/dataRetention.js`), plus `pruneAuditLog()` at startup |
+| Every request: IP, page and referring page (with any search words), browser | nginx access log and the backend's request lines, in Docker's `json-file` logs | up to 30 days | `scripts/ops/log-retention.sh` (nightly, via `rotate-ops-logs.sh`); deploys recreate the containers anyway. RUNBOOK §2, "Server log age limit" |
+| Failed or blocked logins: IP, method and reason (no browser: only successful owner logins store it); the full email on a blocked magic-link request | `audit_log` (Activity page) | 90 days | hourly `[retention]` job (`backend/utils/dataRetention.js`), plus `pruneAuditLog()` at startup |
 | Rate limiting: IP | `rate_limits` | about 3 hours (the longest window is 1 hour) | hourly `[retention]` job |
 | Browser error reports: page address (query string stripped), error, a random per-page-load id; no IP | `client_errors` | 30 days | hourly `[retention]` job, plus `prune_client_errors` on each deploy |
-| Contact form: name, email, message | emailed to the owner; **not** stored in the database. The backend log notes the sender's email masked (`al***@example.com`) | the owner's inbox; masked email with the server logs | — |
+| Contact form: name, email, message | emailed to the owner through Microsoft Outlook (Microsoft Graph, RUNBOOK §6; SMTP if Graph isn't configured); **not** stored in the database. The backend log notes the sender's email masked (`al***@example.com`) | the owner's inbox; masked email with the server logs | — |
+| A failed deploy's capture of the last 30–50 nginx/backend log lines | `~/logs/{dev,prod}-deploy.log` | with the deploy log (rotated by size: 5 copies), **IP addresses removed** (`mask_ips`, `deploy-lib-health.sh`) | the deploy scripts |
 | All of the database above | nightly backups `~/backups/prod/` | 7 days (the newest three are always kept) | `scripts/backup/db-backup.sh` |
-| In the browser | `localStorage`: `theme`, `snow` (Christmas snow off), `errlog:buffer` (unsent error reports); the owner's `adminToken` only after logging in | until cleared | — |
+| In the browser | `localStorage`: `theme`, `snow` (Christmas snow off), `errlog:buffer` (unsent error reports, until a later visit sends them); the owner's `adminToken` only after logging in; the service worker's cache of public pages visited (#549) | until cleared or sent | — |
 
-No tracking or advertising cookies and no analytics, so no cookie banner. Third parties that see a visitor's IP: Google Fonts (every page) and OpenStreetMap tiles (travel map). Login alerts (#684) send the owner the IP, browser and masked email.
+No tracking or advertising cookies and no analytics, so no cookie banner. Third parties that see a visitor's IP: Google Fonts (every page), GitHub (the homepage's GitHub panel fetches `api.github.com` from the browser) and OpenStreetMap tiles (travel map). Login alerts (#684) send the owner the IP, browser and masked email, by push, through the owner's own Home Assistant (`SECURITY_WEBHOOK_URL`) or by email through the same mail provider. Lawful basis stated on the page: legitimate interests (security, replying to messages).
 
 **Keep it true:** any change to what is recorded, or how long it is kept, updates `/privacy/` (and this table) in the same PR (docs/AI.md, Documentation Hygiene).
 
