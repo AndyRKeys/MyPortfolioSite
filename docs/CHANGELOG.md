@@ -10,6 +10,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ## Unreleased (dev)
 
+---
+
+## Release 2026-12-26
+
 ### Added
 
 - **#549:** **Installable app and offline (part 1 of 3).** The site installs as an app on Android (and desktop Chrome/Edge): `manifest.webmanifest` (`start_url` `/admin/`, scope `/`, standalone), icons drawn from the A|K mark, and one head block on every page. A service worker (`sw.js`, rules in `resources/js/sw-rules.js`) keeps visited public pages, the public blog/travel/AI blog lists and posts, and uploads readable offline; an unvisited page shows `offline.html`, and admin pages show an admin offline message. It never caches admin pages, anything sent with a login, non-GET, `Range` or cross-origin requests, or any other `/api/` path. Its cache is named after the deploy commit (nginx writes it into `sw.js`), and older caches are deleted on the next load. Public pages never prompt to install; the admin dashboard has an **Install app** button. Tests: `test-sw-rules.mjs` and `test-pwa-pages.mjs` (new `PWA` workflow), `pwa.spec.js` in the deploy's public-pages run, admin E2E I13, manifest and `sw.js` checks in `test-nginx-versions.sh`, and two regression checks (dev total 50, prod 51). Push notifications follow in parts 2 and 3.
