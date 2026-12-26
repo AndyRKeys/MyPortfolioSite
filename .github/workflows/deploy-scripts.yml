@@ -108,8 +108,8 @@ jobs:
       # Real test-regression.sh with stub docker and curl: the scoped test-runner token
       - name: Regression run's test-runner token (#615)
         run: bash scripts/tests/test-regression-token.sh
-      # Static scan of scripts/deploy/*.sh plus the real admin E2E steps with a stub docker
-      - name: No secret on a deploy command line (#681)
+      # Static scan of scripts/deploy/*.sh, the real admin E2E steps with a stub docker, and a full test-regression.sh run with every command logged (#690)
+      - name: No secret on a deploy command line (#681, #690)
         run: bash scripts/tests/test-deploy-no-secret-argv.sh
       # Real verdict functions, the real EXIT trap and an early-failing deploy.sh; stub docker, nothing mailed
       - name: Deploy report email after every deploy (#689)

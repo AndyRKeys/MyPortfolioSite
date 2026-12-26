@@ -154,9 +154,13 @@ process.stdout.write(b.toString('base64'));
 JS
 "@
     [IO.File]::WriteAllBytes($tmp, [Convert]::FromBase64String($jpeg.Trim()))
-    $curlArgs = @('-s', '-X', 'POST', "$BaseUrl/api/upload", '-H', "Authorization: Bearer $Token", '-F', "file=@$tmp;type=image/jpeg")
+    # The JWT goes to curl.exe in a header file, never as an argument: a
+    # command line is readable by other processes (#690)
+    $authHdr = [IO.Path]::GetTempFileName()
+    [IO.File]::WriteAllText($authHdr, "Authorization: Bearer $Token`n")
+    $curlArgs = @('-s', '-X', 'POST', "$BaseUrl/api/upload", '-H', "@$authHdr", '-F', "file=@$tmp;type=image/jpeg")
     if ($Insecure) { $curlArgs = @('-k') + $curlArgs }
-    $resp = (& curl.exe @curlArgs) -join ''
+    try { $resp = (& curl.exe @curlArgs) -join '' } finally { Remove-Item $authHdr -ErrorAction SilentlyContinue }
     Remove-Item $tmp -ErrorAction SilentlyContinue
     Info $resp
     if ($resp -match '"url":"/uploads/original/([^"]+)"') {
