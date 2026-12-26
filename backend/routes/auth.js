@@ -365,9 +365,13 @@ router.post('/email/send', emailRateLimit, validate(EmailSendSchema), async (req
     // Gate magic link to admin email only — prevents email bombing/enumeration
     if (normalizedEmail !== normalizedAdmin) {
       logger.info('[auth/email/send] Gate blocked — submitted email does not match ADMIN_EMAIL');
-      // Audited and alerted with a masked email only (#684)
+      // Alerted with a masked email only (#684). The owner reviews the full
+      // address in the Activity log (#549 decision): the audit row also keeps it
+      // in email_full. Logs and every alert channel stay masked.
       const masked = maskEmail(normalizedEmail);
-      await logAudit(req, 'auth.login_blocked', null, null, { method: 'email_magic_link', reason: 'not_admin_email', email: masked });
+      await logAudit(req, 'auth.login_blocked', null, null, {
+        method: 'email_magic_link', reason: 'not_admin_email', email: masked, email_full: normalizedEmail.slice(0, 254),
+      });
       notifyAuthFailure(req, { event: 'auth.login_blocked', method: 'email_magic_link', reason: 'not_admin_email', email: masked });
       return res.json({ sent: true });
     }

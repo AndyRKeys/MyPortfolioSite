@@ -487,6 +487,10 @@ check "DELETE /api/travel/1 without auth returns 401" \
 check "GET /api/debug/errors without auth returns 401" \
   GET "$BASE_URL/api/debug/errors?limit=1" 401
 
+# #549: the push device list is admin-only
+check "GET /api/push/devices without auth returns 401" \
+  GET "$BASE_URL/api/push/devices" 401
+
 say ""
 
 # ── Auth-required baseline ────────────────────────────────────────────────────────

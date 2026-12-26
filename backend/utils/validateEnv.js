@@ -12,6 +12,7 @@
  * (exit 1) rather than booting with broken config and serving traffic.
  */
 import { checkWebhookUrl } from './webhookUrl.js';
+import { checkVapidEnv, VAPID_RULES } from './vapidConfig.js';
 
 // Vars the app genuinely reads at runtime. Keep in sync with usage in
 // app.js (CORS/FRONTEND_URL/SITE_HOST), db/pool.js (DB_*), auth.js
@@ -80,11 +81,25 @@ export const RECOMMENDED_ENV = Object.keys(RECOMMENDED_REASONS);
 /**
  * Optional vars with a format rule: warn (never exit) when one is set but
  * unusable, naming the var and the rule, never the value. Returns the names.
+ * VAPID_* (#549): push notifications; unset says push is off, half set or
+ * malformed names the vars and the rule.
  * SECURITY_WEBHOOK_URL (#684): https, or http only for a LAN host; login
  * alerts then go by email only until it is fixed.
  */
 export function warnInvalidOptionalEnv(logger, env = process.env) {
   const bad = [];
+  // Push notifications (#549): all three VAPID vars, or push is off
+  const vapid = checkVapidEnv(env);
+  if (vapid.reason === 'unset') {
+    logger.warn('[startup] push notifications are off — VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT are not set (RUNBOOK §15)');
+  } else if (!vapid.ok) {
+    bad.push('VAPID');
+    const names = vapid.missing ?? [{
+      'invalid-public-key': 'VAPID_PUBLIC_KEY', 'invalid-private-key': 'VAPID_PRIVATE_KEY', 'invalid-subject': 'VAPID_SUBJECT',
+    }[vapid.reason]];
+    const rule = VAPID_RULES[vapid.reason] ? ` — ${VAPID_RULES[vapid.reason]}` : '';
+    logger.warn(`[startup] VAPID settings are not usable (${vapid.reason}: ${names.join(', ')})${rule} — push notifications are off until fixed (RUNBOOK §15)`);
+  }
   const check = checkWebhookUrl(env.SECURITY_WEBHOOK_URL);
   if (!check.ok && check.reason !== 'unset') {
     bad.push('SECURITY_WEBHOOK_URL');

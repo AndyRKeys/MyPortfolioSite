@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { generateVAPIDKeys } from 'web-push';
 import { findMissingEnv, validateEnvOrExit, REQUIRED_ENV, RECOMMENDED_ENV, warnRecommendedEnv } from '../../utils/validateEnv.js';
 
 // A fully-populated env to start from, so each test can knock out one var.
@@ -115,22 +116,56 @@ describe('warnRecommendedEnv (#654)', () => {
   });
 });
 
+const vapidKeys = generateVAPIDKeys();
+const VAPID = { VAPID_PUBLIC_KEY: vapidKeys.publicKey, VAPID_PRIVATE_KEY: vapidKeys.privateKey, VAPID_SUBJECT: 'https://andykeys.me' };
+
 // #684: SECURITY_WEBHOOK_URL is optional, but a set value must be usable
 describe('warnInvalidOptionalEnv', () => {
   it('says nothing when SECURITY_WEBHOOK_URL is unset or valid', async () => {
     const { warnInvalidOptionalEnv } = await import('../../utils/validateEnv.js');
     const logger = { warn: vi.fn() };
-    expect(warnInvalidOptionalEnv(logger, {})).toEqual([]);
-    expect(warnInvalidOptionalEnv(logger, { SECURITY_WEBHOOK_URL: 'http://192.168.1.20:8123/api/webhook/abc' })).toEqual([]);
+    // Valid push keys (#549), so only the webhook check is under test here
+    expect(warnInvalidOptionalEnv(logger, { ...VAPID })).toEqual([]);
+    expect(warnInvalidOptionalEnv(logger, { ...VAPID, SECURITY_WEBHOOK_URL: 'http://192.168.1.20:8123/api/webhook/abc' })).toEqual([]);
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
   it('warns, naming the var and the rule but never the value, and never exits', async () => {
     const { warnInvalidOptionalEnv } = await import('../../utils/validateEnv.js');
     const logger = { warn: vi.fn() };
-    expect(warnInvalidOptionalEnv(logger, { SECURITY_WEBHOOK_URL: 'http://ha.example.com/api/webhook/secret-id-9' })).toEqual(['SECURITY_WEBHOOK_URL']);
+    expect(warnInvalidOptionalEnv(logger, { ...VAPID, SECURITY_WEBHOOK_URL: 'http://ha.example.com/api/webhook/secret-id-9' })).toEqual(['SECURITY_WEBHOOK_URL']);
     const msg = logger.warn.mock.calls[0][0];
     expect(msg).toMatch(/SECURITY_WEBHOOK_URL is not usable \(not-https\)/);
     expect(msg).not.toContain('secret-id-9');
+  });
+});
+
+// #549: push is optional; unset says so once, a half-set or broken group names the vars
+describe('warnInvalidOptionalEnv — VAPID (#549)', () => {
+  it('unset → one warning that push is off, and nothing listed as broken', async () => {
+    const { warnInvalidOptionalEnv } = await import('../../utils/validateEnv.js');
+    const logger = { warn: vi.fn() };
+    expect(warnInvalidOptionalEnv(logger, {})).toEqual([]);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn.mock.calls[0][0]).toContain('[startup] push notifications are off');
+  });
+
+  it('partial → warns naming the missing vars, and lists VAPID', async () => {
+    const { warnInvalidOptionalEnv } = await import('../../utils/validateEnv.js');
+    const logger = { warn: vi.fn() };
+    expect(warnInvalidOptionalEnv(logger, { VAPID_PUBLIC_KEY: VAPID.VAPID_PUBLIC_KEY })).toEqual(['VAPID']);
+    const msg = logger.warn.mock.calls[0][0];
+    expect(msg).toMatch(/VAPID settings are not usable \(partial: VAPID_PRIVATE_KEY, VAPID_SUBJECT\)/);
+    expect(msg).not.toContain(VAPID.VAPID_PUBLIC_KEY);
+  });
+
+  it('an invalid private key → warns naming it and the rule, never the value', async () => {
+    const { warnInvalidOptionalEnv } = await import('../../utils/validateEnv.js');
+    const logger = { warn: vi.fn() };
+    expect(warnInvalidOptionalEnv(logger, { ...VAPID, VAPID_PRIVATE_KEY: 'short-secret-value' })).toEqual(['VAPID']);
+    const msg = logger.warn.mock.calls[0][0];
+    expect(msg).toContain('invalid-private-key: VAPID_PRIVATE_KEY');
+    expect(msg).toContain('32 bytes');
+    expect(msg).not.toContain('short-secret-value');
   });
 });

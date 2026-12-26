@@ -290,3 +290,19 @@ export const AiDraftsScheduleSchema = z.object({
   enabled: z.boolean(),
   time:    z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Must be a 24-hour time like 23:59'),
 }).strict();
+
+// ── Push notifications (#549). Shape only: utils/push.js validateSubscription
+// checks the endpoint (https, allowed push service) and the key lengths.
+export const PushSubscribeSchema = z.object({
+  endpoint:       z.string(),
+  keys:           z.object({ p256dh: z.string(), auth: z.string() }),
+  expirationTime: z.any().optional(),
+});
+
+export const PushUnsubscribeSchema = z.object({
+  endpoint: z.string().min(1),
+});
+
+export const PushSettingsSchema = z.object({
+  loginAlerts: z.boolean(),
+}).strict();

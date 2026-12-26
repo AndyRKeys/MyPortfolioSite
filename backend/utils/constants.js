@@ -53,6 +53,17 @@ export const SECURITY_ALERT_HOURLY_CAP        = 6;
 export const SECURITY_ALERT_WEBHOOK_TIMEOUT_MS = 5 * 1000;
 export const SECURITY_LOGIN_SEEN_DAYS         = 90;
 
+// Push notifications (#549, utils/push.js and routes/push.js). Each device is
+// sent to in parallel with its own timeout; past PUSH_MAX_DEVICES a new device is
+// refused. Payload limits keep well under the push services' 4 KB.
+export const PUSH_SEND_TIMEOUT_MS   = 5 * 1000;
+export const PUSH_MAX_DEVICES       = 20;
+export const PUSH_TITLE_MAX         = 120;
+export const PUSH_BODY_MAX          = 1000;
+export const PUSH_PAYLOAD_MAX_BYTES = 3000;
+export const PUSH_RATE_WINDOW_MS    = 60 * 1000; // 1 minute
+export const PUSH_RATE_LIMIT        = 30;
+
 // ── GitHub ────────────────────────────────────────────────────────────────────
 
 // Repository (owner/name) used by the GitHub activity proxy and scheduler.

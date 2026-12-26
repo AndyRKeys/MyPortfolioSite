@@ -5,6 +5,7 @@
 import { startAuthentication } from '/resources/vendor/simplewebauthn-browser@7.4.0/index.js';
 import { API_BASE } from './config.js';
 import { isAdminSession } from './auth-utils.js';
+import './safe-path.js'; // globalThis.PortfolioSafePath (#549)
 
 function setMessage(msg, isError = false) {
     const el = document.getElementById('login-message');
@@ -12,8 +13,13 @@ function setMessage(msg, isError = false) {
     el.style.color = isError ? 'var(--color-error)' : 'var(--color-success)';
 }
 
+// Where to go after logging in: the page that sent us here (?next=, set by the
+// admin's login redirect), same-origin paths only, else the dashboard (#549).
+// Read before the magic-link block clears the address bar.
+const next = globalThis.PortfolioSafePath.nextFromLocation(location.search);
+
 if (isAdminSession()) {
-    location.replace('/admin/');
+    location.replace(next);
 }
 
 // Auto-verify email magic link token from URL. New links carry it in the
@@ -39,7 +45,7 @@ if (emailToken) {
         .then(({ ok, data }) => {
             if (!ok) throw new Error(data.error || 'Verification failed');
             localStorage.setItem('adminToken', data.token);
-            location.replace('/admin/');
+            location.replace(next);
         })
         .catch(err => {
             statusEl.textContent = err.message;
@@ -73,7 +79,7 @@ document.getElementById('passkey-btn').addEventListener('click', async () => {
         if (!finishRes.ok) throw new Error(data.error || 'Authentication failed');
 
         localStorage.setItem('adminToken', data.token);
-        location.replace('/admin/');
+        location.replace(next);
     } catch (err) {
         if (err.name === 'NotAllowedError') {
             setMessage('Passkey sign-in was cancelled.', true);
