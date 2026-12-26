@@ -10,6 +10,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ## Unreleased (dev)
 
+### Changed
+
+- **#702:** **Vitest 4.1.11 → 4.1.12** (`vitest` and `@vitest/coverage-v8` in `backend/package.json`, lockfile regenerated in a `node:26-bookworm-slim` container). This brings in `@vitest/mocker` 4.1.12, which fixes the two moderate Dependabot alerts on it (#79, code injection via unauthenticated manual mock registration; #106, Windows backslash traversal of the mocker's redirect allowlist). Test tooling only: it is never run by the live site. The rest of the vitest tree moved with it (vite 8.4.4 → 8.4.6, rolldown 1.5.1 → 1.6.0 and its platform bindings, `@oxc-project/types`, es-module-lexer, expect-type, obug, std-env, tinyexec, tinyrainbow; fdir and picomatch hoisted), all dev-only. Same results as before: full Vitest 1498 passed, 11 known container-only failures, 13 skipped; `tests/db` 173 passed.
+
 ---
 
 ## Release 2026-12-26
