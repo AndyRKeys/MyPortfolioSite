@@ -26,9 +26,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-PASS=0; FAIL=0
-pass() { PASS=$((PASS+1)); echo "  ✅ $1"; }
-fail() { FAIL=$((FAIL+1)); echo "  ❌ $1"; }
+# shellcheck source=scripts/tests/lib-common.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-common.sh"
 assert_eq() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 (expected '$3', got '$2')"; fi; }
 assert_grep() { if grep -qE -- "$2" "$3"; then pass "$1"; else fail "$1 (no /$2/ in $3)"; sed 's/^/      | /' "$3" | tail -n 15; fi; }
 assert_no_grep() { if grep -qE -- "$2" "$3"; then fail "$1 (unexpected /$2/ in $3)"; else pass "$1"; fi; }
@@ -709,5 +708,4 @@ foreign=$(find "$WORK/target/.git" ! -uid "$(id -u)" | wc -l | tr -d ' ')
 assert_eq "  fetch left no files owned by anyone else" "$foreign" "0"
 
 echo ""
-echo "Passed: $PASS  Failed: $FAIL"
-[ "$FAIL" -eq 0 ]
+test_summary

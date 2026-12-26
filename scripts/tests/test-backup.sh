@@ -16,9 +16,8 @@ BACKUP_SCRIPTS="${BACKUP_SCRIPTS:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../backup
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-PASS=0; FAIL=0
-pass() { PASS=$((PASS+1)); echo "  ✅ $1"; }
-fail() { FAIL=$((FAIL+1)); echo "  ❌ $1"; }
+# shellcheck source=scripts/tests/lib-common.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-common.sh"
 assert() { if eval "$2"; then pass "$1"; else fail "$1  [$2]"; fi; }
 
 # ── Stubs
@@ -187,5 +186,4 @@ fresh; mkdir -p "$HOME/logs"; chmod 500 "$HOME/logs"; run; chmod 700 "$HOME/logs
 assert "unwritable logs folder: backup still succeeds and warns" '[ "$RC" -eq 0 ] && [[ "$OUT" == *"WARN status file not written"* ]]'
 
 echo
-echo "Passed: $PASS  Failed: $FAIL"
-[ "$FAIL" -eq 0 ]
+test_summary

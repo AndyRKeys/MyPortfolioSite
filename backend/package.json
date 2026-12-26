@@ -19,7 +19,7 @@
     "test:csp-violations": "node ./scripts/tests/test-csp-violations.js",
     "test:admin-e2e": "node ./scripts/tests/test-admin-e2e.js",
     "test:admin-e2e-csp": "node ./scripts/tests/test-admin-e2e-csp.js",
-    "test:public-pages": "node ./scripts/tests/run-e2e.js tests/e2e/public-pages.spec.js tests/e2e/christmas-theme.spec.js --project=chromium --project=firefox",
+    "test:public-pages": "node ./scripts/tests/run-e2e.js tests/e2e/public-pages.spec.js tests/e2e/christmas-theme.spec.js tests/e2e/post-detail-pages.spec.js --project=chromium --project=firefox",
     "test:e2e": "playwright test"
   },
   "dependencies": {

@@ -301,6 +301,7 @@ scripts/
 │   ├── test-workspace-db.sh    Workspace tables and API on real PostgreSQL (CI)
 │   ├── test-workspace-format.mjs  Workspace page text and grouping (CI)
 │   ├── lib-postgres.sh         Throwaway PostgreSQL server shared by the tests that need one
+│   ├── lib-common.sh           pass/fail counters and the Passed/Failed summary line every shell test sources (#648)
 │   └── Test-PR<N>.ps1          Per-PR smoke tests, run from Windows
 └── archive/                    Retired scripts, kept for reference only
 ```

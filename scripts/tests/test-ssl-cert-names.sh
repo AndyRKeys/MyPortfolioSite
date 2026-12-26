@@ -17,9 +17,8 @@ WORK=$(mktemp -d)
 SERVER_PID=""
 stop_server() { [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null; wait "$SERVER_PID" 2>/dev/null; SERVER_PID=""; }
 trap 'stop_server; rm -rf "$WORK"' EXIT
-PASS=0; FAIL=0
-pass() { PASS=$((PASS+1)); echo "  ✅ $1"; }
-fail() { FAIL=$((FAIL+1)); echo "  ❌ $1"; }
+# shellcheck source=scripts/tests/lib-common.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-common.sh"
 assert() { if eval "$2"; then pass "$1"; else fail "$1  [$2]"; fi; }
 
 PORT=18643
@@ -90,5 +89,4 @@ assert "nothing served: one 'no cert' warning, no name check" \
   '[[ "$OUT" == *"STATUS ssl-cert status=warn reason=no-cert"* ]] && [[ "$OUT" != *"ssl-cert-names"* ]]'
 
 echo
-echo "Passed: $PASS  Failed: $FAIL"
-[ "$FAIL" -eq 0 ]
+test_summary

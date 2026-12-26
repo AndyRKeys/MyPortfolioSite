@@ -228,11 +228,11 @@ Records admin actions with user, timestamp, action type, and structured context.
 | Column | Type | Notes |
 |--------|------|-------|
 | `id` | `UUID PK` | |
-| `user_id` | `UUID FK → users(id)` | `ON DELETE SET NULL` — preserved if user deleted |
+| `user_id` | `UUID FK → users(id)` | `ON DELETE SET NULL` — preserved if user deleted. NULL for tokens with no user (service and test tokens): their `sub`, or a user id that isn't a UUID, goes in `detail.actor` instead (#683) |
 | `action` | `TEXT NOT NULL` | Dot-namespaced, e.g. `post.publish`, `auth.login`, `deploy.start` |
 | `entity_type` | `TEXT` | e.g. `post`, `travel`, `cv`, `deploy` |
 | `entity_id` | `TEXT` | ID of the affected record |
-| `detail` | `JSONB` | Structured context (title, method, sha, env). Never secrets. |
+| `detail` | `JSONB` | Structured context (title, method, sha, env), plus `actor` when there is no user. Never secrets. |
 | `ip` | `TEXT` | Client IP from `x-forwarded-for` or socket |
 | `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
 

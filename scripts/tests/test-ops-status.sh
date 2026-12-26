@@ -16,8 +16,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-PASS=0; FAIL=0
-check() { if eval "$2"; then PASS=$((PASS+1)); echo "  ✅ $1"; else FAIL=$((FAIL+1)); echo "  ❌ $1  [$2]"; fi; }
+# shellcheck source=scripts/tests/lib-common.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-common.sh"
+check() { if eval "$2"; then pass "$1"; else fail "$1  [$2]"; fi; }
 
 export HOME="$WORK/home"; mkdir -p "$HOME"
 STATE="$WORK/state"; mkdir -p "$STATE" "$WORK/bin"
@@ -160,5 +161,4 @@ check "a missing script: WARN and status=failed, never fatal (returns 0)" \
   '[ "$rc" -eq 0 ] && grep -q "ops-crons status=failed" "$STATUS_LINES" && grep -q "^WARN" "$STATUS_LINES"'
 
 echo
-echo "Passed: $PASS  Failed: $FAIL"
-[ "$FAIL" -eq 0 ]
+test_summary

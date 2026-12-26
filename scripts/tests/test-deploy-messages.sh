@@ -61,5 +61,4 @@ assert "existing dir is reported as exists" '[[ "$OUT" == *"STATUS ai-lab-queue 
 rm -rf "$H"
 
 echo
-echo "Passed: $PASS  Failed: $FAIL"
-[ "$FAIL" -eq 0 ]
+test_summary

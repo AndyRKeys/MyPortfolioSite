@@ -13,9 +13,8 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-PASS=0; FAIL=0
-pass() { PASS=$((PASS+1)); echo "  ✅ $1"; }
-fail() { FAIL=$((FAIL+1)); echo "  ❌ $1"; }
+# shellcheck source=scripts/tests/lib-common.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-common.sh"
 assert() { if eval "$2"; then pass "$1"; else fail "$1  [$2]"; fi; }
 
 export CALLS="$WORK/calls" LE_DIR="$WORK/le" DOMAIN=andykeys.test
@@ -91,5 +90,4 @@ rm -rf "$LE_DIR"; run
 assert "no cert yet: skips the check, no certbot, nginx untouched" '[ "$RC" -eq 0 ] && [[ "$OUT" == *"No certificate for andykeys.test yet"* ]] && [ -z "$(calls)" ]'
 
 echo
-echo "Passed: $PASS  Failed: $FAIL"
-[ "$FAIL" -eq 0 ]
+test_summary

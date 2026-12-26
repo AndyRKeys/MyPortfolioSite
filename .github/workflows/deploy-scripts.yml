@@ -33,6 +33,7 @@ on:
       - 'scripts/tests/test-prune-client-errors.sh'
       - 'scripts/tests/test-deploy-messages.sh'
       - 'scripts/tests/lib-postgres.sh'
+      - 'scripts/tests/lib-common.sh'
       - 'scripts/tests/test-nginx-versions.sh'
       - 'scripts/tests/test-deploy-seed.sh'
       - 'scripts/tests/test-regression.sh'
