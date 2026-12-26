@@ -13,9 +13,8 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-PASS=0; FAIL=0
-pass() { PASS=$((PASS+1)); echo "  ✅ $1"; }
-fail() { FAIL=$((FAIL+1)); echo "  ❌ $1"; }
+# shellcheck source=scripts/tests/lib-common.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-common.sh"
 assert() { if eval "$2"; then pass "$1"; else fail "$1  [$2]"; fi; }
 
 echo "── deploy.sh --seed"
@@ -100,5 +99,4 @@ PW_OUT='  [public-pages] FAIL /blog/ — 1 unhandled JS error(s):\n    Test time
 assert "a timeout after a page threw still reports failed (real errors win)" '[[ "$OUT" == *"status=failed tests=17 passed=16 failed=1"* ]] && [[ "$OUT" == *"JS runtime errors detected"* ]]'
 
 echo
-echo "Passed: $PASS  Failed: $FAIL"
-[ "$FAIL" -eq 0 ]
+test_summary

@@ -8,9 +8,8 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SCRIPT="$ROOT/scripts/infra/debug-network.sh"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-PASS=0; FAIL=0
-pass() { echo "  ✅ $1"; PASS=$((PASS + 1)); }
-fail() { echo "  ❌ $1"; FAIL=$((FAIL + 1)); }
+# shellcheck source=scripts/tests/lib-common.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-common.sh"
 has()  { grep -qE -- "$2" "$WORK/out" && pass "$1" || { fail "$1 (no /$2/)"; }; }
 hasnt(){ grep -qE -- "$2" "$WORK/out" && fail "$1 (found /$2/)" || pass "$1"; }
 
@@ -112,5 +111,4 @@ has "ss missing noted" "ss not available"
 [ -s "$WORK/out" ] && grep -q "END OF REPORT" "$WORK/out" && pass "report still finishes" || fail "report did not finish"
 
 echo ""
-echo "Passed: $PASS  Failed: $FAIL"
-[ "$FAIL" -eq 0 ]
+test_summary

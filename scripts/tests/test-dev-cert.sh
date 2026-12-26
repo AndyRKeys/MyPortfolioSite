@@ -16,9 +16,8 @@ WORK=$(mktemp -d)
 SERVER_PID=""
 cleanup() { [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null; rm -rf "$WORK"; }
 trap cleanup EXIT
-PASS=0; FAIL=0
-t_pass() { PASS=$((PASS+1)); echo "  ✅ $1"; }
-t_fail() { FAIL=$((FAIL+1)); echo "  ❌ $1"; }
+# shellcheck source=scripts/tests/lib-common.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-common.sh"
 assert() { if eval "$2"; then t_pass "$1"; else t_fail "$1  [$2]"; fi; }
 
 # ── Fixtures
@@ -290,5 +289,4 @@ out=$(cd "$G" && bash "$ROOT/scripts/setup/generate-dev-certs.sh" 192.168.1.5 de
 assert "CA-issued cert for a different host is replaced" '[[ "$out" != *"Keeping CA-issued"* ]] && openssl x509 -in "$G/scripts/config/certs/dev-server.crt" -noout -ext subjectAltName | grep -q "DNS:dev.example.test"'
 
 echo
-echo "Passed: $PASS  Failed: $FAIL"
-[ "$FAIL" -eq 0 ]
+test_summary

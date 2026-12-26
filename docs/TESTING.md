@@ -56,6 +56,8 @@ Vitest is available locally through `npm test`, and is executed automatically in
 
 ### Deploy-script unit tests (`test-deploy-rollback.sh`, #579)
 
+**Shared counters (#648).** The shell tests in this section source `scripts/tests/lib-common.sh` for `pass` / `fail` (and `t_pass` / `t_fail`, for a test that sources a script with its own `fail`), then ends with `test_summary`, which prints `Passed: N  Failed: N` and exits non-zero if anything failed. `lib-postgres.sh` sources it too. A change to `lib-common.sh` runs the Deploy scripts workflow.
+
 `scripts/tests/test-deploy-rollback.sh` sources the real `deploy-lib.sh` in a throwaway git repo with Docker and HTTP stubbed out. It checks which commit `_do_rollback` picks, that it never "rolls back" to the failing commit, that `record_deploy_sha` loads the pre-deploy commit, and that `mark_deploy_good` saves last-good only after a fully passing deploy. It needs only bash and git, and runs on every PR touching `scripts/deploy/` (`.github/workflows/deploy-scripts.yml`). Run it locally (Git Bash or the server) after changing rollback logic:
 
 ```bash
@@ -85,7 +87,7 @@ bash scripts/tests/test-ops-status.sh        # expect: Passed: 24  Failed: 0
 `scripts/tests/test-backup.sh` (#592) runs the real `db-backup.sh` and `offsite-sync.sh` in a throwaway home folder, with `docker` and `rclone` stubbed. It covers a good run with a checksum-verified restore, an empty volume, stopped containers, truncated or incomplete backups, rotation (including the latest-three rule), owner-only permissions (#587), and what gets copied offsite. It runs in the same workflow, on PRs touching `scripts/backup/`.
 
 ```bash
-bash scripts/tests/test-backup.sh            # expect: Passed: 41  Failed: 0
+bash scripts/tests/test-backup.sh            # expect: Passed: 54  Failed: 0
 ```
 
 `scripts/tests/test-restore.sh` (#597) runs the real `db-restore.sh` against a throwaway PostgreSQL server in a temp folder; only `docker` is stubbed. It covers good restores, damaged or incomplete backups, failures part way (the live database must be untouched), and a backend that won't restart. It runs in the same workflow. It needs PostgreSQL's server programs (`apt install postgresql`, or set `PG_BIN`) and can't run as root.
@@ -173,7 +175,7 @@ The same script also covers #631 and #632. **Run IDs:** every request's marker `
 Backend side of #632: `tests/routes/deploy-stream.test.js` checks that `done` is sent only for the run's own end banner and carries its status (`ok` / `failed` / `rolled_back`). A tail timeout sends `{type:'error', code:'timeout'}`, never `done`, for deploys and rollbacks. Each request gets its own run ID, which goes into the trigger, the tail, the `started` event and the audit row. `GET /deploy/stream?runId=` resumes that run from byte 0, and a malformed `runId` gets 400. A trigger that can't be written (EACCES, ENOSPC) returns a JSON 500 with no SSE, no audit row and no tail. The audit row is written only after the trigger. `tests/utils/deployQueueRun.test.js` runs the real tail on temp files. An overlapping run's `DEPLOY COMPLETE` is ignored until this run's marker, a longer ID that starts the same isn't a match, and resuming from byte 0 finds the marker, including in `<log>.1` after a rotation. A live tail reads the end of the rotated file before following the new one, so a marker written just before a rotation isn't lost. The wait for the marker and the run have separate limits: a run queued behind a long deploy isn't timed out, and a timeout says which limit it hit (`limit: 'marker' | 'run'`). Timeout and abort are reported as such. `writeQueueTrigger` writes `run_id` and throws when the queue folder is missing. The admin E2E I5c (#632, #633), with every POST answered by the test, checks that a `failed` run, a timeout and a queue-write 500 show as red errors, and that an `ok` run shows "Deploy complete". On dev, the most recent non-`dev` branch shows no Roll back buttons and shows the note, and `dev` shows the buttons. On prod, `main` shows the buttons. I5d answers `GET /deploy/branches` with a 429 and checks that dev still shows `dev`'s commits and says the list couldn't be loaded.
 
 ```bash
-bash scripts/tests/test-deploy-daemon.sh   # expect: Passed: 260  Failed: 0
+bash scripts/tests/test-deploy-daemon.sh   # expect: Passed: 266  Failed: 0
 ```
 
 `scripts/tests/test-install-deploy-daemon.sh` (#629 review) runs `install-deploy-daemon.sh` with a temp `HOME` and a throwaway repo. It checks that the installed file list matches what `deploy-daemon.sh` sources and covers a fresh install (files, `INSTALLED`, log line) and an idempotent re-install. It checks the refusals: a feature branch, a detached HEAD, uncommitted or broken daemon files, a target inside a checkout, a `current` that isn't a symlink. It also checks the atomic `current` swap with no leftovers, pruning to 3 releases, a failed install leaving the old one in place, the installed daemon sourcing its libraries from its own release, the WARN for an old unit, and the `deploy.sh` hook (prod on `main` only, never fails the deploy). Same workflow; it needs bash and git.
@@ -200,7 +202,7 @@ bash scripts/tests/test-install-deploy-daemon.sh   # expect: Passed: 50  Failed:
 Same workflow; it needs `python3` and `openssl`.
 
 ```bash
-bash scripts/tests/test-dev-cert.sh   # expect: Passed: 39  Failed: 0
+bash scripts/tests/test-dev-cert.sh   # expect: Passed: 46  Failed: 0
 ```
 
 `scripts/tests/test-ssl-cert-names.sh` (#608) runs the real `check_ssl_cert_health` against self-signed certificates served by `openssl s_server` on a local port: the bare domain only, both names, a wildcard, one name missing, and nothing served. It also checks the name matching directly (case, wildcards covering one label only, look-alike names). Same workflow; it needs only `openssl`.
@@ -257,6 +259,8 @@ The database suite covers tasks, tags, notes (search, tag filter, pinned-first o
 Put new database tests in `backend/tests/db/*.db.test.js`. The admin browser tests also take one task, one note, one snippet, one bookmark and one routine from adding to deleting on every deploy (flows I8 to I12 in `test-admin-e2e.js`).
 
 **Dev sample data (#616).** `tests/db/devSeed.db.test.js` runs on the same throwaway PostgreSQL: migration `006` applies twice and marks no existing row; adding adds every sample flagged `is_sample` and passes its read-back, and adding again adds nothing; a title already there is skipped; only tags the seeding creates are flagged; add and remove refuse to run alongside each other (advisory lock); removing deletes only sample rows while one of your own items of each type with a sample's title stays, with a sample tag you still use; the older-copies step lists unflagged items with sample titles and deletes only confirmed ids that still match; the normal create and update APIs can't set or clear `is_sample`; and the `/dev/seed` routes add, count, remove and write `seed.add` / `seed.remove` on real data, and are 404 off dev. `tests/routes/dev-seed.test.js` covers the routes with the database faked: 404 for every route on prod, another env or none (even logged in, and checked per request), 401 without a login, validation of the older-copies confirm (400, nothing removed), 409 when another add/remove runs, the audit rows and the `[dev-seed]` log lines. `tests/scripts/seed-data.test.js` checks every sample passes the API's create schema and titles are unique. The admin E2E I5e checks the Sample data section is hidden on prod (and `/api/dev/seed` is 404 there) and shown on dev, then, with every change answered by the test so nothing is added or removed, that Add and Remove send the right requests and say what they did, that Remove's confirm gives the counts, and that older copies are listed as text and only the listed ids are sent.
+
+**Audit rows (#683).** `tests/db/audit.db.test.js` checks on real PostgreSQL that a token whose user id isn't a UUID (the old admin browser test token, `{ userId: 'e2e-test' }`) still writes its row, with `user_id` NULL and the id as `detail.actor`; that `{ sub: 'admin-e2e' }` rows carry that actor and `GET /audit` returns it; and that a real user's UUID is stored and joins to the username. `tests/utils/audit.test.js` (Vitest) covers the same cases with the database faked, plus the one debug line and no warning for a non-UUID id.
 
 **Post list order (#679).** `tests/db/postOrder.db.test.js` inserts blog and AI dev blog posts in a scrambled order in one transaction, so they share `created_at`, and checks that the admin lists (drafts too) and the public lists come back in post date order, newest first, that two posts on the same date keep the same order across loads, and that an undated post sorts by its created date.
 
@@ -342,7 +346,7 @@ Two scripts have been migrated from Puppeteer to **Playwright** (#527 — proof-
 
 | npm script | Runner | Spec / Script | What it verifies |
 |---|---|---|---|
-| `test:public-pages` | **Playwright** | `tests/e2e/public-pages.spec.js`, `tests/e2e/christmas-theme.spec.js` | All public pages load without unhandled JS exceptions (Chromium + Firefox), including three pages with the Christmas theme forced on; the Christmas theme (#664) switches on only in December, its ❄ toggle is remembered, reduced motion gets no snow, the snow never catches clicks, text colours don't change and admin pages never load it |
+| `test:public-pages` | **Playwright** | `tests/e2e/public-pages.spec.js`, `tests/e2e/christmas-theme.spec.js`, `tests/e2e/post-detail-pages.spec.js` | The blog, AI blog and travel post pages show the right title, date and "not found" state for fixed API replies (#648); all public pages load without unhandled JS exceptions (Chromium + Firefox), including three pages with the Christmas theme forced on; the Christmas theme (#664) switches on only in December, its ❄ toggle is remembered, reduced motion gets no snow, the snow never catches clicks, text colours don't change and admin pages never load it |
 | `test:error-logger:all-pages` | **Playwright** | `tests/e2e/error-logger-all-pages.spec.js` | Logger initialises on every public page (Chromium + Firefox) |
 | `test:error-logger` | Puppeteer | `scripts/tests/test-error-logger.js` | Error logger initialises and reports on the `/api/debug/test-errors` page |
 | `test:error-logger:browser` | Puppeteer | `scripts/tests/test-error-logger-browser.js` | Behavioural **contracts** (see below) via request interception |
@@ -351,6 +355,8 @@ Two scripts have been migrated from Puppeteer to **Playwright** (#527 — proof-
 | `test:admin-e2e` | Puppeteer | `scripts/tests/test-admin-e2e.js` | Full admin CRUD E2E — blog create/delete, travel create/delete, deploy panel smoke (#175); also checks for unhandled JS exceptions on load and during interactions (#397) |
 
 **Public pages time budget (#672).** `public-pages.spec.js` checks every page in one test, so its timeout is set from the page list: 2 s per page (the static list plus the two discovered post pages) plus 30 s headroom, per browser. It prints `[public-pages] timeout=…ms` at the start. Adding a page raises the budget by itself; don't lower the settle wait or loosen the error filter to make it fit. If the deploy still shows `[deploy:public-pages] … status=timeout`, no page threw: the run ran out of time (a slow server or a hung page), and the Playwright output above it says where.
+
+**Post detail pages (#648).** `post-detail-pages.spec.js` opens `/blog/post/`, `/ai-blog/post/` and `/travel/post/` with every `/api/` call answered by the test (nothing reaches a backend; map tiles are answered empty) and checks the tab title, both headings, the date (`post_date`, then `published_at`, empty when missing or unreadable), the rendered Markdown with `<script>` removed, the travel location, notes, gallery and map, and that a 404, a 500 or a missing `slug` / `id` shows the "not found" message. It also fails on any unhandled JS error or CSP violation. 15 cases, each in Chromium and Firefox. The expected values were recorded from the pages before they shared `utils/postDetailPage.js`. `[DEV] ` from `dev-env.js` is ignored in the tab title.
 
 **Christmas theme (#664).** `christmas-theme.spec.js` uses `?christmas=1` / `?christmas=0` to force the theme on or off, so it passes in any month. To see it by hand outside December, open any public page with `?christmas=1`.
 
@@ -449,6 +455,7 @@ Runs a full authenticated Puppeteer session against the admin panel and exercise
 | 3 | Travel memory create | Form submit → `POST /api/travel` → record appears in list |
 | 4 | Travel memory delete | Delete the test record → record removed from list |
 | 5 | Deploy panel smoke | Deploy section renders and shows environment label |
+| I7a | Activity log actor (#683) | The Activity page has a row for the test's own blog post (flows 1–2) whose user column reads `admin-e2e`: the test signs `{ sub: 'admin-e2e' }`, so its audit rows are written with no user and that actor |
 | I8 | Workspace task (#548) | Add a tagged task due today → listed under Today and on the dashboard → tick, untick, edit, filter by tag, delete |
 | I5i | Nightly AI drafts (#605) | The AI Dev Blog card loads the real switch and time; with a stubbed view it shows the saved values, the next run in UK time, a failed last run with its reason (hostile text rendered as text) and which setting is in use; turning off and moving the time sends `PUT /api/ai-blog/schedule` with exactly `{ enabled, time }` (answered by the test, never sent); a 400 shows the reason in red; Generate with AI stays available while off |
 | I7b | Activity log actor (#615) | With `GET /api/audit` stubbed: a row with no user shows its `detail.actor` (`service:test-runner`) in the User column, a user row its username, a row with neither `—`, and a hostile actor is shown as text |

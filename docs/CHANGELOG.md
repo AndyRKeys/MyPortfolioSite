@@ -10,6 +10,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ## Unreleased (dev)
 
+### Fixed
+
+- **#683:** **The admin browser test's actions reach the activity log, and stop flooding the backend warnings.** The test signed its token with `{ userId: 'e2e-test' }`, and `audit_log.user_id` is a UUID column, so every audited action it took failed to insert and logged `[audit] Failed to write audit log row — invalid input syntax for type uuid` (nearly all of prod's recent backend warnings). The test now signs `{ sub: 'admin-e2e' }`, like the database tests, so its rows have no user and `detail.actor` `admin-e2e`. `backend/utils/audit.js` is also safe in itself: a user id that isn't a UUID is stored as NULL and kept as `detail.actor`, with one debug line (`[audit] user id is not a UUID — stored as detail.actor …`) instead of a failed insert. The Activity page already shows `detail.actor` for a row with no user (#615). `test-admin-e2e-csp.js` signs the same way. Tested in Vitest (`tests/utils/audit.test.js`), on real PostgreSQL (`tests/db/audit.db.test.js`) and by the admin E2E (I7a: the test's own post row names `admin-e2e`).
+
+### Changed
+
+- **#648:** **Less duplicated code (DRY audit findings 1, 2 and 4).** The blog, AI blog and travel post pages share one loader, `resources/js/utils/postDetailPage.js` (read the id from the URL, fetch, show the post or "not found", set the titles); the two blog pages use `formatPostDate` from `utils/date.js` instead of their own copy, and `formatPostDate` now returns an empty string for an unreadable date, as those copies did, rather than "Invalid Date". Nothing on the pages changes: the new Playwright spec `tests/e2e/post-detail-pages.spec.js` (15 cases, Chromium + Firefox, every API call answered by the test) was recorded before the change and gives identical results after; a render failure is now also logged as `[post-detail] render failed — …`. The `pass`/`fail` counters and the `Passed: N  Failed: N` line, copied into 19 shell tests and `lib-postgres.sh`, now come from `scripts/tests/lib-common.sh` (`test_summary` prints the line and sets the exit status); every script gives the same counts as before. The two `formatDate()` helpers in `admin/cv.js` and `search.js` stay: they share only a falsy check and an `en-GB` locale. Finding 3 (Bearer token extraction) is #681.
+
+### Removed
+
+- **#648:** **`backend/scripts/seed-blog-posts.js` is gone.** It inserted the development-journey blog posts of #202 once; those posts are in the database, and nothing ran or referenced the script.
+
 ---
 
 ## Release 2026-12-25-2

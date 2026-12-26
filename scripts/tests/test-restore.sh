@@ -113,5 +113,4 @@ fresh; rm "$BACKUP"; restore y
 assert "no argument and no backups: says so" '[ "$RC" -eq 1 ] && [[ "$OUT" == *"none found in $HOME/backups/prod"* ]]'
 
 echo
-echo "Passed: $PASS  Failed: $FAIL"
-[ "$FAIL" -eq 0 ]
+test_summary
