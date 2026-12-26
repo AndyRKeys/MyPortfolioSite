@@ -89,7 +89,7 @@ bash scripts/tests/test-ops-status.sh        # expect: Passed: 24  Failed: 0
 `scripts/tests/test-log-retention.sh` covers `scripts/ops/log-retention.sh` with a stub `docker` and a fake container list: `check` is read-only and fails only over 30 days; `enforce` recreates a project from 28 days with its own folder, compose file and `--no-build`, keeping nginx's `DEPLOY_VERSION`; Ollama, Home Assistant and any container not labelled `portfolio_prod`/`portfolio_dev` (or labelled but not named like it) are never touched; it never runs `docker logs`; compose failing, a missing compose file, a leftover one-off container and Docker unreachable each fail loudly; bad settings are refused; `rotate-ops-logs.sh` runs it and fails its Stats status file with it; and `/privacy/` states the same 30 days. It runs in the Deploy scripts workflow. The recreate itself was also tried once against a real throwaway compose project: the new container's log started empty and kept `DEPLOY_VERSION`.
 
 ```bash
-bash scripts/tests/test-log-retention.sh     # expect: Passed: 27  Failed: 0
+bash scripts/tests/test-log-retention.sh     # expect: Passed: 28  Failed: 0
 ```
 
 Backend: `tests/utils/dataRetention.test.js` (mocked database and node-cron: the three fixed `DELETE`s, one table failing without stopping the others, never throwing, the hourly registration, and that every `*_RATE_WINDOW_MS` is 1 hour or less) and `tests/db/dataRetention.db.test.js` (real PostgreSQL: rows just past each limit go, rows inside stay). `tests/routes/contact.test.js` checks that a contact message is emailed and none of it is written to the database, and that a send failure no longer says to email directly.

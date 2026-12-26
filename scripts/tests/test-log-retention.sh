@@ -123,6 +123,11 @@ reset; out=$(bash "$LR" enforce 2>&1); rc=$?
 check "both over the limit: both recreated, the breach is logged, then fixed (exit 0)" \
   '[ "$rc" -eq 0 ] && [ "$(wc -l < "$STATE/compose")" -eq 2 ] && [[ "$out" == *"FAIL name=portfolio_dev-postgres-1 age_days=35"* ]] && grep -q "DEPLOY_VERSION=def5678 " "$STATE/compose"'
 
+{ stack portfolio_prod "$PROD" 0 abc1234; stack portfolio_dev "$DEV" 0 def5678; } > "$STATE/containers"
+reset; out=$(LOG_RETENTION_PROJECTS=portfolio_dev RECREATE_AFTER_DAYS=0 bash "$LR" enforce 2>&1); rc=$?
+check "RECREATE_AFTER_DAYS=0 on one project (the PR's manual test): recreates just that one, exit 0" \
+  '[ "$rc" -eq 0 ] && [ "$(wc -l < "$STATE/compose")" -eq 1 ] && grep -q -- "-p portfolio_dev " "$STATE/compose" && [[ "$out" == *"recreated project=portfolio_dev"* ]]'
+
 { stack portfolio_prod "$PROD" 28 abc1234; } > "$STATE/containers"
 reset; out=$(bash "$LR" enforce --dry-run 2>&1); rc=$?
 check "--dry-run: says what it would do, recreates nothing" '[ "$rc" -eq 0 ] && [[ "$out" == *"dry run — would recreate project=portfolio_prod"* ]] && [ ! -s "$STATE/compose" ]'

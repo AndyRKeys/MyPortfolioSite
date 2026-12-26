@@ -127,14 +127,15 @@ _run() {
       [ "$oldest" -ge "$MAX_DAYS" ] && rc=1
       continue
     fi
+    local started; started=$(date +%s)
     if _recreate "$project" "$due_wd" "$due_cfg"; then
       recreated=$((recreated + 1))
-      # Check again: every container of the project must now be young
+      # Check again: every container of the project must now be newer than the recreate
       local after a_name a_epoch a_wd a_cfg left=0
       after=$(_containers "$project") || after=""
       while IFS='|' read -r a_name a_epoch a_wd a_cfg; do
         [ -z "$a_name" ] && continue
-        if [ "$a_epoch" = bad ] || [ $(( (now - a_epoch) / DAY )) -ge "$RECREATE_DAYS" ]; then
+        if [ "$a_epoch" = bad ] || [ "$a_epoch" -lt "$started" ]; then
           _log "FAIL name=$a_name reason=still-old-after-recreate — not part of the compose file? remove it: docker rm $a_name"
           left=1
         fi
