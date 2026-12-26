@@ -158,7 +158,13 @@ describe('Generate with AI still works when nightly drafts are off', () => {
     stored = { ai_blog_schedule_enabled: 'false', ai_blog_schedule_time: '23:59' };
     generateAiBlogPost.mockResolvedValueOnce({ title: 'T', body_markdown: 'b' });
     const res = await auth(request(app).post('/ai-blog/generate')).send({ context: 'x' });
-    expect(res.status).toBe(200);
-    expect(res.body).toEqual({ title: 'T', body_markdown: 'b', dayNumber: null });
+    expect(res.status).toBe(202);
+    // Generate with AI is a job the page polls (#703)
+    let job;
+    await vi.waitFor(async () => {
+      job = (await auth(request(app).get(`/ai-blog/generate/${res.body.jobId}`))).body;
+      expect(job.status).toBe('done');
+    }, { timeout: 3000, interval: 20 });
+    expect(job).toMatchObject({ title: 'T', body_markdown: 'b', dayNumber: null });
   });
 });
