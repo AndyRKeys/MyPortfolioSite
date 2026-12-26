@@ -44,6 +44,10 @@ function rejectInvalid(req, res, reason) {
 }
 
 function checkBearer(req, res, next, allowed) {
+  // Anything behind the login is never kept in a browser or proxy cache, and
+  // nor is the refusal (#549). Set here, once, so no admin route can forget
+  // it; tests/routes/admin-no-store.test.js checks every admin GET route.
+  res.set('Cache-Control', 'no-store');
   const token = extractBearerToken(req);
   if (token === null) {
     return res.status(401).json({ error: NOT_AUTHENTICATED });

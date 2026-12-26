@@ -75,7 +75,7 @@ async function remoteBranches() {
 // Generic SSE streamer for async iterables (used by /fetch)
 async function streamToSSE(res, iter) {
   res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Cache-Control', 'no-store');  // behind the admin login (#549)
   res.setHeader('Connection',    'keep-alive');
   res.flushHeaders();
 
@@ -124,7 +124,7 @@ async function queueDeploy(env, { rollbackSha = null, branch = null, options = [
 
 function sseHeaders(res) {
   res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Cache-Control', 'no-store');  // behind the admin login (#549)
   res.setHeader('Connection',    'keep-alive');
   res.flushHeaders();
 }

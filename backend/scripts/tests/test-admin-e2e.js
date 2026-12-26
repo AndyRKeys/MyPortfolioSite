@@ -260,6 +260,13 @@ try {
   // it goes to the server, which must answer 401 (nothing can start).
   let aiDraftsRunReply = null;
   const aiDraftsRunRequests = [];
+  // I5l (#703): POST /api/ai-blog/generate WITH a login is ALWAYS answered here
+  // (409 unless set), never sent: a real Generate with AI would call the AI
+  // model on every dev deploy. GET /api/ai-blog/generate/:jobId is answered
+  // with aiGenPollReply when set (an object, or a function returning one).
+  let aiGenStartReply = null;
+  let aiGenPollReply = null;
+  const aiGenRequests = [];
   // I5j (#682): GET /api/ai-blog/all (the admin AI Dev Blog list) is answered
   // with this when set (read-only route; real data is used otherwise)
   let aiBlogAllReply = null;
@@ -293,6 +300,17 @@ try {
       aiDraftsRunRequests.push({ method: req.method() });
       const reply = aiDraftsRunReply || { status: 409, body: { error: 'A drafts run is already in progress. Wait for it to finish.' } };
       req.respond({ status: reply.status, contentType: 'application/json', body: JSON.stringify(reply.body) });
+      return;
+    }
+    if (reqPath === '/api/ai-blog/generate' && req.headers().authorization) {
+      aiGenRequests.push({ method: req.method(), body: req.postData() || '' });
+      const reply = aiGenStartReply || { status: 409, body: { error: 'A draft is already being generated. Wait for it to finish.' } };
+      req.respond({ status: reply.status, contentType: 'application/json', body: JSON.stringify(reply.body) });
+      return;
+    }
+    if (aiGenPollReply && reqPath.startsWith('/api/ai-blog/generate/')) {
+      const reply = typeof aiGenPollReply === 'function' ? aiGenPollReply() : aiGenPollReply;
+      req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(reply) });
       return;
     }
     if (reqPath === '/api/ai-blog/schedule') {
@@ -1273,6 +1291,66 @@ try {
     aiDraftsRunReply = null;
   }
 
+  // ── I5l: Generate with AI starts a job and polls (#703) ──────────────────
+  // Generate with a login is ALWAYS answered by the interceptor (see above):
+  // the E2E runs on every dev deploy and must never call the AI model. The
+  // route itself (202 / running / done / failed / 409 / 401 / 404 / expiry)
+  // is covered by tests/routes/ai-blog-generate.test.js. One real request is
+  // sent: without a login, which the server must refuse (401).
+  console.log('\n✨ I5l — Generate with AI (start and poll intercepted)');
+  const genState = () => page.evaluate(() => ({
+    btnText: document.getElementById('ai-blog-gen-btn')?.textContent || '',
+    btnDisabled: document.getElementById('ai-blog-gen-btn')?.disabled,
+    message: document.getElementById('ai-blog-gen-message')?.textContent || '',
+    messageColor: document.getElementById('ai-blog-gen-message')?.style.color || '',
+    title: document.getElementById('ai-blog-title')?.value || '',
+    body: document.getElementById('ai-blog-body')?.value || '',
+  }));
+  try {
+    await page.goto(`${baseUrl}/admin/ai-blog.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForFunction(() => { const b = document.getElementById('ai-blog-gen-btn'); return b && !b.disabled; }, { timeout: 10000 });
+
+    // The real route without a login: refused, nothing generated
+    const unauthStatus = await page.evaluate(async () => (await fetch('/api/ai-blog/generate', { method: 'POST' })).status);
+    smoke('Generate with AI (real) — POST /api/ai-blog/generate without a login is 401', unauthStatus === 401, `status ${unauthStatus}`);
+
+    // Started (202): working state, then the poll says done and the form fills
+    let genPolls = 0;
+    aiGenStartReply = { status: 202, body: { jobId: 'e2e-gen-0001', status: 'running' } };
+    aiGenPollReply = () => (++genPolls === 1 ? { status: 'running', startedAt: '2027-01-14T10:00:00.000Z' }
+      : { status: 'done', title: 'Day 3 — E2E generated', body_markdown: '_E2E generated body._', dayNumber: 3, provider: 'ollama' });
+    await page.$eval('#ai-blog-gen-context', (el) => { el.value = 'e2e context'; });
+    const sentBefore = aiGenRequests.length;
+    await page.click('#ai-blog-gen-btn');
+    await waitForText(page, '#ai-blog-gen-message', 'Generating');
+    const working = await genState();
+    interact('Generate with AI — shows it is working and disables the button while it runs',
+      working.btnDisabled === true && /Generating/.test(working.btnText), JSON.stringify(working));
+    let sent = null;
+    try { sent = JSON.parse(aiGenRequests.at(-1)?.body || 'null'); } catch { /* reported below */ }
+    interact('Generate with AI — sends POST { context } (intercepted, not sent)',
+      aiGenRequests.length === sentBefore + 1 && aiGenRequests.at(-1).method === 'POST' && sent?.context === 'e2e context', JSON.stringify(aiGenRequests.at(-1)));
+    await waitForText(page, '#ai-blog-gen-message', 'Draft generated', 20000);
+    const filled = await genState();
+    interact('Generate with AI — when the poll says done, the title and body fill and the button comes back',
+      filled.title === 'Day 3 — E2E generated' && filled.body === '_E2E generated body._' && filled.btnDisabled === false && filled.btnText === 'Generate with AI' && genPolls >= 2,
+      JSON.stringify({ ...filled, genPolls }));
+
+    // Failed: the reason is shown in red
+    genPolls = 0;
+    aiGenPollReply = () => (++genPolls === 1 ? { status: 'running' }
+      : { status: 'failed', reason: 'AI generation failed — upstream API error.', code: 502 });
+    await page.click('#ai-blog-gen-btn');
+    await waitForText(page, '#ai-blog-gen-message', 'upstream API error', 20000);
+    const failed = await genState();
+    interact('Generate with AI — a failed job shows the reason in red', /error/.test(failed.messageColor) && failed.btnDisabled === false, JSON.stringify(failed));
+  } catch (e) {
+    interact('Generate with AI — start and poll', false, e.message);
+  } finally {
+    aiGenStartReply = null;
+    aiGenPollReply = null;
+  }
+
   // ── I5j: AI Dev Blog list shows a text preview per post (#682) ─────────────
   // The list is stubbed: a draft with a Markdown excerpt, and one whose excerpt
   // is hostile HTML, which must render as text.
@@ -2138,6 +2216,99 @@ try {
     interact('Workspace routine — deleted', true);
   } catch (e) {
     interact('Workspace routine', false, e.message);
+  }
+
+  // ── I13: installable app — the service worker on admin pages (#549) ─────
+  // After every admin page above ran with the worker active: it controls the
+  // admin, keeps one cache named portfolio-<version>, and that cache holds no
+  // admin page and no API response outside the public allow-list. Headless
+  // Chrome fires no beforeinstallprompt, so the Install app button stays hidden.
+  console.log('\n📲 I13 — installable app: service worker and caches');
+  try {
+    consoleErrors.length = 0;
+    for (const path of ['/admin/', '/admin/posts.html', '/admin/workspace/tasks.html']) {
+      await page.goto(`${baseUrl}${path}`, { waitUntil: 'networkidle0', timeout: 20000 });
+    }
+    const controlled = await page.waitForFunction(
+      () => Boolean(navigator.serviceWorker && navigator.serviceWorker.controller), { timeout: 10000 },
+    ).then(() => true).catch(() => false);
+    interact('Installable app — the service worker controls the admin', controlled);
+
+    await page.addScriptTag({ url: `${baseUrl}/resources/js/sw-rules.js` });
+    const cacheState = await page.evaluate(async () => {
+      const keys = await caches.keys();
+      const urls = [];
+      for (const name of keys) {
+        for (const req of await (await caches.open(name)).keys()) urls.push(req.url);
+      }
+      const origin = location.origin;
+      const forbidden = urls.filter((url) => {
+        const path = new URL(url).pathname;
+        if (path === '/admin' || path.startsWith('/admin/')) return true;
+        if (path.startsWith('/api/')) return PortfolioSw.classify({ method: 'GET', url, origin }) !== 'public-api';
+        return false;
+      });
+      return { keys, count: urls.length, forbidden };
+    });
+    interact('Installable app — exactly one cache, named portfolio-<version>',
+      cacheState.keys.length === 1 && cacheState.keys[0].startsWith('portfolio-'), JSON.stringify(cacheState.keys));
+    interact('Installable app — no admin page or non-public API response is cached',
+      cacheState.forbidden.length === 0, `${cacheState.forbidden.length} of ${cacheState.count}: ${cacheState.forbidden.slice(0, 5).join(', ')}`);
+
+    // The dashboard has no install button: it lives on Settings → This device
+    await page.goto(`${baseUrl}/admin/`, { waitUntil: 'networkidle0', timeout: 20000 });
+    interact('Installable app — the dashboard has no install button',
+      await page.$('#install-app-btn') === null);
+
+    const INSTALL_TEXT = {
+      installed: "Installed — you're using the app.",
+      ready: 'Ready to install on this device.',
+      dismissed: "Not installed — you can install it from Chrome's menu.",
+      unavailable: "To install, open this page in Chrome on your phone, or use your browser's Install option.",
+    };
+    const readCard = () => page.evaluate(() => {
+      const card = document.getElementById('device-card');
+      const btn = document.getElementById('install-app-btn');
+      return {
+        title: card && card.querySelector('h2.admin-card-title')?.textContent.trim(),
+        status: document.getElementById('install-status')?.textContent.trim(),
+        buttonShown: Boolean(btn && !btn.hidden && btn.offsetParent !== null),
+      };
+    });
+    // Headless Chrome fires no beforeinstallprompt: the card explains how to install
+    await page.goto(`${baseUrl}/admin/settings.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    const idle = await readCard();
+    interact('Installable app — Settings has the This device card, with no offer the install hint and no button',
+      idle.title === 'This device' && idle.status === INSTALL_TEXT.unavailable && !idle.buttonShown, JSON.stringify(idle));
+
+    // A stand-in for the browser's install offer (outcome given per run)
+    const offerInstall = (outcome) => page.evaluate(async (outcome) => {
+      const event = new Event('beforeinstallprompt', { cancelable: true });
+      window.e2eInstallPrompts = 0;
+      event.prompt = () => { window.e2eInstallPrompts++; };
+      event.userChoice = Promise.resolve({ outcome });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    }, outcome);
+    const prevented = await offerInstall('dismissed');
+    const ready = await readCard();
+    await page.click('#install-app-btn');
+    await page.waitForFunction((t) => document.getElementById('install-status').textContent.trim() === t, { timeout: 3000 }, INSTALL_TEXT.dismissed).catch(() => {});
+    const dismissed = { ...(await readCard()), prompts: await page.evaluate(() => window.e2eInstallPrompts) };
+    interact('Installable app — an offer shows Install app; a click prompts once, then "Not installed" with no button',
+      prevented && ready.buttonShown && ready.status === INSTALL_TEXT.ready
+        && dismissed.prompts === 1 && !dismissed.buttonShown && dismissed.status === INSTALL_TEXT.dismissed,
+      JSON.stringify({ prevented, ready, dismissed }));
+
+    await offerInstall('accepted');
+    await page.click('#install-app-btn');
+    await page.waitForFunction((t) => document.getElementById('install-status').textContent.trim() === t, { timeout: 3000 }, INSTALL_TEXT.installed).catch(() => {});
+    const accepted = await readCard();
+    interact('Installable app — an accepted offer shows "Installed" with no button',
+      accepted.status === INSTALL_TEXT.installed && !accepted.buttonShown, JSON.stringify(accepted));
+    interact('Installable app — no console errors on the admin pages', consoleErrors.length === 0, consoleErrors.join('; '));
+  } catch (e) {
+    interact('Installable app', false, e.message);
   }
 
   // S-final: no unhandled JS exceptions fired during interactions (#397)

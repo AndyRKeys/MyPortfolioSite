@@ -178,6 +178,89 @@ async function deleteEntry(id) {
     }
 }
 
+// ── Generate with AI (#703) ───────────────────────────────────────────────────
+// POST /ai-blog/generate answers 202 { jobId } at once and the draft is made in
+// the background (it can take minutes: longer than nginx waits for one reply);
+// the page polls GET /ai-blog/generate/:jobId until it is done or failed.
+
+const GEN_POLL_MS = 3000;
+// Past the worst case: git fetch 30 s + Ollama 150 s + Anthropic 150 s
+const GEN_POLL_LIMIT_MS = 6 * 60 * 1000;
+const GEN_NOT_CONFIGURED = 'AI generation not configured (ANTHROPIC_API_KEY not set).';
+
+function genFailureMessage(code, reason) {
+    if (code === 503) return GEN_NOT_CONFIGURED;
+    return reason ? `Generation failed — ${reason}` : 'Generation failed — try again.';
+}
+
+async function generateDraft() {
+    const genBtn  = document.getElementById('ai-blog-gen-btn');
+    const context = document.getElementById('ai-blog-gen-context').value.trim();
+    const start   = Date.now();
+    const idleLabel = genBtn.textContent;
+    genBtn.disabled = true;
+    genBtn.textContent = 'Generating…';
+    genBtn.setAttribute('aria-busy', 'true');
+
+    function elapsedStr() {
+        const s = Math.floor((Date.now() - start) / 1000);
+        return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+    }
+
+    function statusMsg() {
+        const s = Math.floor((Date.now() - start) / 1000);
+        if (s < 20)  return `Generating… (${elapsedStr()})`;
+        if (s < 45)  return `Still generating via Ollama… (${elapsedStr()})`;
+        if (s < 180) return `Taking longer than usual — Ollama can be slow on first run… (${elapsedStr()})`;
+        return `Still working — may be trying the Anthropic fallback… (${elapsedStr()})`;
+    }
+
+    setGenMessage(statusMsg());
+    const timer = setInterval(() => setGenMessage(statusMsg()), 1000);
+
+    try {
+        const res = await authFetch('/ai-blog/generate', {
+            method: 'POST',
+            body: JSON.stringify({ context }),
+        });
+        const started = await res.json().catch(() => ({}));
+        // 409: one is already running (another tab, or before a reload): follow it
+        if (!(res.status === 202 || res.status === 409) || !started.jobId) {
+            setGenMessage(started.error || 'Generation failed — try again.', true);
+            return;
+        }
+
+        while (Date.now() - start < GEN_POLL_LIMIT_MS) {
+            await new Promise((r) => setTimeout(r, GEN_POLL_MS));
+            const r = await authFetch(`/ai-blog/generate/${encodeURIComponent(started.jobId)}`);
+            if (r.status === 404) {
+                setGenMessage('The draft is no longer available (the server may have restarted) — try again.', true);
+                return;
+            }
+            if (!r.ok) continue; // a blip: keep polling until the limit
+            const job = await r.json();
+            if (job.status === 'done') {
+                document.getElementById('ai-blog-title').value = job.title || '';
+                document.getElementById('ai-blog-body').value  = job.body_markdown || '';
+                setGenMessage('Draft generated — review and save.');
+                return;
+            }
+            if (job.status === 'failed') {
+                setGenMessage(genFailureMessage(job.code, job.reason), true);
+                return;
+            }
+        }
+        setGenMessage('Gave up waiting after 6 minutes — the draft may still arrive; check the backend logs ([ai-blog/generate]) and try again.', true);
+    } catch {
+        setGenMessage('Generation failed — try again.', true);
+    } finally {
+        clearInterval(timer);
+        genBtn.disabled = false;
+        genBtn.textContent = idleLabel;
+        genBtn.removeAttribute('aria-busy');
+    }
+}
+
 // ── Init ──────────────────────────────────────────────────────────────────────
 
 export function initAiBlog() {
@@ -242,52 +325,5 @@ export function initAiBlog() {
         body.focus();
     });
 
-    document.getElementById('ai-blog-gen-btn').addEventListener('click', async () => {
-        const genBtn   = document.getElementById('ai-blog-gen-btn');
-        const context  = document.getElementById('ai-blog-gen-context').value.trim();
-        const start    = Date.now();
-        genBtn.disabled = true;
-
-        function elapsedStr() {
-            const s = Math.floor((Date.now() - start) / 1000);
-            return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
-        }
-
-        function statusMsg() {
-            const s = Math.floor((Date.now() - start) / 1000);
-            if (s < 20)  return `Generating… (${elapsedStr()})`;
-            if (s < 45)  return `Still generating via Ollama… (${elapsedStr()})`;
-            if (s < 90)  return `Taking longer than usual — Ollama can be slow on first run… (${elapsedStr()})`;
-            return `Almost at the limit — hang tight… (${elapsedStr()})`;
-        }
-
-        setGenMessage(statusMsg());
-        const timer = setInterval(() => setGenMessage(statusMsg()), 1000);
-
-        try {
-            const res = await authFetch('/ai-blog/generate', {
-                method: 'POST',
-                body: JSON.stringify({ context }),
-            });
-
-            if (res.status === 503) {
-                setGenMessage('AI generation not configured (ANTHROPIC_API_KEY not set).', true);
-                return;
-            }
-            if (!res.ok) {
-                setGenMessage('Generation failed — try again.', true);
-                return;
-            }
-
-            const data = await res.json();
-            document.getElementById('ai-blog-title').value = data.title || '';
-            document.getElementById('ai-blog-body').value  = data.body_markdown || '';
-            setGenMessage('Draft generated — review and save.');
-        } catch {
-            setGenMessage('Generation failed — try again.', true);
-        } finally {
-            clearInterval(timer);
-            genBtn.disabled = false;
-        }
-    });
+    document.getElementById('ai-blog-gen-btn').addEventListener('click', generateDraft);
 }

@@ -110,10 +110,16 @@ Files moved to scripts/config/ in #130 but compose file wasn't updated.
 
 Co-Authored-By: <actual model name> <noreply@anthropic.com>"
 
-# One branch at a time for SECURITY work — do not run multiple
-# security (auth/tokens/secrets/rate-limit) branches in parallel;
-# finish + PR + merge one before starting the next. Ops/infra and
-# other work may parallelise freely.
+# SECURITY work may run in parallel only when it doesn't overlap:
+# each security branch declares its files and behaviour up front;
+# no two share a file (except adding own sections to docs, styles.css,
+# test-admin-e2e.js), and only one at a time may touch the shared
+# security core (routes/auth.js, middleware/authenticate.js,
+# utils/serviceToken.js, JWT/session/passkey handling, rate limiters,
+# nginx-security-headers.conf, .env/secret handling). Dev deploys and
+# merges of security PRs stay one at a time: each later one is updated
+# from the new dev and re-tested before it merges. Full rule: docs/AI.md.
+# Ops/infra and other work may parallelise freely.
 
 # Push and create PR
 # PR creation is the DEFAULT: once the branch is pushed and the work is
@@ -175,6 +181,7 @@ No build step. HTML pages load ES modules directly via `<script type="module">`.
 - `resources/js/admin.js` — entry point for the admin dashboard (`admin/index.html`); each other admin page has its own `resources/js/admin-<page>-page.js`
 - `resources/js/admin/` — feature modules used by those entry points: `posts.js`, `travel.js`, `ai-blog.js`, `ai-drafts.js` (nightly AI drafts card and Draft now button, #605, #696), `deploy.js`, `ai-lab.js`, `cv.js`, `activity.js`, `auth.js`, `passkeys.js`, `stats.js`; Workspace modules in `admin/workspace/`
 - `resources/js/utils/` — shared utilities (escapeHtml, formatVisitDate, buildTimelineItem, etc.)
+- `resources/js/pwa.js` — on every page: registers the service worker, owns the install prompt (#549); `sw.js` (root) is the worker, `resources/js/sw-rules.js` decides what it may cache (never admin or authenticated responses), `offline.html` + `resources/js/offline.js` the offline page
 
 **Key pattern:** vanilla DOM APIs and fetch throughout — jQuery was fully removed in #389.
 
@@ -192,7 +199,7 @@ No build step. HTML pages load ES modules directly via `<script type="module">`.
 - `backend/routes/deploy.js` — deployment triggers (gated by auth), rollback, status
 - `backend/routes/upload.js` — photo/video upload; `backend/routes/cv.js` — CV upload and versions
 - `backend/routes/ai-lab.js` — admin AI Lab (#642): wake/new/resume/close/kill the host's Claude session through the `~/ai-lab-queue` folder (admin JWT, rate limited, audited; titles never logged)
-- `backend/routes/ai-blog.js` — AI dev blog CRUD, Generate with AI, `GET`/`PUT /schedule` for the nightly drafts switch and time (#605) and `POST /schedule/run-now` for the Draft now button (#696; the job itself is `backend/scheduler.js`, settings in `app_settings` via `utils/aiDraftsSettings.js`, commits and real dev-day numbers from `origin/dev` via `utils/aiDraftsCommits.js`)
+- `backend/routes/ai-blog.js` — AI dev blog CRUD, Generate with AI (`POST /generate` answers 202 `{ jobId }` and the page polls `GET /generate/:jobId`, jobs in memory via `utils/aiGenerateJobs.js`, #703), `GET`/`PUT /schedule` for the nightly drafts switch and time (#605) and `POST /schedule/run-now` for the Draft now button (#696; the job itself is `backend/scheduler.js`, settings in `app_settings` via `utils/aiDraftsSettings.js`, commits and real dev-day numbers from `origin/dev` via `utils/aiDraftsCommits.js`)
 - `search.js`, `github.js`, `stats.js`, `audit.js`, `debug.js` — search, GitHub activity, stats, audit log, client error reports
 - `backend/routes/workspace/` — admin Workspace (#548): `tasks.js`, `notes.js` (#550, Markdown notes; never in `/api/search`), `snippets.js` and `bookmarks.js` (#551; bookmark links http/https only, never fetched by the server), `routines.js` (#552; recurring chores that make tasks, plus `run-now`; the daily job is `utils/routinesJob.js`, registered via `scheduler.js`), `tags.js` (tags shared by every Workspace app), counts in `index.js`
 - `backend/routes/contact.js` — contact form with nodemailer

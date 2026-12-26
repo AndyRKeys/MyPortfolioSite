@@ -218,15 +218,16 @@ Output ONLY the formatted response above. No preamble, no explanation.`;
  * @param {string|null} context   Optional developer context for the post.
  * @param {string}      caller    Log prefix for the caller (e.g. 'route', 'scheduler').
  * @param {object}      [opts]    { dayNumber, smallDay } for the prompt (#696).
- * @returns {Promise<{title: string, body_markdown: string}>} title is the
- *          model's short description, with any day number it added removed:
- *          callers build the final title with composeDraftTitle.
+ * @returns {Promise<{title: string, body_markdown: string, provider: string}>}
+ *          title is the model's short description, with any day number it
+ *          added removed: callers build the final title with composeDraftTitle.
+ *          provider is 'ollama' or 'anthropic' (#703 logs it).
  * @throws  {Error} when all providers fail.
  */
 export async function generateAiBlogPost(context = null, caller = 'generate', { dayNumber = null, smallDay = false } = {}) {
   const logPrefix   = `[ai-blog-generate/${caller}]`;
   const userMessage = buildUserMessage(context, { dayNumber, smallDay });
-  const finish = (parsed) => ({ ...parsed, title: stripDayPrefix(parsed.title) });
+  const finish = (parsed, provider) => ({ ...parsed, title: stripDayPrefix(parsed.title), provider });
 
   // ── Priority 1: Ollama ────────────────────────────────────────────────────
   const ollamaHost  = process.env.OLLAMA_HOST  || 'http://host.docker.internal:11434';
@@ -260,9 +261,9 @@ export async function generateAiBlogPost(context = null, caller = 'generate', { 
     } else {
       const data = await ollamaRes.json();
       const raw  = data?.message?.content || '';
-      const result = finish(parseAiResponse(raw));
+      const result = finish(parseAiResponse(raw), 'ollama');
       logger.info(
-        { provider: 'ollama', model: ollamaModel, context: context || null, titleExtracted: !!result.title, dayNumber, smallDay },
+        { provider: 'ollama', model: ollamaModel, contextLength: context ? context.length : 0, titleExtracted: !!result.title, dayNumber, smallDay },
         `${logPrefix} Draft generated successfully`,
       );
       return result;
@@ -302,9 +303,9 @@ export async function generateAiBlogPost(context = null, caller = 'generate', { 
 
   const apiData = await apiRes.json();
   const raw     = apiData?.content?.[0]?.text || '';
-  const result  = finish(parseAiResponse(raw));
+  const result  = finish(parseAiResponse(raw), 'anthropic');
   logger.info(
-    { provider: 'anthropic', context: context || null, titleExtracted: !!result.title, dayNumber, smallDay },
+    { provider: 'anthropic', contextLength: context ? context.length : 0, titleExtracted: !!result.title, dayNumber, smallDay },
     `${logPrefix} Draft generated successfully`,
   );
   return result;
