@@ -62,3 +62,38 @@ describe('getAiGenerateTimeoutMs (#522 M14)', () => {
     expect(getAiGenerateTimeoutMs()).toBe(150_000);
   });
 });
+
+// ── #703 follow-up: the admin's context text never reaches the logs
+describe('generation logs never include the context text (#703)', async () => {
+  const { logger } = await import('../../utils/logger.js');
+  const SECRETISH = 'private note about my day 7f3a';
+  afterEach(() => vi.restoreAllMocks());
+
+  function loggedText(spy) {
+    return JSON.stringify(spy.mock.calls);
+  }
+
+  it('Anthropic success logs the context length, not the text', async () => {
+    process.env.ANTHROPIC_API_KEY = 'test-key';
+    stubFetchAnthropicOk();
+    const spy = vi.spyOn(logger, 'info');
+    await generateAiBlogPost(SECRETISH, 'test');
+    expect(loggedText(spy)).not.toContain(SECRETISH);
+    const success = spy.mock.calls.find(c => String(c[1]).includes('Draft generated successfully'));
+    expect(success[0].contextLength).toBe(SECRETISH.length);
+  });
+
+  it('Ollama success logs the context length, not the text', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true, status: 200,
+      text: async () => '',
+      json: async () => ({ models: [{ name: 'x' }], message: { content: GENERATED } }),
+    })));
+    const spy = vi.spyOn(logger, 'info');
+    await generateAiBlogPost(SECRETISH, 'test');
+    expect(loggedText(spy)).not.toContain(SECRETISH);
+    const success = spy.mock.calls.find(c => String(c[1]).includes('Draft generated successfully'));
+    expect(success[0].provider).toBe('ollama');
+    expect(success[0].contextLength).toBe(SECRETISH.length);
+  });
+});

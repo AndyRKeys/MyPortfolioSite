@@ -760,6 +760,15 @@ docker compose logs backend | grep -E '\[ai-drafts\] (draft now|run started|run 
 # expected: "draft now started by admin", "run started — trigger=button", "day number — N=41 source=origin/dev", "run finished — draft saved …", "draft now finished — result=saved"
 ```
 
+**Generate with AI (#703):** the **Generate with AI** button fills the form with a draft (nothing is saved). `POST /api/ai-blog/generate` (audited `ai_blog.generate`) starts a job and answers 202 at once, because the draft can take minutes (a `git fetch` up to 30 s, Ollama up to `AI_GENERATE_TIMEOUT_MS`, then the Anthropic fallback up to the same again) and nginx gives up after 60 s. The page polls `GET /api/ai-blog/generate/:jobId` every 3 s and gives up after 6 minutes. One at a time: a second request gets 409 and follows the running job. Jobs are held in the backend's memory for 15 minutes after they finish, so a backend restart forgets them (the page says the draft is no longer available; press the button again). A job still running after 10 minutes is failed with code 504. If the page shows a failure or gives up, check the logs:
+
+```bash
+# Generate with AI: each job's start and how it ended (never the prompt)
+docker compose logs backend | grep -E '\[ai-blog/generate\]' | tail -10
+# expected: "started — jobId=…", then "finished — jobId=… provider=ollama|anthropic ms=…"
+# or "failed — jobId=… provider=none|anthropic|unknown ms=… code=503|502|500" (the err field says why)
+```
+
 **Day numbers (#696):** a dev day is any UK date (Europe/London, committer date) with a commit on `dev`. Day N is the number of distinct dev days on `origin/dev` up to and including the day the post covers, read from git each time (nothing is stored), so dev and prod always agree (2026-12-26 is Day 41). The backend sets the number: the title is `Day N — <the model's short description>` and the slug `ai-dev-day-N-<YYYY-MM-DD>`; any number the model writes is dropped. A nightly or Draft now draft is numbered and dated for the latest dev day in its window (normally the run's own date). Generate with AI uses today's number. A day with one or two commits gets a short "small day" post. If git can't be read, or the day has no commit on `dev` yet, the title has no `Day N` (never a guessed one) and `[ai-drafts] day number — N=none source=… (reason …)` says why. To see the numbers git gives:
 
 ```bash
