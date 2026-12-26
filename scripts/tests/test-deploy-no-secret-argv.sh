@@ -179,13 +179,13 @@ run_regression true
 leak_checks "dev (tokens on)"
 assert "dev (tokens on): the 6 auth and scope checks send the minted token" \
   '[ "$(grep -c "^REQ .* auth=token$" "$CURL_REQ")" -eq 6 ]'
-assert "dev (tokens on): same test count as before (48)" '[[ "$OUT" == *"[regression] status="*" total=48 "* ]]'
+assert "dev (tokens on): test count with the #549 checks (50)" '[[ "$OUT" == *"[regression] status="*" total=50 "* ]]'
 
 run_regression false
 leak_checks "prod (tokens off)"
 assert "prod (tokens off): the refusal check sends the minted token" \
   '[ "$(grep -c "^REQ POST /api/posts skey=no auth=token$" "$CURL_REQ")" -eq 1 ]'
-assert "prod (tokens off): same test count as before (49)" '[[ "$OUT" == *"[regression] status="*" total=49 "* ]]'
+assert "prod (tokens off): test count with the #549 checks (51)" '[[ "$OUT" == *"[regression] status="*" total=51 "* ]]'
 
 echo
 echo "Passed: $PASS  Failed: $FAIL"

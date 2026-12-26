@@ -72,6 +72,27 @@ server {
     location ~* \.(md|ya?ml|sh|ps1|py|sql|lock|example|bak|log|conf|template|env|toml)$ { return 404; }
     location ~ ^/(package(-lock)?\.json|Dockerfile|LICENSE)$ { return 404; }
 
+    # Web app manifest (#549): its own type, and always revalidated. The dev
+    # and local sites serve manifest.dev.webmanifest here (orange "AK dev" app,
+    # so it can't be mistaken for prod); the prod template serves the real one.
+    location = /manifest.webmanifest {
+        default_type application/manifest+json;
+        add_header Cache-Control "no-cache";
+        include /etc/nginx/snippets/security-headers.conf;  # see note above (#564)
+        try_files /manifest.dev.webmanifest =404;
+    }
+
+    # Service worker (#549): the deploy version goes into its first line, so
+    # every deploy is a new worker with a new cache; always revalidated
+    location = /sw.js {
+        sub_filter '__DEPLOY_VERSION__' '${DEPLOY_VERSION}';
+        sub_filter_types application/javascript text/javascript;
+        sub_filter_once on;
+        add_header Cache-Control "no-cache";
+        include /etc/nginx/snippets/security-headers.conf;  # see note above (#564)
+        try_files $uri =404;
+    }
+
     # Uploaded media served directly by Nginx from repo-root uploads/ dir
     location /uploads/ {
         alias ${REPO_DIR}/uploads/;

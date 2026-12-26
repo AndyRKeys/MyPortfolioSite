@@ -921,6 +921,54 @@ SELECT value, updated_at FROM app_settings WHERE key = 'security_alerts_last_sen
 SQL
 ```
 
+### 14. Installable app and offline (#549)
+
+The site is an installable app (a PWA). It opens on the admin (`start_url` `/admin/`), but the whole site is in scope, and a service worker keeps visited public pages readable offline. What it may cache and why: [SECURITY.md → Service worker cache](SECURITY.md#service-worker-cache-549). Push notifications are parts 2 and 3 of #549, not here yet.
+
+**Install on Android (Chrome):** log in on the phone, open **Settings → This device** and tap **Install app**. The card always shows a status line: "Installed — you're using the app." (opened as the app, or just installed); "Ready to install on this device." with the **Install app** button (only while Chrome offers to install); "Not installed — you can install it from Chrome's menu." (the prompt was dismissed); otherwise "To install, open this page in Chrome on your phone, or use your browser's Install option." Without the button: Chrome menu ⋮ → **Add to Home screen** → **Install**. The app opens on `/admin/`; the 1-hour login still applies, so it often lands on the login page first. Public pages never show visitors an install prompt.
+
+**Dev installs as a different app:** on the dev site (and local Docker) nginx serves `manifest.dev.webmanifest` at `/manifest.webmanifest`, so the app is called **AK dev** and has an orange (`#ff8c00`) icon with the white A|K mark; the browser bar is orange too (`dev-env.js`). Prod stays **Andy Keys**, dark grey. A dev app installed before this change picks up the new name and icon when Chrome next checks the manifest, which can take a day; uninstall and reinstall it to get them at once.
+
+**Which worker version is live?** nginx writes the deploy's commit into the first line of `sw.js`; it should match the `?v=` on the page's scripts:
+
+```bash
+# Prod (dev: https://dev.andykeys.me:3001 with -k, or https://localhost:3001 -k on the server)
+curl -s https://andykeys.me/sw.js | head -1
+# expect: const DEPLOY_VERSION = '<short commit>';   (never '__DEPLOY_VERSION__')
+curl -s https://andykeys.me/ | grep -o 'pwa.js?v=[^"]*'
+# expect: pwa.js?v=<the same short commit>
+```
+
+Every deploy's regression run checks this and logs `[deploy:sw] version=<served> site_version=<page ?v=> status=ok|mismatch` (a row of the deploy report), then `GET /sw.js is no-cache and carries the site version`.
+
+**After a deploy:** the next page load fetches the new `sw.js` (it is served `no-cache`), the new worker installs, takes over at once, and deletes every older `portfolio-*` cache. There is no "update available" note. Even on that first load, before the new worker takes over, the old one serves only `?v=<commit>` files from its cache. Unversioned files, such as the module imports inside scripts (`./config.js`, `./utils/…`), icons and uploads, are fetched from the network first; their cached copy is used only offline. So a deploy never mixes old and new code.
+
+**A phone or browser stuck on old code or an odd offline page:**
+- Chrome DevTools → **Application** → **Service workers**: one worker for the site, its script's first line showing the live commit. **Cache storage**: a single `portfolio-<commit>` cache. **Unregister** and **Clear site data** (Application → Storage) reset it.
+- On Android: Chrome → ⋮ → **Settings** → **Site settings** → **All sites** → andykeys.me → **Clear & reset**. An installed app keeps working; it registers the worker again on the next load.
+
+**Rolling back past #549 (to a commit without `sw.js`):** the worker stays installed on every browser that loaded the site. A 404 on its update check doesn't remove it. Two things clean it up:
+
+- **Automatic:** the worker checks each page it fetches. A full HTML page without `/resources/js/pwa.js` (every page of a #549 site has it) makes it delete its `portfolio-*` caches and unregister itself. A browser on the rolled-back site is clean after one visit to any page.
+- **Tombstone, if a browser still holds on, or to be sure before you roll back on purpose:** serve `scripts/config/sw-tombstone.js` at `/sw.js`. Browsers install it on their next visit; it deletes the caches, unregisters itself and reloads the open pages. The rolled-back checkout doesn't have the file, so take it from `origin/dev`:
+
+```bash
+# Prod (dev: cd ~/MyPortfolioSite-dev). Put the tombstone at /sw.js in the running nginx
+# container. It lasts until nginx is recreated (the next deploy), which is long enough.
+cd ~/MyPortfolioSite
+git fetch origin dev && git show origin/dev:scripts/config/sw-tombstone.js > /tmp/sw-tombstone.js
+docker compose cp /tmp/sw-tombstone.js nginx:/usr/share/nginx/html/sw.js
+# Check: the tombstone is served (no DEPLOY_VERSION line, only install and activate handlers)
+curl -s https://andykeys.me/sw.js | head -3
+# expect: // Tombstone service worker (#549): …
+```
+
+On a phone, open the site once. Chrome DevTools → **Application** → **Service workers** shows no worker for the site after a reload, and **Cache storage** has no `portfolio-*` cache. Re-deploying a #549 commit brings the real `sw.js` back and replaces the tombstone.
+
+**Offline behaviour (what you should see):** a public page you've opened before shows its saved copy; one you haven't shows "You're offline" (`offline.html`); any admin page shows "The admin needs a connection. Nothing is shown offline, to keep your data safe." Admin pages and admin data are never saved on the device.
+
+**Logs to grep:** the worker logs nothing about requests. A failed registration logs `[pwa] service worker registration failed — <reason>` in the browser console, which the client error logger sends to `/api/debug/errors` (Stats → client errors). `[pwa] install prompt answered — accepted|dismissed` is logged in the browser console when the Install app button on Settings → This device is used. The worker's own console (DevTools → Application → Service workers → inspect) logs `[pwa] the site no longer loads pwa.js — removing this service worker and its caches` when it retires after a rollback.
+
 ---
 
 ## When Something Is Broken

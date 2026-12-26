@@ -5,7 +5,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Settings | Admin | AK Portfolio</title>
-    <link rel="shortcut icon" href="/resources/img/AK.jpg" type="image/x-icon">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <meta name="theme-color" content="#1a1a1a">
+    <link rel="icon" type="image/png" sizes="32x32" href="/resources/img/icons/favicon-32.png">
+    <link rel="apple-touch-icon" href="/resources/img/icons/apple-touch-icon.png">
+    <script type="module" src="/resources/js/pwa.js"></script>
     <link rel="stylesheet" href="/resources/css/reset.css" />
     <link rel="stylesheet" href="/resources/css/styles.css" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -44,6 +48,18 @@
                     <button id="add-passkey-btn" type="button" class="btn-primary">Add passkey</button>
                 </div>
                 <p id="passkey-message" class="admin-message"></p>
+            </div>
+
+            <!-- This device (#549): one section per feature; pwa.js fills the install section -->
+            <div id="device-card" class="admin-card device-card">
+                <h2 class="admin-card-title">This device</h2>
+                <p class="admin-card-intro">Install the admin as an app on this phone or computer.</p>
+                <div id="device-install" class="device-section">
+                    <p id="install-status" class="device-status" role="status">To install, open this page in Chrome on your phone, or use your browser's Install option.</p>
+                    <div id="install-actions" class="form-actions" hidden>
+                        <button id="install-app-btn" type="button" class="btn-primary">Install app</button>
+                    </div>
+                </div>
             </div>
         </section>
     </main>

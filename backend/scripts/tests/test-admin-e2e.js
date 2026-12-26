@@ -2218,6 +2218,99 @@ try {
     interact('Workspace routine', false, e.message);
   }
 
+  // ── I13: installable app — the service worker on admin pages (#549) ─────
+  // After every admin page above ran with the worker active: it controls the
+  // admin, keeps one cache named portfolio-<version>, and that cache holds no
+  // admin page and no API response outside the public allow-list. Headless
+  // Chrome fires no beforeinstallprompt, so the Install app button stays hidden.
+  console.log('\n📲 I13 — installable app: service worker and caches');
+  try {
+    consoleErrors.length = 0;
+    for (const path of ['/admin/', '/admin/posts.html', '/admin/workspace/tasks.html']) {
+      await page.goto(`${baseUrl}${path}`, { waitUntil: 'networkidle0', timeout: 20000 });
+    }
+    const controlled = await page.waitForFunction(
+      () => Boolean(navigator.serviceWorker && navigator.serviceWorker.controller), { timeout: 10000 },
+    ).then(() => true).catch(() => false);
+    interact('Installable app — the service worker controls the admin', controlled);
+
+    await page.addScriptTag({ url: `${baseUrl}/resources/js/sw-rules.js` });
+    const cacheState = await page.evaluate(async () => {
+      const keys = await caches.keys();
+      const urls = [];
+      for (const name of keys) {
+        for (const req of await (await caches.open(name)).keys()) urls.push(req.url);
+      }
+      const origin = location.origin;
+      const forbidden = urls.filter((url) => {
+        const path = new URL(url).pathname;
+        if (path === '/admin' || path.startsWith('/admin/')) return true;
+        if (path.startsWith('/api/')) return PortfolioSw.classify({ method: 'GET', url, origin }) !== 'public-api';
+        return false;
+      });
+      return { keys, count: urls.length, forbidden };
+    });
+    interact('Installable app — exactly one cache, named portfolio-<version>',
+      cacheState.keys.length === 1 && cacheState.keys[0].startsWith('portfolio-'), JSON.stringify(cacheState.keys));
+    interact('Installable app — no admin page or non-public API response is cached',
+      cacheState.forbidden.length === 0, `${cacheState.forbidden.length} of ${cacheState.count}: ${cacheState.forbidden.slice(0, 5).join(', ')}`);
+
+    // The dashboard has no install button: it lives on Settings → This device
+    await page.goto(`${baseUrl}/admin/`, { waitUntil: 'networkidle0', timeout: 20000 });
+    interact('Installable app — the dashboard has no install button',
+      await page.$('#install-app-btn') === null);
+
+    const INSTALL_TEXT = {
+      installed: "Installed — you're using the app.",
+      ready: 'Ready to install on this device.',
+      dismissed: "Not installed — you can install it from Chrome's menu.",
+      unavailable: "To install, open this page in Chrome on your phone, or use your browser's Install option.",
+    };
+    const readCard = () => page.evaluate(() => {
+      const card = document.getElementById('device-card');
+      const btn = document.getElementById('install-app-btn');
+      return {
+        title: card && card.querySelector('h2.admin-card-title')?.textContent.trim(),
+        status: document.getElementById('install-status')?.textContent.trim(),
+        buttonShown: Boolean(btn && !btn.hidden && btn.offsetParent !== null),
+      };
+    });
+    // Headless Chrome fires no beforeinstallprompt: the card explains how to install
+    await page.goto(`${baseUrl}/admin/settings.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    const idle = await readCard();
+    interact('Installable app — Settings has the This device card, with no offer the install hint and no button',
+      idle.title === 'This device' && idle.status === INSTALL_TEXT.unavailable && !idle.buttonShown, JSON.stringify(idle));
+
+    // A stand-in for the browser's install offer (outcome given per run)
+    const offerInstall = (outcome) => page.evaluate(async (outcome) => {
+      const event = new Event('beforeinstallprompt', { cancelable: true });
+      window.e2eInstallPrompts = 0;
+      event.prompt = () => { window.e2eInstallPrompts++; };
+      event.userChoice = Promise.resolve({ outcome });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    }, outcome);
+    const prevented = await offerInstall('dismissed');
+    const ready = await readCard();
+    await page.click('#install-app-btn');
+    await page.waitForFunction((t) => document.getElementById('install-status').textContent.trim() === t, { timeout: 3000 }, INSTALL_TEXT.dismissed).catch(() => {});
+    const dismissed = { ...(await readCard()), prompts: await page.evaluate(() => window.e2eInstallPrompts) };
+    interact('Installable app — an offer shows Install app; a click prompts once, then "Not installed" with no button',
+      prevented && ready.buttonShown && ready.status === INSTALL_TEXT.ready
+        && dismissed.prompts === 1 && !dismissed.buttonShown && dismissed.status === INSTALL_TEXT.dismissed,
+      JSON.stringify({ prevented, ready, dismissed }));
+
+    await offerInstall('accepted');
+    await page.click('#install-app-btn');
+    await page.waitForFunction((t) => document.getElementById('install-status').textContent.trim() === t, { timeout: 3000 }, INSTALL_TEXT.installed).catch(() => {});
+    const accepted = await readCard();
+    interact('Installable app — an accepted offer shows "Installed" with no button',
+      accepted.status === INSTALL_TEXT.installed && !accepted.buttonShown, JSON.stringify(accepted));
+    interact('Installable app — no console errors on the admin pages', consoleErrors.length === 0, consoleErrors.join('; '));
+  } catch (e) {
+    interact('Installable app', false, e.message);
+  }
+
   // S-final: no unhandled JS exceptions fired during interactions (#397)
   // Uses pageErrorsAtLoad snapshot so errors already reported in S2b aren't double-counted.
   const interactionPageErrors = pageErrors.slice(pageErrorsAtLoad);

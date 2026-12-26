@@ -1,7 +1,7 @@
 /**
  * dev-env.js — Visual indicator for non-production environments.
  * Prepends [DEV] to the page title, tints the A|K nav logo orange,
- * and tints the favicon when running on localhost, 127.0.0.1, or
+ * sets the orange theme colour and dev touch icon (#549), and tints the favicon when running on localhost, 127.0.0.1, or
  * port 3001 (dev server), so the browser tab and nav are immediately
  * distinguishable from the live site.
  *
@@ -19,6 +19,14 @@ import { isDev } from './config.js';
     // Tint the A|K nav logo orange
     const navLabel = document.querySelector('.nav-toggle-label');
     if (navLabel) navLabel.style.color = 'darkorange';
+
+    // Orange app colours on dev (#549): the browser bar, and the icon iOS
+    // would use. The installed app's icon comes from manifest.dev.webmanifest,
+    // which nginx serves at /manifest.webmanifest on the dev site.
+    const themeColor = document.querySelector('meta[name="theme-color"]');
+    if (themeColor) themeColor.content = '#ff8c00';
+    const touchIcon = document.querySelector('link[rel="apple-touch-icon"]');
+    if (touchIcon) touchIcon.href = '/resources/img/icons/apple-touch-icon-dev.png';
 
     // Tint favicon so the tab icon is visually distinct
     const favicon = document.querySelector('link[rel*="icon"]');

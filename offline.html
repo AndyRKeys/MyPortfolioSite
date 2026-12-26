@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Offline | AK Portfolio</title>
+    <link rel="manifest" href="/manifest.webmanifest">
+    <meta name="theme-color" content="#1a1a1a">
+    <link rel="icon" type="image/png" sizes="32x32" href="/resources/img/icons/favicon-32.png">
+    <link rel="apple-touch-icon" href="/resources/img/icons/apple-touch-icon.png">
+    <script type="module" src="/resources/js/pwa.js"></script>
+    <link rel="stylesheet" href="/resources/css/reset.css" />
+    <link rel="stylesheet" href="/resources/css/styles.css" />
+    <script src="/resources/js/darkmode.js"></script>
+</head>
+<body>
+    <!-- The service worker serves this page for any page it can't load offline (#549).
+         Every link is absolute: it is shown at other pages' addresses. -->
+    <header id="home">
+        <h1>A|K</h1>
+        <h2>Andy | Keys</h2>
+        <h2>Offline</h2>
+    </header>
+
+    <main>
+        <section class="sec-cont" id="offline">
+            <h2 id="offline-title">You're offline</h2>
+            <p id="offline-public">This page hasn't been saved on this device. Pages you've opened before still work without a connection.</p>
+            <p id="offline-admin" hidden>The admin needs a connection. Nothing is shown offline, to keep your data safe.</p>
+            <p><a href="/">Back to the home page</a></p>
+        </section>
+    </main>
+
+    <footer>
+        <section class="sec-cont" id="contact">
+            <div class="footer-bottom">
+                <p>&copy; 2026 Andrew Keys. All Rights Reserved.</p>
+            </div>
+        </section>
+    </footer>
+
+    <script src="/resources/js/offline.js"></script>
+</body>
+</html>
