@@ -76,6 +76,10 @@ describe('POST /workspace/routines validation', () => {
     ['active as text', { ...VALID, active: 'yes' }],
     ['11 tags', { ...VALID, tags: Array.from({ length: 11 }, (_, i) => `t${i}`) }],
     ['NUL in the details', { ...VALID, details: 'a\u0000b' }],
+    ['reminder 9:15', { ...VALID, reminder_time: '9:15' }],
+    ['reminder with seconds', { ...VALID, reminder_time: '09:15:00' }],
+    ['reminder 24:00', { ...VALID, reminder_time: '24:00' }],
+    ['reminder blank', { ...VALID, reminder_time: '' }],
   ])('rejects %s with 400 and saves nothing', async (_name, body) => {
     const res = await call('post', '/workspace/routines').send(body);
     expect(res.status).toBe(400);
@@ -90,6 +94,8 @@ describe('POST /workspace/routines validation', () => {
     ['every 365 days', { ...VALID, interval_unit: 'day', interval_count: 365 }],
     ['90 lead days', { ...VALID, lead_days: 90 }],
     ['a leap day', { ...VALID, next_due: '2028-02-29' }],
+    ['a reminder at 23:59', { ...VALID, reminder_time: '23:59' }],
+    ['no reminder (null)', { ...VALID, reminder_time: null }],
   ])('accepts %s', async (_name, body) => {
     savingClient();
     expect((await call('post', '/workspace/routines').send(body)).status).toBe(201);
@@ -99,7 +105,7 @@ describe('POST /workspace/routines validation', () => {
     const client = savingClient();
     await call('post', '/workspace/routines').send({ ...VALID, is_sample: true }).expect(201);
     const insert = client.query.mock.calls.find(([sql]) => /INSERT INTO workspace_routines/.test(sql));
-    expect(insert[1]).toEqual(['Server updates', null, 'month', 1, '2027-01-31', 0, true, false]);
+    expect(insert[1]).toEqual(['Server updates', null, 'month', 1, '2027-01-31', 0, true, null, false]);   // reminder_time null (#549)
   });
 });
 

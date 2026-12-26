@@ -12,6 +12,32 @@ const titles = (res) => res.body.map((t) => t.title);
 beforeEach(resetWorkspace);
 afterAll(() => pool.end());
 
+describe('reminder time (#549)', () => {
+  it('saves and returns a reminder time', async () => {
+    const t = await createTask({ title: 'Call the bank', due_date: '2027-01-04', reminder_time: '09:15' });
+    expect(t.reminder_time).toBe('09:15');
+    expect((await api('get', `/workspace/tasks/${t.id}`).expect(200)).body.reminder_time).toBe('09:15');
+  });
+
+  it('PATCH changes or clears it and leaves the other fields alone', async () => {
+    const t = await createTask({ title: 'Call the bank', due_date: '2027-01-04', reminder_time: '09:15' });
+    const later = (await api('patch', `/workspace/tasks/${t.id}`).send({ reminder_time: '16:00' }).expect(200)).body;
+    expect(later).toMatchObject({ reminder_time: '16:00', title: 'Call the bank', due_date: '2027-01-04' });
+    const cleared = (await api('patch', `/workspace/tasks/${t.id}`).send({ reminder_time: null }).expect(200)).body;
+    expect(cleared).toMatchObject({ reminder_time: null, title: 'Call the bank', due_date: '2027-01-04' });
+    const untouched = (await api('patch', `/workspace/tasks/${t.id}`).send({ reminder_time: '10:00' }).expect(200)).body;
+    expect((await api('patch', `/workspace/tasks/${t.id}`).send({ title: 'Ring the bank' }).expect(200)).body.reminder_time).toBe(untouched.reminder_time);
+  });
+
+  it('a task without a due date can keep a reminder time (never sent, R7)', async () => {
+    expect((await createTask({ title: 'Someday', reminder_time: '08:00' })).reminder_time).toBe('08:00');
+  });
+
+  it('a new task has no reminder time unless one is given', async () => {
+    expect((await createTask({ title: 'x' })).reminder_time).toBeNull();
+  });
+});
+
 describe('creating', () => {
   it('creates a task with tags and returns it', async () => {
     const res = await api('post', '/workspace/tasks')

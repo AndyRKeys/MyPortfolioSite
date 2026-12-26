@@ -50,12 +50,24 @@ describe('POST /workspace/tasks validation', () => {
     ['NUL in the title', { title: 'a\u0000b' }],
     ['NUL in the details', { title: 'x', details: 'a\u0000b' }],
     ['NUL in a tag', { title: 'x', tags: ['a\u0000b'] }],
+    ['reminder 9:15', { title: 'x', reminder_time: '9:15' }],
+    ['reminder with seconds', { title: 'x', reminder_time: '09:15:00' }],
+    ['reminder 24:00', { title: 'x', reminder_time: '24:00' }],
+    ['reminder blank', { title: 'x', reminder_time: '' }],
   ])('rejects %s with 400 and saves nothing', async (_name, body) => {
     const res = await call('post', '/workspace/tasks').send(body);
     expect(res.status).toBe(400);
     expect(res.body.error).toBeTruthy();
     expect(mockConnect).not.toHaveBeenCalled();
     expect(mockQuery).not.toHaveBeenCalled();
+  });
+});
+
+describe('reminder time (#549)', () => {
+  it('a bad reminder time says what is wanted', async () => {
+    const res = await call('post', '/workspace/tasks').send({ title: 'x', reminder_time: '7pm' });
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(res.body)).toContain('Must be a time, as HH:MM');
   });
 });
 

@@ -140,6 +140,9 @@ const tagNames = z.array(z.string())
   ).values()])
   .pipe(z.array(tagName).max(10, 'At most 10 tags'));
 
+// An optional push reminder time, UK local time (#549); null clears it
+const reminderTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Must be a time, as HH:MM').nullable().optional();
+
 const taskFields = z.object({
   title:    itemTitle,
   details:  text.max(10000, 'Must be 10,000 characters or fewer').nullable().optional(),
@@ -147,6 +150,7 @@ const taskFields = z.object({
   due_date: z.iso.date('Must be a real date, as YYYY-MM-DD')
     .refine(v => v >= '2000-01-01' && v <= '2099-12-31', 'Must be between 2000 and 2099')
     .nullable().optional(),
+  reminder_time: reminderTime,
   tags:     tagNames.optional(),
 });
 
@@ -248,6 +252,7 @@ const routineFields = z.object({
   lead_days:      z.number('Must be a whole number').int('Must be a whole number')
     .min(0, "Can't be negative").max(90, 'Must be 90 or fewer').optional(),
   active:         z.boolean().optional(),
+  reminder_time:  reminderTime,
   tags:           tagNames.optional(),
 });
 

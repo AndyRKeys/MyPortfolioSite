@@ -14,6 +14,9 @@ import {
   PasskeyRegisterFinishSchema,
   PasskeyLoginFinishSchema,
   PushSettingsSchema,
+  CreateTaskSchema,
+  UpdateTaskSchema,
+  CreateRoutineSchema,
 } from '../../middleware/validate.js';
 
 // Helper: run validate() middleware synchronously against a mock req.body
@@ -231,5 +234,22 @@ describe('PushSettingsSchema', () => {
 
   it('takes any subset of the switches', () => {
     expect(PushSettingsSchema.safeParse({ morningSummary: true, overdueEvents: false }).success).toBe(true);
+  });
+});
+
+// ── Reminder times on tasks and routines (#549) ──────────────────────────────
+
+describe('reminder_time', () => {
+  const ROUTINE = { title: 'x', interval_unit: 'day', interval_count: 1, next_due: '2027-01-04' };
+  it.each(['9:15', '09:15:00', '24:00', '', '12:5', 'noon'])('refuses %j', (v) => {
+    expect(CreateTaskSchema.safeParse({ title: 'x', reminder_time: v }).success).toBe(false);
+    expect(UpdateTaskSchema.safeParse({ reminder_time: v }).success).toBe(false);
+    expect(CreateRoutineSchema.safeParse({ ...ROUTINE, reminder_time: v }).success).toBe(false);
+  });
+
+  it.each([null, '00:00', '23:59'])('accepts %j', (v) => {
+    expect(CreateTaskSchema.safeParse({ title: 'x', reminder_time: v }).success).toBe(true);
+    expect(UpdateTaskSchema.safeParse({ reminder_time: v }).success).toBe(true);
+    expect(CreateRoutineSchema.safeParse({ ...ROUTINE, reminder_time: v }).success).toBe(true);
   });
 });
