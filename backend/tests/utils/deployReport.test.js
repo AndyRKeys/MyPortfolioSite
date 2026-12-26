@@ -187,6 +187,11 @@ describe('redactReportLine', () => {
     expect(out).toContain('JWT_SECRET=[redacted]');
   });
 
+  it('hides webhook URLs, which carry their id (#684)', () => {
+    const out = redactReportLine('SECURITY_WEBHOOK_URL=https://ha.example.com/api/webhook/hook-id-123 ERROR_WEBHOOK_URL=https://x/y');
+    expect(out).toBe('SECURITY_WEBHOOK_URL=[redacted] ERROR_WEBHOOK_URL=[redacted]');
+  });
+
   it('hides Bearer tokens', () => {
     expect(redactReportLine('Authorization: Bearer abc.def-ghi')).toBe('Authorization: Bearer [redacted]');
   });

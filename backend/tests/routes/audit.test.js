@@ -130,4 +130,24 @@ describe('GET /audit — authenticated', () => {
     const call = pool.query.mock.calls.at(-1);
     expect(call[1][0]).toBe('post.create');
   });
+
+  // #684: the Activity page's Security filter — failed, blocked and rate-limited logins
+  it('type=security filters to the login security events, not a prefix', async () => {
+    pool.query.mockResolvedValue({ rows: [] });
+    const res = await request(app)
+      .get('/audit?type=security')
+      .set('Authorization', `Bearer ${makeToken()}`);
+    expect(res.status).toBe(200);
+    const [sql, params] = pool.query.mock.calls.at(-1);
+    expect(params[0]).toBeNull();
+    expect(params[2]).toEqual(['auth.login_failed', 'auth.login_blocked', 'auth.rate_limited']);
+    expect(sql).toMatch(/al\.action = ANY\(\$3::text\[\]\)/);
+  });
+
+  it('other filters pass no action list', async () => {
+    pool.query.mockResolvedValue({ rows: [] });
+    await request(app).get('/audit?type=auth').set('Authorization', `Bearer ${makeToken()}`);
+    const [, params] = pool.query.mock.calls.at(-1);
+    expect(params).toEqual(['auth', 50, null]);
+  });
 });

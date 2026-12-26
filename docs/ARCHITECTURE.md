@@ -136,6 +136,8 @@ backend/
 │   ├── migrate.js          ← Migration runner, runs on boot
 │   └── migrations/         ← Numbered SQL migrations
 ├── utils/                  ← Logger, email, audit, deploy queue, constants, etc.
+│   ├── securityAlerts.js   ← Login security alerts (#684): decisions, flood control, webhook → email
+│   └── webhookUrl.js       ← SECURITY_WEBHOOK_URL rule (https, or http for a LAN host)
 ├── tests/                  ← Vitest suite and Playwright specs (tests/e2e/)
 ├── package.json            ← Dependencies and scripts
 └── Dockerfile              ← Docker image definition

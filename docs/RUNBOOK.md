@@ -234,6 +234,7 @@ If either fails, go to **Check logs** below.
 | AI Lab daemon | the AI Lab daemon (`claude-lab`) hasn't updated its status for over a minute. Claude itself being stopped is fine | `systemctl --user status claude-lab`; `journalctl --user -u claude-lab -n 50`; RUNBOOK §9 |
 | Log rotation | the 03:17 ops log rotation failed or hasn't run for 26 hours | `~/logs/log-rotate.log`; `crontab -l` for the `rotate-ops-logs.sh` line |
 | Settings (env vars) | a required var is missing, no email login is set, a group is half set (Details names the vars), or `SERVICE_JWT_SECRET` equals `JWT_SECRET` | `redact_env` on the `.env` (CLAUDE.md), then the backend's `environment:` block in `docker-compose.yml`; a change needs `docker compose up -d backend`. Optional vars listed as not set are fine |
+| Security (login alerts) | the last login alert couldn't be sent by webhook or email (`alert-failed`), the webhook failed and the alert went by email (`webhook-failed`, Details shows e.g. `webhook error: timeout`), `SECURITY_WEBHOOK_URL` is set but not usable (`webhook-invalid`), or nothing can send (`no-channel`). Failed attempts alone never turn it red; Details shows the 24-hour counts and the last one | [§13 Login security alerts](#13-login-security-alerts-684); `docker compose logs backend \| grep '\[security-alert\]'` |
 | Dev certificate renewal (dev only) | the 04:17 renew failed (Details names the step), hasn't run for 26 hours, or under 14 days are left | `~/logs/dev-cert-renew.log`; `bash scripts/infra/dev-cert.sh status` |
 
 Grey **No information** is not a failure: there is nothing to read yet. Examples: the backup status file appears once a release puts this code in the prod checkout and the 02:00 backup has run; the dev certificate row after the next renew; **Containers** and **Log rotation** until a clean prod deploy of `main` has installed their cron lines (`[deploy:ops-crons] status=ok`), then the next 5-minute check or 03:17 run. There is no health monitor row: the old `monitor.sh` cron monitor targeted the pre-Docker setup and was removed in #671. This page's Server, Storage and Containers rows, Glances with Home Assistant (#348) and Docker's restart policy cover what it did. **AI blog drafts** is grey until the first run after it was switched on, then shows the last run (see [§11](#11-nightly-ai-blog-drafts-605)). **Workspace routines** shows the routines job's last run: it also runs at every backend start, so it fills in after a deploy (see [§12](#12-workspace-routines-552)). The **Server** card shows the whole server's CPU, load, memory, swap and uptime, read live from `/proc`. The dashboard warns on Server memory (≥ 90% used: `docker stats --no-stream` for the biggest container, then restart it), Server swap (≥ 50%) or Server load (5-minute load ≥ 2 per core: `top`, `docker stats`). A boot in the last 24 hours is highlighted but doesn't warn; check `journalctl -b -1 -n 50` for why it rebooted. The route logs `[stats/system] alert` with the figures. Storage figures are cached for 5 minutes. "N unreadable, not counted" under Uploads means folders the backend couldn't read (check their ownership). The routes log `[stats/jobs] job not ok`, `[stats/jobs] certificate probe failed` and `[stats/storage] part failed`, each with the reason.
@@ -515,6 +516,7 @@ foreach ($n in 'JWT_SECRET','SERVICE_JWT_SECRET','SERVICE_KEY','DB_PASSWORD') { 
 | `OUTLOOK_REFRESH_TOKEN` | §6 above (`node scripts/generate-outlook-refresh-token.js` on Windows, with Docker Desktop stopped so port 3001 is free) |
 | `SMTP_PASS` | Mail provider → app passwords |
 | `ERROR_WEBHOOK_URL` | Delete and recreate the webhook (Discord/Slack) |
+| `SECURITY_WEBHOOK_URL` | Home Assistant → Settings → Automations → the login alert automation → its Webhook trigger: set a new webhook ID (the old URL stops working at once), then put the new URL in `.env` and `docker compose up -d backend` (§13) |
 
 `unauthorized_client … not enabled for consumers` from the Outlook script means the wrong ID was entered, or the app is in another directory or doesn't allow personal accounts. Use the **Application (client) ID** (it should match `grep ^OUTLOOK_CLIENT_ID= .env`), check _Switch directory_, and on the app's Overview check that _Supported account types_ includes personal Microsoft accounts.
 
@@ -830,6 +832,85 @@ SQL
 **Logs to grep** (`[scheduler/routines]`): `job scheduled`, `run started` (trigger `schedule` or `boot`, UK date), `task created` (routine and task ids, due date; never details), `run finished` (checked, due, created, alreadyThere), `run skipped — the previous run is still going`, `run failed — no tasks were created by this run` (with the error), `could not record the run result`, `WORKSPACE_ROUTINE_SCHEDULE is not a once-a-day …`, `daily job switched off`. The routes log `[workspace/routines] Created|Updated|Deleted`, `Run now — task created|task already there`, and `Task done — next due date moved on` (from, to). The activity log has `workspace.routine.*` rows with titles only, including `workspace.routine.task` (actor `routines-job`) for each task the job made.
 
 **A routine's task was deleted, not ticked:** the routine still has the same next due date, so the next run makes the task again. To skip a due date, tick the task (or edit the routine's next due date).
+
+### 13. Login security alerts (#684)
+
+The backend tells you when someone tries to log in: every failed login, a magic-link request for an email that isn't `ADMIN_EMAIL`, an auth rate-limit hit, and a successful login from an IP or browser not seen in the last 90 days. What's sent and why: [SECURITY.md → Login security alerts](SECURITY.md#login-security-alerts-684). Alerts go to `SECURITY_WEBHOOK_URL` (Home Assistant → phone notification) and fall back to email to `ADMIN_EMAIL` when it's unset or fails. A burst gives one alert straight away and one summary 15 minutes later.
+
+**Set up the Home Assistant webhook (once per site):**
+
+1. Home Assistant → Settings → Automations & scenes → Create automation → ⋮ → Edit in YAML, and paste (replace the phone's notify service):
+
+   ```yaml
+   alias: andykeys.me login alert
+   mode: queued
+   triggers:
+     - trigger: webhook
+       webhook_id: "<long random id: HA suggests one; treat it as a password>"
+       allowed_methods: [POST]
+       local_only: true   # the server is on the home network; keeps the id off the internet
+   actions:
+     - action: notify.mobile_app_<your_phone>
+       data:
+         title: "{{ trigger.json.title }}"
+         message: "{{ trigger.json.message }}"
+         data:
+           url: "{{ trigger.json.link }}"           # iOS: tap opens the Activity page
+           clickAction: "{{ trigger.json.link }}"   # Android
+   ```
+
+   The JSON also carries `kind` (`failure`, `summary`, `login`), `event`, `method`, `reason`, `ip`, `browser`, `count`, `time` (UK) and `site`, if you want conditions (e.g. a different sound for `kind: login`).
+2. Save. The webhook URL is `http://<HA LAN IP>:8123/api/webhook/<webhook_id>`. Plain http is accepted only for a LAN or local host; anything else must be https.
+3. On the server, add it to the site's `.env` (never paste it into a command line, chat or log; `redact_env` hides it):
+
+   ```bash
+   # Dev (prod: cd ~/MyPortfolioSite)
+   cd ~/MyPortfolioSite-dev
+   micro .env          # SECURITY_WEBHOOK_URL=http://<HA LAN IP>:8123/api/webhook/<webhook_id>
+   docker compose up -d backend     # restart alone doesn't reload .env
+   # Confirm it reached the container without printing it
+   docker compose exec backend sh -c 'test -n "$SECURITY_WEBHOOK_URL" && echo set || echo unset'
+   # A bad URL is reported at startup (never the value)
+   docker compose logs backend | grep 'SECURITY_WEBHOOK_URL is not usable' || echo 'no warning'
+   ```
+
+**Test an alert** (dev shown; prod is the same at `https://andykeys.me`, which you may prefer not to):
+
+```bash
+# A magic-link login with a made-up token: one "Failed login" alert within seconds
+curl -sk -X POST https://localhost:3001/api/auth/email/verify -H 'Content-Type: application/json' -d '{"token":"not-a-real-token"}'
+# expect {"error":"Invalid or expired link"}, then a phone notification (or an email to ADMIN_EMAIL with no webhook)
+# What the backend did with it
+docker compose logs --since 2m backend | grep '\[security-alert\]'
+# expect: [security-alert] sent — event=auth.login_failed channel=webhook   (or channel=email)
+```
+
+A second failure within 15 minutes is held for the summary (`summarised — event=… pending=N`), so the next test arrives up to 15 minutes later; `docker compose restart backend` clears the in-memory flood state if you want to test again at once.
+
+**If alerts don't arrive:** check the Stats **Security (login alerts)** row and the log lines:
+
+| Log line | Meaning |
+|---|---|
+| `failed — event=… channel=webhook reason=timeout` | HA didn't answer in 5 s: is it up, is the IP right? Falls back to email |
+| `failed — … reason=http-<code>` | HA (or a proxy in front of it) refused the request, e.g. `http-405` when the trigger doesn't allow POST |
+| `sent — … channel=webhook` but no notification | Home Assistant answers 200 even for a webhook id it doesn't know, so a wrong id or a disabled automation looks sent: check the id, that the automation is on, and its trace (Automations → ⋮ → Traces) |
+| `failed — … reason=ECONNREFUSED` / `ENOTFOUND` | Wrong host or port, or a hostname the container can't resolve: use the LAN IP |
+| `failed — … reason=invalid-url` | `SECURITY_WEBHOOK_URL` isn't https or a LAN http URL; startup also warned |
+| `failed — event=… channel=email — alert not delivered` | Email failed too (Outlook token? see §6); the Stats row is red |
+| `suppressed — … reason=no-channel` | No webhook and no email settings: nothing can send |
+| `suppressed — event=summary … reason=hourly-cap` | Over 6 failure alerts this hour: carried into the next summary |
+| `suppressed — event=auth.login … reason=known-ip-and-browser` | A login from a known IP and browser: no alert, by design |
+
+The full trail is on the Activity page's **Security** filter (failed, blocked and rate-limited logins with method, reason, masked email, limiter and IP), or:
+
+```bash
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT created_at, action, detail, ip FROM audit_log
+ WHERE action IN ('auth.login_failed', 'auth.login_blocked', 'auth.rate_limited', 'auth.login')
+ ORDER BY created_at DESC LIMIT 20;
+SELECT value, updated_at FROM app_settings WHERE key = 'security_alerts_last_send';
+SQL
+```
 
 ---
 

@@ -236,7 +236,9 @@ Records admin actions with user, timestamp, action type, and structured context.
 | `ip` | `TEXT` | Client IP from `x-forwarded-for` or socket |
 | `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
 
-**API:** `GET /api/audit?limit=50&type=<prefix|all>` — auth required.
+**Login security actions (#684):** `auth.login` (detail `{ method, browser }`, browser a short form like `Chrome on Windows`, used by the login alerts' "seen before" check), `auth.login_failed` (`{ method, reason }`), `auth.login_blocked` (a magic-link request for an email that isn't `ADMIN_EMAIL`: `{ method, reason: 'not_admin_email', email }`, the email masked as `j***@g***.com`, never the full address) and `auth.rate_limited` (`{ limiter, method, path }`, the first block per client per window on an `/api/auth/*` limiter). No schema change: the "seen before" lookup uses the `audit_log_user_id` index.
+
+**API:** `GET /api/audit?limit=50&type=<prefix|all|security>` — auth required. `security` returns the three login security actions above (`auth.login_failed`, `auth.login_blocked`, `auth.rate_limited`), not a prefix (#684).
 
 ---
 
@@ -300,6 +302,7 @@ Keys in use:
 | `ai_blog_last_run` | JSON `{ result, at, draftId?, error? }`; result is `saved`, `no-activity`, `off`, `failed` or `settings-unreadable` (#605) | `scheduler.js` |
 | `ai_blog_covered_until` | ISO time the last saved-or-empty run covered activity up to; the next run starts here (#605). A Draft now run (#696) moves it too | `scheduler.js` |
 | `workspace_routines_last_run` | JSON `{ result, trigger, at, checked?, due?, created?, error? }`; result `ok` or `failed`, trigger `schedule` or `boot` (#552) | `utils/routinesJob.js` |
+| `security_alerts_last_send` | JSON `{ result, channel, event, at, webhookError?, reason?, error? }`; result `sent` or `failed`, channel `webhook`, `email` or `null`. The last login alert's outcome, for the Stats Security row (#684) | `utils/securityAlerts.js` |
 
 Until `ai_blog_schedule_enabled` / `ai_blog_schedule_time` are saved, the nightly drafts follow `AI_BLOG_SCHEDULE` from `.env`.
 

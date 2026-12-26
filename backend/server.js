@@ -3,7 +3,7 @@ import { createApp } from './app.js';
 import { logger } from './utils/logger.js';
 import { pool } from './db/pool.js';
 import { isOAuth2Configured, getGraphAccessToken } from './utils/email.js';
-import { validateEnvOrExit, warnRecommendedEnv } from './utils/validateEnv.js';
+import { validateEnvOrExit, warnRecommendedEnv, warnInvalidOptionalEnv } from './utils/validateEnv.js';
 import { pruneAuditLog } from './utils/audit.js';
 import { runMigrations } from './db/migrate.js';
 import { initBoss }            from './utils/boss.js';
@@ -16,6 +16,7 @@ import { startScheduler, startRoutinesJob } from './scheduler.js';
 validateEnvOrExit(logger);
 // Optional vars (e.g. GITHUB_READ_TOKEN, #654): warn, never exit.
 warnRecommendedEnv(logger);
+warnInvalidOptionalEnv(logger);
 
 const app  = createApp();
 const PORT = process.env.PORT || 3001;

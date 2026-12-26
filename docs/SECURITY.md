@@ -209,6 +209,35 @@ Not limited: `GET /api/github/activity` and the `/api/debug` test-page routes.
 
 ---
 
+## Login security alerts (#684)
+
+The owner is told when someone tries to log in to the admin console. Code: `backend/utils/securityAlerts.js` (decisions, flood control, delivery), hooked into `routes/auth.js` and the auth rate limiters in `middleware/rateLimiter.js`.
+
+**What is alerted**
+
+| Event | Audit action | When |
+|---|---|---|
+| Failed login | `auth.login_failed` | Every failed passkey login (`invalid_challenge`, `unknown_credential`, `verification_failed`) and invalid magic link (`invalid_token`) |
+| Blocked login link request | `auth.login_blocked` | A magic-link request for an email that isn't `ADMIN_EMAIL`. Audited with a **masked** email only (`j***@g***.com`); the visitor still gets the same `{ sent: true }` (no enumeration) |
+| Login rate limit hit | `auth.rate_limited` | The first blocked request per client per window on an `/api/auth/*` limiter (`email`, `email-verify`, `passkey`, `account`), so a client hammering a limit writes one row and one alert per window |
+| New login | `auth.login` | A successful login from an IP address **or** a browser (short form, e.g. `Chrome on Windows`, no version) that user hasn't logged in from in the last 90 days, looked up in `audit_log`. A repeat login from a known IP and browser doesn't alert; every login is still audited. The first login after this change alerts once, because older `auth.login` rows have no browser |
+
+**Where it goes:** a JSON POST to `SECURITY_WEBHOOK_URL` (a Home Assistant webhook automation that sends a phone notification; see RUNBOOK "Login security alerts") with a 5-second timeout; if that is unset, invalid or fails, an email to `ADMIN_EMAIL` through the normal mailer (Outlook Graph or SMTP). Push notifications come later with #549 (`TODO(#549)`).
+
+**What's in an alert:** UK time, event, method, reason, IP (the audit log's value: nginx sets `X-Forwarded-For` to `$remote_addr`, the same as `X-Real-IP`), the short browser, the masked email or the limiter where relevant, and a link to `/admin/activity.html`. Never tokens, passkey data, JWTs, hashes or full email addresses. No geo-IP lookup (that would send visitor IPs to a third party).
+
+**Flood control:** the first failure in a quiet period alerts straight away; further failures in the next 15 minutes are rolled into one summary (count, events, methods, reasons, distinct IPs), sent when the 15 minutes are up, after which the next 15 minutes start. At most 6 failure alerts an hour; anything over the cap is carried into the next summary, never dropped. New-login alerts are never held back. The state is in memory in the one backend process; a restart only means the next failure alerts straight away.
+
+**Never breaks login:** the routes call `notifyAuthFailure` / `notifyLogin`, which return at once; every error is caught and logged, and the webhook has a timeout, so a slow or broken channel never slows or fails a login.
+
+**The webhook URL is a secret** (it holds the Home Assistant webhook id). It is never logged, `redact_env` and the deploy report redact any key containing `WEBHOOK`, and it must be `https`, or plain `http` only for a host on the home network or the server itself (private IPv4 ranges, loopback, IPv6 unique-local, `localhost`, a single-label name, or `.local` / `.lan` / `.home.arpa` / `.internal`), with no `user:password@`. A set but invalid URL is never called: startup warns (`[startup] SECURITY_WEBHOOK_URL is not usable (…)`), alerts go by email, and the Stats row is red.
+
+**Seeing it:** the Stats page's **Security (login alerts)** row shows failed, blocked and rate-limited attempts in the last 24 hours, the last one's time and reason, and which channel alerts use. It is red when the last alert couldn't be sent (`alert-failed`), the webhook failed and email was used (`webhook-failed`), the URL is invalid (`webhook-invalid`) or nothing can send (`no-channel`); attempts alone never turn it red. The Activity page's **Security** filter (`GET /api/audit?type=security`) lists the three failure actions with method, reason, masked email, limiter and IP.
+
+**Logs** (no IP, email or URL): `[security-alert] sent|summarised|suppressed|failed — event=… channel=…`, e.g. `failed — event=auth.login_failed channel=webhook reason=timeout — falling back to email`.
+
+---
+
 ## Static file serving
 
 nginx serves the public site straight from disk, so **anything mounted into its web root is public**. Since #560 (2026-12-20 incident, see `docs/INCIDENTS.md`):
@@ -305,6 +334,7 @@ All response security headers come from one snippet, `scripts/config/nginx-secur
 | `OUTLOOK_CLIENT_ID/SECRET/REFRESH_TOKEN/EMAIL` | Outlook OAuth2 (Graph API) email sending — preferred method |
 | `SMTP_HOST/PORT/USER/PASS` | SMTP fallback for non-Outlook providers — used only if `OUTLOOK_*` absent |
 | `DEPLOY_REPORT_EMAIL` | Deploy report email after every deploy (#689): `all` (default), `failures` or `off`. The report goes into the backend container on stdin (never argv, so not in `ps`) and is redacted (emails, JWTs, Bearer tokens, secret-looking `KEY=value`) and HTML-escaped before it leaves the server |
-| `ADMIN_EMAIL` | The only address magic links are sent to |
+| `ADMIN_EMAIL` | The only address magic links are sent to; also where login alerts are emailed when the webhook is unset or fails |
+| `SECURITY_WEBHOOK_URL` | Optional. Login alerts go here first (#684). A secret (holds the webhook id): https, or http only for a LAN host; never logged |
 
 Never commit `.env`. See `.env.example` and `.env.dev-server.example` for the full list.

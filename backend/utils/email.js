@@ -6,16 +6,16 @@ import { MAGIC_LINK_TTL } from './constants.js';
 const GRAPH_TOKEN_URL = 'https://login.microsoftonline.com/consumers/oauth2/v2.0/token';
 const GRAPH_SEND_URL  = 'https://graph.microsoft.com/v1.0/me/sendMail';
 
-export function isOAuth2Configured() {
-  return !!(process.env.OUTLOOK_CLIENT_ID && process.env.OUTLOOK_CLIENT_SECRET && process.env.OUTLOOK_REFRESH_TOKEN && process.env.OUTLOOK_EMAIL);
+export function isOAuth2Configured(env = process.env) {
+  return !!(env.OUTLOOK_CLIENT_ID && env.OUTLOOK_CLIENT_SECRET && env.OUTLOOK_REFRESH_TOKEN && env.OUTLOOK_EMAIL);
 }
 
-function isSmtpConfigured() {
-  return !!(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
+function isSmtpConfigured(env = process.env) {
+  return !!(env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS);
 }
 
-export function isEmailConfigured() {
-  return isOAuth2Configured() || isSmtpConfigured();
+export function isEmailConfigured(env = process.env) {
+  return isOAuth2Configured(env) || isSmtpConfigured(env);
 }
 
 export function redactEmail(email) {
@@ -170,6 +170,22 @@ export async function sendDeployReportEmail({ to, subject, text, html }) {
     await getSmtpTransporter().sendMail({ from: `"AK Portfolio" <${from}>`, to, subject, text, html });
   }
   logger.info('[email] Deploy report email sent');
+}
+
+// ── Security alert email (#684): the fallback channel for login alerts when
+// SECURITY_WEBHOOK_URL is unset or fails (utils/securityAlerts.js). Plain text,
+// escaped into the HTML part. Throws on failure so the caller can record it.
+export async function sendSecurityAlertEmail({ to, subject, text }) {
+  if (!isEmailConfigured()) throw new Error('Email not configured');
+  const from = isOAuth2Configured()
+    ? process.env.OUTLOOK_EMAIL
+    : (process.env.SMTP_FROM || process.env.SMTP_USER);
+  const html = `<p style="font-family:sans-serif;font-size:14px">${escapeHtml(text).replace(/\n/g, '<br>')}</p>`;
+  if (isOAuth2Configured()) {
+    await sendViaGraph({ from, to, subject, text, html });
+  } else {
+    await getSmtpTransporter().sendMail({ from: `"AK Portfolio" <${from}>`, to, subject, text, html });
+  }
 }
 
 export async function sendMagicLink(to, token) {

@@ -66,8 +66,10 @@ const draftsReader = (over = {}) => async () => drafts(over);
 const routinesStatus = (lastRun = null, schedule = {}) => async () => ({
   schedule: { enabled: true, time: '00:05', cron: '5 0 * * *', source: 'default', ...schedule }, lastRun,
 });
+// Login security status (#684) comes from audit_log and app_settings; a stub stands in
+const securityStatus = async () => ({ counts: { failed: 0, blocked: 0, rateLimited: 0 }, last: null, lastSend: null });
 const read = (over = {}) => readJobStatuses({
-  now: NOW, logsDir, queueDir, aiLabDir, certProbe: certOk, env: env(), aiDrafts: draftsReader(), routines: routinesStatus(), ...over,
+  now: NOW, logsDir, queueDir, aiLabDir, certProbe: certOk, env: env(), aiDrafts: draftsReader(), routines: routinesStatus(), security: securityStatus, ...over,
 });
 const row = (res, id) => res.jobs.find((j) => j.id === id);
 
@@ -108,13 +110,13 @@ describe('readStatusFile', () => {
 describe('rows and their order', () => {
   it('prod: backup, ai-drafts, routines, tls-cert, deploy-daemon, containers, ai-lab, log-rotate (no dev-cert)', async () => {
     const res = await read();
-    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'routines', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'settings']);
+    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'routines', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'security', 'settings']);
     expect(res.env).toBe('prod');
     expect(res.generatedAt).toBe(new Date(NOW).toISOString());
   });
   it('dev adds dev-cert last', async () => {
     const res = await read({ env: env({ DEPLOY_ENV: 'dev' }) });
-    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'routines', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'settings', 'dev-cert']);
+    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'routines', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'security', 'settings', 'dev-cert']);
   });
   it('every row has id, label, state, reason, lastRunAt and details', async () => {
     for (const j of (await read()).jobs) {
@@ -240,7 +242,7 @@ describe('tls-cert row', () => {
   it('probe fails → unknown unreachable, other rows still present', async () => {
     const res = await read({ certProbe: async () => { throw new Error('timeout'); } });
     expect(row(res, 'tls-cert')).toMatchObject({ state: 'unknown', reason: 'unreachable' });
-    expect(res.jobs).toHaveLength(9);
+    expect(res.jobs).toHaveLength(10);
   });
   it('probes nginx on 443 for prod and 3001 for dev, with the site name', async () => {
     const calls = [];
