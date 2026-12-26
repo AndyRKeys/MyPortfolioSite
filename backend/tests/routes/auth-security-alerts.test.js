@@ -129,6 +129,11 @@ describe('failed and blocked logins alert (#684)', () => {
     }));
     const base = mockQuery.getMockImplementation();
     mockQuery.mockImplementation(async (sql, params) => {
+      // The switch is saved on: its default is off on dev (DEPLOY_ENV=dev), and
+      // the deploy runs this suite inside the dev container
+      if (/FROM app_settings/.test(sql) && /SELECT/.test(sql)) {
+        return { rows: [{ key: 'push_login_alerts', value: 'true' }] };
+      }
       if (/FROM push_subscriptions/.test(sql) && /SELECT/.test(sql)) {
         return { rows: [{ id: '33333333-3333-3333-3333-333333333333', endpoint: device.endpoint, p256dh: device.keys.p256dh, auth: device.keys.auth, label: 'Chrome on Android' }] };
       }
