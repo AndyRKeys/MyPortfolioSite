@@ -118,7 +118,7 @@ backend/
 │   ├── auth.js             ← WebAuthn, JWT, magic links (complex)
 │   ├── posts.js            ← Blog CRUD
 │   ├── travel.js           ← Travel CRUD, bulk photos, import
-│   ├── ai-blog.js          ← AI dev blog CRUD, generation, nightly drafts schedule and Draft now (#696)
+│   ├── ai-blog.js          ← AI dev blog CRUD, generation (a job the page polls, #703), nightly drafts schedule and Draft now (#696)
 │   ├── contact.js          ← Contact form with email
 │   ├── deploy.js           ← Queue deploys and rollbacks, status, log stream
 │   ├── upload.js           ← Photo and video upload, processing status

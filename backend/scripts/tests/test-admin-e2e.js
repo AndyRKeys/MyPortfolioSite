@@ -260,6 +260,13 @@ try {
   // it goes to the server, which must answer 401 (nothing can start).
   let aiDraftsRunReply = null;
   const aiDraftsRunRequests = [];
+  // I5l (#703): POST /api/ai-blog/generate WITH a login is ALWAYS answered here
+  // (409 unless set), never sent: a real Generate with AI would call the AI
+  // model on every dev deploy. GET /api/ai-blog/generate/:jobId is answered
+  // with aiGenPollReply when set (an object, or a function returning one).
+  let aiGenStartReply = null;
+  let aiGenPollReply = null;
+  const aiGenRequests = [];
   // I5j (#682): GET /api/ai-blog/all (the admin AI Dev Blog list) is answered
   // with this when set (read-only route; real data is used otherwise)
   let aiBlogAllReply = null;
@@ -293,6 +300,17 @@ try {
       aiDraftsRunRequests.push({ method: req.method() });
       const reply = aiDraftsRunReply || { status: 409, body: { error: 'A drafts run is already in progress. Wait for it to finish.' } };
       req.respond({ status: reply.status, contentType: 'application/json', body: JSON.stringify(reply.body) });
+      return;
+    }
+    if (reqPath === '/api/ai-blog/generate' && req.headers().authorization) {
+      aiGenRequests.push({ method: req.method(), body: req.postData() || '' });
+      const reply = aiGenStartReply || { status: 409, body: { error: 'A draft is already being generated. Wait for it to finish.' } };
+      req.respond({ status: reply.status, contentType: 'application/json', body: JSON.stringify(reply.body) });
+      return;
+    }
+    if (aiGenPollReply && reqPath.startsWith('/api/ai-blog/generate/')) {
+      const reply = typeof aiGenPollReply === 'function' ? aiGenPollReply() : aiGenPollReply;
+      req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(reply) });
       return;
     }
     if (reqPath === '/api/ai-blog/schedule') {
@@ -1271,6 +1289,66 @@ try {
   } finally {
     aiDraftsReply = null;
     aiDraftsRunReply = null;
+  }
+
+  // ── I5l: Generate with AI starts a job and polls (#703) ──────────────────
+  // Generate with a login is ALWAYS answered by the interceptor (see above):
+  // the E2E runs on every dev deploy and must never call the AI model. The
+  // route itself (202 / running / done / failed / 409 / 401 / 404 / expiry)
+  // is covered by tests/routes/ai-blog-generate.test.js. One real request is
+  // sent: without a login, which the server must refuse (401).
+  console.log('\n✨ I5l — Generate with AI (start and poll intercepted)');
+  const genState = () => page.evaluate(() => ({
+    btnText: document.getElementById('ai-blog-gen-btn')?.textContent || '',
+    btnDisabled: document.getElementById('ai-blog-gen-btn')?.disabled,
+    message: document.getElementById('ai-blog-gen-message')?.textContent || '',
+    messageColor: document.getElementById('ai-blog-gen-message')?.style.color || '',
+    title: document.getElementById('ai-blog-title')?.value || '',
+    body: document.getElementById('ai-blog-body')?.value || '',
+  }));
+  try {
+    await page.goto(`${baseUrl}/admin/ai-blog.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForFunction(() => { const b = document.getElementById('ai-blog-gen-btn'); return b && !b.disabled; }, { timeout: 10000 });
+
+    // The real route without a login: refused, nothing generated
+    const unauthStatus = await page.evaluate(async () => (await fetch('/api/ai-blog/generate', { method: 'POST' })).status);
+    smoke('Generate with AI (real) — POST /api/ai-blog/generate without a login is 401', unauthStatus === 401, `status ${unauthStatus}`);
+
+    // Started (202): working state, then the poll says done and the form fills
+    let genPolls = 0;
+    aiGenStartReply = { status: 202, body: { jobId: 'e2e-gen-0001', status: 'running' } };
+    aiGenPollReply = () => (++genPolls === 1 ? { status: 'running', startedAt: '2027-01-14T10:00:00.000Z' }
+      : { status: 'done', title: 'Day 3 — E2E generated', body_markdown: '_E2E generated body._', dayNumber: 3, provider: 'ollama' });
+    await page.$eval('#ai-blog-gen-context', (el) => { el.value = 'e2e context'; });
+    const sentBefore = aiGenRequests.length;
+    await page.click('#ai-blog-gen-btn');
+    await waitForText(page, '#ai-blog-gen-message', 'Generating');
+    const working = await genState();
+    interact('Generate with AI — shows it is working and disables the button while it runs',
+      working.btnDisabled === true && /Generating/.test(working.btnText), JSON.stringify(working));
+    let sent = null;
+    try { sent = JSON.parse(aiGenRequests.at(-1)?.body || 'null'); } catch { /* reported below */ }
+    interact('Generate with AI — sends POST { context } (intercepted, not sent)',
+      aiGenRequests.length === sentBefore + 1 && aiGenRequests.at(-1).method === 'POST' && sent?.context === 'e2e context', JSON.stringify(aiGenRequests.at(-1)));
+    await waitForText(page, '#ai-blog-gen-message', 'Draft generated', 20000);
+    const filled = await genState();
+    interact('Generate with AI — when the poll says done, the title and body fill and the button comes back',
+      filled.title === 'Day 3 — E2E generated' && filled.body === '_E2E generated body._' && filled.btnDisabled === false && filled.btnText === 'Generate with AI' && genPolls >= 2,
+      JSON.stringify({ ...filled, genPolls }));
+
+    // Failed: the reason is shown in red
+    genPolls = 0;
+    aiGenPollReply = () => (++genPolls === 1 ? { status: 'running' }
+      : { status: 'failed', reason: 'AI generation failed — upstream API error.', code: 502 });
+    await page.click('#ai-blog-gen-btn');
+    await waitForText(page, '#ai-blog-gen-message', 'upstream API error', 20000);
+    const failed = await genState();
+    interact('Generate with AI — a failed job shows the reason in red', /error/.test(failed.messageColor) && failed.btnDisabled === false, JSON.stringify(failed));
+  } catch (e) {
+    interact('Generate with AI — start and poll', false, e.message);
+  } finally {
+    aiGenStartReply = null;
+    aiGenPollReply = null;
   }
 
   // ── I5j: AI Dev Blog list shows a text preview per post (#682) ─────────────

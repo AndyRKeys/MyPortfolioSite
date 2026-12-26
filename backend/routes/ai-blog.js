@@ -13,6 +13,7 @@ import { logAudit } from '../utils/audit.js';
 import { generateAiBlogPost, composeDraftTitle } from '../utils/aiGenerate.js';
 import { readDevDays, dayNumberFor, ukDate, logDayNumber } from '../utils/aiDraftsCommits.js';
 import { readDraftSettings, saveDraftSettings, DRAFTS_TIMEZONE } from '../utils/aiDraftsSettings.js';
+import { startGenerateJob, getGenerateJob, runningGenerateJob, finishGenerateJob, failGenerateJob } from '../utils/aiGenerateJobs.js';
 import { scheduleDraftsJob, getDraftsJob, runScheduledDraft, isDraftRunning } from '../scheduler.js';
 
 const router = Router();
@@ -54,6 +55,36 @@ async function draftsView() {
     lastRun:   s.lastRun,
     running:   isDraftRunning(),
   };
+}
+
+// Generate with AI in the background (#703). Never throws: the outcome is
+// stored on the job for GET /generate/:jobId.
+async function runGenerateJob(jobId, context) {
+  const started = Date.now();
+  try {
+    // Today's real dev-day number (#696), or none: never a guessed one
+    const today = ukDate(new Date());
+    const history = await readDevDays();
+    const dayNumber = dayNumberFor(today, history.days);
+    logDayNumber({ date: today, dayNumber, source: history.source, caller: 'route', devDays: history.days.length });
+    const { title, body_markdown, provider } = await generateAiBlogPost(context, 'route', { dayNumber });
+    const ms = Date.now() - started;
+    if (!finishGenerateJob(jobId, { title: composeDraftTitle(title, dayNumber), body_markdown, dayNumber, provider })) {
+      logger.warn({ jobId, provider, ms }, `[ai-blog/generate] finished too late, result dropped — jobId=${jobId} provider=${provider} ms=${ms}`);
+      return;
+    }
+    logger.info({ jobId, provider, ms, dayNumber }, `[ai-blog/generate] finished — jobId=${jobId} provider=${provider} ms=${ms}`);
+  } catch (err) {
+    const ms = Date.now() - started;
+    // Same meanings the route had before #703: 503 no provider, 502 provider error
+    let code = 500;
+    let reason = 'Generation failed unexpectedly — see the backend logs.';
+    let provider = 'unknown';
+    if (err.message?.includes('No AI provider available')) { code = 503; reason = err.message; provider = 'none'; }
+    else if (err.message?.includes('AI generation failed')) { code = 502; reason = err.message; provider = 'anthropic'; }
+    failGenerateJob(jobId, reason, code);
+    logger.error({ jobId, provider, ms, code, err: err.message }, `[ai-blog/generate] failed — jobId=${jobId} provider=${provider} ms=${ms} code=${code}`);
+  }
 }
 
 // ── Routes
@@ -239,28 +270,46 @@ router.put('/:id', aiBlogRateLimit, resolveUser, authenticate, validate(UpdatePo
   }
 });
 
-// Admin: generate a draft AI dev blog post via Ollama (primary) or Anthropic API (fallback)
-router.post('/generate', aiBlogRateLimit, resolveUser, authenticate, async (req, res, next) => {
+// Admin: Generate with AI (#703) — a draft via Ollama (primary) or the
+// Anthropic API (fallback), for the form; nothing is saved. Generation can
+// take minutes (git fetch up to 30 s, then Ollama, then Anthropic, each up to
+// AI_GENERATE_TIMEOUT_MS), longer than nginx waits for a reply, so the route
+// starts a job and answers 202 { jobId } at once; the page polls
+// GET /generate/:jobId. One generation at a time: 409 with the running jobId.
+router.post('/generate', aiBlogRateLimit, resolveUser, authenticate, noStore, async (req, res, next) => {
   const { context } = req.body || {};
   try {
-    // Today's real dev-day number (#696), or none: never a guessed one
-    const today = ukDate(new Date());
-    const history = await readDevDays();
-    const dayNumber = dayNumberFor(today, history.days);
-    logDayNumber({ date: today, dayNumber, source: history.source, caller: 'route', devDays: history.days.length });
-    const { title, body_markdown } = await generateAiBlogPost(context || null, 'route', { dayNumber });
-    res.json({ title: composeDraftTitle(title, dayNumber), body_markdown, dayNumber });
+    const running = runningGenerateJob();
+    if (running) {
+      logger.warn({ jobId: running.id }, `[ai-blog/generate] refused — jobId=${running.id} is still running`);
+      return res.status(409).json({ error: 'A draft is already being generated. Wait for it to finish.', jobId: running.id });
+    }
+    const job = startGenerateJob();
+    // Not awaited: the job is marked running before this line, so a second
+    // request from here on gets the 409 above
+    runGenerateJob(job.id, context || null);
+    logger.info({ jobId: job.id, withContext: !!context }, `[ai-blog/generate] started — jobId=${job.id}`);
+    // The context text is never logged or audited: only whether there was one
+    await logAudit(req, 'ai_blog.generate', 'ai-blog', null, { jobId: job.id, withContext: !!context });
+    res.status(202).json({ jobId: job.id, status: 'running' });
   } catch (err) {
-    // Provider not available — 503; all other fetch errors bubble as 502
-    if (err.message?.includes('No AI provider available')) {
-      return res.status(503).json({ error: err.message });
-    }
-    if (err.message?.includes('AI generation failed')) {
-      return res.status(502).json({ error: err.message });
-    }
-    logger.error({ err }, '[ai-blog-generate] Fetch to AI provider failed');
+    logger.error({ err: err.message }, '[ai-blog/generate] could not start');
     next(err);
   }
+});
+
+// Admin: a Generate with AI job (#703): running, done (the draft) or failed
+// (reason, and code 503 no provider / 502 provider error / 500 unexpected /
+// 504 given up). 404 when unknown or expired (or the backend restarted).
+router.get('/generate/:jobId', aiBlogRateLimit, resolveUser, authenticate, noStore, (req, res) => {
+  const job = getGenerateJob(req.params.jobId);
+  if (!job) return res.status(404).json({ error: 'Generation job not found or expired.' });
+  if (job.status === 'done') {
+    const { title, body_markdown, dayNumber, provider } = job;
+    return res.json({ status: 'done', title, body_markdown, dayNumber, provider });
+  }
+  if (job.status === 'failed') return res.json({ status: 'failed', reason: job.reason, code: job.code });
+  res.json({ status: 'running', startedAt: new Date(job.startedAt).toISOString() });
 });
 
 // Admin: delete AI dev blog post

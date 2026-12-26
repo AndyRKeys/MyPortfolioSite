@@ -10,6 +10,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ## Unreleased (dev)
 
+### Fixed
+
+- **#703:** **Generate with AI no longer times out (504) while the draft is still being made.** The route waited for the whole generation (a `git fetch` of `dev` up to 30 s, then Ollama up to `AI_GENERATE_TIMEOUT_MS`, 150 s by default, then the Anthropic fallback up to the same again), but nginx gives up on a proxied request after 60 s, so a slow draft showed an error and the backend threw the result away. Now `POST /api/ai-blog/generate` starts a job and answers **202** `{ jobId }` at once, and the new admin route `GET /api/ai-blog/generate/:jobId` says `running`, `done` (with `title`, `body_markdown`, `dayNumber`, `provider`) or `failed` (with `reason` and `code`: 503 no provider, 502 provider error, 500 unexpected, 504 given up after 10 minutes). The page shows **Generating…** on the button, polls every 3 s, fills the form when done, shows the reason when it fails and gives up after 6 minutes. One generation at a time: a second request while one runs gets **409** with the running `jobId` (the page follows that job). Jobs are kept in memory (`backend/utils/aiGenerateJobs.js`) for 15 minutes after they finish; a backend restart forgets them (the page says so on 404). Both routes need the admin login, are rate limited and `no-store`; starting a job is audited as `ai_blog.generate` (whether there was context, never the text). nginx timeouts are unchanged. Logs: `[ai-blog/generate] started|finished|failed|refused — jobId=… provider=… ms=…` (never the prompt). The existing "Draft generated successfully" log now records only the context length (`contextLength`), not the text. Tested by `tests/routes/ai-blog-generate.test.js`, `tests/utils/aiGenerateJobs.test.js` and the admin E2E (I5l).
+
+### Changed
+
+- **#702:** **Vitest 4.1.11 → 4.1.12** (`vitest` and `@vitest/coverage-v8` in `backend/package.json`, lockfile regenerated in a `node:26-bookworm-slim` container). This brings in `@vitest/mocker` 4.1.12, which fixes the two moderate Dependabot alerts on it (#79, code injection via unauthenticated manual mock registration; #106, Windows backslash traversal of the mocker's redirect allowlist). Test tooling only: it is never run by the live site. The rest of the vitest tree moved with it (vite 8.4.4 → 8.4.6, rolldown 1.5.1 → 1.6.0 and its platform bindings, `@oxc-project/types`, es-module-lexer, expect-type, obug, std-env, tinyexec, tinyrainbow; fdir and picomatch hoisted), all dev-only. Same results as before: full Vitest 1498 passed, 11 known container-only failures, 13 skipped; `tests/db` 173 passed.
+
 ---
 
 ## Release 2026-12-26
