@@ -41,7 +41,7 @@ const LIBS = {
   },
   marked: {
     slug: 'marked',
-    files: [['marked.min.js', 'marked.min.js'], ['LICENSE.md', 'LICENSE.md']],
+    files: [['lib/marked.esm.js', 'marked.esm.js', { esm: true }], ['LICENSE', 'LICENSE']],
   },
   dompurify: {
     slug: 'dompurify',

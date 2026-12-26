@@ -1,3 +1,4 @@
+import { marked } from '/resources/vendor/marked@18.4.4/marked.esm.js';
 import DOMPurify from '/resources/vendor/dompurify@3.5.2/purify.es.js';
 import { formatPostDate } from './utils/date.js';
 import { loadPostDetail, setPostTitle } from './utils/postDetailPage.js';
