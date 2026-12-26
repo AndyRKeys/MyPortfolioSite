@@ -15,6 +15,7 @@ on:
       - 'scripts/tests/test-sw-tombstone.mjs'
       - 'scripts/tests/test-safe-path.mjs'
       - 'scripts/tests/test-sw-push.mjs'
+      - 'scripts/tests/test-push-client.mjs'
       - 'docs/RUNBOOK.md'
       - 'scripts/config/**'
       - '.github/workflows/pwa.yml'
@@ -31,6 +32,7 @@ on:
       - 'scripts/tests/test-sw-tombstone.mjs'
       - 'scripts/tests/test-safe-path.mjs'
       - 'scripts/tests/test-sw-push.mjs'
+      - 'scripts/tests/test-push-client.mjs'
       - 'docs/RUNBOOK.md'
       - 'scripts/config/**'
       - '.github/workflows/pwa.yml'
@@ -57,3 +59,5 @@ jobs:
         run: node --test scripts/tests/test-safe-path.mjs
       - name: Push notifications in the service worker (#549)
         run: node --test scripts/tests/test-sw-push.mjs
+      - name: Admin push helpers (#549)
+        run: node --test scripts/tests/test-push-client.mjs

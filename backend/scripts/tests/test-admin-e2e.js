@@ -2311,6 +2311,212 @@ try {
     interact('Installable app', false, e.message);
   }
 
+  // ── I15 (#549): push notifications. Its own page and request interception, so
+  // the shared handler above is not edited. POST /api/push/test is ALWAYS
+  // answered here (a real one would notify the owner's phone), and so is the
+  // switch's first save; the magic-link verify is answered too (a real one would
+  // raise a login alert). The stub device's push host, push.invalid, never resolves.
+  console.log('\n📣 I15 — push notifications');
+  {
+    const { createECDH, randomBytes, createHash } = await import('node:crypto');
+    const pushPage = await browser.newPage();
+    const ecdh = createECDH('prime256v1'); ecdh.generateKeys();
+    const stub = {
+      endpoint: `https://push.invalid/e2e-${Date.now()}`,
+      keys: { p256dh: ecdh.getPublicKey().toString('base64url'), auth: randomBytes(16).toString('base64url') },
+    };
+    const stubHash = createHash('sha256').update(stub.endpoint, 'utf8').digest('hex').slice(0, 16);
+    const PUSH_TEXT = {
+      unsupported: "This browser can't receive notifications.",
+      notConfigured: "Push isn't set up on this server yet.",
+      denied: 'Notifications are blocked for this site. Allow them in the browser\'s site settings, then try again.',
+      off: 'Notifications are off on this device.',
+      on: 'Notifications are on for this device.',
+      removed: 'This device was removed from the list. Enable to turn notifications back on.',
+    };
+    const pushRequests = [];   // every /api/push/* request the page made: "METHOD path"
+    const passedTest = [];     // POST /api/push/test requests that reached the backend (must stay empty)
+    const settingsPuts = [];   // intercepted PUT bodies
+    let interceptSettingsPut = false;
+    const verifyBodies = [];
+    let auditStub = null;
+    const pushErrors = [];
+    const api = (method, path, body) => pushPage.evaluate(async ({ method, path, body }) => {
+      const res = await fetch(path, {
+        method, headers: { Authorization: `Bearer ${localStorage.getItem('adminToken')}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      let json = null;
+      try { json = await res.json(); } catch {}
+      return { status: res.status, cacheControl: res.headers.get('cache-control'), json };
+    }, { method, path, body });
+
+    try {
+      await pushPage.setRequestInterception(true);
+      pushPage.on('request', (req) => {
+        const url = new URL(req.url());
+        if (url.pathname.startsWith('/api/push/')) pushRequests.push(`${req.method()} ${url.pathname}`);
+        if (url.pathname === '/api/debug/errors') return req.respond({ status: 204, body: '' });
+        if (req.method() === 'POST' && url.pathname === '/api/push/test') {
+          return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({
+            status: 'sent', sent: 1, failed: 1, removed: 0,
+            results: [{ id: 'x', label: '<img src=x onerror=window.__pushXss=1>', result: 'failed', status: 500, reason: 'http-500' }],
+          }) });
+        }
+        if (interceptSettingsPut && req.method() === 'PUT' && url.pathname === '/api/push/settings') {
+          settingsPuts.push(req.postData() || '');
+          const body = JSON.parse(req.postData() || '{}');
+          return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ loginAlerts: body.loginAlerts, source: 'db' }) });
+        }
+        if (req.method() === 'POST' && url.pathname === '/api/auth/email/verify') {
+          verifyBodies.push(req.postData() || '');
+          return req.respond({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'Invalid or expired link' }) });
+        }
+        if (auditStub && req.method() === 'GET' && url.pathname === '/api/audit') {
+          return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(auditStub) });
+        }
+        if (req.method() === 'POST' && url.pathname === '/api/push/test') passedTest.push(url.pathname);
+        req.continue();
+      });
+      pushPage.on('console', (msg) => { if (msg.type() === 'error') pushErrors.push(msg.text()); });
+      pushPage.on('pageerror', (err) => pushErrors.push(err.message));
+      pushPage.on('dialog', async (d) => { await d.accept(); });
+
+      // (i) Return to the page after login: first with no token
+      await pushPage.goto(`${baseUrl}/admin/settings.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await pushPage.waitForFunction(() => location.pathname === '/login/', { timeout: 8000 }).catch(() => {});
+      const loginUrl = new URL(pushPage.url());
+      interact('Push I15 (i) — a logged-out admin page goes to /login/?next=<that page>',
+        loginUrl.pathname === '/login/' && loginUrl.search === '?next=%2Fadmin%2Fsettings.html', pushPage.url());
+
+      // The magic link is unaffected (fragment, then the legacy query form)
+      await pushPage.goto(`${baseUrl}/login/#token=e2e-not-a-token`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await pushPage.waitForFunction(() => /Invalid or expired link/.test(document.getElementById('verify-status')?.textContent || ''), { timeout: 8000 }).catch(() => {});
+      const frag = { url: pushPage.url(), status: await pushPage.$eval('#verify-status', (e) => e.textContent.trim()).catch(() => '') };
+      interact('Push I15 (i) — #token= is still sent in the body, cleared from the address bar, and an error shown',
+        verifyBodies[0] === JSON.stringify({ token: 'e2e-not-a-token' }) && !frag.url.includes('e2e-not-a-token') && /Invalid or expired link/.test(frag.status),
+        JSON.stringify({ verifyBodies, frag }));
+      await pushPage.goto(`${baseUrl}/login/?token=e2e-not-a-token&next=/admin/posts.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await pushPage.waitForFunction(() => /Invalid or expired link/.test(document.getElementById('verify-status')?.textContent || ''), { timeout: 8000 }).catch(() => {});
+      interact('Push I15 (i) — the legacy ?token= is still sent and cleared from the address bar',
+        verifyBodies.length === 2 && verifyBodies[1] === JSON.stringify({ token: 'e2e-not-a-token' }) && !pushPage.url().includes('e2e-not-a-token'),
+        JSON.stringify({ verifyBodies, url: pushPage.url() }));
+
+      // Logged in: ?next= is followed for a same-origin path, refused for anything else
+      await pushPage.evaluate((t) => localStorage.setItem('adminToken', t), testToken);
+      await pushPage.goto(`${baseUrl}/login/?next=/admin/settings.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      interact('Push I15 (i) — /login/?next=/admin/settings.html lands on Settings when logged in',
+        new URL(pushPage.url()).pathname === '/admin/settings.html', pushPage.url());
+      const hostile = {};
+      for (const next of ['//evil.example', 'https://evil.example/', '%2F%5Cevil.example', 'javascript:alert(1)']) {
+        await pushPage.goto(`${baseUrl}/login/?next=${next}`, { waitUntil: 'networkidle0', timeout: 20000 });
+        const u = new URL(pushPage.url());
+        hostile[next] = `${u.origin === new URL(baseUrl).origin ? '' : u.origin}${u.pathname}`;
+      }
+      interact('Push I15 (i) — a hostile ?next= lands on /admin/ on this site',
+        Object.values(hostile).every((p) => p === '/admin/'), JSON.stringify(hostile));
+
+      // (a) Dashboard load: no subscription in headless Chrome → nothing registered
+      pushRequests.length = 0;
+      await pushPage.goto(`${baseUrl}/admin/`, { waitUntil: 'networkidle0', timeout: 20000 });
+      interact('Push I15 (a) — the dashboard registers nothing when this browser has no subscription',
+        !pushRequests.includes('POST /api/push/subscribe'), JSON.stringify(pushRequests));
+
+      // (b) Settings: the This device push status and the Notifications card
+      await pushPage.goto(`${baseUrl}/admin/settings.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await pushPage.waitForFunction(() => (document.getElementById('push-status')?.textContent || '').trim().length > 0, { timeout: 8000 }).catch(() => {});
+      const settingsView = await pushPage.evaluate(() => ({
+        inCard: Boolean(document.querySelector('#device-card #device-push #push-status')),
+        status: document.getElementById('push-status')?.textContent.trim(),
+        intro: document.querySelector('#notifications-card')?.textContent || '',
+      }));
+      interact('Push I15 (b) — Settings shows the push status in This device and the Notifications card',
+        settingsView.inCard && Object.values(PUSH_TEXT).includes(settingsView.status) && settingsView.intro.includes('These settings apply to every device.'),
+        JSON.stringify(settingsView));
+
+      // (c) Public key, real API
+      const pk = await api('GET', '/api/push/public-key');
+      interact('Push I15 (c) — GET /api/push/public-key answers, no-store, configured is a boolean',
+        pk.status === 200 && pk.cacheControl === 'no-store' && typeof pk.json?.configured === 'boolean', JSON.stringify(pk));
+
+      if (pk.json?.configured !== true) {
+        interact('Push I15 (d) — subscribe (push not configured on this site — set VAPID keys (RUNBOOK §15))', true);
+        interact('Push I15 (e) — remove (push not configured on this site — set VAPID keys (RUNBOOK §15))', true);
+      } else {
+        // (d) Subscribe, real API; the list shows the hash, never the endpoint or keys
+        const sub = await api('POST', '/api/push/subscribe', stub);
+        await pushPage.goto(`${baseUrl}/admin/settings.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+        await pushPage.waitForSelector('.push-device-row', { timeout: 8000 }).catch(() => {});
+        const rowId = await pushPage.$$eval('.push-device-row', (rows, h) => rows.find((r) => r.dataset.hash === h)?.dataset.id ?? null, stubHash);
+        const html = await pushPage.content();
+        interact('Push I15 (d) — a subscribed device is listed, with neither its endpoint nor its key in the page',
+          sub.status === 201 && Boolean(rowId) && !html.includes('push.invalid') && !html.includes(stub.keys.p256dh), JSON.stringify({ sub: sub.status, rowId }));
+
+        // (e) Remove through the UI
+        if (rowId) {
+          await pushPage.click(`.push-device-row[data-id="${rowId}"] .push-device-remove`);
+          await pushPage.waitForFunction((id) => !document.querySelector(`.push-device-row[data-id="${id}"]`), { timeout: 8000 }, rowId).catch(() => {});
+        }
+        const gone = await pushPage.$(`.push-device-row[data-id="${rowId}"]`) === null;
+        const listed = await api('GET', '/api/push/devices');
+        interact('Push I15 (e) — Remove takes the device off the page and the server',
+          Boolean(rowId) && gone && !(listed.json?.devices || []).some((d) => d.endpointHash === stubHash), JSON.stringify({ gone, n: listed.json?.devices?.length }));
+      }
+
+      // (f) Send test, intercepted: a hostile label never becomes markup
+      await pushPage.click('#push-test-btn');
+      await pushPage.waitForFunction(() => /Sent to/.test(document.getElementById('push-test-result')?.textContent || ''), { timeout: 8000 }).catch(() => {});
+      const testView = await pushPage.evaluate(() => ({
+        text: document.getElementById('push-test-result')?.textContent.trim(),
+        xss: window.__pushXss, imgs: document.querySelectorAll('#notifications-card img').length,
+      }));
+      interact('Push I15 (f) — Send test reports "Sent to 1 device, 1 failed"; nothing reaches the backend; a hostile label stays text',
+        testView.text === 'Sent to 1 device, 1 failed' && testView.xss === undefined && testView.imgs === 0 && passedTest.length === 0, JSON.stringify({ testView, passedTest }));
+
+      // (g) The switch: shows the real value; a change sends exactly { loginAlerts }
+      const real = await api('GET', '/api/push/settings');
+      const shown = await pushPage.$eval('#push-login-alerts', (el) => el.checked);
+      interact('Push I15 (g) — the Login alerts switch shows the saved value', typeof real.json?.loginAlerts === 'boolean' && shown === real.json.loginAlerts,
+        JSON.stringify({ real: real.json, shown }));
+      interceptSettingsPut = true;
+      await pushPage.click('#push-login-alerts');
+      await pushPage.waitForFunction(() => !document.getElementById('push-login-alerts').disabled, { timeout: 8000 }).catch(() => {});
+      interceptSettingsPut = false;
+      const restore = await api('PUT', '/api/push/settings', { loginAlerts: real.json?.loginAlerts });
+      interact('Push I15 (g) — a change sends exactly { loginAlerts: <new> }; the real value is put back unchanged',
+        settingsPuts.length === 1 && settingsPuts[0] === JSON.stringify({ loginAlerts: !real.json?.loginAlerts })
+          && restore.status === 200 && restore.json?.loginAlerts === real.json?.loginAlerts, JSON.stringify({ settingsPuts, restore }));
+
+      // (j) The Activity page shows the full blocked address as text
+      auditStub = [{ id: 'p1', action: 'auth.login_blocked', entity_type: null, entity_id: null, ip: '203.0.113.7', created_at: new Date().toISOString(), username: null,
+        detail: { method: 'email_magic_link', reason: 'not_admin_email', email: 'a***@e***.com', email_full: '<img src=x onerror=window.__auditXss=1>@evil.example' } }];
+      await pushPage.goto(`${baseUrl}/admin/activity.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await pushPage.waitForFunction(() => /submitted/.test(document.getElementById('activity-tbody')?.textContent || ''), { timeout: 8000 }).catch(() => {});
+      const auditView = await pushPage.evaluate(() => ({
+        text: document.querySelector('#activity-tbody td.activity-detail')?.textContent || '',
+        imgs: document.querySelectorAll('#activity-tbody img').length, xss: window.__auditXss,
+      }));
+      interact('Push I15 (j) — Activity shows "submitted <full address>" as text, never markup',
+        auditView.text.includes('submitted <img src=x onerror=window.__auditXss=1>@evil.example') && auditView.imgs === 0 && auditView.xss === undefined,
+        JSON.stringify(auditView));
+      auditStub = null;
+
+      // (h) No console errors (the logged-out load's expected 401s are left out)
+      const realPushErrors = pushErrors.filter((e) => !e.includes('zlib') && !/401|Unauthorized/.test(e) && !/status of 400/.test(e));
+      interact('Push I15 (h) — no console errors on these pages', realPushErrors.length === 0, realPushErrors.join('; '));
+    } catch (e) {
+      interact('Push notifications (I15)', false, e.message);
+    } finally {
+      try {
+        const list = await api('GET', '/api/push/devices');
+        for (const d of list.json?.devices || []) {
+          if (d.endpointHash === stubHash) await api('DELETE', `/api/push/devices/${d.id}`);
+        }
+      } catch {}
+      await pushPage.close().catch(() => {});
+    }
+  }
+
   // S-final: no unhandled JS exceptions fired during interactions (#397)
   // Uses pageErrorsAtLoad snapshot so errors already reported in S2b aren't double-counted.
   const interactionPageErrors = pageErrors.slice(pageErrorsAtLoad);
