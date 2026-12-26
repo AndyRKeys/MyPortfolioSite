@@ -1,5 +1,5 @@
 # Installable app and offline (#549): the service worker's cache rules and the
-# install tags on every page. Plain node:test, no dependencies to install.
+# install tags on every page, push in the worker and the safe-path check. Plain node:test, no dependencies to install.
 name: PWA
 
 on:
@@ -13,6 +13,8 @@ on:
       - 'scripts/tests/test-sw-rules.mjs'
       - 'scripts/tests/test-pwa-pages.mjs'
       - 'scripts/tests/test-sw-tombstone.mjs'
+      - 'scripts/tests/test-safe-path.mjs'
+      - 'scripts/tests/test-sw-push.mjs'
       - 'docs/RUNBOOK.md'
       - 'scripts/config/**'
       - '.github/workflows/pwa.yml'
@@ -27,6 +29,8 @@ on:
       - 'scripts/tests/test-sw-rules.mjs'
       - 'scripts/tests/test-pwa-pages.mjs'
       - 'scripts/tests/test-sw-tombstone.mjs'
+      - 'scripts/tests/test-safe-path.mjs'
+      - 'scripts/tests/test-sw-push.mjs'
       - 'docs/RUNBOOK.md'
       - 'scripts/config/**'
       - '.github/workflows/pwa.yml'
@@ -49,3 +53,7 @@ jobs:
         run: node --test scripts/tests/test-pwa-pages.mjs
       - name: Tombstone worker for a rollback past #549
         run: node --test scripts/tests/test-sw-tombstone.mjs
+      - name: Safe target paths for notification taps and the login return (#549)
+        run: node --test scripts/tests/test-safe-path.mjs
+      - name: Push notifications in the service worker (#549)
+        run: node --test scripts/tests/test-sw-push.mjs

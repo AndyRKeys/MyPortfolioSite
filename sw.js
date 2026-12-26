@@ -3,8 +3,8 @@ const DEPLOY_VERSION = '__DEPLOY_VERSION__';
 // with the deploy's commit, so every deploy is a new worker with a new cache.
 // What may be cached is decided in /resources/js/sw-rules.js; this file only
 // carries out the strategy for each class. It logs nothing about requests.
-/* global PortfolioSw */
-importScripts('/resources/js/sw-rules.js');
+/* global PortfolioSw, PortfolioSwPush */
+importScripts('/resources/js/sw-rules.js', '/resources/js/safe-path.js', '/resources/js/sw-push.js');
 
 const CACHE_NAME = PortfolioSw.cacheNameFor(DEPLOY_VERSION);
 const OFFLINE_URL = '/offline.html';
@@ -146,3 +146,39 @@ async function offlinePage() {
 function offlineJson() {
   return new Response(JSON.stringify({ error: 'offline' }), { status: 503, headers: { 'Content-Type': 'application/json' } });
 }
+
+// ── Push notifications (#549)
+// Every push shows a notification (Chrome requires it); a tap opens the
+// payload's page, same-origin only (safe-path.js). Nothing about a payload is
+// logged.
+self.addEventListener('push', (event) => {
+  const p = PortfolioSwPush.parsePushPayload(event.data ? event.data.text() : null);
+  event.waitUntil(self.registration.showNotification(p.title, {
+    body: p.body,
+    tag: p.tag,
+    renotify: true,
+    data: { url: p.url },
+    icon: '/resources/img/icons/icon-192.png',
+    badge: '/resources/img/icons/icon-192.png',
+  }));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const target = PortfolioSwPush.notificationTarget(event.notification.data && event.notification.data.url, self.location.origin);
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const open = windows.find((w) => w.url === target);
+    if (open) return open.focus();
+    return self.clients.openWindow(target);
+  })());
+});
+
+// The browser renewed the subscription. The worker can't reach the API (no
+// login here), so it only re-subscribes; the admin page registers the new one
+// with the server on its next visit (resources/js/admin/push.js).
+self.addEventListener('pushsubscriptionchange', (event) => {
+  const old = event.oldSubscription;
+  if (!old || !old.options) return;
+  event.waitUntil(self.registration.pushManager.subscribe(old.options));
+});
