@@ -2681,6 +2681,58 @@ try {
     }
   }
 
+  // ── I17 (#714): the header logo and name link to the homepage ──────────────
+  // One admin page and one Workspace page, in the shared logged-in browser.
+  // The logo is the one link in the tab order (the name's link is hidden from
+  // the keyboard and screen readers), the first Tab reaches it with a visible
+  // focus ring, and Enter goes to the public homepage.
+  console.log('\n🏠 I17 — header home link');
+  try {
+    await page.setViewport({ width: 800, height: 600 });
+    for (const path of ['/admin/posts.html', '/admin/workspace/notes.html']) {
+      await page.goto(`${baseUrl}${path}`, { waitUntil: 'networkidle0', timeout: 20000 });
+      const header = await page.evaluate(() => {
+        const links = [...document.querySelectorAll('body > header a')].map((a) => ({
+          href: a.getAttribute('href'), text: a.textContent.trim(), tab: a.tabIndex, hidden: a.getAttribute('aria-hidden'),
+          heading: a.parentElement.tagName,
+        }));
+        const label = document.querySelector('.nav-toggle-label');
+        return { links, labelInLink: Boolean(label && label.closest('a')) };
+      });
+      const [logo, name] = header.links;
+      interact(`Header home link — ${path}: A|K and Andy | Keys link to /, only A|K in the tab order`,
+        header.links.length === 2 && logo.href === '/' && logo.text === 'A|K' && logo.heading === 'H1' && logo.tab === 0 && logo.hidden === null
+          && name.href === '/' && name.text === 'Andy | Keys' && name.heading === 'H2' && name.tab === -1 && name.hidden === 'true',
+        JSON.stringify(header.links));
+      interact(`Header home link — ${path}: the menu button's A|K is not inside a link`, !header.labelInLink);
+
+      await page.evaluate(() => { if (document.activeElement) document.activeElement.blur(); });
+      await page.keyboard.press('Tab');
+      const focus = await page.evaluate(() => {
+        const el = document.activeElement;
+        const s = getComputedStyle(el);
+        return {
+          isLogo: el.matches('body > header h1 a.header-home'), focusVisible: el.matches(':focus-visible'),
+          outline: `${s.outlineStyle} ${s.outlineWidth}`, cursor: s.cursor,
+        };
+      });
+      interact(`Header home link — ${path}: the first Tab reaches it with a visible focus ring`,
+        focus.isLogo && focus.focusVisible && focus.outline !== 'none 0px' && !focus.outline.startsWith('none') && focus.cursor === 'pointer',
+        JSON.stringify(focus));
+    }
+    // Enter on the logo itself follows it home (focus() throws if there is no
+    // such link, so another focused link to / cannot pass this)
+    await page.focus('body > header h1 a.header-home');
+    await Promise.all([
+      page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 20000 }),
+      page.keyboard.press('Enter'),
+    ]);
+    const landed = new URL(page.url()).pathname;
+    interact('Header home link — Enter on it goes to the homepage', landed === '/', `landed at ${page.url()}`);
+  } catch (e) {
+    interact('Header home link (I17)', false, e.message);
+  }
+
   // S-final: no unhandled JS exceptions fired during interactions (#397)
   // Uses pageErrorsAtLoad snapshot so errors already reported in S2b aren't double-counted.
   const interactionPageErrors = pageErrors.slice(pageErrorsAtLoad);
