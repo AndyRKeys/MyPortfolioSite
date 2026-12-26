@@ -328,7 +328,7 @@ Log lines: `[log-retention] ok mode=… containers=N recreated=N limit_days=30 r
 | `reason=still-old-after-recreate` | A container the compose file doesn't manage (e.g. a leftover `…-run-…` one-off) | `docker rm <name>` |
 | `reason=docker-unreachable` | Docker isn't answering | `sudo systemctl status docker` |
 
-Settings (env, for a manual run): `LOG_MAX_DAYS` (30), `RECREATE_AFTER_DAYS` (28, must be below the limit), `LOG_RETENTION_PROJECTS` (`portfolio_prod portfolio_dev`). If you change the limit, change `/privacy/` in the same PR (`test-log-retention.sh` checks they match).
+Settings (env, for a manual run): `LOG_MAX_DAYS` (30), `RECREATE_AFTER_DAYS` (28, must be below the limit), `LOG_RETENTION_PROJECTS` (`portfolio_prod portfolio_dev`). If you change the limit, change `/privacy/` in the same PR (`test-log-retention.sh` checks they match). `RECREATE_AFTER_DAYS=0` with `LOG_RETENTION_PROJECTS=portfolio_dev` recreates the dev containers now, to try it on dev.
 
 The database side (login activity 90 days, rate-limit rows about 3 hours, browser error reports 30 days) is kept by the backend's hourly `[retention]` job (`backend/utils/dataRetention.js`): `docker compose logs backend | grep '\[retention\]'`.
 
