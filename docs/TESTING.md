@@ -248,7 +248,7 @@ The main backend tests fake the database, so they can't check ordering, dates or
 ```bash
 # Tables and API on a throwaway PostgreSQL. Needs its server programs, and `npm ci` in backend/.
 # Never uses a real site database.
-bash scripts/tests/test-workspace-db.sh            # expect: 12 test files passed, 0 failed
+bash scripts/tests/test-workspace-db.sh            # expect: 13 test files passed, 0 failed
 
 # Text and grouping used by the Workspace pages. Needs Node 22 or later.
 node --test scripts/tests/test-workspace-format.mjs   # expect: pass 14, fail 0
