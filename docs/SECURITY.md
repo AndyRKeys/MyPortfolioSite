@@ -324,6 +324,13 @@ All response security headers come from one snippet, `scripts/config/nginx-secur
 - **Titles are never logged.** Issue and PR titles, bodies, labels and branch names reach the admin's browser only. Logs carry counts, `authenticated`, `cached`, status codes, the rate-limit remaining and, on failure, the error message (API paths and numbers only).
 - **Display only.** Issue and PR text is written by whoever can open an issue on the repo, so it is untrusted: the page escapes it, and in stage 1 nothing passes it to Claude or any command. Later stages that start Claude on an issue must treat that text as a possible prompt injection.
 
+**AI Lab Security alerts card (#695).** `GET /api/ai-lab/dependabot` lists the repo's open Dependabot alerts (severity, package, runtime or development dependency, manifest, advisory summary and GHSA/CVE ids, first fixed version, when opened, a link to the alert) on the AI Lab page, most severe first, with counts by severity. It only reads:
+
+- **Token only, one extra read permission.** It uses `GITHUB_READ_TOKEN` with **Dependabot alerts: read-only** (`vulnerability_alerts=read`) added to the #654 permissions (RUNBOOK §8 secrets table). The alerts endpoint needs a token, so with none set the route answers `state: "no_token"` and never calls GitHub: nothing is sent anonymously. A 403 or 404 that is not the rate limit means the token lacks the permission (or alerts are off for the repo): `state: "no_access"`, shown on the card. Vulnerability data for this public repo is visible to the admin only.
+- **Nothing stored, no input.** The browser sends no parameters. The view (ok or no_access) is held in memory for 60 s, concurrent requests share one fetch, and it is never written to the DB or disk; a failure is never cached and answers 502 with the reason (rate limit, or the GitHub status). Same admin JWT, the AI Lab read limit (60/min, before auth) and `Cache-Control: no-store` as the other AI Lab reads.
+- **Package names and advisory text are never logged.** Logs carry the state, counts by severity, `cached`, status codes and the rate-limit remaining: `[ai-lab/dependabot] fetched alerts`, `served`, `token cannot read alerts`, `GitHub unavailable`.
+- **Escaped on the page.** Advisory text comes from GitHub's advisory database and package names from the manifests, so the page escapes every value, and links only to `https://github.com/` addresses.
+
 ---
 
 ## Known Trade-offs / Out of Scope
