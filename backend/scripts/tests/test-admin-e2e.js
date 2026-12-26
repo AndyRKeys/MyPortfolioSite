@@ -2738,9 +2738,10 @@ try {
   // ── I18 (#549 part 3): reminder times and the notification switches ──────
   // Its own page (the shared page's request handler is not edited) in the
   // logged-in default context. Its task and routine are due in 2099, so no
-  // reminder can ever fire. Only ONE real setting is saved, Deploy results, and
-  // it is put back in `finally`; every other switch and time save is answered
-  // here, so this block can never cause a real reminder push on dev.
+  // reminder can ever fire. Only ONE real setting is saved, Deploy results, on
+  // dev only, and it is put back in `finally`; on prod, and for every other
+  // switch and time save, the request is answered here, so this block can never
+  // cause a real reminder push or leave prod's deploy pushes off.
   console.log('\n🔔 I18 — reminder times and notification switches');
   {
     const remPage = await browser.newPage();
@@ -2748,6 +2749,9 @@ try {
     let interceptSettings = false;
     const remErrors = [];
     let realDeploy = null;
+    const realPuts = [];   // settings PUTs from the page that reached the server
+    let siteEnv = null;
+    let changedDeploy = false;
     const ids = { task: null, routine: null };
     const api = (method, path, body) => remPage.evaluate(async ({ method, path, body, token }) => {
       const res = await fetch(path, {
@@ -2763,6 +2767,7 @@ try {
       remPage.on('request', (req) => {
         const url = new URL(req.url());
         if (url.pathname === '/api/debug/errors') return req.respond({ status: 204, body: '' });
+        if (!interceptSettings && req.method() === 'PUT' && url.pathname === '/api/push/settings') realPuts.push(req.postData() || '');
         if (interceptSettings && req.method() === 'PUT' && url.pathname === '/api/push/settings') {
           const body = req.postData() || '{}';
           settingsPuts.push(body);
@@ -2830,6 +2835,7 @@ try {
         routineBody.reminder_time === '07:00' && routineLine.includes('Reminder 07:00'), JSON.stringify({ api: routineBody.reminder_time, routineLine }));
 
       // (c) Settings: each new control shows the saved value
+      siteEnv = (await api('GET', '/api/deploy/status')).json?.env ?? null;
       const real = await api('GET', '/api/push/settings');
       realDeploy = real.json?.deployResults;
       await remPage.goto(`${baseUrl}/admin/settings.html`, { waitUntil: 'networkidle0', timeout: 20000 });
@@ -2844,26 +2850,57 @@ try {
       interceptSettings = true;
       await remPage.click('#push-task-reminders');
       await remPage.waitForFunction(() => !document.getElementById('push-task-reminders').disabled, { timeout: 8000 }).catch(() => {});
-      await remPage.evaluate(() => {
+      // The time box, typed into on desktop Chrome/Edge: each part typed fires
+      // `change` with a complete value (07:30 → 01:30 → 12:30 …). Nothing may be
+      // saved mid-edit and the box must keep focus; one save, of the final value,
+      // when it loses focus.
+      const midEdit = await remPage.evaluate(async () => {
         const t = document.getElementById('push-summary-time');
-        t.value = '06:45';
-        t.dispatchEvent(new Event('change'));
+        t.focus();
+        for (const v of ['01:00', '12:00', '12:45']) {
+          t.value = v;
+          t.dispatchEvent(new Event('input', { bubbles: true }));
+          t.dispatchEvent(new Event('change', { bubbles: true }));
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        return { focused: document.activeElement === t, disabled: t.disabled };
       });
+      const putsMidEdit = settingsPuts.length;
+      await remPage.evaluate(() => document.getElementById('push-summary-time').blur());
+      await new Promise((r) => setTimeout(r, 800));
       await remPage.waitForFunction(() => !document.getElementById('push-summary-time').disabled, { timeout: 8000 }).catch(() => {});
       interceptSettings = false;
-      interact('Reminders I18 (d) — a switch sends exactly { taskReminders: <flipped> } and the time { summaryTime: "06:45" }',
-        settingsPuts.length === 2 && settingsPuts[0] === JSON.stringify({ taskReminders: !real.json?.taskReminders })
-          && settingsPuts[1] === JSON.stringify({ summaryTime: '06:45' }), JSON.stringify(settingsPuts));
+      interact('Reminders I18 (d) — a switch sends exactly { taskReminders: <flipped> }',
+        settingsPuts[0] === JSON.stringify({ taskReminders: !real.json?.taskReminders }), JSON.stringify(settingsPuts));
+      interact('Reminders I18 (d) — typing a time part by part saves nothing and keeps focus; leaving the box saves once, { summaryTime: "12:45" }',
+        putsMidEdit === 1 && midEdit.focused && !midEdit.disabled
+          && settingsPuts.length === 2 && settingsPuts[1] === JSON.stringify({ summaryTime: '12:45' }),
+        JSON.stringify({ putsMidEdit, midEdit, settingsPuts }));
 
-      // (e) One real save: Deploy results, then a reload shows it (put back in finally)
-      const realSave = remPage.waitForResponse((r) => r.request().method() === 'PUT' && r.url().includes('/api/push/settings'), { timeout: 10000 });
-      await remPage.click('#push-deploy-results');
-      const realRes = await realSave;
-      await remPage.reload({ waitUntil: 'networkidle0', timeout: 20000 });
-      await remPage.waitForFunction(() => document.querySelectorAll('[data-push-setting]').length >= 7, { timeout: 8000 }).catch(() => {});
-      const afterReload = await remPage.$eval('#push-deploy-results', (el) => el.checked);
-      interact('Reminders I18 (e) — the Deploy results switch saves for real and survives a reload',
-        realRes.status() === 200 && afterReload === !realDeploy, JSON.stringify({ status: realRes.status(), afterReload, realDeploy }));
+      // (e) Deploy results. On dev: one real save, a reload shows it, put back in
+      // finally. On prod the E2E runs at every deploy, so a run cut off before
+      // `finally` would leave deploy pushes off: there the save is answered here.
+      if (siteEnv === 'prod') {
+        interceptSettings = true;
+        const before = settingsPuts.length;
+        await remPage.click('#push-deploy-results');
+        await remPage.waitForFunction(() => !document.getElementById('push-deploy-results').disabled, { timeout: 8000 }).catch(() => {});
+        interceptSettings = false;
+        interact('Reminders I18 (e) — on prod the Deploy results switch sends { deployResults: <flipped> } (answered here, not saved)',
+          settingsPuts.length === before + 1 && settingsPuts[before] === JSON.stringify({ deployResults: !realDeploy }), JSON.stringify(settingsPuts));
+      } else {
+        const realSave = remPage.waitForResponse((r) => r.request().method() === 'PUT' && r.url().includes('/api/push/settings'), { timeout: 10000 });
+        await remPage.click('#push-deploy-results');
+        const realRes = await realSave;
+        changedDeploy = true;
+        await remPage.reload({ waitUntil: 'networkidle0', timeout: 20000 });
+        await remPage.waitForFunction(() => document.querySelectorAll('[data-push-setting]').length >= 7, { timeout: 8000 }).catch(() => {});
+        const afterReload = await remPage.$eval('#push-deploy-results', (el) => el.checked);
+        interact('Reminders I18 (e) — the Deploy results switch saves for real and survives a reload',
+          realRes.status() === 200 && afterReload === !realDeploy, JSON.stringify({ status: realRes.status(), afterReload, realDeploy }));
+      }
+      interact(`Reminders I18 (e) — on prod the page saves no real setting (site: ${siteEnv})`,
+        siteEnv !== 'prod' || realPuts.length === 0, JSON.stringify(realPuts));
 
       // (f) No console errors on these pages
       const realErrors = remErrors.filter((e) => !e.includes('zlib'));
@@ -2872,7 +2909,7 @@ try {
       interact('Reminder times and switches (I18)', false, e.message);
     } finally {
       try {
-        if (typeof realDeploy === 'boolean') {
+        if (changedDeploy && typeof realDeploy === 'boolean') {
           const restored = await api('PUT', '/api/push/settings', { deployResults: realDeploy });
           interact('Reminders I18 (e) — the real Deploy results value is put back', restored.status === 200 && restored.json?.deployResults === realDeploy,
             JSON.stringify(restored));

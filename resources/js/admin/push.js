@@ -282,35 +282,57 @@ function savedText(field, value) {
     return 'Saved.';
 }
 
+// Desktop Chrome and Edge fire `change` on a time box each time one part of
+// the time is typed (07:00 → 01:00 → 12:00), so while the box has focus a
+// change only (re)starts a short wait; leaving the box saves at once. One
+// save, of the finished value, and the box is never disabled while focused.
+const TIME_SAVE_WAIT_MS = 2000;
+
 async function initSwitches() {
     const controls = [...document.querySelectorAll('[data-push-setting]')];
     const r = await getJson('/push/settings');
     if (r.ok) controls.forEach((el) => show(el, r.body?.[el.dataset.pushSetting]));
     for (const el of controls) {
         let saved = read(el);
-        el.addEventListener('change', async () => {
-            const field = el.dataset.pushSetting;
+        let timer = null;
+        const field = el.dataset.pushSetting;
+        const save = async () => {
+            clearTimeout(timer);
+            timer = null;
             const wanted = read(el);
             if (field === 'summaryTime' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(wanted)) {
+                if (document.activeElement === el) return;   // still being typed
                 show(el, saved);
                 setMessage('Choose a time for the morning summary.', true);
                 return;
             }
-            el.disabled = true;
+            if (wanted === saved) return;
+            const focused = document.activeElement === el;
+            if (!focused) el.disabled = true;
             setMessage('');
             try {
                 const res = await getJson('/push/settings', { method: 'PUT', body: JSON.stringify({ [field]: wanted }) });
                 if (!res.ok) throw new Error(res.body?.error || `could not save (${res.status})`);
                 saved = res.body?.[field] ?? wanted;
-                show(el, saved);
+                if (document.activeElement !== el || read(el) === wanted) show(el, saved);
                 setMessage(savedText(field, saved));
             } catch (err) {
-                show(el, saved);
+                if (document.activeElement !== el) show(el, saved);
                 setMessage(err.message || 'Could not save the setting.', true);
             } finally {
                 el.disabled = false;
             }
-        });
+        };
+        if (el.type === 'time') {
+            el.addEventListener('change', () => {
+                clearTimeout(timer);
+                if (document.activeElement === el) timer = setTimeout(save, TIME_SAVE_WAIT_MS);
+                else save();
+            });
+            el.addEventListener('blur', save);
+        } else {
+            el.addEventListener('change', save);
+        }
     }
 }
 
