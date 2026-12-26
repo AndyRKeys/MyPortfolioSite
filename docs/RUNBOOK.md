@@ -969,6 +969,35 @@ On a phone, open the site once. Chrome DevTools → **Application** → **Servic
 
 **Logs to grep:** the worker logs nothing about requests. A failed registration logs `[pwa] service worker registration failed — <reason>` in the browser console, which the client error logger sends to `/api/debug/errors` (Stats → client errors). `[pwa] install prompt answered — accepted|dismissed` is logged in the browser console when the Install app button on Settings → This device is used. The worker's own console (DevTools → Application → Service workers → inspect) logs `[pwa] the site no longer loads pwa.js — removing this service worker and its caches` when it retires after a rollback.
 
+
+### 15. Push notifications (#549)
+
+Push notifications are part 2 of #549. Login alerts go to the owner's devices by push first (with the Home Assistant webhook in parallel, and email only if neither delivered). Each site has its own VAPID key pair; without one, push is simply off.
+
+**Set up the keys (once per site):**
+
+```bash
+# Dev (prod: cd ~/MyPortfolioSite). Prints {"publicKey":"…","privateKey":"…"}
+cd ~/MyPortfolioSite-dev
+docker compose exec backend npx web-push generate-vapid-keys --json
+# Paste the two values into .env (never commit them):
+micro .env
+#   VAPID_PUBLIC_KEY=<publicKey>
+#   VAPID_PRIVATE_KEY=<privateKey>
+#   VAPID_SUBJECT=https://andykeys.me
+```
+
+`VAPID_SUBJECT` is a contact URL the push services can use; it doesn't need to be an email. Use `https://andykeys.me` on both dev and prod. (A `mailto:` address is accepted, but it is sent to Google and Mozilla with every push, so it's not recommended.) Then redeploy. The startup line `[startup] push notifications are off — …` disappears, and the Stats page's Settings row no longer lists the three vars as unset. A half-set or malformed group logs `[startup] VAPID settings are not usable (<reason>: <vars>) …` and keeps push off; the Settings row shows `partial`.
+
+**Rotate the keys:** generate a new pair as above, replace both values in `.env` and redeploy. Every existing subscription was made with the old key, so the push services refuse it (shown as failures in the device list). Clear them and re-enable each device:
+
+```bash
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "DELETE FROM push_subscriptions;"'
+# expect: DELETE <n>
+```
+
+On each phone or computer: Settings → **Enable notifications** (the page notices the key changed and subscribes afresh).
+
 ---
 
 ## When Something Is Broken

@@ -14,7 +14,8 @@ import { afterAll } from 'vitest';
 
 // ── Outbound-messaging credentials: never use the real ones in tests.
 // SECURITY_WEBHOOK_URL (#684): a deploy-time run must never post a real login alert.
-const STRIP = /^(OUTLOOK_|SMTP_)|^(ERROR|SECURITY)_WEBHOOK_URL$/;
+// VAPID_* (#549): nor sign a real push with the site's key; tests set fake keys.
+const STRIP = /^(OUTLOOK_|SMTP_|VAPID_)|^(ERROR|SECURITY)_WEBHOOK_URL$/;
 for (const key of Object.keys(process.env)) {
   if (STRIP.test(key)) delete process.env[key];
 }

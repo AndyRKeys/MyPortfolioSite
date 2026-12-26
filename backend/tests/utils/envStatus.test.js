@@ -12,7 +12,7 @@ import { REQUIRED_ENV } from '../../utils/validateEnv.js';
 const SECRETISH = 'sk-very-secret-value-123';
 const required = Object.fromEntries(REQUIRED_ENV.map((k) => [k, `${k}-${SECRETISH}`]));
 const outlook = { OUTLOOK_CLIENT_ID: SECRETISH, OUTLOOK_CLIENT_SECRET: SECRETISH, OUTLOOK_REFRESH_TOKEN: SECRETISH, OUTLOOK_EMAIL: 'a@b.c' };
-const optional = { ERROR_WEBHOOK_URL: SECRETISH, SECURITY_WEBHOOK_URL: SECRETISH, SERVICE_KEY: SECRETISH, SERVICE_JWT_SECRET: `other-${SECRETISH}`, ANTHROPIC_API_KEY: SECRETISH, GITHUB_TOKEN: SECRETISH, GITHUB_READ_TOKEN: SECRETISH, ALLOW_TEST_RUNNER_TOKENS: 'true', WORKSPACE_ROUTINE_SCHEDULE: '5 0 * * *', DEPLOY_REPORT_EMAIL: 'all' };
+const optional = { VAPID_PUBLIC_KEY: SECRETISH, VAPID_PRIVATE_KEY: SECRETISH, VAPID_SUBJECT: 'https://andykeys.me', ERROR_WEBHOOK_URL: SECRETISH, SECURITY_WEBHOOK_URL: SECRETISH, SERVICE_KEY: SECRETISH, SERVICE_JWT_SECRET: `other-${SECRETISH}`, ANTHROPIC_API_KEY: SECRETISH, GITHUB_TOKEN: SECRETISH, GITHUB_READ_TOKEN: SECRETISH, ALLOW_TEST_RUNNER_TOKENS: 'true', WORKSPACE_ROUTINE_SCHEDULE: '5 0 * * *', DEPLOY_REPORT_EMAIL: 'all' };
 const full = (over = {}) => ({ ...required, ...outlook, ...optional, ...over });
 
 describe('envRow', () => {
@@ -86,5 +86,15 @@ describe('envRow', () => {
   it('never lists a var outside its fixed lists', () => {
     const r = envRow(full({ SOME_OTHER_SECRET: SECRETISH }));
     expect(JSON.stringify(r)).not.toContain('SOME_OTHER_SECRET');
+  });
+
+  // #549: push keys are optional, but a half-set group can't sign anything
+  it('VAPID keys unset are listed as optional; half set → partial, naming the missing ones', () => {
+    const unset = envRow(full({ VAPID_PUBLIC_KEY: undefined, VAPID_PRIVATE_KEY: '', VAPID_SUBJECT: undefined }));
+    expect(unset.state).toBe('ok');
+    expect(unset.details.optionalUnset).toEqual(['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY', 'VAPID_SUBJECT']);
+    const half = envRow(full({ VAPID_PRIVATE_KEY: undefined, VAPID_SUBJECT: '' }));
+    expect(half).toMatchObject({ state: 'fail', reason: 'partial' });
+    expect(half.details.partial).toEqual(['VAPID_PRIVATE_KEY', 'VAPID_SUBJECT']);
   });
 });
