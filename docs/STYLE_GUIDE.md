@@ -174,6 +174,20 @@ Never hardcode pixel values, hex colours, or arbitrary numbers. Always reference
 
 The Christmas theme (#664) is CSS under `[data-season="christmas"]`, set on `<html>` by `resources/js/season.js` in December on public pages only. It overrides colour tokens (header, nav, accent, link, button) and adds header decorations; it never changes text colours. New public pages load `season.js` in the `<head>`, after `error-logger.js`; admin pages never load it. Anything that moves (snow, twinkling) must stop under `prefers-reduced-motion: reduce`.
 
+### Site header
+
+Every page (public, login, offline, admin and Workspace) starts with the same header, and the logo and name link to the homepage (#714). A new page copies it as is:
+
+```html
+<header>
+    <h1><a href="/" class="header-home">A|K</a></h1>
+    <h2><a href="/" class="header-home" tabindex="-1" aria-hidden="true">Andy | Keys</a></h2>
+    <h2>Section name</h2>
+</header>
+```
+
+The headings stay for the page outline. Only the logo's link is in the tab order and announced; the name's copy is for the mouse and touch. `.header-home` (in `styles.css`) takes colour, font and letter spacing from its heading, so the header looks the same in every theme; it adds only a pointer cursor and a `:focus-visible` ring. The section label stays plain text, and the mobile menu button's `A|K` (`.nav-toggle-label`) is never put in a link: it is part of the button. The public-pages Playwright run and admin E2E I17 check all of this.
+
 ### Borders
 
 Use alpha-blended borders, not solid greys:
