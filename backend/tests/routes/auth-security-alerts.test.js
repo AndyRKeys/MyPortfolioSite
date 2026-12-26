@@ -8,10 +8,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
 
-const { mockQuery, counters } = vi.hoisted(() => ({ mockQuery: vi.fn(), counters: new Map() }));
+const { mockQuery, counters, sendMail } = vi.hoisted(() => ({ mockQuery: vi.fn(), counters: new Map(), sendMail: vi.fn() }));
 
 vi.mock('../../db/pool.js', () => ({ pool: { query: mockQuery } }));
-vi.mock('nodemailer', () => ({ default: { createTransport: vi.fn(() => ({ sendMail: vi.fn() })) } }));
+vi.mock('nodemailer', () => ({ default: { createTransport: vi.fn(() => ({ sendMail })) } }));
 
 process.env.JWT_SECRET   = 'test-secret-test-secret-test-secret-32';
 process.env.FRONTEND_URL = 'https://dev.example.com:3001';
@@ -21,6 +21,9 @@ process.env.ADMIN_EMAIL  = 'admin@example.com';
 const { createApp } = await import('../../app.js');
 const { resetSecurityAlertsForTests } = await import('../../utils/securityAlerts.js');
 const { PASSKEY_RATE_LIMIT } = await import('../../utils/constants.js');
+const { logger } = await import('../../utils/logger.js');
+const { generateVAPIDKeys } = await import('web-push');
+const { newTestSubscription, decryptPayload } = await import('../helpers/fakePushService.js');
 const app = createApp();
 
 const WEBHOOK = 'https://ha.example.com/api/webhook/test-hook-id';
@@ -96,14 +99,56 @@ describe('failed and blocked logins alert (#684)', () => {
     expect(JSON.stringify(posts)).not.toContain(TOKEN);
   });
 
-  it('a magic-link request for another email → audited and alerted as blocked, email masked', async () => {
-    const res = await from(request(app).post('/auth/email/send')).send({ email: 'john.smith@gmail.com' });
+  // Owner decision (#549): the audit row keeps the full address for review
+  // (detail.email_full); logs and every alert channel stay masked.
+  it('a magic-link request for another email → audited with the full address for review, alerted masked', async () => {
+    const logs = ['info', 'warn', 'error', 'debug'].map((l) => vi.spyOn(logger, l));
+    const res = await from(request(app).post('/auth/email/send')).send({ email: 'John.Smith@gmail.com' });
     expect(res.body).toEqual({ sent: true });
     await settle();
-    expect(auditRows).toContainEqual(['auth.login_blocked', { method: 'email_magic_link', reason: 'not_admin_email', email: 'j***@g***.com' }]);
+    expect(auditRows).toContainEqual(['auth.login_blocked', {
+      method: 'email_magic_link', reason: 'not_admin_email', email: 'j***@g***.com', email_full: 'john.smith@gmail.com',
+    }]);
     expect(posts).toHaveLength(1);
     expect(posts[0]).toMatchObject({ event: 'auth.login_blocked', email: 'j***@g***.com' });
     expect(JSON.stringify(posts)).not.toContain('john.smith');
+    expect(JSON.stringify(logs.flatMap((l) => l.mock.calls)).toLowerCase()).not.toContain('john.smith');
+    for (const l of logs) l.mockRestore();
+  });
+
+  it('a blocked request: the push and the email alert carry the masked address only (#549)', async () => {
+    const keys = generateVAPIDKeys();
+    Object.assign(process.env, { VAPID_PUBLIC_KEY: keys.publicKey, VAPID_PRIVATE_KEY: keys.privateKey, VAPID_SUBJECT: 'https://andykeys.me' });
+    Object.assign(process.env, { SMTP_HOST: 'smtp.example.com', SMTP_USER: 'u@example.com', SMTP_PASS: 'p' });
+    delete process.env.SECURITY_WEBHOOK_URL;
+    const device = newTestSubscription('https://push.invalid', 'ok');
+    const pushed = [];
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      if (String(url).startsWith('https://push.invalid/')) { pushed.push(init.body); return { ok: false, status: 500, arrayBuffer: async () => new ArrayBuffer(0) }; }
+      throw new Error(`unexpected fetch ${url}`);
+    }));
+    const base = mockQuery.getMockImplementation();
+    mockQuery.mockImplementation(async (sql, params) => {
+      if (/FROM push_subscriptions/.test(sql) && /SELECT/.test(sql)) {
+        return { rows: [{ id: '33333333-3333-3333-3333-333333333333', endpoint: device.endpoint, p256dh: device.keys.p256dh, auth: device.keys.auth, label: 'Chrome on Android' }] };
+      }
+      return base(sql, params);
+    });
+    sendMail.mockClear();
+    try {
+      await from(request(app).post('/auth/email/send')).send({ email: 'john.smith@gmail.com' });
+      await new Promise((r) => setTimeout(r, 100));
+      expect(pushed).toHaveLength(1);
+      const payload = decryptPayload(Buffer.from(pushed[0]), device);
+      expect(payload.body).toContain('j***@g***.com');
+      expect(JSON.stringify(payload)).not.toContain('john.smith');
+      // push failed (500) and there is no webhook → the email goes, masked
+      expect(sendMail).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(sendMail.mock.calls[0][0])).toContain('j***@g***.com');
+      expect(JSON.stringify(sendMail.mock.calls[0][0])).not.toContain('john.smith');
+    } finally {
+      for (const k of ['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY', 'VAPID_SUBJECT', 'SMTP_HOST', 'SMTP_USER', 'SMTP_PASS']) delete process.env[k];
+    }
   });
 
   it('an unknown passkey → one alert', async () => {

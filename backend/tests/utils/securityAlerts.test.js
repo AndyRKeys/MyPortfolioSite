@@ -11,8 +11,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 vi.mock('../../db/pool.js', () => ({ pool: { query: vi.fn().mockResolvedValue({ rows: [] }) } }));
 
 const {
-  maskEmail, shortUserAgent, checkWebhookUrl, formatAlert, createSecurityAlerter, deliverAlert, alertChannels,
+  maskEmail, shortUserAgent, checkWebhookUrl, formatAlert, createSecurityAlerter, deliverAlert, alertChannels, pushAlert,
 } = await import('../../utils/securityAlerts.js');
+const { generateVAPIDKeys } = await import('web-push');
+const VAPID_KEYS = generateVAPIDKeys();
+const VAPID = { VAPID_PUBLIC_KEY: VAPID_KEYS.publicKey, VAPID_PRIVATE_KEY: VAPID_KEYS.privateKey, VAPID_SUBJECT: 'https://andykeys.me' };
 const { readJobStatuses } = await import('../../utils/jobStatus.js');
 const { logger } = await import('../../utils/logger.js');
 
@@ -326,9 +329,11 @@ describe('deliverAlert — webhook then email', () => {
   });
 
   it('alertChannels reports which channels can send', () => {
-    expect(alertChannels({})).toEqual({ webhook: 'unset', email: false });
-    expect(alertChannels({ ...emailEnv, SECURITY_WEBHOOK_URL: WEBHOOK })).toEqual({ webhook: 'ok', email: true });
-    expect(alertChannels({ SECURITY_WEBHOOK_URL: 'nope' })).toEqual({ webhook: 'invalid', email: false });
+    expect(alertChannels({})).toEqual({ push: 'unset', webhook: 'unset', email: false });
+    expect(alertChannels({ ...emailEnv, SECURITY_WEBHOOK_URL: WEBHOOK })).toEqual({ push: 'unset', webhook: 'ok', email: true });
+    expect(alertChannels({ ...VAPID })).toEqual({ push: 'ok', webhook: 'unset', email: false });
+    expect(alertChannels({ VAPID_PUBLIC_KEY: VAPID.VAPID_PUBLIC_KEY })).toEqual({ push: 'invalid', webhook: 'unset', email: false });
+    expect(alertChannels({ SECURITY_WEBHOOK_URL: 'nope' })).toEqual({ push: 'unset', webhook: 'invalid', email: false });
   });
 });
 
@@ -349,7 +354,7 @@ describe('Stats Security row', () => {
   it('ok: counts for 24 hours, the last attempt and which channel', async () => {
     const r = await row({ counts, last, lastSend: { result: 'sent', channel: 'email', at: '2026-12-26T13:00:01.000Z' } });
     expect(r).toMatchObject({ state: 'ok', reason: 'ok', label: 'Security (login alerts)', lastRunAt: last.at });
-    expect(r.details).toMatchObject({ failed24h: 3, blocked24h: 1, rateLimited24h: 0, lastReason: 'invalid_token', lastAction: 'auth.login_failed', channel: 'email' });
+    expect(r.details).toMatchObject({ failed24h: 3, blocked24h: 1, rateLimited24h: 0, lastReason: 'invalid_token', lastAction: 'auth.login_failed', channels: ['email'] });
   });
 
   it('both channels down → red', async () => {
@@ -370,8 +375,197 @@ describe('Stats Security row', () => {
       .toMatchObject({ state: 'fail', reason: 'webhook-invalid' });
   });
 
+  // #549: push is a channel; a push that was attempted and reached no device turns it red
+  it('push configured but the last push reached no device → red push-failed, even though the webhook delivered', async () => {
+    const r = await row({ counts, last, lastSend: { result: 'sent', channel: 'webhook', delivered: ['webhook'], pushError: 'all-failed', at: 'x' } },
+      { ...emailEnv, ...VAPID, SECURITY_WEBHOOK_URL: 'https://ha.example.com/api/webhook/x' });
+    expect(r).toMatchObject({ state: 'fail', reason: 'push-failed' });
+    expect(r.details).toMatchObject({ pushError: 'all-failed', lastSendDelivered: ['webhook'], channels: ['push', 'webhook', 'email'] });
+  });
+
+  it('VAPID half set → red push-invalid', async () => {
+    const r = await row({ counts, last, lastSend: null }, { ...emailEnv, VAPID_PUBLIC_KEY: VAPID.VAPID_PUBLIC_KEY });
+    expect(r).toMatchObject({ state: 'fail', reason: 'push-invalid' });
+  });
+
+  it('push alone, last alert delivered → ok with channels [push]', async () => {
+    const r = await row({ counts, last, lastSend: { result: 'sent', channel: 'push', delivered: ['push'], at: 'x' } }, { ...VAPID });
+    expect(r).toMatchObject({ state: 'ok', reason: 'ok' });
+    expect(r.details.channels).toEqual(['push']);
+    expect(r.details.lastSendDelivered).toEqual(['push']);
+  });
+
   it('an unreadable audit log → No information, never OK', async () => {
     const r = (await readJobStatuses({ ...base, env: emailEnv, security: async () => { throw new Error('ECONNREFUSED'); } })).jobs.find((j) => j.id === 'security');
     expect(r).toMatchObject({ state: 'unknown', reason: 'audit-unreadable' });
+  });
+});
+
+// ── Delivery with push (#549): push and the webhook together, email only if neither delivered
+
+describe('deliverAlert — push, webhook and email (#549)', () => {
+  const formatted = formatAlert(failure({ at: new Date(T0) }), { env: { SITE_HOST: 'andykeys.me', FRONTEND_URL: 'https://andykeys.me' } });
+  const WEBHOOK = 'https://ha.example.com/api/webhook/secret-id-123';
+  const emailEnv = { ADMIN_EMAIL: 'admin@example.com', SMTP_HOST: 'h', SMTP_USER: 'u', SMTP_PASS: 'p' };
+  const pushResult = (status, extra = {}) => ({
+    status, sent: status === 'sent' ? 1 : 0, failed: status === 'failed' ? 1 : 0, removed: 0, results: [],
+    ...(status === 'failed' ? { reason: 'all-failed' } : {}), ...extra,
+  });
+  let record;
+  let sendEmail;
+  let logs;
+
+  beforeEach(() => {
+    record = vi.fn().mockResolvedValue(undefined);
+    sendEmail = vi.fn().mockResolvedValue(undefined);
+    logs = ['info', 'warn', 'error'].map((l) => vi.spyOn(logger, l).mockImplementation(() => {}));
+  });
+  afterEach(() => { for (const l of logs) l.mockRestore(); });
+  const logText = () => JSON.stringify(logs.flatMap((l) => l.mock.calls));
+
+  const run = (push, webhook, env = { ...emailEnv, ...VAPID, SECURITY_WEBHOOK_URL: WEBHOOK }) => {
+    const sendPush = vi.fn().mockResolvedValue(push);
+    const fetchImpl = webhook === 'ok' ? vi.fn().mockResolvedValue({ ok: true, status: 200 })
+      : vi.fn().mockResolvedValue({ ok: false, status: 500 });
+    return { sendPush, fetchImpl, out: deliverAlert(formatted, { env, sendPush, fetchImpl, sendEmail, record, event: 'auth.login_failed' }) };
+  };
+
+  it('push sent and webhook ok → push+webhook, no email', async () => {
+    const { out } = run(pushResult('sent'), 'ok');
+    expect(await out).toMatchObject({ result: 'sent', channel: 'push+webhook', delivered: ['push', 'webhook'] });
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ delivered: ['push', 'webhook'], push: expect.objectContaining({ status: 'sent', sent: 1 }) }));
+    expect(logText()).toMatch(/\[security-alert\] sent — event=auth\.login_failed channel=push devices=1/);
+  });
+
+  it('push sent and webhook failed → push, webhookError, no email', async () => {
+    const { out } = run(pushResult('sent'), 'fail');
+    expect(await out).toMatchObject({ result: 'sent', channel: 'push', webhookError: 'http-500' });
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('push failed and webhook ok → webhook, pushError, no email', async () => {
+    const { out } = run(pushResult('failed'), 'ok');
+    expect(await out).toMatchObject({ result: 'sent', channel: 'webhook', pushError: 'all-failed' });
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ pushError: 'all-failed' }));
+    expect(logText()).toMatch(/\[security-alert\] failed — event=auth\.login_failed channel=push reason=all-failed/);
+  });
+
+  it('push failed and no webhook → email, pushError', async () => {
+    const { out } = run(pushResult('failed'), 'ok', { ...emailEnv, ...VAPID });
+    expect(await out).toMatchObject({ result: 'sent', channel: 'email', delivered: ['email'], pushError: 'all-failed' });
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('push switched off and no webhook → email, as before #549', async () => {
+    const { out } = run(pushResult('skipped', { reason: 'off' }), 'ok', { ...emailEnv, ...VAPID });
+    const r = await out;
+    expect(r).toMatchObject({ result: 'sent', channel: 'email' });
+    expect(r.pushError).toBeUndefined();
+    expect(logText()).toMatch(/\[security-alert\] skipped — event=auth\.login_failed channel=push reason=off/);
+  });
+
+  it('no devices and the webhook failed → email, webhookError', async () => {
+    const { out } = run(pushResult('skipped', { reason: 'no-devices' }), 'fail');
+    expect(await out).toMatchObject({ result: 'sent', channel: 'email', webhookError: 'http-500' });
+  });
+
+  it('push failed, webhook failed, no email → failed no-channel', async () => {
+    const { out } = run(pushResult('failed'), 'fail', { ...VAPID, SECURITY_WEBHOOK_URL: WEBHOOK });
+    expect(await out).toMatchObject({ result: 'failed', reason: 'no-channel', pushError: 'all-failed', webhookError: 'http-500' });
+  });
+
+  it('push and the webhook run in parallel', async () => {
+    const starts = [];
+    const ends = [];
+    const later = (name, value) => () => { starts.push([name, ends.length]); return new Promise((r) => setTimeout(() => { ends.push(name); r(value); }, 100)); };
+    const t0 = Date.now();
+    await deliverAlert(formatted, {
+      env: { ...emailEnv, ...VAPID, SECURITY_WEBHOOK_URL: WEBHOOK }, sendEmail, record, event: 'auth.login_failed',
+      sendPush: vi.fn(later('push', pushResult('sent'))), fetchImpl: vi.fn(later('webhook', { ok: true, status: 200 })),
+    });
+    // both started before either finished
+    expect(starts.map(([n]) => n).sort()).toEqual(['push', 'webhook']);
+    expect(starts.every(([, endedBefore]) => endedBefore === 0)).toBe(true);
+    expect(ends).toHaveLength(2);
+    expect(Date.now() - t0).toBeLessThan(180);
+  });
+});
+
+describe('pushAlert — the switch and the checks before sending (#549)', () => {
+  const formatted = formatAlert(failure({ at: new Date(T0) }), { env: { SITE_HOST: 'andykeys.me' } });
+  let logs;
+  beforeEach(() => { logs = ['info', 'warn', 'error'].map((l) => vi.spyOn(logger, l).mockImplementation(() => {})); });
+  afterEach(() => { for (const l of logs) l.mockRestore(); });
+
+  it('switched off → push skipped; the webhook is still posted and email still sent', async () => {
+    const send = vi.fn();
+    const readSettings = vi.fn().mockResolvedValue({ loginAlerts: false, source: 'db' });
+    expect(await pushAlert(formatted, { env: VAPID, readSettings, send })).toMatchObject({ status: 'skipped', reason: 'off' });
+    expect(send).not.toHaveBeenCalled();
+
+    const sendPush = (f, o) => pushAlert(f, { ...o, readSettings, send });
+    const fetchImpl = vi.fn().mockResolvedValue({ ok: true, status: 200 });
+    const viaWebhook = await deliverAlert(formatted, { env: { ...VAPID, SECURITY_WEBHOOK_URL: 'https://ha.example.com/api/webhook/x' }, sendPush, fetchImpl, record: vi.fn(), event: 'auth.login_failed' });
+    expect(viaWebhook).toMatchObject({ result: 'sent', channel: 'webhook' });
+    const sendEmail = vi.fn().mockResolvedValue(undefined);
+    const viaEmail = await deliverAlert(formatted, { env: { ...VAPID, ADMIN_EMAIL: 'a@example.com', SMTP_HOST: 'h', SMTP_USER: 'u', SMTP_PASS: 'p' }, sendPush, sendEmail, record: vi.fn(), event: 'auth.login_failed' });
+    expect(viaEmail).toMatchObject({ result: 'sent', channel: 'email' });
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('a settings read error still sends the push', async () => {
+    const send = vi.fn().mockResolvedValue({ status: 'sent', sent: 1, failed: 0, removed: 0, results: [] });
+    await pushAlert(formatted, { env: VAPID, readSettings: vi.fn().mockRejectedValue(new Error('db down')), send });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0]).toEqual(formatted.push);
+    expect(send.mock.calls[0][1]).toMatchObject({ ttl: 86400, urgency: 'high' });
+  });
+
+  it('VAPID unset → skipped without reading the settings', async () => {
+    const readSettings = vi.fn();
+    expect(await pushAlert(formatted, { env: {}, readSettings, send: vi.fn() })).toMatchObject({ status: 'skipped', reason: 'unset' });
+    expect(readSettings).not.toHaveBeenCalled();
+  });
+});
+
+describe('formatAlert — the push message (#549)', () => {
+  const env = { SITE_HOST: 'andykeys.me', FRONTEND_URL: 'https://andykeys.me' };
+
+  it('a blocked request: masked email only, the activity page, the failure tag, five fields', () => {
+    const f = formatAlert(failure({ event: 'auth.login_blocked', method: 'email_magic_link', reason: 'not_admin_email', email: maskEmail('attacker@evil.example') }), { env });
+    expect(f.push.body).toContain('a***@e***.example');
+    expect(JSON.stringify(f.push)).not.toContain('attacker@evil.example');
+    expect(f.push).toMatchObject({ title: f.title, url: '/admin/activity.html', tag: 'security-failure', kind: 'security' });
+    expect(Object.keys(f.push).sort()).toEqual(['body', 'kind', 'tag', 'title', 'url']);
+    expect(f.push.body).not.toContain('https://andykeys.me/admin/activity.html');
+  });
+
+  it('a summary uses the failure tag; a login uses its own', () => {
+    const summary = formatAlert({ kind: 'summary', count: 2, events: { 'auth.login_failed': 2 }, methods: [], reasons: [], ips: [], firstAt: new Date(T0), lastAt: new Date(T0) }, { env });
+    expect(summary.push.tag).toBe('security-failure');
+    const login = formatAlert({ kind: 'login', method: 'passkey', ip: '1.2.3.4', browser: 'Chrome on Android', newIp: true, newBrowser: false, at: new Date(T0) }, { env });
+    expect(login.push.tag).toBe('security-login');
+  });
+});
+
+describe('a burst sends one push per alert or summary (#549)', () => {
+  beforeEach(() => vi.useFakeTimers({ now: T0 }));
+  afterEach(() => vi.useRealTimers());
+
+  it('10 failures in 15 minutes → two pushes: the first alert and the summary', async () => {
+    const sendPush = vi.fn().mockResolvedValue({ status: 'sent', sent: 1, failed: 0, removed: 0, results: [] });
+    const quiet = ['info', 'warn', 'error'].map((l) => vi.spyOn(logger, l).mockImplementation(() => {}));
+    const alerter = createSecurityAlerter({
+      send: (a) => deliverAlert(formatAlert(a), { env: VAPID, sendPush, record: vi.fn(), event: a.event ?? a.kind }),
+    });
+    for (let i = 0; i < 10; i++) { alerter.failure(failure()); vi.advanceTimersByTime(30 * 1000); }
+    await alerter.idle();
+    vi.advanceTimersByTime(15 * MIN);
+    await alerter.idle();
+    expect(sendPush).toHaveBeenCalledTimes(2);
+    alerter.stop();
+    for (const l of quiet) l.mockRestore();
   });
 });

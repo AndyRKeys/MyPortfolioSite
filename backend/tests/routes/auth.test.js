@@ -80,15 +80,20 @@ describe('POST /auth/email/send — magic link find-or-create', () => {
     expect(sqls.some((sql) => /users|email_tokens/.test(sql))).toBe(false);
   });
 
-  // #684: the blocked request is audited with a masked email only, never the address
-  it('audits a non-admin request as auth.login_blocked with a masked email', async () => {
+  // #684 audited the blocked request with a masked email only. Owner decision
+  // (#549): the audit row now also keeps the full, normalised address for review
+  // (detail.email_full) — a deliberate change to the old "never the address"
+  // assertion. It is in that one query only; logs and alerts stay masked
+  // (auth-security-alerts.test.js).
+  it('audits a non-admin request as auth.login_blocked with the masked email, and the full address for review', async () => {
     const { pool } = vi.mocked(await import('../../db/pool.js'));
     pool.query.mockResolvedValueOnce({ rows: [{ count: 1 }] }); // rate limiter
-    await request(app).post('/auth/email/send').send({ email: 'attacker@evil.com' });
+    await request(app).post('/auth/email/send').send({ email: 'Attacker@Evil.com' });
     const insert = pool.query.mock.calls.find(([sql]) => /INSERT INTO audit_log/.test(sql));
     expect(insert[1][1]).toBe('auth.login_blocked');
-    expect(JSON.parse(insert[1][4])).toEqual({ method: 'email_magic_link', reason: 'not_admin_email', email: 'a***@e***.com' });
-    expect(JSON.stringify(pool.query.mock.calls)).not.toContain('attacker@evil.com');
+    expect(JSON.parse(insert[1][4])).toEqual({ method: 'email_magic_link', reason: 'not_admin_email', email: 'a***@e***.com', email_full: 'attacker@evil.com' });
+    const withAddress = pool.query.mock.calls.filter((c) => JSON.stringify(c).includes('attacker@evil.com'));
+    expect(withAddress).toEqual([insert]);
   });
 
   it('does not audit a blocked request for the admin email itself', async () => {

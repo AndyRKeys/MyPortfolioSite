@@ -143,7 +143,9 @@ function absoluteTime(dateStr) {
 // Login security events (#684): method, reason, masked email or limiter, and the IP
 function authSummary(r) {
   const d = r.detail || {};
-  const parts = [d.method, d.reason, d.email, d.limiter && `limit ${d.limiter}`, d.browser, r.ip && `IP ${r.ip}`]
+  // email_full (#549): a blocked request's submitted address, for the owner's review; escaped below
+  const submitted = typeof d.email_full === 'string' && d.email_full ? `submitted ${d.email_full}` : null;
+  const parts = [d.method, d.reason, d.email, submitted, d.limiter && `limit ${d.limiter}`, d.browser, r.ip && `IP ${r.ip}`]
     .filter((v) => typeof v === 'string' && v);
   return parts.length ? escapeHtml(parts.join(' · ')) : '';
 }
