@@ -79,7 +79,7 @@ test_template() {
   fi
   test_manifest "$scheme://localhost:$port"
   test_service_worker "$scheme://localhost:$port" "$version"
-  [ "$template"= nginx-portfolio.conf.template ] && test_www_redirect
+  [ "$template" = nginx-portfolio.conf.template ] && test_www_redirect
   stop_nginx; sleep 1
 }
 
