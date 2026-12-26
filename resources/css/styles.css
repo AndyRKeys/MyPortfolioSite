@@ -3987,3 +3987,6 @@ a.travel-card:visited {
 .privacy-notice #privacy-updated { text-align: center; }
 
 .footer-bottom .footer-privacy { margin-top: 0.4rem; }
+
+/* Login page Privacy link (#717 review): small, under the form */
+.login-privacy { font-size: 0.85rem; color: var(--color-text-muted); }

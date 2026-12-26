@@ -146,3 +146,26 @@ test('no page has a mailto: link (contact is through the form, #719)', () => {
   const found = pages.filter((p) => /href=["']mailto:/i.test(readFileSync(p, 'utf8'))).map((p) => relative(ROOT, p));
   assert.deepEqual(found, []);
 });
+
+// ── The login page, where people type an email, links to the notice (#717 review)
+test('the login page links to /privacy/', () => {
+  const html = readFileSync(join(ROOT, 'login', 'index.html'), 'utf8');
+  assert.match(html, /<p class="login-privacy"><a href="\/privacy\/">Privacy<\/a>/);
+});
+
+// ── The notice names everything the review found missing (#717 review)
+test('/privacy/ states the lawful basis and every recipient and store', () => {
+  const html = readFileSync(join(ROOT, 'privacy', 'index.html'), 'utf8').replace(/\s+/g, ' ');
+  for (const phrase of [
+    'legitimate interests',                 // UK GDPR lawful basis
+    'the page you came from',               // referer in nginx and pino-http lines
+    'GitHub',                               // homepage fetches api.github.com from the browser
+    'copies of pages you visited',          // service worker cache
+    'Home Assistant',                       // the owner's alert webhook
+    'Microsoft Outlook',                    // the mail provider (Microsoft Graph, RUNBOOK §6)
+    'IP addresses removed',                 // deploy-failure log captures
+  ]) assert.ok(html.includes(phrase), `missing: ${phrase}`);
+  // Failed logins store IP, method and reason; the browser goes only to the alert
+  const logins = html.match(/id="privacy-logins">(.*?)<\/li>/)[1];
+  assert.doesNotMatch(logins, /record your IP address and browser/);
+});

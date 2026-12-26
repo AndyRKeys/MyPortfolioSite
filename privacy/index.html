@@ -43,6 +43,8 @@
             <h3>Who runs this site</h3>
             <p>This is the personal website of Andrew Keys. I decide what it records and why.
                To ask about your data, use the <a href="/#contact-form-section">contact form</a>.</p>
+            <p id="privacy-basis">The law (UK GDPR) needs a reason for recording anything about you.
+               Here it is legitimate interests: keeping the site secure, and replying to messages you send.</p>
 
             <h3>No tracking</h3>
             <p>This site has no tracking or advertising cookies and no analytics, so there is no cookie banner.
@@ -50,28 +52,34 @@
             <ul>
                 <li>your light or dark theme choice</li>
                 <li>whether you turned the Christmas snow off</li>
-                <li>for a short time, any error report from the page that could not be sent yet</li>
+                <li>any error report from the page that could not be sent yet, until a later visit sends it</li>
+                <li>copies of pages you visited, so the site works offline</li>
             </ul>
             <p>The visit counter counts views of each page. It does not record who you are.</p>
 
             <h3>What is recorded, why, and for how long</h3>
             <ul class="privacy-list">
                 <li id="privacy-server-logs"><strong>Server logs.</strong>
-                    Every request to the site records your IP address, the page you asked for (including any search words) and your browser.
+                    Every request to the site records your IP address, the page you asked for,
+                    the page you came from (including any search words) and your browser.
                     This is for security: to spot and investigate attacks.
-                    Kept for up to 30 days.</li>
+                    Kept for up to 30 days.
+                    If an update to the site fails, a few dozen recent log lines, with IP addresses removed,
+                    are kept with that update's log to work out what went wrong.</li>
                 <li id="privacy-logins"><strong>Login attempts.</strong>
-                    Failed or blocked attempts to log in to the admin area record your IP address and browser.
+                    Failed or blocked attempts to log in to the admin area record your IP address,
+                    how you tried to log in and why it failed.
                     If you ask for a login link with an email address that isn't the owner's,
                     that email address is recorded in full.
                     This is to protect the site from break-ins. Kept for 90 days.
-                    The owner may also get an alert on their phone or by email,
-                    with the IP address, browser and a partly hidden email address.</li>
+                    The owner also gets an alert with the IP address, your browser and a partly hidden email address:
+                    as a push notification on their own devices, through their own Home Assistant,
+                    or by email through Microsoft Outlook.</li>
                 <li id="privacy-rate-limits"><strong>Rate limiting.</strong>
                     To stop abuse, the site counts requests from each IP address for a short time.
                     The record is deleted within about 3 hours.</li>
                 <li id="privacy-contact"><strong>Contact form.</strong>
-                    Your name, email address and message are sent to the owner's inbox so they can reply.
+                    Your name, email address and message are emailed to the owner's inbox through Microsoft Outlook, so they can reply.
                     The site itself does not store them; its server log notes only a partly hidden email address.
                     They stay in the inbox for as long as the owner needs them.</li>
                 <li id="privacy-errors"><strong>Error reports.</strong>
@@ -83,8 +91,12 @@
             </ul>
 
             <h3>Other services</h3>
-            <p>The site's fonts come from Google Fonts, so your browser asks Google's servers for them and Google sees your IP address.
-               The travel map loads its map pictures from OpenStreetMap, which sees your IP address in the same way.</p>
+            <p>Some parts of the site load from other companies' servers, which see your IP address:</p>
+            <ul id="privacy-other">
+                <li>the fonts, from Google Fonts (every page)</li>
+                <li>the homepage's GitHub panel, from GitHub</li>
+                <li>the travel map's pictures, from OpenStreetMap</li>
+            </ul>
 
             <h3>Your rights</h3>
             <p>You can ask for a copy of what the site holds about you, or ask for it to be deleted.

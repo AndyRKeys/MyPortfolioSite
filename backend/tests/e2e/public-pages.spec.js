@@ -328,6 +328,8 @@ test('/privacy/ loads with no console errors or CSP violations (#717)', async ({
   await expect(page.locator('#privacy-contact')).toContainText('does not store them');
   await expect(page.locator('main a[href="/#contact-form-section"]').first()).toBeVisible();
   await expect(page.locator('main a[href^="https://ico.org.uk/"]')).toBeVisible();
+  await expect(page.locator('#privacy-basis')).toContainText('legitimate interests');
+  await expect(page.locator('#privacy-other')).toContainText('GitHub');
   // No email address anywhere on the page
   expect(await page.locator('a[href^="mailto:"]').count()).toBe(0);
 });
@@ -347,6 +349,16 @@ test('every page footer links to /privacy/ (#717)', async ({ page, baseURL }) =>
 
   await page.goto(`${baseURL}/blog/`, { waitUntil: 'domcontentloaded' });
   await page.locator('footer a[href="/privacy/"]').click();
+  await expect(page).toHaveURL(`${baseURL}/privacy/`);
+});
+
+test('the login page has a small Privacy link next to the email form (#717)', async ({ page, baseURL }) => {
+  await mockErrorReports(page);
+  await page.goto(`${baseURL}/login/`, { waitUntil: 'domcontentloaded' });
+  const link = page.locator('#login-card .login-privacy a[href="/privacy/"]');
+  await expect(link).toBeVisible();
+  await expect(link).toHaveText('Privacy');
+  await link.click();
   await expect(page).toHaveURL(`${baseURL}/privacy/`);
 });
 
