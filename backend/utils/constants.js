@@ -64,6 +64,16 @@ export const PUSH_PAYLOAD_MAX_BYTES = 3000;
 export const PUSH_RATE_WINDOW_MS    = 60 * 1000; // 1 minute
 export const PUSH_RATE_LIMIT        = 30;
 
+// Push reminders (#549 part 3, utils/reminders.js). A push that reached no device
+// is retried on later ticks up to REMINDER_MAX_ATTEMPTS in all; the summary and
+// held events catch up for SUMMARY_CATCH_UP_MS after the summary time, same UK day.
+export const REMINDER_MAX_ATTEMPTS = 3;
+export const REMINDERS_PER_TICK    = 20;
+export const SUMMARY_CATCH_UP_MS   = 4 * 60 * 60 * 1000; // 4 hours
+export const SUMMARY_TITLES_MAX    = 3;
+export const REMINDER_TTL_S        = 3600;
+export const SUMMARY_TTL_S         = 4 * 3600;
+
 // ── GitHub ────────────────────────────────────────────────────────────────────
 
 // Repository (owner/name) used by the GitHub activity proxy and scheduler.
