@@ -263,7 +263,7 @@ The site registers a service worker (`sw.js`, scope `/`) so it installs as an ap
 - **Admin offline:** an admin navigation goes to the network only; offline it gets `offline.html` with the admin message. A cached admin page is never served, so logging out and going offline shows no admin data.
 - **Updates:** the cache is named `portfolio-<deploy commit>` (nginx writes the commit into `sw.js`). On activate the worker deletes every other `portfolio-*` cache and takes over open pages, so a deploy is picked up on the next load. `sw.js` and the manifest are served `Cache-Control: no-cache`.
 - **CSP:** no change. There is no `worker-src` or `manifest-src`, so both fall back to `default-src 'self'`; `sw.js`, `sw-rules.js` and the manifest are same-origin. `offline.html` has no inline script (`resources/js/offline.js`).
-- **Install prompt (D9):** the app is for the owner. Public pages swallow `beforeinstallprompt`; only the admin dashboard's **Install app** button prompts.
+- **Install prompt (D9):** the app is for the owner. Public pages swallow `beforeinstallprompt`; only the **Install app** button on the admin's Settings → This device card prompts.
 - **Checks:** `pwa.spec.js` (deploy, public-pages set) asserts the caches hold no admin page and no non-allow-listed API response; admin E2E I13 checks the same after a logged-in admin session.
 
 ---

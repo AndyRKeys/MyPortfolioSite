@@ -49,6 +49,18 @@
                 </div>
                 <p id="passkey-message" class="admin-message"></p>
             </div>
+
+            <!-- This device (#549): one section per feature; pwa.js fills the install section -->
+            <div id="device-card" class="admin-card device-card">
+                <h2 class="admin-card-title">This device</h2>
+                <p class="admin-card-intro">Install the admin as an app on this phone or computer.</p>
+                <div id="device-install" class="device-section">
+                    <p id="install-status" class="device-status" role="status">To install, open this page in Chrome on your phone, or use your browser's Install option.</p>
+                    <div id="install-actions" class="form-actions" hidden>
+                        <button id="install-app-btn" type="button" class="btn-primary">Install app</button>
+                    </div>
+                </div>
+            </div>
         </section>
     </main>
 

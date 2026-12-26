@@ -2255,30 +2255,57 @@ try {
     interact('Installable app — no admin page or non-public API response is cached',
       cacheState.forbidden.length === 0, `${cacheState.forbidden.length} of ${cacheState.count}: ${cacheState.forbidden.slice(0, 5).join(', ')}`);
 
+    // The dashboard has no install button: it lives on Settings → This device
     await page.goto(`${baseUrl}/admin/`, { waitUntil: 'networkidle0', timeout: 20000 });
-    const button = await page.evaluate(() => {
-      const btn = document.getElementById('install-app-btn');
-      return btn ? { hidden: btn.hidden && getComputedStyle(btn).display === 'none' } : null;
-    });
-    interact('Installable app — Install app button present and hidden (no install prompt in headless Chrome)',
-      button !== null && button.hidden, JSON.stringify(button));
+    interact('Installable app — the dashboard has no install button',
+      await page.$('#install-app-btn') === null);
 
-    // A stand-in for the browser's install offer: the button appears, and a
-    // click shows the saved prompt once and hides the button again
-    const offer = await page.evaluate(async () => {
+    const INSTALL_TEXT = {
+      installed: "Installed — you're using the app.",
+      ready: 'Ready to install on this device.',
+      dismissed: "Not installed — you can install it from Chrome's menu.",
+      unavailable: "To install, open this page in Chrome on your phone, or use your browser's Install option.",
+    };
+    const readCard = () => page.evaluate(() => {
+      const card = document.getElementById('device-card');
+      const btn = document.getElementById('install-app-btn');
+      return {
+        title: card && card.querySelector('h2.admin-card-title')?.textContent.trim(),
+        status: document.getElementById('install-status')?.textContent.trim(),
+        buttonShown: Boolean(btn && !btn.hidden && btn.offsetParent !== null),
+      };
+    });
+    // Headless Chrome fires no beforeinstallprompt: the card explains how to install
+    await page.goto(`${baseUrl}/admin/settings.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    const idle = await readCard();
+    interact('Installable app — Settings has the This device card, with no offer the install hint and no button',
+      idle.title === 'This device' && idle.status === INSTALL_TEXT.unavailable && !idle.buttonShown, JSON.stringify(idle));
+
+    // A stand-in for the browser's install offer (outcome given per run)
+    const offerInstall = (outcome) => page.evaluate(async (outcome) => {
       const event = new Event('beforeinstallprompt', { cancelable: true });
       window.e2eInstallPrompts = 0;
       event.prompt = () => { window.e2eInstallPrompts++; };
-      event.userChoice = Promise.resolve({ outcome: 'dismissed' });
+      event.userChoice = Promise.resolve({ outcome });
       window.dispatchEvent(event);
-      const btn = document.getElementById('install-app-btn');
-      const shown = !btn.hidden;
-      btn.click();
-      await new Promise((r) => setTimeout(r, 50));
-      return { prevented: event.defaultPrevented, shown, prompts: window.e2eInstallPrompts, hiddenAfter: btn.hidden };
-    });
-    interact('Installable app — an install offer shows the button; a click prompts once and hides it',
-      offer.prevented && offer.shown && offer.prompts === 1 && offer.hiddenAfter, JSON.stringify(offer));
+      return event.defaultPrevented;
+    }, outcome);
+    const prevented = await offerInstall('dismissed');
+    const ready = await readCard();
+    await page.click('#install-app-btn');
+    await page.waitForFunction((t) => document.getElementById('install-status').textContent.trim() === t, { timeout: 3000 }, INSTALL_TEXT.dismissed).catch(() => {});
+    const dismissed = { ...(await readCard()), prompts: await page.evaluate(() => window.e2eInstallPrompts) };
+    interact('Installable app — an offer shows Install app; a click prompts once, then "Not installed" with no button',
+      prevented && ready.buttonShown && ready.status === INSTALL_TEXT.ready
+        && dismissed.prompts === 1 && !dismissed.buttonShown && dismissed.status === INSTALL_TEXT.dismissed,
+      JSON.stringify({ prevented, ready, dismissed }));
+
+    await offerInstall('accepted');
+    await page.click('#install-app-btn');
+    await page.waitForFunction((t) => document.getElementById('install-status').textContent.trim() === t, { timeout: 3000 }, INSTALL_TEXT.installed).catch(() => {});
+    const accepted = await readCard();
+    interact('Installable app — an accepted offer shows "Installed" with no button',
+      accepted.status === INSTALL_TEXT.installed && !accepted.buttonShown, JSON.stringify(accepted));
     interact('Installable app — no console errors on the admin pages', consoleErrors.length === 0, consoleErrors.join('; '));
   } catch (e) {
     interact('Installable app', false, e.message);

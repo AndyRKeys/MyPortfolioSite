@@ -241,7 +241,7 @@ As an example of how the system works end-to-end:
 
 ### How does the installable app work? (#549)
 
-- `manifest.webmanifest` makes the site installable (scope `/`, opens on `/admin/`); every page links it, with `resources/js/pwa.js`, which registers `sw.js` and keeps the install prompt to the admin's **Install app** button
+- `manifest.webmanifest` makes the site installable (scope `/`, opens on `/admin/`); every page links it, with `resources/js/pwa.js`, which registers `sw.js` and keeps the install prompt to the **Install app** button on the admin's Settings → This device card
 - `sw.js` (a classic worker) follows the rules in `resources/js/sw-rules.js`: public pages and the public post/travel/AI blog reads are cached for offline, admin pages and anything sent with a login never are. nginx writes the deploy commit into `sw.js`, so each deploy gets a fresh cache. Details: `docs/SECURITY.md` → Service worker cache
 - These three root files are single-file mounts in both compose files, like `index.html`
 
