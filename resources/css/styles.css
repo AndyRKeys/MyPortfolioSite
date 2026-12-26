@@ -3972,7 +3972,7 @@ a.travel-card:visited {
 }
 
 .privacy-notice p,
-.privacy-notice li { line-height: 1.6; }
+.privacy-notice li { font-size: 1rem; line-height: 1.6; }
 
 .privacy-notice ul {
     list-style: disc;
