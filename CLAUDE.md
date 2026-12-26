@@ -112,7 +112,8 @@ Co-Authored-By: <actual model name> <noreply@anthropic.com>"
 
 # SECURITY work may run in parallel only when it doesn't overlap:
 # each security branch declares its files and behaviour up front;
-# no two share a file, and only one at a time may touch the shared
+# no two share a file (except adding own sections to docs, styles.css,
+# test-admin-e2e.js), and only one at a time may touch the shared
 # security core (routes/auth.js, middleware/authenticate.js,
 # utils/serviceToken.js, JWT/session/passkey handling, rate limiters,
 # nginx-security-headers.conf, .env/secret handling). Dev deploys and
