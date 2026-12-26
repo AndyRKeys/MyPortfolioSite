@@ -183,6 +183,26 @@ Every other protected route refuses both scopes with 403: deploys (for `test-run
 
 ---
 
+## Personal data recorded (#717)
+
+The public notice is [`/privacy/`](../privacy/index.html). What the site records about visitors, and how each limit is kept:
+
+| What | Where | Kept | Kept by |
+|---|---|---|---|
+| Every request: IP, page (with any search words), browser | nginx access log and the backend's request lines, in Docker's `json-file` logs | up to 30 days | `scripts/ops/log-retention.sh` (nightly, via `rotate-ops-logs.sh`); deploys recreate the containers anyway. RUNBOOK §2, "Server log age limit" |
+| Failed or blocked logins: IP, browser; the full email on a blocked magic-link request | `audit_log` (Activity page) | 90 days | hourly `[retention]` job (`backend/utils/dataRetention.js`), plus `pruneAuditLog()` at startup |
+| Rate limiting: IP | `rate_limits` | about 3 hours (the longest window is 1 hour) | hourly `[retention]` job |
+| Browser error reports: page address (query string stripped), error, a random per-page-load id; no IP | `client_errors` | 30 days | hourly `[retention]` job, plus `prune_client_errors` on each deploy |
+| Contact form: name, email, message | emailed to the owner; **not** stored in the database. The backend log notes the sender's email masked (`al***@example.com`) | the owner's inbox; masked email with the server logs | — |
+| All of the database above | nightly backups `~/backups/prod/` | 7 days (the newest three are always kept) | `scripts/backup/db-backup.sh` |
+| In the browser | `localStorage`: `theme`, `snow` (Christmas snow off), `errlog:buffer` (unsent error reports); the owner's `adminToken` only after logging in | until cleared | — |
+
+No tracking or advertising cookies and no analytics, so no cookie banner. Third parties that see a visitor's IP: Google Fonts (every page) and OpenStreetMap tiles (travel map). Login alerts (#684) send the owner the IP, browser and masked email.
+
+**Keep it true:** any change to what is recorded, or how long it is kept, updates `/privacy/` (and this table) in the same PR (docs/AI.md, Documentation Hygiene).
+
+---
+
 ## Rate Limiting
 
 The following routes are rate-limited using the `rate_limits` table (DB-backed — survives container restarts):

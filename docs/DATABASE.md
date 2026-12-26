@@ -195,6 +195,8 @@ DB-backed rate limiting for the API (`backend/middleware/postgresStore.js`). One
 
 **Logic:** Each request runs one upsert: it increments `count`, or resets it to 1 if the window has expired. The request is rejected once `count` passes the limit. If the database query fails, the request is allowed and the error is logged.
 
+**Retention (#717):** the limiter never deletes a row, so the hourly `[retention]` job (`backend/utils/dataRetention.js`) deletes rows whose `window_start` is over 2 hours old (the longest window is 1 hour, so no live window is touched; a deleted row just means the next request starts a new window, as it would anyway). An IP stays for about 3 hours at most.
+
 ---
 
 ## Indexes
@@ -223,7 +225,7 @@ DB-backed rate limiting for the API (`backend/middleware/postgresStore.js`). One
 
 ### `audit_log`
 
-Records admin actions with user, timestamp, action type, and structured context. Powers the admin activity dashboard (#155). Rows older than 90 days are deleted. Sensitive fields (tokens, passwords, hashes) are never stored in `detail`.
+Records admin actions with user, timestamp, action type, and structured context. Powers the admin activity dashboard (#155). Rows older than 90 days are deleted at startup and by the hourly `[retention]` job (`backend/utils/dataRetention.js`, #717), as `/privacy/` states. Sensitive fields (tokens, passwords, hashes) are never stored in `detail`.
 
 | Column | Type | Notes |
 |--------|------|-------|
@@ -236,7 +238,7 @@ Records admin actions with user, timestamp, action type, and structured context.
 | `ip` | `TEXT` | Client IP from `x-forwarded-for` or socket |
 | `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
 
-**Login security actions (#684):** `auth.login` (detail `{ method, browser }`, browser a short form like `Chrome on Windows`, used by the login alerts' "seen before" check), `auth.login_failed` (`{ method, reason }`), `auth.login_blocked` (a magic-link request for an email that isn't `ADMIN_EMAIL`: `{ method, reason: 'not_admin_email', email }`, the email masked as `j***@g***.com`, never the full address) and `auth.rate_limited` (`{ limiter, method, path }`, the first block per client per window on an `/api/auth/*` limiter). No schema change: the "seen before" lookup uses the `audit_log_user_id` index.
+**Login security actions (#684):** `auth.login` (detail `{ method, browser }`, browser a short form like `Chrome on Windows`, used by the login alerts' "seen before" check), `auth.login_failed` (`{ method, reason }`), `auth.login_blocked` (a magic-link request for an email that isn't `ADMIN_EMAIL`: `{ method, reason: 'not_admin_email', email }`, the email masked as `j***@g***.com`; since #549 part 2 the full submitted address is also kept in `detail.email_full` for the owner's review, as `/privacy/` states) and `auth.rate_limited` (`{ limiter, method, path }`, the first block per client per window on an `/api/auth/*` limiter). No schema change: the "seen before" lookup uses the `audit_log_user_id` index.
 
 **API:** `GET /api/audit?limit=50&type=<prefix|all|security>` — auth required. `security` returns the three login security actions above (`auth.login_failed`, `auth.login_blocked`, `auth.rate_limited`), not a prefix (#684).
 
@@ -266,7 +268,7 @@ Tracks every uploaded CV version with a timestamp. Only one row may have `is_cur
 
 ### `client_errors`
 
-Browser errors reported by `error-logger.js`. Query strings are stripped from URLs before storing (#567). Every deploy deletes rows older than 30 days (`prune_client_errors`) and logs how many, or warns with the database error if it fails.
+Browser errors reported by `error-logger.js`. Query strings are stripped from URLs before storing (#567). Every deploy deletes rows older than 30 days (`prune_client_errors`) and logs how many, or warns with the database error if it fails; the hourly `[retention]` job does the same between deploys (#717).
 
 | Column | Type | Notes |
 |--------|------|-------|

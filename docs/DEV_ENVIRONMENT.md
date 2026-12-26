@@ -161,6 +161,8 @@ bash ~/MyPortfolioSite-dev/scripts/deploy/deploy.sh --env dev
 
 Logs are written to `~/logs/dev-deploy.log` on the server.
 
+**Container log age limit (#717):** the dev containers' Docker logs are kept to 30 days too, by the prod checkout's nightly cron (`log-retention.sh enforce` covers `portfolio_dev` as well), so it needs this change on `main`. Until then, check by hand: `bash ~/MyPortfolioSite-dev/scripts/ops/log-retention.sh check`. See [RUNBOOK §2](RUNBOOK.md#2-check-logs), "Server log age limit".
+
 ### From the admin dashboard (any branch, #627)
 
 On `https://dev.andykeys.me:3001/admin/deploy.html`, pick a branch in the **Branch** dropdown (or choose *Other* and type one) and press **Deploy latest**. No SSH needed:

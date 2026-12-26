@@ -299,6 +299,39 @@ bash ~/MyPortfolioSite/scripts/ops/container-check.sh status-file; cat ~/logs/co
 bash ~/MyPortfolioSite/scripts/ops/container-check.sh --install-cron
 ```
 
+#### Server log age limit (#717)
+
+`/privacy/` promises that server logs (nginx's access log and the backend's request lines: IP address, page, browser) are kept for **up to 30 days**. They live in Docker's `json-file` logs (`x-logging` in `docker-compose.yml`: 20 MB × 5 files per container), which have no age option and are root-only under `/var/lib/docker/containers`, so they can't be trimmed without sudo. A container's log is deleted with the container, though, and every deploy recreates all of them (`docker compose down` + `up`).
+
+So `scripts/ops/log-retention.sh` keeps every container of `portfolio_prod` and `portfolio_dev` younger than the limit, by its creation time (a log can't hold a line older than its container): from **28 days** (two nights' margin) it recreates that project from its own compose file and `.env` (`docker compose up -d --force-recreate --no-build`, keeping nginx's `DEPLOY_VERSION`), as a deploy would, minus the build. The site is down for about 30 seconds while it does this, at 03:17, and only after 28 days without a deploy. It reads no log content, and looks only at containers labelled with those two compose projects and named `<project>-…`: never Ollama, the Claude session, Home Assistant or anything else.
+
+`rotate-ops-logs.sh` runs `log-retention.sh enforce` every night (the existing 03:17 cron, from the prod checkout, covering prod and dev). A failure makes that run fail, so the Stats page's **Log rotation** row goes red. No sudo and no new cron line.
+
+```bash
+# How old is each portfolio container? (read-only; exit 1 if any is over 30 days)
+bash ~/MyPortfolioSite/scripts/ops/log-retention.sh check
+
+# What would tonight's run do? (changes nothing)
+bash ~/MyPortfolioSite/scripts/ops/log-retention.sh enforce --dry-run
+
+# Last night's lines
+grep '\[log-retention\]' ~/logs/log-rotate.log | tail -20
+```
+
+Log lines: `[log-retention] ok mode=… containers=N recreated=N limit_days=30 recreate_after_days=28` when all is well; `WARN name=… age_days=…` from 28 days; `recreate project=…` and `recreated project=…` when it acts; `FAIL …` with a reason otherwise:
+
+| `FAIL` reason | Meaning | Fix |
+|---|---|---|
+| `name=… age_days=… limit_days=30` | A container is over the limit (logged before the recreate fixes it, or on `check`) | Nothing if the run then says `recreated`; else see the lines below it |
+| `reason=compose-up-failed` | The recreate failed; compose's own output is above it, prefixed | `docker compose -p <project> ps`; run a deploy for that environment |
+| `reason=compose-file-missing` / `no-compose-dir` | The compose file the containers were made from is gone | Run a deploy for that environment |
+| `reason=still-old-after-recreate` | A container the compose file doesn't manage (e.g. a leftover `…-run-…` one-off) | `docker rm <name>` |
+| `reason=docker-unreachable` | Docker isn't answering | `sudo systemctl status docker` |
+
+Settings (env, for a manual run): `LOG_MAX_DAYS` (30), `RECREATE_AFTER_DAYS` (28, must be below the limit), `LOG_RETENTION_PROJECTS` (`portfolio_prod portfolio_dev`). If you change the limit, change `/privacy/` in the same PR (`test-log-retention.sh` checks they match).
+
+The database side (login activity 90 days, rate-limit rows about 3 hours, browser error reports 30 days) is kept by the backend's hourly `[retention]` job (`backend/utils/dataRetention.js`): `docker compose logs backend | grep '\[retention\]'`.
+
 ---
 
 ### 3. Restart services

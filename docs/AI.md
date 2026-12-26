@@ -62,6 +62,8 @@ This applies to:
 
 The rule: **if the repo structure changes, the docs that describe that structure change in the same commit.**
 
+**Privacy notice (#717):** any change to what the site records about visitors (a new log field, table column, cookie, `localStorage` key, third-party request, alert content) or how long it keeps it updates `/privacy/` (`privacy/index.html`, with its "Last updated" date) and the table in `docs/SECURITY.md` → "Personal data recorded" in the same PR.
+
 ---
 
 ## Markdown List Conventions
