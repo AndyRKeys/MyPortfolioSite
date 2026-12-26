@@ -535,6 +535,12 @@ ul.nav {
 }
 
 .admin-card-title::after { display: none; }
+/* Intro line under a card title; Settings → This device card, one .device-section per feature (#549) */
+.admin-card-intro { color: var(--color-text-secondary); margin-bottom: 1rem; }
+.device-section + .device-section { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--color-border); }
+.device-status { margin-bottom: 0; }
+.device-section .form-actions { margin-top: 1rem; }
+.device-section .form-actions[hidden] { display: none; }
 
 .saved-list-title {
     font-size: 1rem;

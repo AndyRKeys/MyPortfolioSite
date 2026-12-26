@@ -242,11 +242,29 @@ The owner is told when someone tries to log in to the admin console. Code: `back
 
 nginx serves the public site straight from disk, so **anything mounted into its web root is public**. Since #560 (2026-12-20 incident, see `docs/INCIDENTS.md`):
 
-- `docker-compose.yml` / `docker-compose.local.yml` mount only `index.html` and the public page directories (`admin`, `ai-blog`, `blog`, `github`, `login`, `resources`, `search`, `setup`, `travel`) plus the uploads volume. **Never mount the repo root (`.`) into nginx.** It holds `.env`, `.git` and backend source. A new top-level public page directory must be added to both compose files.
+- `docker-compose.yml` / `docker-compose.local.yml` mount only `index.html`, `manifest.webmanifest`, `manifest.dev.webmanifest`, `sw.js`, `offline.html` (#549) and the public page directories (`admin`, `ai-blog`, `blog`, `github`, `login`, `resources`, `search`, `setup`, `travel`) plus the uploads volume. **Never mount the repo root (`.`) into nginx.** It holds `.env`, `.git` and backend source. A new top-level public page directory or root file must be added to both compose files.
 - The nginx templates keep fail-closed deny rules as a backstop. Dot-paths (except `/.well-known/acme-challenge/`), `backend|scripts|docs|tests|node_modules`, and internal file types (`.md`, `.yml`, `.sh`, `.env`, `.sql`, `.template` …) return 404. They are regex locations, so they must stay above the caching regexes; `/api/` is `^~` so they never apply to API paths.
 - `scripts/tests/test-regression.sh` asserts on every deploy that internal paths return 404, using HEAD requests only so a failure can't copy file contents into the deploy log.
 
 If `.env` is ever exposed, treat every secret in it as stolen and rotate them all: `docs/RUNBOOK.md` §8.
+
+---
+
+## Service worker cache (#549)
+
+The site registers a service worker (`sw.js`, scope `/`) so it installs as an app and public pages work offline. A cache on the owner's phone is a copy of whatever the worker stored, so it stores only public reads, and **never anything that needs a login**. The rules are one pure file, `resources/js/sw-rules.js`, tested case by case in `scripts/tests/test-sw-rules.mjs`.
+
+- **Never cached:** any `/admin/` page, any request with an `Authorization` header, any non-GET, any `Range` request, any cross-origin request, any response that isn't a full same-origin `200`, and every `/api/` path not on the allow-list. For writes, authenticated calls, `Range` (video) and other sites the worker doesn't call `respondWith` at all, so the browser handles them exactly as it would without a worker.
+- **Allow-list (D8), exact shapes only:** `GET /api/posts`, `/api/travel`, `/api/ai-blog` (any query string), and `GET /api/posts|travel|ai-blog/<key>` where `<key>` matches `^[A-Za-z0-9-]+$` (checked before decoding, so `%2F` and `.` fail) and isn't `all`, `admin`, `schedule` or `generate`. `/uploads/` files are cached as static files. Allowed API reads are network-first: the cached copy is used only when the network fails. These routes return only published content to a request without a token, and a request with one is never cached.
+- **Paths are judged as nginx sees them:** nginx merges repeated slashes and decodes `%xx`, so `//admin/posts.html` or `/%61dmin/` reach the admin. Any path that changes when normalised (or can't be decoded) is never cached: a navigation is treated as an admin page, anything else as network-only.
+- **Tokens, login and search:** a page whose address has a `token` query parameter (legacy `/login/?token=` magic links) is never stored. `/login/` and `/search/` are never stored at all, since neither works offline.
+- **Strategies:** only `?v=<commit>` files and the manifest are stale-while-revalidate. Unversioned files (module imports, images, uploads) are network-first, with the cached copy used only offline, so a deploy never mixes old and new code. Cache writes happen after the response is handed over, and a failed write (full disk or quota) is ignored rather than treated as offline.
+- **Rollback:** if a fetched page no longer loads `/resources/js/pwa.js` (the site was rolled back past #549), the worker deletes its caches and unregisters. `scripts/config/sw-tombstone.js` does the same when served at `/sw.js` (RUNBOOK §14).
+- **Admin offline:** an admin navigation goes to the network only; offline it gets `offline.html` with the admin message. A cached admin page is never served, so logging out and going offline shows no admin data.
+- **Updates:** the cache is named `portfolio-<deploy commit>` (nginx writes the commit into `sw.js`). On activate the worker deletes every other `portfolio-*` cache and takes over open pages, so a deploy is picked up on the next load. `sw.js` and the manifest are served `Cache-Control: no-cache`.
+- **CSP:** no change. There is no `worker-src` or `manifest-src`, so both fall back to `default-src 'self'`; `sw.js`, `sw-rules.js` and the manifest are same-origin. `offline.html` has no inline script (`resources/js/offline.js`).
+- **Install prompt (D9):** the app is for the owner. Public pages swallow `beforeinstallprompt`; only the **Install app** button on the admin's Settings → This device card prompts.
+- **Checks:** `pwa.spec.js` (deploy, public-pages set) asserts the caches hold no admin page and no non-allow-listed API response; admin E2E I13 checks the same after a logged-in admin session.
 
 ---
 

@@ -1,0 +1,51 @@
+# Installable app and offline (#549): the service worker's cache rules and the
+# install tags on every page. Plain node:test, no dependencies to install.
+name: PWA
+
+on:
+  pull_request:
+    paths:
+      - 'resources/js/**'
+      - 'sw.js'
+      - 'offline.html'
+      - 'manifest.webmanifest'
+      - '**.html'
+      - 'scripts/tests/test-sw-rules.mjs'
+      - 'scripts/tests/test-pwa-pages.mjs'
+      - 'scripts/tests/test-sw-tombstone.mjs'
+      - 'docs/RUNBOOK.md'
+      - 'scripts/config/**'
+      - '.github/workflows/pwa.yml'
+  push:
+    branches: [dev, main]
+    paths:
+      - 'resources/js/**'
+      - 'sw.js'
+      - 'offline.html'
+      - 'manifest.webmanifest'
+      - '**.html'
+      - 'scripts/tests/test-sw-rules.mjs'
+      - 'scripts/tests/test-pwa-pages.mjs'
+      - 'scripts/tests/test-sw-tombstone.mjs'
+      - 'docs/RUNBOOK.md'
+      - 'scripts/config/**'
+      - '.github/workflows/pwa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - name: Service worker cache rules
+        run: node --test scripts/tests/test-sw-rules.mjs
+      - name: Manifest and install tags on every page
+        run: node --test scripts/tests/test-pwa-pages.mjs
+      - name: Tombstone worker for a rollback past #549
+        run: node --test scripts/tests/test-sw-tombstone.mjs

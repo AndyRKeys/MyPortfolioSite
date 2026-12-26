@@ -77,8 +77,55 @@ test_template() {
   else
     fail "the versioned stylesheet address does not serve the stylesheet"
   fi
+  if [ "$template" = nginx-portfolio.conf.template ]; then
+    test_manifest "$scheme://localhost:$port" manifest.webmanifest "Andy Keys"
+  else
+    test_manifest "$scheme://localhost:$port" manifest.dev.webmanifest "AK dev"
+  fi
+  test_service_worker "$scheme://localhost:$port" "$version"
   [ "$template" = nginx-portfolio.conf.template ] && test_www_redirect
   stop_nginx; sleep 1
+}
+
+# The web app manifest (#549): its own type, always revalidated, with the
+# security headers (a location that sets add_header must re-include them, #564).
+# Prod serves manifest.webmanifest; dev and local serve manifest.dev.webmanifest
+# at the same address, so the dev app installs orange as "AK dev".
+# test_manifest <base url> <file expected> <short_name expected>
+test_manifest() {
+  local headers
+  headers=$(curl -skf -D - -o "$WORK/manifest.out" "$1/manifest.webmanifest") || { fail "manifest is not served"; return; }
+  if grep -q "\"short_name\": \"$3\"" "$WORK/manifest.out" && cmp -s "$WORK/manifest.out" "$ROOT/$2"; then
+    pass "/manifest.webmanifest is $2 (short_name $3)"
+  else
+    fail "/manifest.webmanifest is not $2: $(grep -o '"short_name": "[^"]*"' "$WORK/manifest.out")"
+  fi
+  if grep -qi '^content-type: application/manifest+json' <<< "$headers" \
+     && grep -qi '^cache-control: no-cache' <<< "$headers" \
+     && grep -qi '^content-security-policy:' <<< "$headers"; then
+    pass "manifest served as application/manifest+json, no-cache, with security headers"
+  else
+    fail "manifest headers wrong: $(grep -iE '^(content-type|cache-control|content-security-policy):' <<< "$headers" | cut -c1-60 | tr '\r\n' '  ')"
+  fi
+}
+
+# The service worker (#549): nginx writes the deploy version into its first
+# line, and the browser must always revalidate it so a deploy is picked up
+test_service_worker() {
+  local headers first
+  headers=$(curl -skf -D - -o "$WORK/sw.out" "$1/sw.js") || { fail "sw.js is not served"; return; }
+  first=$(head -n 1 "$WORK/sw.out")
+  if [ "$first" = "const DEPLOY_VERSION = '$2';" ] && ! grep -q '__DEPLOY_VERSION__' "$WORK/sw.out"; then
+    pass "sw.js carries the deploy version ($2)"
+  else
+    fail "sw.js first line is '$first', expected version $2"
+  fi
+  if grep -qi '^cache-control: no-cache' <<< "$headers" && grep -qi '^content-security-policy:' <<< "$headers" \
+     && grep -qiE '^content-type: (application|text)/javascript' <<< "$headers"; then
+    pass "sw.js served as JavaScript, no-cache, with security headers"
+  else
+    fail "sw.js headers wrong: $(grep -iE '^(content-type|cache-control):' <<< "$headers" | tr '\r\n' '  ')"
+  fi
 }
 
 # The prod template (DOMAIN=localhost here) sends www and plain HTTP to
