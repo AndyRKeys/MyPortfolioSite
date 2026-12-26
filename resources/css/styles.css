@@ -264,6 +264,27 @@ header h2:first-of-type {
     opacity: 0.9;
 }
 
+/* ── Header home link (#714)
+   The A|K logo and the Andy | Keys name link to /, on every page. The link
+   takes everything from its heading, so the header looks the same in light,
+   dark and the Christmas theme; only the cursor and the focus ring are new. */
+.header-home,
+.header-home:visited,
+.header-home:hover,
+.header-home:active {
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.header-home:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 4px;
+    border-radius: 2px;
+}
+
 section {
     padding: 40px 20px;
     margin-top: 0;
