@@ -377,6 +377,7 @@ for path in /.env /.env.example /.git/HEAD /.git/config /docker-compose.yml \
 done
 check "HEAD / still serves the homepage (200)" HEAD "$BASE_URL/" 200 "" -I
 check "HEAD /resources/js/config.js still served (200)" HEAD "$BASE_URL/resources/js/config.js" 200 "" -I
+check "HEAD /privacy/ serves the privacy notice (200; its folder is mounted, #717)" HEAD "$BASE_URL/privacy/" 200 "" -I
 
 # ── Versioned styles and scripts (#612) ───────────────────────────────────────────
 # Stylesheets are cached for a year, so a link without ?v=<commit> leaves

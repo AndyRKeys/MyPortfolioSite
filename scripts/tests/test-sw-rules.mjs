@@ -117,7 +117,7 @@ test('navigations under /admin/ are admin pages', () => {
 });
 
 test('other same-origin navigations are public pages', () => {
-  expectAll([nav('/'), nav('/blog/'), nav('/blog/post.html?slug=x'), nav('/offline.html'), nav('/administrator/')], 'public-page');
+  expectAll([nav('/'), nav('/blog/'), nav('/blog/post.html?slug=x'), nav('/offline.html'), nav('/privacy/'), nav('/administrator/')], 'public-page');
 });
 
 test('non-navigation fetches of pages are not cached', () => {

@@ -117,3 +117,32 @@ test('the dev manifest is the prod one with a dev name, orange theme and dev ico
   }
   assert.equal(pngSize(join(ROOT, 'resources/img/icons/apple-touch-icon-dev.png')), '180x180');
 });
+
+// ── Every top-level page folder is served (#717): nginx's web root is a list of
+// mounts, so a new page folder missing from it is a 404 on the server only
+test('every top-level page folder is mounted into nginx in both compose files', () => {
+  const folders = readdirSync(ROOT, { withFileTypes: true })
+    .filter((e) => e.isDirectory() && !SKIP_DIRS.has(e.name) && existsSync(join(ROOT, e.name, 'index.html')))
+    .map((e) => e.name);
+  assert.ok(folders.includes('privacy'), 'the privacy page folder exists');
+  for (const file of ['docker-compose.yml', 'docker-compose.local.yml']) {
+    const compose = readFileSync(join(ROOT, file), 'utf8');
+    const missing = folders.filter((f) => !compose.includes(`- ./${f}:/usr/share/nginx/html/${f}:ro`));
+    assert.deepEqual(missing, [], `${file} mounts every page folder`);
+  }
+});
+
+// ── Privacy link in every footer (#717), and no email address on the site (#719)
+test('every page with a footer links to /privacy/', () => {
+  const missing = pages
+    .map((p) => [relative(ROOT, p), readFileSync(p, 'utf8')])
+    .filter(([, html]) => /<footer[\s>]/.test(html))
+    .filter(([, html]) => !/<footer[\s\S]*<a href="\/privacy\/">Privacy<\/a>[\s\S]*<\/footer>/.test(html))
+    .map(([name]) => name);
+  assert.deepEqual(missing, []);
+});
+
+test('no page has a mailto: link (contact is through the form, #719)', () => {
+  const found = pages.filter((p) => /href=["']mailto:/i.test(readFileSync(p, 'utf8'))).map((p) => relative(ROOT, p));
+  assert.deepEqual(found, []);
+});
