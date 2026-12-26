@@ -720,7 +720,7 @@ docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB
 
 ### 11. Nightly AI blog drafts (#605)
 
-The backend generates an AI dev blog draft once a day (never published automatically) from the git commits and merged PRs since the last run. Control it on the admin **AI Dev Blog** page, **Nightly AI drafts** card: a switch and a daily time in UK time. Save takes effect straight away (the job is rescheduled in-process, no restart) and survives restarts and deploys. Dev and prod are set separately (each site's own database).
+The backend generates an AI dev blog draft once a day (never published automatically) from the git commits and merged PRs of the whole UK day it runs on, plus anything older since the last successful run (a missed or failed night, at most 7 days). Control it on the admin **AI Dev Blog** page, **Nightly AI drafts** card: a switch and a daily time in UK time. Save takes effect straight away (the job is rescheduled in-process, no restart) and survives restarts and deploys. Dev and prod are set separately (each site's own database).
 
 **Which setting wins:** `AI_BLOG_SCHEDULE` in `.env` is only the starting value. Until something is saved in the portal, a once-a-day value (`59 23 * * *`) means on at 23:59 UK time, and `off`, empty, invalid or any other pattern means off. Once saved, the portal settings always win and `.env` is ignored. The card says which one is in use. To go back to the `.env` value, delete the two saved keys (below) and restart the backend.
 
@@ -737,7 +737,61 @@ SQL
 docker compose logs backend | grep '\[ai-drafts\]' | tail -20
 ```
 
-**Logs to grep** (`[ai-drafts]`): `schedule loaded from db|env` and `job scheduled` (boot, with the time and next run), `setting changed by admin` and `rescheduled` (a save), `run started` (with the activity window), `activity collected`, `run finished — draft saved` / `— no git or PR activity`, `run skipped — switched off`, `run skipped — could not read settings from db`, `run failed — draft was not saved` (with the error), `could not record the run result`.
+**Where the commits come from (#682):** `/repo` in the backend container is the site's own checkout (`main` on prod), so each run first runs `git fetch --quiet --no-tags origin +refs/heads/dev:refs/remotes/origin/dev` and reads the commits from `origin/dev`. That way prod drafts include the day's work on `dev`, not just what has been released. The fetch only updates `origin/dev` and `FETCH_HEAD`; it never checks out, resets or changes the working tree or the current branch. git runs as the repo's owner, like the Deploy page's fetch (#627), so nothing in `.git` ends up owned by root. If the fetch or reading `origin/dev` fails (no network, GitHub down, a 30-second timeout, root-owned files in `.git`), the run warns `[ai-drafts] could not read origin/dev — falling back to the local checkout` with the step and reason, and uses the local `HEAD` log instead, so a draft is still written. Merged PR titles come from the GitHub API as before.
+
+```bash
+# Which source the last runs used, and how many commits each found
+docker compose logs backend | grep '\[ai-drafts\] activity collected' | tail -5
+# expected: "... — N commit(s) from origin/dev, M merged PR(s)"; "from local" means the fetch failed (see the warning just before it)
+docker compose logs backend | grep '\[ai-drafts\] could not read origin/dev' | tail -5
+```
+
+**Logs to grep** (`[ai-drafts]`): `schedule loaded from db|env` and `job scheduled` (boot, with the time and next run), `setting changed by admin` and `rescheduled` (a save), `run started — trigger=schedule|button` (with the activity window), `draft now started by admin` / `draft now finished — result=…` / `draft now refused — a run is already in progress` / `switched off, but Draft now runs anyway` (#696), `day number — N=… source=origin/dev|local|none`, `small day — asking for a short post`, `dev days: could not read origin/dev — falling back to the local checkout`, `activity collected — N commit(s) from origin/dev|local|none, M merged PR(s)`, `could not read origin/dev — falling back to the local checkout` (with `step` and `reason`), `local git log failed — skipping commit context`, `run finished — draft saved` / `— no git or PR activity`, `run skipped — switched off`, `run skipped — could not read settings from db`, `run failed — draft was not saved` (with the error), `could not record the run result`.
+
+**Titles and the list (#682):** a draft whose reply opened with a `---` line used to be titled `---`; the parser now skips leading `---` and blank lines and never uses a dashes-only title (with no title at all, the run names it `Dev Session — <first commit subject>`). The admin **All entries** list shows a two-line plain-text preview of each post under its title, so you can see what a draft says without opening it.
+
+**Draft now (#696):** the **Draft now** button on the same card runs the job straight away, the same way the nightly run does (fetch `dev`, the commits and merged PRs of the whole UK day plus anything older left uncovered, generate, save an unpublished draft). It runs even when the switch is off: the switch only controls the schedule. Every run starts at UK midnight at the latest, so a Draft now at 10:00 doesn't shorten the nightly run, and deleting the day's draft then pressing Draft now redoes the whole day (it saves a second draft if the first wasn't deleted). One run at a time: while a run (timer or button) is going, the button gets 409 and starts nothing. The route (`POST /api/ai-blog/schedule/run-now`, audited `ai_blog.draft_now`) answers 202 at once, because generation can take minutes (Ollama up to `AI_GENERATE_TIMEOUT_MS`, 150 s by default, then the same again for the Anthropic fallback) and nginx would give up waiting; the card polls `GET /api/ai-blog/schedule` (`running`) every 5 s and shows the result, giving up after 15 minutes. If the card says it is still running, check the logs:
+
+```bash
+# Draft now: who started it, how it ended
+docker compose logs backend | grep -E '\[ai-drafts\] (draft now|run started|run finished|run failed|day number)' | tail -10
+# expected: "draft now started by admin", "run started — trigger=button", "day number — N=41 source=origin/dev", "run finished — draft saved …", "draft now finished — result=saved"
+```
+
+**Day numbers (#696):** a dev day is any UK date (Europe/London, committer date) with a commit on `dev`. Day N is the number of distinct dev days on `origin/dev` up to and including the day the post covers, read from git each time (nothing is stored), so dev and prod always agree (2026-12-26 is Day 41). The backend sets the number: the title is `Day N — <the model's short description>` and the slug `ai-dev-day-N-<YYYY-MM-DD>`; any number the model writes is dropped. A nightly or Draft now draft is numbered and dated for the latest dev day in its window (normally the run's own date). Generate with AI uses today's number. A day with one or two commits gets a short "small day" post. If git can't be read, or the day has no commit on `dev` yet, the title has no `Day N` (never a guessed one) and `[ai-drafts] day number — N=none source=… (reason …)` says why. To see the numbers git gives:
+
+```bash
+# Day number for a date, from origin/dev, as the backend works it out
+docker compose exec -T backend node --input-type=module -e "import { readDevDays, dayNumberFor } from './utils/aiDraftsCommits.js'; const h = await readDevDays(); console.log(h.source, h.days.length, dayNumberFor('2026-12-26', h.days))"
+# expected (2026-12-26): origin/dev 41 41 — or later counts as more dev days pass
+```
+
+**One-off: fill the missing dev days and renumber the series (#697).** The regenerated series (seeded 2026-12-25) skipped five commit days (2026-05-26, 07-02, 07-12, 07-16, 07-29), so every post from 2026-05-27 is numbered too low. `backend/scripts/ai-blog-dev-days.js` fixes that: it writes an unpublished small-day draft for each dev day between the first and last series post that has none (from that day's commits, Ollama first, then Anthropic), and renumbers the title's `Day N` and the slug of series posts (`ai-dev-day-<N>-<YYYY-MM-DD>` only) to the real numbers. Other AI blog posts are never touched (e.g. `day-24-wrapping-up-holiday-release` or `pairing-with-claude`: delete those by hand). It is a dry run unless given `--apply`. It refuses (writes nothing, lists the rows, exits 1) if any post it would change is published, two series posts share a date or a slug is taken, and refuses with exit 2 if it can't read `origin/dev`. All drafts are generated first, then everything is written in one transaction. A second run plans nothing. **Run it on dev first, then on prod after the release that contains it.** On prod, publish nothing past Day 16 until it has run.
+
+```bash
+# Prod: cd ~/MyPortfolioSite (dev: cd ~/MyPortfolioSite-dev, and skip the backup)
+cd ~/MyPortfolioSite
+# 1. Backup first (prod): the nightly backup script, run now; check it ends without [db-backup] ERROR
+./scripts/backup/db-backup.sh && ls -lt ~/backups/prod/ | head -3
+# 2. Dry run: prints the plan, changes nothing
+docker compose exec -T backend node scripts/ai-blog-dev-days.js
+# expected: "dev days on origin/dev: 41 …" (or more), 5 INSERT lines (Day 17 2026-05-26, Day 25 07-02, Day 30 07-12,
+# Day 32 07-16, Day 35 07-29), RENAME lines Day 17 → 18 … Day 35 → 40, then
+# "plan — inserts=5 renames=19 skipped=0 blocked=0 conflicts=0" and "dry run — nothing changed"
+# 3. Apply (a few minutes: five AI generations, then one transaction)
+docker compose exec -T backend node scripts/ai-blog-dev-days.js --apply
+# expected: five "generating small-day draft Day N …" lines, then "applied — inserted=5 renamed=19"
+# 4. Run again: nothing left to do
+docker compose exec -T backend node scripts/ai-blog-dev-days.js
+# expected: "plan — inserts=0 renames=0 …" and "nothing to do — the series already matches the dev days"
+# 5. Check the series
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+SELECT post_date, slug, title, published_at IS NOT NULL AS published
+  FROM posts WHERE post_type = 'ai-blog' AND slug LIKE 'ai-dev-day-%' ORDER BY post_date;
+SQL
+```
+
+If it stops with `refusing: N published post(s) would change`, unpublish those posts in the admin AI Dev Blog page (or fix them by hand) and run it again. If the AI generation fails (`failed — nothing written: No AI provider available …`), start Ollama or set `ANTHROPIC_API_KEY` and run it again. To undo an applied run, restore the backup from step 1 (docs/BACKUP.md).
 
 **The Stats page row** reads the same settings: **Off** when switched off, grey **No information** until the first run while on, **OK** after a saved draft or a run with no activity, red **Failed** after a failed run (usually no AI provider: Ollama down and no `ANTHROPIC_API_KEY`). Switch it off in the portal if a site has no AI provider.
 

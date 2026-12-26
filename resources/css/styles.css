@@ -2158,6 +2158,24 @@ details.deploy-run + details.deploy-run {
     color: var(--color-text-muted);
 }
 
+/* AI Dev Blog admin list: a two-line text preview under each title (#682) */
+.ai-blog-row-info {
+    flex: 1 1 20rem;
+    min-width: 0;
+}
+
+.ai-blog-preview {
+    margin: 0.25rem 0 0;
+    font-size: 0.85rem;
+    color: var(--color-text-secondary);
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+}
+
 /* ── Blog (Issue #7) ──────────────────────────────────────────────────────── */
 
 .posts-list {
@@ -2742,6 +2760,21 @@ details.deploy-run + details.deploy-run {
 
 .admin-card input[type="time"] {
     max-width: 10rem;
+}
+
+/* Draft now (#696): the button, what it does, and how the run ended */
+.ai-drafts-run {
+    margin: 1rem 0 0.5rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--color-border);
+}
+
+.ai-drafts-run #ai-drafts-run-note {
+    margin-top: 0.5rem;
+}
+
+.ai-drafts-run #ai-drafts-run-result .btn-small {
+    margin-left: 0.5rem;
 }
 
 /* ── Login divider ──────────────────────────────────────────────────────────── */

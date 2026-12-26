@@ -110,12 +110,12 @@ MyPortfolioSite/
 backend/
 ├── server.js               ← Startup: env validation, migrations, listen, shutdown
 ├── app.js                  ← Express app: middleware and route registration
-├── scheduler.js            ← Nightly AI blog drafts (switch and time in app_settings, #605); also registers the Workspace routines job (utils/routinesJob.js, #552)
+├── scheduler.js            ← Nightly AI blog drafts (switch and time in app_settings, #605; commits from origin/dev via utils/aiDraftsCommits.js, #682; Draft now button and real Day N numbers, #696); also registers the Workspace routines job (utils/routinesJob.js, #552)
 ├── routes/
 │   ├── auth.js             ← WebAuthn, JWT, magic links (complex)
 │   ├── posts.js            ← Blog CRUD
 │   ├── travel.js           ← Travel CRUD, bulk photos, import
-│   ├── ai-blog.js          ← AI dev blog CRUD and generation
+│   ├── ai-blog.js          ← AI dev blog CRUD, generation, nightly drafts schedule and Draft now (#696)
 │   ├── contact.js          ← Contact form with email
 │   ├── deploy.js           ← Queue deploys and rollbacks, status, log stream
 │   ├── upload.js           ← Photo and video upload, processing status
