@@ -253,9 +253,11 @@ The service worker's cache rules and the install tags run on GitHub for every PR
 
 ```bash
 # What the worker may cache (resources/js/sw-rules.js): every allowed and refused shape. Node 22 or later.
-node --test scripts/tests/test-sw-rules.mjs    # expect: pass 14, fail 0
+node --test scripts/tests/test-sw-rules.mjs    # expect: pass 17, fail 0
 # Every page's head block (manifest, theme-color, icons, pwa.js) and the manifest's fields and icon sizes
 node --test scripts/tests/test-pwa-pages.mjs   # expect: pass 5, fail 0
+# The tombstone worker for a rollback past #549 (scripts/config/sw-tombstone.js), and that RUNBOOK §14 explains it
+node --test scripts/tests/test-sw-tombstone.mjs   # expect: pass 2, fail 0
 ```
 
 In the browser: `backend/tests/e2e/pwa.spec.js` runs in the deploy's `test:public-pages` set (below), and admin E2E I13 checks a logged-in admin session. Two regression checks (below) cover what nginx serves.
@@ -385,7 +387,7 @@ Two scripts have been migrated from Puppeteer to **Playwright** (#527 — proof-
 
 **Post detail pages (#648).** `post-detail-pages.spec.js` opens `/blog/post/`, `/ai-blog/post/` and `/travel/post/` with every `/api/` call answered by the test (nothing reaches a backend; map tiles are answered empty) and checks the tab title, both headings, the date (`post_date`, then `published_at`, empty when missing or unreadable), the rendered Markdown with `<script>` removed, the travel location, notes, gallery and map, and that a 404, a 500 or a missing `slug` / `id` shows the "not found" message. It also fails on any unhandled JS error or CSP violation. 15 cases, each in Chromium and Firefox. The expected values were recorded from the pages before they shared `utils/postDetailPage.js`. `[DEV] ` from `dev-env.js` is ignored in the tab title.
 
-**Installable app (#549).** `pwa.spec.js` needs a working service worker. Chromium refuses to register one on a certificate error even with `ignoreHTTPSErrors` (the deploy uses `https://nginx`, whose certificate names the real host), so this spec alone launches Chromium with `--ignore-certificate-errors`; Firefox registers without it. Playwright's offline mode in Firefox fails requests before the worker sees them, so the four offline tests run in Chromium only (skipped, with the reason, in Firefox). One test checks that `page.route` still answers `POST /api/debug/errors` while the worker controls the page: the worker leaves writes to the browser, and if it ever answered them itself, headless noise would reach `client_errors`.
+**Installable app (#549).** `pwa.spec.js` needs a working service worker. Chromium refuses to register one on a certificate error even with `ignoreHTTPSErrors` (the deploy uses `https://nginx`, whose certificate names the real host), so this spec alone launches Chromium with `--ignore-certificate-errors`; Firefox registers without it. Playwright's offline mode in Firefox fails requests before the worker sees them, so the four offline tests run in Chromium only (skipped, with the reason, in Firefox). Review fixes (#549) added Chromium checks: an older cached copy of an unversioned module import (`config.js`) is not used online; a cache write that fails (stubbed inside the worker) never turns an online page or `/api/posts` into the offline reply; a page that no longer loads `pwa.js` (rewritten by `context.route`) makes the worker unregister and delete its caches. One more check, run in both browsers, is that `?token=` addresses, `/login/` and `/search/` are never cache keys. One test checks that `page.route` still answers `POST /api/debug/errors` while the worker controls the page: the worker leaves writes to the browser, and if it ever answered them itself, headless noise would reach `client_errors`.
 
 **Christmas theme (#664).** `christmas-theme.spec.js` uses `?christmas=1` / `?christmas=0` to force the theme on or off, so it passes in any month. To see it by hand outside December, open any public page with `?christmas=1`.
 

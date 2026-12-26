@@ -12,6 +12,8 @@ on:
       - '**.html'
       - 'scripts/tests/test-sw-rules.mjs'
       - 'scripts/tests/test-pwa-pages.mjs'
+      - 'scripts/tests/test-sw-tombstone.mjs'
+      - 'docs/RUNBOOK.md'
       - 'scripts/config/**'
       - '.github/workflows/pwa.yml'
   push:
@@ -24,6 +26,8 @@ on:
       - '**.html'
       - 'scripts/tests/test-sw-rules.mjs'
       - 'scripts/tests/test-pwa-pages.mjs'
+      - 'scripts/tests/test-sw-tombstone.mjs'
+      - 'docs/RUNBOOK.md'
       - 'scripts/config/**'
       - '.github/workflows/pwa.yml'
   workflow_dispatch:
@@ -43,3 +47,5 @@ jobs:
         run: node --test scripts/tests/test-sw-rules.mjs
       - name: Manifest and install tags on every page
         run: node --test scripts/tests/test-pwa-pages.mjs
+      - name: Tombstone worker for a rollback past #549
+        run: node --test scripts/tests/test-sw-tombstone.mjs

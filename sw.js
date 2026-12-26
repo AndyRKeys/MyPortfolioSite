@@ -8,6 +8,7 @@ importScripts('/resources/js/sw-rules.js');
 
 const CACHE_NAME = PortfolioSw.cacheNameFor(DEPLOY_VERSION);
 const OFFLINE_URL = '/offline.html';
+let retired = false; // set once the site no longer wants this worker (see checkStillWanted)
 
 // ── Install: the offline page and the files it links to
 self.addEventListener('install', (event) => {
@@ -48,9 +49,12 @@ self.addEventListener('fetch', (event) => {
   // bypass and network-only: no respondWith, so the browser does exactly what
   // it would without a worker (uploads, Range video, auth, writes, other sites)
   switch (kind) {
-    case 'public-api': event.respondWith(networkFirst(request, offlineJson)); break;
-    case 'public-page': event.respondWith(networkFirst(request, offlinePage)); break;
-    case 'admin-page': event.respondWith(adminPage(request)); break;
+    case 'public-api': event.respondWith(networkFirst(event, request.url, offlineJson)); break;
+    case 'public-page':
+      event.respondWith(networkFirst(event, PortfolioSw.navigationCacheKey(request.url, self.location.origin), offlinePage));
+      break;
+    case 'static-fresh': event.respondWith(networkFirst(event, request.url, () => Response.error())); break;
+    case 'admin-page': event.respondWith(adminPage(event)); break;
     case 'static': event.respondWith(staleWhileRevalidate(event, request)); break;
     default: break;
   }
@@ -58,27 +62,39 @@ self.addEventListener('fetch', (event) => {
 
 // ── Strategies
 
-async function store(request, response) {
-  if (!PortfolioSw.isCacheableResponse(response)) return;
-  const cache = await caches.open(CACHE_NAME);
-  await cache.put(request, response);
+// Cache writes run after the response is handed over, and a failed write
+// (full disk, quota) is ignored: it must never turn into "offline" (#549 I1)
+function storeLater(event, key, response) {
+  if (!key || retired || !PortfolioSw.isCacheableResponse(response)) return;
+  const write = Promise.resolve()
+    .then(() => (retired ? null : caches.open(CACHE_NAME)))
+    .then((cache) => cache && cache.put(key, response))
+    .catch(() => {});
+  try {
+    event.waitUntil(write);
+  } catch {
+    // the event's lifetime already ended; the write still runs while the worker does
+  }
 }
 
-async function networkFirst(request, fallback) {
+// key is the cache key, or null to never store (and never read) this request
+async function networkFirst(event, key, fallback) {
+  let response;
   try {
-    const response = await fetch(request);
-    await store(request, response.clone());
-    return response;
+    response = await fetch(event.request);
   } catch {
-    const cached = await caches.match(request, { cacheName: CACHE_NAME });
+    const cached = key && await caches.match(key, { cacheName: CACHE_NAME });
     return cached || fallback();
   }
+  storeLater(event, key, response.clone());
+  if (event.request.mode === 'navigate') checkStillWanted(event, response);
+  return response;
 }
 
 async function staleWhileRevalidate(event, request) {
   const cached = await caches.match(request, { cacheName: CACHE_NAME });
-  const network = fetch(request).then(async (response) => {
-    await store(request, response.clone());
+  const network = fetch(request).then((response) => {
+    storeLater(event, request.url, response.clone());
     return response;
   });
   if (cached) {
@@ -89,11 +105,36 @@ async function staleWhileRevalidate(event, request) {
 }
 
 // Admin pages are never stored and never served from the cache
-async function adminPage(request) {
+async function adminPage(event) {
+  let response;
   try {
-    return await fetch(request);
+    response = await fetch(event.request);
   } catch {
     return offlinePage();
+  }
+  checkStillWanted(event, response);
+  return response;
+}
+
+// ── Retiring after a rollback (#549 I2)
+// Every page of a site with this worker loads /resources/js/pwa.js (enforced
+// by test-pwa-pages.mjs). A full HTML page without it means the site was
+// rolled back past #549: remove our caches and unregister, so the old worker
+// doesn't keep serving pages it no longer belongs to.
+function checkStillWanted(event, response) {
+  if (response.status !== 200 || !(response.headers.get('Content-Type') || '').includes('text/html')) return;
+  const check = response.clone().text().then(async (html) => {
+    if (html.includes('/resources/js/pwa.js')) return;
+    console.warn('[pwa] the site no longer loads pwa.js — removing this service worker and its caches');
+    retired = true;
+    await self.registration.unregister();
+    const ours = (await caches.keys()).filter((name) => name.startsWith(PortfolioSw.CACHE_PREFIX));
+    await Promise.all(ours.map((name) => caches.delete(name)));
+  }).catch(() => {});
+  try {
+    event.waitUntil(check);
+  } catch {
+    // lifetime over; the check still runs while the worker does
   }
 }
 

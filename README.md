@@ -304,6 +304,7 @@ scripts/
 │   ├── test-workspace-format.mjs  Workspace page text and grouping (CI)
 │   ├── test-sw-rules.mjs       What the service worker may cache (CI, #549)
 │   ├── test-pwa-pages.mjs      Manifest and install tags on every page (CI, #549)
+│   ├── test-sw-tombstone.mjs   Tombstone worker for a rollback past #549 (CI)
 │   ├── lib-postgres.sh         Throwaway PostgreSQL server shared by the tests that need one
 │   ├── lib-common.sh           pass/fail counters and the Passed/Failed summary line every shell test sources (#648)
 │   └── Test-PR<N>.ps1          Per-PR smoke tests, run from Windows

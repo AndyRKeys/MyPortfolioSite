@@ -930,15 +930,33 @@ curl -s https://andykeys.me/ | grep -o 'pwa.js?v=[^"]*'
 
 Every deploy's regression run checks this and logs `[deploy:sw] version=<served> site_version=<page ?v=> status=ok|mismatch` (a row of the deploy report), then `GET /sw.js is no-cache and carries the site version`.
 
-**After a deploy:** the next page load fetches the new `sw.js` (it is served `no-cache`), the new worker installs, takes over at once, and deletes every older `portfolio-*` cache. One reload is enough; there is no "update available" note.
+**After a deploy:** the next page load fetches the new `sw.js` (it is served `no-cache`), the new worker installs, takes over at once, and deletes every older `portfolio-*` cache. There is no "update available" note. Even on that first load, before the new worker takes over, the old one serves only `?v=<commit>` files from its cache. Unversioned files, such as the module imports inside scripts (`./config.js`, `./utils/…`), icons and uploads, are fetched from the network first; their cached copy is used only offline. So a deploy never mixes old and new code.
 
 **A phone or browser stuck on old code or an odd offline page:**
 - Chrome DevTools → **Application** → **Service workers**: one worker for the site, its script's first line showing the live commit. **Cache storage**: a single `portfolio-<commit>` cache. **Unregister** and **Clear site data** (Application → Storage) reset it.
 - On Android: Chrome → ⋮ → **Settings** → **Site settings** → **All sites** → andykeys.me → **Clear & reset**. An installed app keeps working; it registers the worker again on the next load.
 
+**Rolling back past #549 (to a commit without `sw.js`):** the worker stays installed on every browser that loaded the site. A 404 on its update check doesn't remove it. Two things clean it up:
+
+- **Automatic:** the worker checks each page it fetches. A full HTML page without `/resources/js/pwa.js` (every page of a #549 site has it) makes it delete its `portfolio-*` caches and unregister itself. A browser on the rolled-back site is clean after one visit to any page.
+- **Tombstone, if a browser still holds on, or to be sure before you roll back on purpose:** serve `scripts/config/sw-tombstone.js` at `/sw.js`. Browsers install it on their next visit; it deletes the caches, unregisters itself and reloads the open pages. The rolled-back checkout doesn't have the file, so take it from `origin/dev`:
+
+```bash
+# Prod (dev: cd ~/MyPortfolioSite-dev). Put the tombstone at /sw.js in the running nginx
+# container. It lasts until nginx is recreated (the next deploy), which is long enough.
+cd ~/MyPortfolioSite
+git fetch origin dev && git show origin/dev:scripts/config/sw-tombstone.js > /tmp/sw-tombstone.js
+docker compose cp /tmp/sw-tombstone.js nginx:/usr/share/nginx/html/sw.js
+# Check: the tombstone is served (no DEPLOY_VERSION line, only install and activate handlers)
+curl -s https://andykeys.me/sw.js | head -3
+# expect: // Tombstone service worker (#549): …
+```
+
+On a phone, open the site once. Chrome DevTools → **Application** → **Service workers** shows no worker for the site after a reload, and **Cache storage** has no `portfolio-*` cache. Re-deploying a #549 commit brings the real `sw.js` back and replaces the tombstone.
+
 **Offline behaviour (what you should see):** a public page you've opened before shows its saved copy; one you haven't shows "You're offline" (`offline.html`); any admin page shows "The admin needs a connection. Nothing is shown offline, to keep your data safe." Admin pages and admin data are never saved on the device.
 
-**Logs to grep:** the worker logs nothing about requests. A failed registration logs `[pwa] service worker registration failed — <reason>` in the browser console, which the client error logger sends to `/api/debug/errors` (Stats → client errors). `[pwa] install prompt answered — accepted|dismissed` is logged in the browser console when the Install app button is used.
+**Logs to grep:** the worker logs nothing about requests. A failed registration logs `[pwa] service worker registration failed — <reason>` in the browser console, which the client error logger sends to `/api/debug/errors` (Stats → client errors). `[pwa] install prompt answered — accepted|dismissed` is logged in the browser console when the Install app button is used. The worker's own console (DevTools → Application → Service workers → inspect) logs `[pwa] the site no longer loads pwa.js — removing this service worker and its caches` when it retires after a rollback.
 
 ---
 

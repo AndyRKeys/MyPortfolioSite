@@ -71,8 +71,45 @@ test('Range requests are never cached', () => {
   expectAll([get('/uploads/x.mp4', { hasRange: true }), get('/api/posts', { hasRange: true })], 'network-only');
 });
 
-test('static files and uploads are static', () => {
-  expectAll([get('/uploads/abc.webp'), get('/resources/css/style.css?v=abc123'), get('/manifest.webmanifest')], 'static');
+test('versioned static files and the manifest are static (stale-while-revalidate)', () => {
+  expectAll([get('/resources/css/style.css?v=abc123'), get('/resources/js/blog.js?v=abc123'), get('/manifest.webmanifest')], 'static');
+});
+
+test('unversioned static files and uploads are static-fresh (network first)', () => {
+  // Module imports inside JS carry no ?v=, so a cached copy could be one deploy stale (#549 C1)
+  expectAll([
+    get('/resources/js/utils/html.js'),
+    get('/resources/js/config.js'),
+    get('/resources/js/config.js?v='),
+    get('/resources/img/icons/icon-192.png'),
+    get('/uploads/abc.webp'),
+  ], 'static-fresh');
+});
+
+test('paths are checked after normalising, and fail closed', () => {
+  // nginx merges slashes and decodes %xx, so these reach admin or API routes (#549 M1)
+  expectAll([nav('//admin/posts.html'), nav('/%61dmin/'), nav('/blog/%2e%2e/admin/'), nav('/%E0%A4%A'), nav('//blog/')], 'admin-page');
+  expectAll([
+    get('/api//posts/x'),
+    get('/api/posts//'),
+    get('/%61pi/posts'),
+    get('//api/posts'),
+    get('/%E0%A4%A'),
+    get('/resources/%2e%2e/admin/index.html'),
+    get('//resources/js/blog.js?v=abc'),
+  ], 'network-only');
+});
+
+test('navigation cache keys never hold a token, and login and search are never stored', () => {
+  const key = (path) => R.navigationCacheKey(ORIGIN + path, ORIGIN);
+  assert.equal(key('/login/?token=abc'), null);
+  assert.equal(key('/blog/?token=abc'), null);
+  assert.equal(key('/blog/?TOKEN=abc'), null);
+  assert.equal(key('/login/'), null);
+  assert.equal(key('/search/?q=secret'), null);
+  assert.equal(key('/search/'), null);
+  assert.equal(key('/blog/'), ORIGIN + '/blog/');
+  assert.equal(key('/blog/post/?slug=x'), ORIGIN + '/blog/post/?slug=x');
 });
 
 test('navigations under /admin/ are admin pages', () => {

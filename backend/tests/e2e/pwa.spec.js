@@ -229,3 +229,69 @@ test('public pages swallow the install offer and never show a prompt', async ({ 
   });
   expect(result).toEqual({ prevented: true, prompts: 0, button: false });
 });
+
+test('after a deploy, an unversioned module import comes from the network, not the cache', async ({ page }) => {
+  // nginx versions only the <script> tags; imports inside modules carry no ?v=.
+  // Stand in for the copy an older deploy cached: same URL, older contents.
+  await loadControlled(page, '/blog/');
+  await page.reload();
+  const cards = page.locator('#posts-list .post-card');
+  await expect.poll(() => cards.count()).toBeGreaterThan(0);
+  await page.evaluate(async () => {
+    const name = (await caches.keys()).find((k) => k.startsWith('portfolio-'));
+    const cache = await caches.open(name);
+    await cache.put(new URL('/resources/js/config.js', location.origin).href, new Response(
+      "export const isDev = false;\nexport const API_BASE = '/stale-api';\n",
+      { headers: { 'Content-Type': 'text/javascript' } },
+    ));
+  });
+  await page.reload();
+  await expect.poll(() => cards.count()).toBeGreaterThan(0);
+  await expect(page.locator('#posts-list')).not.toContainText('Could not load posts');
+});
+
+test('a failed cache write never turns an online response into the offline page', async ({ page, context, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Playwright runs code inside a service worker in Chromium only');
+  await loadControlled(page, '/');
+  const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
+  // A full disk or quota: every cache write fails
+  await worker.evaluate(() => {
+    Cache.prototype.put = () => Promise.reject(new DOMException('storage full', 'QuotaExceededError'));
+  });
+  const res = await page.goto('/blog/');
+  expect(res.status()).toBe(200);
+  await expect(page.locator('#offline-title')).toHaveCount(0);
+  await expect.poll(() => page.locator('#posts-list .post-card').count()).toBeGreaterThan(0);
+  const api = await page.evaluate(async () => (await fetch('/api/posts')).status);
+  expect(api).toBe(200);
+});
+
+test('token addresses, login and search are never stored', async ({ page }) => {
+  // A legacy magic link is /login/?token=<raw>; /blog/ ignores the parameter, so
+  // the check runs there without sending a login attempt (which would alert, #684)
+  await loadControlled(page, '/');
+  for (const path of ['/blog/?token=pwa-spec-not-a-token', '/login/', '/search/?q=pwa-spec']) {
+    await page.goto(path);
+    await page.waitForLoadState('networkidle').catch(() => {});
+  }
+  const urls = (await cachedEntries(page)).map((e) => new URL(e.url));
+  expect(urls.filter((u) => u.searchParams.has('token')).map(String)).toEqual([]);
+  expect(urls.filter((u) => u.pathname === '/login/' || u.pathname === '/search/').map(String)).toEqual([]);
+});
+
+test('a site that no longer loads pwa.js retires the worker (rollback past #549)', async ({ page, context, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Playwright routes service worker requests in Chromium only');
+  await loadControlled(page, '/');
+  // Stand in for a rolled-back site: the same page, without the pwa.js tag
+  await context.route('**/github/', async (route) => {
+    const res = await route.fetch();
+    const body = (await res.text()).replace(/<script type="module" src="\/resources\/js\/pwa\.js[^"]*"><\/script>/, '');
+    await route.fulfill({ response: res, body });
+  });
+  await page.goto('/github/');
+  await expect.poll(() => page.evaluate(async () => {
+    const reg = await navigator.serviceWorker.getRegistration('/');
+    const ours = (await caches.keys()).filter((k) => k.startsWith('portfolio-'));
+    return { registered: Boolean(reg), caches: ours.length };
+  }), { timeout: 10_000 }).toEqual({ registered: false, caches: 0 });
+});

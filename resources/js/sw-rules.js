@@ -34,11 +34,34 @@
     return pathname === '/admin' || pathname.startsWith('/admin/');
   }
 
-  function isStaticPath(pathname) {
-    return pathname.startsWith('/resources/') || pathname.startsWith('/uploads/') || pathname === '/manifest.webmanifest';
+  // nginx merges repeated slashes and decodes %xx before matching, so a path
+  // is judged by what nginx will see. Returns null when it can't be decoded.
+  function normalisePath(pathname) {
+    try {
+      return decodeURIComponent(pathname.replace(/\/{2,}/g, '/'));
+    } catch {
+      return null;
+    }
   }
 
-  // Returns 'bypass' | 'network-only' | 'public-api' | 'static' | 'public-page' | 'admin-page'
+  // Login and search are never stored, nor any page whose address carries a
+  // token (legacy ?token= magic links); other pages are stored under their URL
+  const UNSTORED_PAGES = new Set(['/login/', '/search/']);
+  function navigationCacheKey(url, origin) {
+    let parsed;
+    try {
+      parsed = new URL(url, origin);
+    } catch {
+      return null;
+    }
+    if (UNSTORED_PAGES.has(parsed.pathname)) return null;
+    for (const name of parsed.searchParams.keys()) {
+      if (name.toLowerCase() === 'token') return null;
+    }
+    return parsed.href;
+  }
+
+  // Returns 'bypass' | 'network-only' | 'public-api' | 'static' | 'static-fresh' | 'public-page' | 'admin-page'
   function classify(req) {
     let url;
     try {
@@ -49,10 +72,19 @@
     if (url.origin !== req.origin) return 'bypass';
     if (req.method !== 'GET' || req.hasAuthorization || req.hasRange) return 'network-only';
 
-    const path = url.pathname;
+    const raw = url.pathname;
+    const path = normalisePath(raw);
+    // Anything that needs normalising is never cached: a navigation goes to the
+    // network only (it may be an admin page), anything else is network-only
+    if (path !== raw) return req.mode === 'navigate' ? 'admin-page' : 'network-only';
+
     if (path === '/api' || path.startsWith('/api/')) return isPublicApi(path) ? 'public-api' : 'network-only';
     if (req.mode === 'navigate') return isAdminPath(path) ? 'admin-page' : 'public-page';
-    if (isStaticPath(path)) return 'static';
+    if (path === '/manifest.webmanifest') return 'static';
+    // Only ?v= URLs change on every deploy; unversioned files (module imports,
+    // images, uploads) are fetched first and cached only for offline (#549 C1)
+    if (path.startsWith('/resources/')) return url.searchParams.get('v') ? 'static' : 'static-fresh';
+    if (path.startsWith('/uploads/')) return 'static-fresh';
     return 'network-only';
   }
 
@@ -60,5 +92,5 @@
     return res.status === 200 && res.type === 'basic';
   }
 
-  scope.PortfolioSw = Object.freeze({ CACHE_PREFIX, cacheNameFor, cachesToDelete, classify, isCacheableResponse });
+  scope.PortfolioSw = Object.freeze({ CACHE_PREFIX, cacheNameFor, cachesToDelete, classify, isCacheableResponse, navigationCacheKey });
 })(globalThis);
