@@ -300,7 +300,7 @@ Keys in use:
 | `ai_blog_schedule_enabled` | `true` / `false`: nightly AI drafts on or off (#605) | `PUT /api/ai-blog/schedule` |
 | `ai_blog_schedule_time` | `HH:MM`, UK time (Europe/London), the daily run (#605) | `PUT /api/ai-blog/schedule` |
 | `ai_blog_last_run` | JSON `{ result, at, draftId?, error? }`; result is `saved`, `no-activity`, `off`, `failed` or `settings-unreadable` (#605) | `scheduler.js` |
-| `ai_blog_covered_until` | ISO time the last saved-or-empty run covered activity up to; the next run starts here (#605) | `scheduler.js` |
+| `ai_blog_covered_until` | ISO time the last saved-or-empty run covered activity up to; the next run starts here (#605). A Draft now run (#696) moves it too | `scheduler.js` |
 | `workspace_routines_last_run` | JSON `{ result, trigger, at, checked?, due?, created?, error? }`; result `ok` or `failed`, trigger `schedule` or `boot` (#552) | `utils/routinesJob.js` |
 | `security_alerts_last_send` | JSON `{ result, channel, event, at, webhookError?, reason?, error? }`; result `sent` or `failed`, channel `webhook`, `email` or `null`. The last login alert's outcome, for the Stats Security row (#684) | `utils/securityAlerts.js` |
 

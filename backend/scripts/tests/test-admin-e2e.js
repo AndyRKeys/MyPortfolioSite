@@ -251,9 +251,18 @@ try {
   // I5i (#605): GET /api/ai-blog/schedule is answered with this when set. PUTs to
   // it are ALWAYS answered here, never sent: a real save would change when (and
   // whether) the dev site generates its nightly AI drafts
-  let aiDraftsReply = null;
+  let aiDraftsReply = null;     // an object, or a function returning one per GET
   let aiDraftsPutReply = null;
   const aiDraftsRequests = [];
+  // I5k (#696): POST /api/ai-blog/schedule/run-now WITH a login is ALWAYS
+  // answered here (409 unless set), never sent: a real Draft now would call
+  // the AI model and save a real draft on every dev deploy. Without a login
+  // it goes to the server, which must answer 401 (nothing can start).
+  let aiDraftsRunReply = null;
+  const aiDraftsRunRequests = [];
+  // I5j (#682): GET /api/ai-blog/all (the admin AI Dev Blog list) is answered
+  // with this when set (read-only route; real data is used otherwise)
+  let aiBlogAllReply = null;
   await page.setRequestInterception(true);
   page.on('request', (req) => {
     const aiLabPath = new URL(req.url()).pathname.replace(/\/+$/, '');
@@ -280,6 +289,12 @@ try {
       }
     }
     const reqPath = new URL(req.url()).pathname.replace(/\/+$/, '');
+    if (reqPath === '/api/ai-blog/schedule/run-now' && req.headers().authorization) {
+      aiDraftsRunRequests.push({ method: req.method() });
+      const reply = aiDraftsRunReply || { status: 409, body: { error: 'A drafts run is already in progress. Wait for it to finish.' } };
+      req.respond({ status: reply.status, contentType: 'application/json', body: JSON.stringify(reply.body) });
+      return;
+    }
     if (reqPath === '/api/ai-blog/schedule') {
       if (req.method() !== 'GET') {
         aiDraftsRequests.push({ method: req.method(), body: req.postData() || '' });
@@ -288,9 +303,14 @@ try {
         return;
       }
       if (aiDraftsReply) {
-        req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(aiDraftsReply) });
+        const view = typeof aiDraftsReply === 'function' ? aiDraftsReply() : aiDraftsReply;
+        req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(view) });
         return;
       }
+    }
+    if (aiBlogAllReply && req.method() === 'GET' && reqPath === '/api/ai-blog/all') {
+      req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(aiBlogAllReply) });
+      return;
     }
     if (statsJobsReply && req.method() === 'GET' && reqPath === '/api/stats/jobs') {
       req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(statsJobsReply) });
@@ -1181,6 +1201,118 @@ try {
   } finally {
     aiDraftsReply = null;
     aiDraftsPutReply = null;
+  }
+
+  // ── I5k: Draft now button (#696) ─────────────────────────────────────────
+  // Draft now with a login is ALWAYS answered by the interceptor (see above):
+  // the E2E runs on every dev deploy and must never call the AI model or pile
+  // up real drafts. The route itself (saved / skipped / failed / 409 / 401 /
+  // audit) is covered by tests/routes/ai-blog-draft-now.test.js. One real
+  // request is sent: without a login, which the server must refuse (401).
+  console.log('\n▶️  I5k — Draft now button (runs intercepted)');
+  const runCard = () => page.evaluate(() => ({
+    btnText: document.getElementById('ai-drafts-run-btn')?.textContent || '',
+    btnDisabled: document.getElementById('ai-drafts-run-btn')?.disabled,
+    note: document.getElementById('ai-drafts-run-note')?.textContent || '',
+    result: document.getElementById('ai-drafts-run-result')?.textContent || '',
+    resultColor: document.getElementById('ai-drafts-run-result')?.style.color || '',
+    editBtn: !!document.getElementById('ai-drafts-run-edit'),
+    imgs: document.querySelectorAll('#ai-drafts-card img').length,
+  }));
+  const STARTED = '2027-01-14T10:00:00.000Z';
+  const viewWith = (running, lastRun) => ({
+    enabled: false, time: '23:59', timezone: 'Europe/London', source: 'db', nextRunAt: null, lastRun, running,
+  });
+  try {
+    await page.goto(`${baseUrl}/admin/ai-blog.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForFunction(() => { const b = document.getElementById('ai-drafts-run-btn'); return b && !b.disabled; }, { timeout: 10000 });
+    const idle = await runCard();
+    interact('Draft now — the button is on the Nightly AI drafts card and enabled', idle.btnText === 'Draft now' && idle.btnDisabled === false, JSON.stringify(idle));
+    interact('Draft now — says it runs even when off and covers the whole day',
+      /even when it is switched off/.test(idle.note) && /covers the whole of today/.test(idle.note), idle.note);
+
+    // The real route without a login: refused, nothing started
+    const unauthStatus = await page.evaluate(async () => (await fetch('/api/ai-blog/schedule/run-now', { method: 'POST' })).status);
+    smoke('Draft now (real) — POST /api/ai-blog/schedule/run-now without a login is 401', unauthStatus === 401, `status ${unauthStatus}`);
+
+    // A run already in progress: 409, the reason is shown, the button comes back
+    aiDraftsRunReply = null;
+    const sentBefore = aiDraftsRunRequests.length;
+    await page.click('#ai-drafts-run-btn');
+    await waitForText(page, '#ai-drafts-run-result', 'already in progress');
+    const busy = await runCard();
+    interact('Draft now — a 409 says a run is already in progress (intercepted, not sent)',
+      aiDraftsRunRequests.length === sentBefore + 1 && aiDraftsRunRequests.at(-1).method === 'POST' && busy.btnDisabled === false, JSON.stringify(busy));
+
+    // Started (202): the card polls GET /schedule; running, then a saved draft
+    let polls = 0;
+    aiDraftsReply = () => (++polls === 1 ? viewWith(true, null)
+      : viewWith(false, { result: 'saved', at: STARTED, draftId: 900003 }));
+    aiDraftsRunReply = { status: 202, body: { started: true, startedAt: STARTED, ...viewWith(true, null) } };
+    await page.click('#ai-drafts-run-btn');
+    await waitForText(page, '#ai-drafts-run-result', 'Drafting');
+    const working = await runCard();
+    interact('Draft now — shows it is working and disables the button while it runs', working.btnDisabled === true && /Drafting/.test(working.btnText), JSON.stringify(working));
+    await waitForText(page, '#ai-drafts-run-result', 'Draft saved', 20000);
+    const saved = await runCard();
+    interact('Draft now — a saved run says "Draft saved" with an Edit draft button', saved.editBtn && saved.btnDisabled === false, JSON.stringify(saved));
+
+    // A failed run shows the reason, as text
+    polls = 0;
+    aiDraftsReply = () => (++polls === 1 ? viewWith(true, null)
+      : viewWith(false, { result: 'failed', at: STARTED, error: '<img src=x onerror=alert(1)> No AI provider available' }));
+    await page.click('#ai-drafts-run-btn');
+    await waitForText(page, '#ai-drafts-run-result', 'Failed', 20000);
+    const failed = await runCard();
+    interact('Draft now — a failed run shows the reason in red', /No AI provider available/.test(failed.result) && /error/.test(failed.resultColor), JSON.stringify(failed));
+    smoke('Draft now — a hostile error renders as text (no <img> in the card)', failed.imgs === 0 && /<img src=x/.test(failed.result), JSON.stringify(failed));
+  } catch (e) {
+    interact('Draft now — button', false, e.message);
+  } finally {
+    aiDraftsReply = null;
+    aiDraftsRunReply = null;
+  }
+
+  // ── I5j: AI Dev Blog list shows a text preview per post (#682) ─────────────
+  // The list is stubbed: a draft with a Markdown excerpt, and one whose excerpt
+  // is hostile HTML, which must render as text.
+  console.log('\n📝 I5j — AI Dev Blog list previews (list stubbed)');
+  try {
+    aiBlogAllReply = [{
+      id: 900001, title: 'E2E preview draft', slug: 'e2e-preview-draft', post_date: '2027-01-14',
+      published_at: null, created_at: '2027-01-14T23:59:00.000Z',
+      excerpt: '_We fixed the **deploy** page._\n\n## What we worked on\n\n- Read [the logs](https://example.com/x)\n',
+    }, {
+      id: 900002, title: 'E2E hostile excerpt', slug: 'e2e-hostile-excerpt', post_date: '2027-01-13',
+      published_at: '2027-01-13T23:59:00.000Z', created_at: '2027-01-13T23:59:00.000Z',
+      excerpt: '<img src=x onerror=alert(1)> and <script>window.__e2eXss = 1</script>',
+    }];
+    await page.goto(`${baseUrl}/admin/ai-blog.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForFunction(() => document.querySelectorAll('#ai-blog-admin-list .ai-blog-preview').length >= 2, { timeout: 10000 });
+    const rows = await page.evaluate(() => ({
+      previews: [...document.querySelectorAll('#ai-blog-admin-list .saved-memory-row')].map((row) => ({
+        title: row.querySelector('strong')?.textContent || '',
+        preview: row.querySelector('.ai-blog-preview')?.textContent || '',
+        lines: (() => {
+          const p = row.querySelector('.ai-blog-preview');
+          if (!p) return 0;
+          return Math.round(p.getBoundingClientRect().height / parseFloat(getComputedStyle(p).lineHeight || '16'));
+        })(),
+      })),
+      imgs: document.querySelectorAll('#ai-blog-admin-list img').length,
+      scripts: document.querySelectorAll('#ai-blog-admin-list script').length,
+      xss: window.__e2eXss === 1,
+    }));
+    const [draftRow, hostileRow] = rows.previews;
+    interact('AI Dev Blog list — a draft shows a plain-text preview under its title',
+      draftRow?.title === 'E2E preview draft' && draftRow.preview === 'We fixed the deploy page. Read the logs', JSON.stringify(draftRow));
+    interact('AI Dev Blog list — the preview is at most two lines', rows.previews.every((r) => r.lines <= 2), JSON.stringify(rows.previews));
+    smoke('AI Dev Blog list — a hostile excerpt renders as text (no <img>/<script> added, nothing ran)',
+      rows.imgs === 0 && rows.scripts === 0 && !rows.xss && /<img src=x onerror=alert\(1\)>/.test(hostileRow?.preview || ''), JSON.stringify(rows));
+  } catch (e) {
+    interact('AI Dev Blog list — text previews', false, e.message);
+  } finally {
+    aiBlogAllReply = null;
   }
 
   // ── I5f: AI Lab page (#642) ──────────────────────────────────────────────
