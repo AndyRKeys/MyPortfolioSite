@@ -928,7 +928,7 @@ curl -s https://andykeys.me/ | grep -o 'pwa.js?v=[^"]*'
 # expect: pwa.js?v=<the same short commit>
 ```
 
-Every deploy's regression run checks this and logs `[deploy:sw] version=<served> site_version=<page ?v=>`, then `GET /sw.js is no-cache and carries the site version`.
+Every deploy's regression run checks this and logs `[deploy:sw] version=<served> site_version=<page ?v=> status=ok|mismatch` (a row of the deploy report), then `GET /sw.js is no-cache and carries the site version`.
 
 **After a deploy:** the next page load fetches the new `sw.js` (it is served `no-cache`), the new worker installs, takes over at once, and deletes every older `portfolio-*` cache. One reload is enough; there is no "update available" note.
 

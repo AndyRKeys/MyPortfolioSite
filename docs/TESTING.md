@@ -634,7 +634,7 @@ The regression baseline is now handled server-side by `test-regression.sh` as pa
 
 | Script | Purpose |
 |---|---|
-| `test-regression.sh` | Stable always-run baseline: core public endpoints, key auth checks (scoped test-runner token, #615), 404 handler, `sw.js` carrying the site's deploy version with `no-cache` and the manifest's type and `start_url` (#549, logs `[deploy:sw] version=… site_version=…`) — runs server-side post-deploy |
+| `test-regression.sh` | Stable always-run baseline: core public endpoints, key auth checks (scoped test-runner token, #615), 404 handler, `sw.js` carrying the site's deploy version with `no-cache` and the manifest's type and `start_url` (#549, logs the deploy-report row `[deploy:sw] version=… site_version=… status=ok|mismatch`) — runs server-side post-deploy |
 | `Test-PR<N>.ps1` | Endpoints and behaviour introduced or changed by PR #N only — run from Windows when dev server access is available or as a local fallback |
 
 ### Script template — Test-PR\<N\>.ps1

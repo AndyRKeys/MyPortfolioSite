@@ -405,7 +405,10 @@ home=$(curl -s $INSECURE "${RESOLVE_ARGS[@]}" "$BASE_URL/" 2>/dev/null || true)
 site_version=$(grep -oE '\.css\?v=[^"]+"' <<< "$home" | head -n 1 | sed -E 's/.*\?v=([^"]+)"/\1/' || true)
 sw=$(curl -s -i $INSECURE "${RESOLVE_ARGS[@]}" "$BASE_URL/sw.js" 2>/dev/null || true)
 sw_version=$(grep -oE "^const DEPLOY_VERSION = '[^']*';" <<< "$sw" | sed -E "s/.*= '([^']*)';/\1/" || true)
-say "  ${C_DIM}[deploy:sw] version=${sw_version:-none} site_version=${site_version:-none}${C_RESET}"
+# Checkpoint line for the deploy report (#549): plain, at the start of the
+# line and printed even when DEPLOY_QUIET hides the rest
+_sw_state=$([ -n "$sw_version" ] && [ "$sw_version" = "$site_version" ] && echo ok || echo mismatch)
+echo "[deploy:sw] version=${sw_version:-none} site_version=${site_version:-none} status=${_sw_state}"
 if grep -qE '^HTTP/[0-9.]+ 200' <<< "$sw" && grep -qi '^cache-control: no-cache' <<< "$sw" \
    && ! grep -qF '__DEPLOY_VERSION__' <<< "$sw" && [ -n "$site_version" ] && [ "$sw_version" = "$site_version" ]; then
   say "  ${C_GREEN}${C_BOLD}✅ [PASS]${C_RESET}  GET /sw.js is no-cache and carries the site version ($site_version)"
