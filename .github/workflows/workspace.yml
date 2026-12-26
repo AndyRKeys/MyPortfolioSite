@@ -1,5 +1,6 @@
 # Workspace tests that can't run inside the deployed container (#548): the API
-# and tables on a real, throwaway PostgreSQL, and the browser code's text functions.
+# and tables on a real, throwaway PostgreSQL, the browser code's text functions,
+# and Markdown rendering in a real browser (#707).
 name: Workspace
 
 on:
@@ -7,6 +8,13 @@ on:
     paths:
       - 'backend/**'
       - 'resources/js/admin/workspace/**'
+      # Markdown rendering (#707): the vendored marked and the pages that use it
+      - 'resources/vendor/marked@*/**'
+      - 'resources/js/blog-post.js'
+      - 'resources/js/ai-blog-post.js'
+      - 'admin/workspace/notes.html'
+      - 'blog/post/**'
+      - 'ai-blog/post/**'
       - 'scripts/tests/**'
       - '.github/workflows/workspace.yml'
   workflow_dispatch:
@@ -35,3 +43,13 @@ jobs:
         run: bash scripts/tests/test-workspace-db.sh
       - name: Text and grouping in the browser code
         run: node --test scripts/tests/test-workspace-format.mjs
+      # Notes and blog Markdown, rendered in Chromium and compared with the
+      # recorded output (backend/tests/e2e/markdown-render.expected.json).
+      # localhost so the page is a secure context, as on the real https site.
+      - name: Markdown rendering in a real browser
+        working-directory: backend
+        run: |
+          npx playwright install --with-deps chromium
+          (cd .. && python3 -m http.server 8080 >/tmp/http.log 2>&1 &)
+          for i in $(seq 1 20); do curl -fsS -o /dev/null http://localhost:8080/ && break; sleep 0.5; done
+          NGINX_URL=http://localhost:8080 npx playwright test tests/e2e/markdown-render.spec.js --project=chromium --reporter=line
