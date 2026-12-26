@@ -9,9 +9,13 @@
 import { describe, it, expect, beforeEach, afterAll, afterEach, vi } from 'vitest';
 import { readFile } from 'fs/promises';
 import { generateVAPIDKeys } from 'web-push';
-import { pool, resetWorkspace } from './helpers.js';
+import request from 'supertest';
+import jwt from 'jsonwebtoken';
+import crypto from 'node:crypto';
+import { createApp } from '../../app.js';
+import { pool, resetWorkspace, api } from './helpers.js';
 import { readPushSettings, savePushSettings, pushDefaults, PUSH_SETTINGS_KEYS } from '../../utils/pushSettings.js';
-import { sendToAllDevices, buildPayload } from '../../utils/push.js';
+import { sendToAllDevices, buildPayload, endpointHash } from '../../utils/push.js';
 import { logger } from '../../utils/logger.js';
 import { startFakePushService, newTestSubscription, decryptPayload, verifyVapid } from '../helpers/fakePushService.js';
 
@@ -207,5 +211,115 @@ describe('sendToAllDevices', () => {
     expect(text).toMatch(/\[push\] removed — kind=test host=127\.0\.0\.1 status=410/);
     expect(text).toMatch(/\[push\] failed — kind=test host=127\.0\.0\.1 status=500/);
     expect(text).toMatch(/\[push\] done — kind=test sent=1 failed=1 removed=1/);
+  });
+});
+
+// ── The routes
+
+describe('/push routes', () => {
+  const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  const app = createApp();
+  const browserKeys = () => {
+    const e = crypto.createECDH('prime256v1'); e.generateKeys();
+    return { p256dh: e.getPublicKey().toString('base64url'), auth: crypto.randomBytes(16).toString('base64url') };
+  };
+  const stub = (n) => ({ endpoint: `https://push.invalid/db-${n}`, keys: browserKeys(), expirationTime: null });
+  let userApi;
+  const saved = {};
+
+  beforeEach(async () => {
+    for (const k of Object.keys(ENV)) { saved[k] = process.env[k]; process.env[k] = ENV[k]; }
+    const userId = await makeUser();
+    const t = jwt.sign({ id: userId, email: EMAIL, username: 'push' }, process.env.JWT_SECRET, { expiresIn: '5m' });
+    userApi = (m, path) => request(app)[m](path).set('Authorization', `Bearer ${t}`).set('User-Agent', UA);
+    userApi.userId = userId;
+  });
+  afterEach(() => {
+    for (const k of Object.keys(ENV)) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  });
+
+  it('subscribes a device, labelled from the browser, then updates it in place', async () => {
+    const s = stub(1);
+    const first = await userApi('post', '/push/subscribe').send(s);
+    expect(first.status).toBe(201);
+    expect(first.body).toMatchObject({ label: 'Chrome on Windows', created: true });
+    const { rows } = await pool.query('SELECT endpoint, user_id, p256dh FROM push_subscriptions');
+    expect(rows).toEqual([{ endpoint: s.endpoint, user_id: userApi.userId, p256dh: s.keys.p256dh }]);
+
+    const again = await userApi('post', '/push/subscribe').send({ ...s, keys: browserKeys() });
+    expect(again.status).toBe(200);
+    expect(again.body).toMatchObject({ id: first.body.id, created: false });
+    const after = await pool.query('SELECT p256dh FROM push_subscriptions');
+    expect(after.rows).toHaveLength(1);
+    expect(after.rows[0].p256dh).not.toBe(s.keys.p256dh);
+  });
+
+  it('a token that names no user stores the device with no user', async () => {
+    const res = await api('post', '/push/subscribe').send(stub(2));
+    expect(res.status).toBe(201);
+    const { rows } = await pool.query('SELECT user_id FROM push_subscriptions');
+    expect(rows).toEqual([{ user_id: null }]);
+  });
+
+  it('lists devices with a hash, never the endpoint or the keys', async () => {
+    const s = stub(3);
+    await userApi('post', '/push/subscribe').send(s);
+    const res = await userApi('get', '/push/devices');
+    expect(res.status).toBe(200);
+    expect(res.body.devices).toHaveLength(1);
+    expect(res.body.devices[0]).toMatchObject({
+      label: 'Chrome on Windows', host: 'push.invalid', endpointHash: endpointHash(s.endpoint), failureCount: 0, lastSuccessAt: null,
+    });
+    expect(Object.keys(res.body.devices[0]).sort()).toEqual(['createdAt', 'endpointHash', 'failureCount', 'host', 'id', 'label', 'lastFailureAt', 'lastSuccessAt']);
+    const text = JSON.stringify(res.body);
+    expect(text).not.toContain('push.invalid/db-');
+    expect(text).not.toContain(s.keys.p256dh);
+    expect(text).not.toContain(s.keys.auth);
+  });
+
+  it('refuses a 21st device, but still updates an existing one', async () => {
+    for (let i = 0; i < 20; i++) await insertDevice({ endpoint: `https://push.invalid/fill-${i}` });
+    const res = await userApi('post', '/push/subscribe').send(stub(4));
+    expect(res.status).toBe(409);
+    const existing = await userApi('post', '/push/subscribe').send({ endpoint: 'https://push.invalid/fill-0', keys: browserKeys() });
+    expect(existing.status).toBe(200);
+  });
+
+  it('removes a device by endpoint and by id, and audits without the endpoint', async () => {
+    const a = stub(5);
+    const b = stub(6);
+    await userApi('post', '/push/subscribe').send(a);
+    const { body } = await userApi('post', '/push/subscribe').send(b);
+    expect((await userApi('delete', '/push/subscribe').send({ endpoint: a.endpoint })).status).toBe(204);
+    expect((await userApi('delete', '/push/subscribe').send({ endpoint: a.endpoint })).status).toBe(404);
+    expect((await userApi('delete', `/push/devices/${body.id}`)).status).toBe(204);
+    expect((await userApi('delete', `/push/devices/${body.id}`)).status).toBe(404);
+    const { rows } = await pool.query(`SELECT action, detail FROM audit_log WHERE action LIKE 'push.%' ORDER BY created_at, action`);
+    expect(rows.map((r) => r.action)).toEqual(expect.arrayContaining(['push.subscribed', 'push.unsubscribed', 'push.device_removed']));
+    for (const r of rows) {
+      expect(JSON.stringify(r.detail)).not.toContain('push.invalid/db-');
+    }
+    expect(rows.find((r) => r.action === 'push.device_removed').detail).toMatchObject({ host: 'push.invalid', label: 'Chrome on Windows' });
+  });
+
+  it('sends a test to every device and reports each one', async () => {
+    await userApi('post', '/push/subscribe').send(stub(7));
+    const res = await userApi('post', '/push/test');
+    // push.invalid never resolves on a real site; here the test fetch guard refuses it
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ status: 'failed', sent: 0, failed: 1, removed: 0 });
+    expect(res.body.results[0]).toMatchObject({ label: 'Chrome on Windows', result: 'failed' });
+    const { rows } = await pool.query('SELECT failure_count FROM push_subscriptions');
+    expect(rows[0].failure_count).toBe(1);
+    const audit = await pool.query(`SELECT detail FROM audit_log WHERE action = 'push.test'`);
+    expect(audit.rows[0].detail).toEqual({ sent: 0, failed: 1, removed: 0 });
+  });
+
+  it('saves and reads the login alerts switch', async () => {
+    expect((await userApi('put', '/push/settings').send({ loginAlerts: false })).body).toEqual({ loginAlerts: false, source: 'db' });
+    expect((await userApi('get', '/push/settings')).body).toEqual({ loginAlerts: false, source: 'db' });
+    expect((await userApi('put', '/push/settings').send({ loginAlerts: true })).body).toEqual({ loginAlerts: true, source: 'db' });
+    const { rows } = await pool.query(`SELECT detail FROM audit_log WHERE action = 'push.settings_updated' ORDER BY created_at`);
+    expect(rows.map((r) => r.detail)).toEqual([{ loginAlerts: false }, { loginAlerts: true }]);
   });
 });
