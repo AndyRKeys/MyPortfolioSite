@@ -203,6 +203,8 @@ No build step. HTML pages load ES modules directly via `<script type="module">`.
 - `backend/routes/ai-blog.js` — AI dev blog CRUD, Generate with AI (`POST /generate` answers 202 `{ jobId }` and the page polls `GET /generate/:jobId`, jobs in memory via `utils/aiGenerateJobs.js`, #703), `GET`/`PUT /schedule` for the nightly drafts switch and time (#605) and `POST /schedule/run-now` for the Draft now button (#696; the job itself is `backend/scheduler.js`, settings in `app_settings` via `utils/aiDraftsSettings.js`, commits and real dev-day numbers from `origin/dev` via `utils/aiDraftsCommits.js`)
 - `search.js`, `github.js`, `stats.js`, `audit.js`, `debug.js` — search, GitHub activity, stats, audit log, client error reports
 - `backend/routes/workspace/` — admin Workspace (#548): `tasks.js`, `notes.js` (#550, Markdown notes; never in `/api/search`), `snippets.js` and `bookmarks.js` (#551; bookmark links http/https only, never fetched by the server), `routines.js` (#552; recurring chores that make tasks, plus `run-now`; the daily job is `utils/routinesJob.js`, registered via `scheduler.js`), `tags.js` (tags shared by every Workspace app), counts in `index.js`
+- Push reminders (#549 part 3): `utils/reminders.js` (task reminders at their time on the due date, the morning summary and held routine/overdue events) run by the every-minute `utils/remindersJob.js` (registered via `scheduler.js`); each send is claimed once in `notification_sends` (`utils/notificationSends.js`); switches in `utils/pushSettings.js`
+- Deploy push (#549 part 3): `backend/scripts/send-deploy-push.js` (logic in `utils/deployReportPush.js`) is run by `send_deploy_report_push` in `scripts/deploy/deploy-lib-report.sh` right after the deploy email, report on stdin
 - `backend/routes/contact.js` — contact form with nodemailer
 
 **Middleware:**
@@ -214,7 +216,7 @@ No build step. HTML pages load ES modules directly via `<script type="module">`.
 **Database:**
 
 - `schema.sql` is the canonical schema reference: it initialises a new DB and is re-applied by every deploy. The backend itself applies only `db/migrations/`, so put each change in **both**
-- Tables: users, passkeys, email_tokens, webauthn_challenges, posts (blog, travel and AI blog), post_media, cvs, page_visits, rate_limits, client_errors, app_settings, audit_log, push_subscriptions, workspace_tasks, workspace_notes, workspace_snippets, workspace_bookmarks, workspace_routines, workspace_tags, workspace_item_tags, schema_migrations
+- Tables: users, passkeys, email_tokens, webauthn_challenges, posts (blog, travel and AI blog), post_media, cvs, page_visits, rate_limits, client_errors, app_settings, audit_log, push_subscriptions, notification_sends, workspace_tasks, workspace_notes, workspace_snippets, workspace_bookmarks, workspace_routines, workspace_tags, workspace_item_tags, schema_migrations
 - Migration runner: `db/migrate.js` applies numbered SQL files from `db/migrations/` on every boot; tracks applied files in `schema_migrations`; new DB changes go in a new numbered file
 
 ### Request Flow
