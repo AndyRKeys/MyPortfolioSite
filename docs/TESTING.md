@@ -289,6 +289,8 @@ node --test scripts/tests/test-push-client.mjs   # decideResync, endpointHash (s
 node --test scripts/tests/test-pwa-register.mjs  # a browser refusing service workers is not reported to client_errors; a real failure is, once
 # redact_env hides every VAPID var (and the other secret patterns)
 bash scripts/tests/test-redact-env.sh            # expect: Passed: 6  Failed: 0
+# vapid-keys.sh: real openssl; keys valid and matching, private key never printed, refuses to overwrite without --force (CI: deploy-scripts)
+bash scripts/tests/test-vapid-keys.sh            # expect: Passed: 21  Failed: 0
 ```
 
 The regression run checks `GET /api/push/devices without auth returns 401` (dev total 51, prod 52). Admin E2E I15 (below) covers the Settings page, the login return and the Activity row in a browser.

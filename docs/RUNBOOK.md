@@ -977,19 +977,18 @@ Push notifications are part 2 of #549. Login alerts go to the owner's devices by
 **Set up the keys (once per site):**
 
 ```bash
-# Dev (prod: cd ~/MyPortfolioSite). Prints {"publicKey":"…","privateKey":"…"}
-cd ~/MyPortfolioSite-dev
-docker compose exec backend npx web-push generate-vapid-keys --json
-# Paste the two values into .env (never commit them):
-micro .env
-#   VAPID_PUBLIC_KEY=<publicKey>
-#   VAPID_PRIVATE_KEY=<privateKey>
-#   VAPID_SUBJECT=https://andykeys.me
+# Dev: writes the key pair straight into .env. The private key is never printed
+# and never on a command line (openssl on the host, so it works before push is deployed).
+bash ~/MyPortfolioSite-dev/scripts/setup/vapid-keys.sh ~/MyPortfolioSite-dev/.env
+# Prod: its own pair (run from the dev checkout, which has the script)
+bash ~/MyPortfolioSite-dev/scripts/setup/vapid-keys.sh ~/MyPortfolioSite/.env
 ```
+
+It fills `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`, and sets `VAPID_SUBJECT=https://andykeys.me` if it is empty. If keys are already set it changes nothing and exits 1. `--force` replaces them, after which every subscribed device has to press Enable again (see "Rotating the keys"). Don't generate keys with `npx web-push generate-vapid-keys`: it prints the private key to the terminal.
 
 `VAPID_SUBJECT` is a contact URL the push services can use; it doesn't need to be an email. Use `https://andykeys.me` on both dev and prod. (A `mailto:` address is accepted, but it is sent to Google and Mozilla with every push, so it's not recommended.) Then redeploy. The startup line `[startup] push notifications are off — …` disappears, and the Stats page's Settings row no longer lists the three vars as unset. A half-set or malformed group logs `[startup] VAPID settings are not usable (<reason>: <vars>) …` and keeps push off; the Settings row shows `partial`.
 
-**Rotate the keys:** generate a new pair as above, replace both values in `.env` and redeploy. Every existing subscription was made with the old key, so the push services refuse it (shown as failures in the device list). Clear them and re-enable each device:
+**Rotate the keys:** run the script above with `--force` and redeploy. Every existing subscription was made with the old key, so the push services refuse it (shown as failures in the device list). Clear them and re-enable each device:
 
 ```bash
 docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "DELETE FROM push_subscriptions;"'
