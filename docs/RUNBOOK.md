@@ -351,6 +351,31 @@ This will:
 
 If the script reports a failure, it will roll back; check the backend logs on the server.
 
+#### The deploy report email (#689)
+
+Every dev and prod deploy ends by emailing its report to `ADMIN_EMAIL`, whatever the verdict:
+
+| Subject | Means |
+|---|---|
+| `✅ <env> deploy COMPLETE — <branch>@<sha>` | Every check passed; the commit is serving |
+| `❌ <env> deploy FAILED — <branch>@<sha>` | A check failed and nothing was rolled back (or the rollback failed too) |
+| `↩️ <env> deploy ROLLED BACK <from> → <to>` | A check failed; `<to>`, the previous commit, is serving again |
+
+The body has the start and finish time (UK), the duration, every `[deploy:…]` line (the same rows as the report box), the run's warnings and failures (`[WARN]` / `[ERROR]` / `[FAIL]` lines and failed test names, first 100) and next steps the deploy printed, e.g. `sudo systemctl restart deploy-daemon` after `[deploy:daemon-install] restart=needed`. The full log stays on the server: `~/logs/{dev,prod}-deploy.log`.
+
+On prod the email is also the **mail delivery check**: no email after a prod deploy means magic-link and alert mail are broken too. The deploy log says why:
+
+```bash
+# The report email's status line from the last runs (dev: dev-deploy.log)
+grep '\[deploy:report-email\]' ~/logs/prod-deploy.log | tail -3
+# expect: [deploy:report-email] step=… status=ok verdict=COMPLETE
+# skipped reason=no-backend: the deploy failed before any backend ran; the log is the record
+# skipped reason=off / failures-only: DEPLOY_REPORT_EMAIL is turned down
+# failed reason=invalid_grant…: renew the Outlook token (§6)
+```
+
+It never changes the verdict or the exit code, and dry runs never mail. **Turning it down** (if dev mail gets noisy): set `DEPLOY_REPORT_EMAIL` in that environment's `.env` (`micro ~/MyPortfolioSite-dev/.env`) to `failures` (FAILED and ROLLED BACK only) or `off`; `all` is the default. The next deploy reads it, no restart needed. Leave prod on `all`, or you lose the mail check on clean deploys.
+
 ---
 
 ### 5. Run regression tests manually

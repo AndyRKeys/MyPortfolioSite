@@ -550,28 +550,15 @@ fi
 
 [ "$INSTALL_HOST_SCRIPTS" = "1" ] && install_host_scripts
 
-# ── Post-deploy email (prod) ──────────────────────────────────────────────────
-# Real email to ADMIN_EMAIL proving mail delivery — only after a clean deploy.
-
-if [ "$DEPLOY_ENV" = "prod" ] && [ "$REGRESSION_RC" -eq 0 ] && [ "${DEPLOY_ROLLED_BACK:-0}" != "1" ]; then
-  send_deploy_test_email "$BACKEND_SERVICE"
-fi
-
 # ── Summary ───────────────────────────────────────────────────────────────────
 
 dinfo "Container status:"
 docker compose -f "$COMPOSE_FILE" ps 2>&1 | tee -a "$LOG_FILE"
 
 _DEPLOY_REPORT_PRINTED=1  # suppress exit trap — we're printing explicitly below
-if [ "$DEPLOY_ROLLED_BACK" = "1" ]; then
-  print_rolled_back_verdict "$DEPLOY_ENV"
-elif [ "$REGRESSION_RC" -ne 0 ]; then
-  print_deploy_report "$DEPLOY_ENV — REGRESSION FAILED"
-  print_deploy_status "FAILED" "$DEPLOY_ENV"
-else
-  print_deploy_report "$DEPLOY_ENV"
-  print_deploy_status "COMPLETE" "$DEPLOY_ENV"
-fi
+# Also sends the deploy report email (#689; print_deploy_status), on dev and
+# prod, whatever the verdict; the EXIT trap does the same for early failures.
+print_final_verdict "$DEPLOY_ENV"
 dlog ""
 
 [ "$REGRESSION_RC" -eq 0 ] || ddie "Regression smoke tests failed — rolled back; see report above"

@@ -58,6 +58,7 @@ See `.env.example` for the full reference. Important values to set correctly:
 - `DB_PASSWORD` — strong password for postgres.
 - `JWT_SECRET` — long random value (32+ chars) for signing JWTs.
 - `RCLONE_REMOTE` / `RCLONE_BUCKET` — if using offsite backups.
+- `DEPLOY_REPORT_EMAIL` — the deploy report email after every deploy (#689): `all` (default) | `failures` | `off`. Keep `all` on prod: the email after a clean prod deploy is the mail delivery check. See `docs/RUNBOOK.md` → The deploy report email.
 
 The prod deploy script validates required variables (including length and obvious placeholders) before starting containers.
 

@@ -294,6 +294,7 @@ scripts/
 │   ├── test-restore.sh         Database restore tests on real PostgreSQL (CI)
 │   ├── test-prune-client-errors.sh  Client error clean-up tests on real PostgreSQL (CI)
 │   ├── test-deploy-messages.sh Deploy steps warn only when something is wrong (CI)
+│   ├── test-deploy-report-email.sh  Deploy report email after every deploy: stdin not argv, once per verdict, switch (CI, #689)
 │   ├── test-nginx-versions.sh  Pages link to versioned styles and scripts (CI)
 │   ├── test-claude-session.sh  Claude Code session launcher and installer (CI)
 │   ├── test-ai-lab-daemon.sh   AI Lab host daemon (CI)

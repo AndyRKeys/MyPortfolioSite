@@ -298,6 +298,7 @@ All response security headers come from one snippet, `scripts/config/nginx-secur
 | `WEBAUTHN_ORIGIN` | Full origin — must match exactly (`https://andykeys.me`, `https://dev.andykeys.me:3001` or `http://localhost`) |
 | `OUTLOOK_CLIENT_ID/SECRET/REFRESH_TOKEN/EMAIL` | Outlook OAuth2 (Graph API) email sending — preferred method |
 | `SMTP_HOST/PORT/USER/PASS` | SMTP fallback for non-Outlook providers — used only if `OUTLOOK_*` absent |
+| `DEPLOY_REPORT_EMAIL` | Deploy report email after every deploy (#689): `all` (default), `failures` or `off`. The report goes into the backend container on stdin (never argv, so not in `ps`) and is redacted (emails, JWTs, Bearer tokens, secret-looking `KEY=value`) and HTML-escaped before it leaves the server |
 | `ADMIN_EMAIL` | The only address magic links are sent to |
 
 Never commit `.env`. See `.env.example` and `.env.dev-server.example` for the full list.
