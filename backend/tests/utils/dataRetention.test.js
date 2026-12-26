@@ -21,6 +21,7 @@ vi.mock('../../db/pool.js', () => ({ pool: { query: mockQuery } }));
 const log = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn() }));
 vi.mock('../../utils/logger.js', () => ({ logger: log }));
 
+import { readFileSync } from 'node:fs';
 import * as constants from '../../utils/constants.js';
 import {
   runRetentionJob, startRetentionJob, RETENTION, RETENTION_CRON,
@@ -43,6 +44,14 @@ describe('retention limits', () => {
     expect(windows.length).toBeGreaterThan(5);
     expect(Math.max(...windows)).toBeLessThanOrEqual(60 * 60 * 1000);
     expect(RETENTION.rate_limits).toBe('2 hours');
+  });
+});
+
+describe('SQL style (CLAUDE.md: never string-built SQL)', () => {
+  it('every DELETE is a fully literal string, not a template literal', () => {
+    const src = readFileSync(new URL('../../utils/dataRetention.js', import.meta.url), 'utf8');
+    expect(src).not.toMatch(/query\(\s*`/);
+    expect(src).not.toMatch(/DELETE FROM \$\{/);
   });
 });
 

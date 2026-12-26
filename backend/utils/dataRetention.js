@@ -27,7 +27,13 @@ export const RETENTION = Object.freeze({
   client_errors: '30 days',
 });
 
-const COLUMN = { audit_log: 'created_at', rate_limits: 'window_start', client_errors: 'received_at' };
+// One fully literal statement per table (CLAUDE.md: never string-built SQL).
+// Keep these in step with RETENTION above; the unit test compares them.
+const DELETE_SQL = Object.freeze({
+  audit_log:     "DELETE FROM audit_log WHERE created_at < NOW() - INTERVAL '90 days'",
+  rate_limits:   "DELETE FROM rate_limits WHERE window_start < NOW() - INTERVAL '2 hours'",
+  client_errors: "DELETE FROM client_errors WHERE received_at < NOW() - INTERVAL '30 days'",
+});
 
 export const RETENTION_CRON = '23 * * * *';
 const TIMEZONE = 'Europe/London';
@@ -43,7 +49,7 @@ export async function runRetentionJob({ trigger = 'schedule', db = pool } = {}) 
   let failed = false;
   for (const [table, interval] of Object.entries(RETENTION)) {
     try {
-      const res = await db.query(`DELETE FROM ${table} WHERE ${COLUMN[table]} < NOW() - INTERVAL '${interval}'`);
+      const res = await db.query(DELETE_SQL[table]);
       deleted[table] = res?.rowCount ?? 0;
     } catch (err) {
       deleted[table] = null;
