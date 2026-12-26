@@ -15,9 +15,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SCRIPT="$ROOT/scripts/ops/setup-glances-monitoring.sh"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-PASS=0; FAIL=0
-pass() { PASS=$((PASS+1)); echo "  ✅ $1"; }
-fail() { FAIL=$((FAIL+1)); echo "  ❌ $1"; }
+# shellcheck source=scripts/tests/lib-common.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-common.sh"
 assert() { if eval "$2"; then pass "$1"; else fail "$1  [$2]"; printf '%s\n' "$OUT" | tail -n 8 | sed 's/^/      | /'; fi; }
 
 export CALLS="$WORK/calls" GLANCES_UNIT_PATH="$WORK/glances.service" GLANCES_CHECK_WAIT=0
@@ -63,5 +62,4 @@ OUT=$(env -i PATH="$WORK/nobin" HOME="$WORK" CALLS="$CALLS" GLANCES_UNIT_PATH="$
 assert "no glances binary: exit 1 with the install hint" '[ "$RC" -eq 1 ] && [[ "$OUT" == *"glances binary not found"* ]]'
 
 echo
-echo "Passed: $PASS  Failed: $FAIL"
-[ "$FAIL" -eq 0 ]
+test_summary

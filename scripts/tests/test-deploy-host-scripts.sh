@@ -18,9 +18,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CHECKS="$ROOT/scripts/deploy/deploy-lib-checks.sh"
 WORK=$(mktemp -d)
 trap 'chmod -R u+w "$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT
-PASS=0; FAIL=0
-pass() { PASS=$((PASS+1)); echo "  ✅ $1"; }
-fail() { FAIL=$((FAIL+1)); echo "  ❌ $1"; }
+# shellcheck source=scripts/tests/lib-common.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-common.sh"
 assert() { if eval "$2"; then pass "$1"; else fail "$1  [$2]"; printf '%s\n' "$OUT" | tail -n 12 | sed 's/^/      | /'; fi; }
 
 echo "── deploy.sh --install-host-scripts: refused where it doesn't belong"
@@ -205,5 +204,4 @@ run describe_host_scripts_install
 assert "installer not in the target commit: says a real deploy would skip it" '[[ "$OUT" == *"status=dry-run reason=no-installer"* ]] && [ ! -s "$WORK/installer-calls" ]'
 
 echo
-echo "Passed: $PASS  Failed: $FAIL"
-[ "$FAIL" -eq 0 ]
+test_summary

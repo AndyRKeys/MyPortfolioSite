@@ -86,6 +86,7 @@ services:
       OLLAMA_HOST: ${OLLAMA_HOST:-http://host.docker.internal:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.1:8b}
       AI_BLOG_SCHEDULE: ${AI_BLOG_SCHEDULE:-}
+      WORKSPACE_ROUTINE_SCHEDULE: ${WORKSPACE_ROUTINE_SCHEDULE:-}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       GITHUB_READ_TOKEN: ${GITHUB_READ_TOKEN:-}
       ERROR_ALERT_THRESHOLD: ${ERROR_ALERT_THRESHOLD:-20}
@@ -93,6 +94,8 @@ services:
       ERROR_WEBHOOK_URL: ${ERROR_WEBHOOK_URL:-}
       SERVICE_JWT_SECRET: ${SERVICE_JWT_SECRET:-}
       ALLOW_TEST_RUNNER_TOKENS: ${ALLOW_TEST_RUNNER_TOKENS:-}
+      # Read by deploy.sh on the host (#689); passed in only so the Stats page's Settings row can show it
+      DEPLOY_REPORT_EMAIL: ${DEPLOY_REPORT_EMAIL:-}
     volumes:
       - uploads_data:/app/uploads
       - .:/repo  # repo root — needed by deploy route for git commands and deploy script

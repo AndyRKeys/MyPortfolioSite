@@ -60,5 +60,4 @@ fresh 1; export DB_NAME=missing; prune
 assert "can't connect: warns with the reason, and carries on" '[[ "$OUT" == *"WARN "*"database \"missing\" does not exist"* ]] && [[ "$OUT" == *CONTINUED ]]'
 
 echo
-echo "Passed: $PASS  Failed: $FAIL"
-[ "$FAIL" -eq 0 ]
+test_summary

@@ -110,7 +110,7 @@ MyPortfolioSite/
 backend/
 ├── server.js               ← Startup: env validation, migrations, listen, shutdown
 ├── app.js                  ← Express app: middleware and route registration
-├── scheduler.js            ← Nightly AI blog drafts (switch and time in app_settings, #605)
+├── scheduler.js            ← Nightly AI blog drafts (switch and time in app_settings, #605); also registers the Workspace routines job (utils/routinesJob.js, #552)
 ├── routes/
 │   ├── auth.js             ← WebAuthn, JWT, magic links (complex)
 │   ├── posts.js            ← Blog CRUD
@@ -126,7 +126,7 @@ backend/
 │   ├── audit.js            ← Admin activity log
 │   ├── ai-lab.js           ← AI Lab: wake/new/resume/close/kill Claude on the host via the queue folder (#642)
 │   ├── debug.js            ← Client error and CSP reports
-│   ├── workspace/          ← Admin Workspace: tasks, notes, snippets, bookmarks, shared tags, counts
+│   ├── workspace/          ← Admin Workspace: tasks, notes, snippets, bookmarks, routines, shared tags, counts
 │   └── health.js           ← Health check
 ├── middleware/             ← Auth, validation, rate limiting, caching, metrics, errors
 ├── workers/
@@ -148,7 +148,7 @@ resources/
 ├── js/                     ← JavaScript ES modules
 │   ├── config.js           ← API_BASE, dev-environment detection
 │   ├── script.js           ← Homepage only (GitHub widget, contact form, visit counter)
-│   ├── blog.js, blog-post.js        ← Blog listing and post pages
+│   ├── blog.js, blog-post.js        ← Blog listing and post pages (post pages share utils/postDetailPage.js)
 │   ├── travel.js, travel-post.js    ← Travel listing and post pages
 │   ├── ai-blog.js, ai-blog-post.js  ← AI dev blog pages
 │   ├── github.js, search.js, login.js  ← One file per page
@@ -167,9 +167,10 @@ resources/
 │   │   ├── auth.js         ← Auth session handling
 │   │   ├── passkeys.js     ← Passkey management
 │   │   ├── stats.js        ← Visit/error stats
-│   │   └── workspace/      ← Tasks, notes (Markdown preview), snippets, bookmarks, tags, Due now list
+│   │   └── workspace/      ← Tasks, notes (Markdown preview), snippets, bookmarks, routines, tags, Due now list
 │   ├── darkmode.js, nav.js ← Theme and navigation toggles
-│   └── utils/              ← html.js, date.js, dom.js, lightbox.js, messenger.js, stats.js
+│   └── utils/              ← html.js, date.js, dom.js, lightbox.js, messenger.js, stats.js,
+│                             postDetailPage.js (shared loader for the blog, AI blog and travel post pages)
 ├── css/
 │   ├── normalize.css, reset.css
 │   └── styles.css          ← All styling (button variants, layout, theme)
@@ -190,7 +191,7 @@ Served as static files by Nginx:
 ├── login/                      ← Login page (passkey + magic link)
 ├── setup/                      ← Retired setup page (#282)
 └── admin/                      ← index, posts, travel, ai-blog, media, deploy,
-                                  ai-lab, stats, activity, settings, workspace/ (index, tasks, notes, snippets, bookmarks)
+                                  ai-lab, stats, activity, settings, workspace/ (index, tasks, notes, snippets, bookmarks, routines)
 ```
 
 ---

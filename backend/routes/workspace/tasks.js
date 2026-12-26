@@ -15,6 +15,7 @@ import { logger } from '../../utils/logger.js';
 import { ukDate } from '../../utils/ukDate.js';
 import { requireUuid } from '../../utils/uuid.js';
 import { setItemTags, clearItemTags } from '../../utils/workspaceTags.js';
+import { advanceRoutineForTask } from '../../utils/workspaceRoutines.js';
 import { WORKSPACE_RATE_WINDOW_MS, WORKSPACE_RATE_LIMIT, DONE_TASKS_LIMIT } from '../../utils/constants.js';
 
 const router = Router();
@@ -32,6 +33,7 @@ const tasksRateLimit = rateLimit(rateLimiterOptions({
 const SELECT_TASK = `
   SELECT t.id, t.title, t.details, t.priority, to_char(t.due_date, 'YYYY-MM-DD') AS due_date,
          t.done, t.completed_at, t.created_at, t.updated_at,
+         t.routine_id, (SELECT r.title FROM workspace_routines r WHERE r.id = t.routine_id) AS routine_title,
          CASE WHEN t.done OR t.due_date IS NULL THEN 'none'
               WHEN t.due_date < $1::date THEN 'overdue'
               WHEN t.due_date = $1::date THEN 'today'
@@ -149,11 +151,17 @@ router.patch('/:id', tasksRateLimit, resolveUser, authenticate, requireUuid(), v
         [id, after.title, after.details || null, after.priority, after.due_date, after.done],
       );
       if (tags) await setItemTags(client, 'task', id, tags);
-      return { task: await getTask(id, client), wasDone: before.done };
+      // A routine's task done (#552): the routine moves on in the same transaction
+      const advanced = after.done && !before.done ? await advanceRoutineForTask(client, id, ukDate()) : null;
+      return { task: await getTask(id, client), wasDone: before.done, advanced };
     });
     if (!result) return res.status(404).json({ error: 'Task not found' });
 
-    const { task, wasDone } = result;
+    const { task, wasDone, advanced } = result;
+    if (advanced) {
+      logger.info({ taskId: id, routineId: advanced.routineId, from: advanced.from, to: advanced.to },
+        '[workspace/routines] Task done — next due date moved on');
+    }
     const edited = tags || Object.keys(changes).some((field) => field !== 'done');
     if (edited) await logAudit(req, 'workspace.task.update', 'task', id, { title: task.title });
     if (task.done !== wasDone) {

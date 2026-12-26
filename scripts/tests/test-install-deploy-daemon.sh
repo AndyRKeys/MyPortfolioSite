@@ -21,9 +21,8 @@ WORK=$(mktemp -d)
 cleanup() { chmod -R u+w "$WORK" 2>/dev/null; rm -rf "$WORK"; }
 trap cleanup EXIT
 
-PASS=0; FAIL=0
-pass() { PASS=$((PASS+1)); echo "  ✅ $1"; }
-fail() { FAIL=$((FAIL+1)); echo "  ❌ $1"; }
+# shellcheck source=scripts/tests/lib-common.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-common.sh"
 assert_eq() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 (expected '$3', got '$2')"; fi; }
 assert_grep() { if grep -qE -- "$2" "$3"; then pass "$1"; else fail "$1 (no /$2/ in $3)"; sed 's/^/      | /' "$3" | tail -n 10; fi; }
 
@@ -190,5 +189,4 @@ assert_eq "installer fails: deploy carries on (returns 0)" "$RC" "0"
 assert_grep "  WARN with the installer's exit code" "STATUS daemon-install status=failed rc=5" "$LIB_OUT"
 
 echo ""
-echo "Passed: $PASS  Failed: $FAIL"
-[ "$FAIL" -eq 0 ]
+test_summary

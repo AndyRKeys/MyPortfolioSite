@@ -1,38 +1,12 @@
-import { API_BASE } from './config.js';
 import { formatVisitDate } from './utils/date.js';
 import { openLightbox, initLightbox } from './utils/lightbox.js';
 import { recordVisit } from './utils/stats.js';
+import { loadPostDetail, setPostTitle } from './utils/postDetailPage.js';
 
-// ── Page loader ───────────────────────────────────────────────────────────────
-
-function getId() {
-    var params = new URLSearchParams(window.location.search);
-    return params.get('id');
-}
-
-function loadTravelPost() {
-    var id = getId();
-    if (!id) {
-        showError();
-        return;
-    }
-
-    fetch(API_BASE + '/travel/' + encodeURIComponent(id))
-        .then(function (res) {
-            if (!res.ok) throw new Error('not found');
-            return res.json();
-        })
-        .then(function (travel) {
-            renderTravelPost(travel);
-            recordVisit('travel');
-        })
-        .catch(function () { showError(); });
-}
+// ── Page renderer
 
 function renderTravelPost(travel) {
-    document.title = (travel.title || 'Travel Memory') + ' | AK Portfolio';
-    document.getElementById('post-header-title').textContent = travel.title || 'Travel Memory';
-    document.getElementById('post-title').textContent = travel.title || 'Travel Memory';
+    setPostTitle(travel.title || 'Travel Memory', ' | AK Portfolio');
 
     var locationPrefix = travel.location_estimated ? '~ ' : '';
     var locationText = travel.location ? locationPrefix + travel.location : '';
@@ -69,10 +43,10 @@ function renderTravelPost(travel) {
     }
 
     document.getElementById('post-notes').textContent = travel.notes || '';
+}
 
-    document.getElementById('post-loading').classList.add('hidden');
-    document.getElementById('post-body').classList.remove('hidden');
-
+// The map needs #post-body visible so Leaflet can measure its container
+function showTravelMap(travel) {
     if (travel.lat != null && travel.lng != null) {
         var lat = parseFloat(travel.lat);
         var lng = parseFloat(travel.lng);
@@ -90,12 +64,15 @@ function renderTravelPost(travel) {
     }
 }
 
-function showError() {
-    document.getElementById('post-loading').classList.add('hidden');
-    document.getElementById('post-error').classList.remove('hidden');
-}
-
 // ── Bootstrap ─────────────────────────────────────────────────────────────────
 
 initLightbox();
-loadTravelPost();
+loadPostDetail({
+    param: 'id',
+    apiPath: '/travel/',
+    render: renderTravelPost,
+    afterShow: function (travel) {
+        showTravelMap(travel);
+        recordVisit('travel');
+    },
+});

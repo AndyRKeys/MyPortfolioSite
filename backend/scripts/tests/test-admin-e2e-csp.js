@@ -54,8 +54,9 @@ if (!JWT_SECRET) {
 }
 
 // Mint a short-lived JWT. 5m is ample for the test; limits exposure if the
-// token ever appeared in logs. userId 'e2e-test' matches test-admin-e2e.js.
-const testToken = jwt.sign({ userId: 'e2e-test' }, JWT_SECRET, { expiresIn: '5m' });
+// token ever appeared in logs. { sub: 'admin-e2e' }, no userId, as in
+// test-admin-e2e.js: audit rows then name it as the actor (#683).
+const testToken = jwt.sign({ sub: 'admin-e2e' }, JWT_SECRET, { expiresIn: '5m' });
 
 // ISP-injected inline-script noise filter — same policy as test-csp-violations.js.
 // Empty by default: all violations flagged. Add known-noise entries if needed.

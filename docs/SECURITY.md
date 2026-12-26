@@ -128,7 +128,7 @@ Every other protected route refuses both scopes with 403: deploys (for `test-run
 | Other `/api/cv` routes | Yes | Upload, versions, delete |
 | `/api/deploy/*` | Yes | Admin JWT or a `deploy-webhook` service token |
 | `/api/dev/seed`, `/api/dev/seed/older-copies` | Yes | **Dev only (#616):** 404 for every request unless `DEPLOY_ENV=dev`, checked on each request before the login. Adds, counts and removes sample data. `Cache-Control: no-store` |
-| `/api/workspace/*` | Yes | Admin Workspace: tasks, notes, snippets, bookmarks, tags, summary. Rate limited, `Cache-Control: no-store`, never in `/api/search`. Bookmark links must be `http:` or `https:` (400 otherwise) and are never fetched by the server (#551) |
+| `/api/workspace/*` | Yes | Admin Workspace: tasks, notes, snippets, bookmarks, routines, tags, summary. Rate limited, `Cache-Control: no-store`, never in `/api/search`. Bookmark links must be `http:` or `https:` (400 otherwise) and are never fetched by the server (#551). Routines (#552) also have `POST /api/workspace/routines/:id/run-now`; the daily routines job makes tasks with no request and audits each as `workspace.routine.task` with actor `routines-job` (titles only, never details) |
 | `GET /api/audit` | Yes | Admin activity log |
 | `GET /api/search`, `GET /api/github/activity` | No | Published content; public GitHub activity |
 | `POST /api/stats/visit` | No | Records a page visit |
@@ -304,6 +304,7 @@ All response security headers come from one snippet, `scripts/config/nginx-secur
 | `WEBAUTHN_ORIGIN` | Full origin — must match exactly (`https://andykeys.me`, `https://dev.andykeys.me:3001` or `http://localhost`) |
 | `OUTLOOK_CLIENT_ID/SECRET/REFRESH_TOKEN/EMAIL` | Outlook OAuth2 (Graph API) email sending — preferred method |
 | `SMTP_HOST/PORT/USER/PASS` | SMTP fallback for non-Outlook providers — used only if `OUTLOOK_*` absent |
+| `DEPLOY_REPORT_EMAIL` | Deploy report email after every deploy (#689): `all` (default), `failures` or `off`. The report goes into the backend container on stdin (never argv, so not in `ps`) and is redacted (emails, JWTs, Bearer tokens, secret-looking `KEY=value`) and HTML-escaped before it leaves the server |
 | `ADMIN_EMAIL` | The only address magic links are sent to |
 
 Never commit `.env`. See `.env.example` and `.env.dev-server.example` for the full list.

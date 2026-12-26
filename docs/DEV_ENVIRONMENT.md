@@ -104,6 +104,8 @@ The script validates `.env`, builds the containers, and polls the health endpoin
 ╚══════════════════════════════════════════╝
 ```
 
+Every dev deploy, passed, failed or rolled back, then emails its full report to `ADMIN_EMAIL` (#689). If dev mail gets noisy, set `DEPLOY_REPORT_EMAIL=failures` (FAILED and ROLLED BACK only) or `off` in `~/MyPortfolioSite-dev/.env`; the next deploy reads it. See `docs/RUNBOOK.md` → The deploy report email.
+
 ---
 
 ## Step 4 — Trusted certificate (Let's Encrypt)
