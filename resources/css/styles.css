@@ -1142,6 +1142,9 @@ footer {
 .system-recent-boot { color: var(--color-warning, #b26a00); font-weight: 600; }
 .server-status-alert { color: var(--color-error-text); border-left: 4px solid var(--color-error); font-weight: 600; }
 .server-status-alert[hidden] { display: none; }
+/* Install app (#549): shown only when the browser offers to install */
+.install-app-btn { margin-bottom: var(--space-4); }
+.install-app-btn[hidden] { display: none; }
 
 .stat-row {
     display: flex;

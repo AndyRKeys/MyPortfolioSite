@@ -2140,6 +2140,72 @@ try {
     interact('Workspace routine', false, e.message);
   }
 
+  // ── I13: installable app — the service worker on admin pages (#549) ─────
+  // After every admin page above ran with the worker active: it controls the
+  // admin, keeps one cache named portfolio-<version>, and that cache holds no
+  // admin page and no API response outside the public allow-list. Headless
+  // Chrome fires no beforeinstallprompt, so the Install app button stays hidden.
+  console.log('\n📲 I13 — installable app: service worker and caches');
+  try {
+    consoleErrors.length = 0;
+    for (const path of ['/admin/', '/admin/posts.html', '/admin/workspace/tasks.html']) {
+      await page.goto(`${baseUrl}${path}`, { waitUntil: 'networkidle0', timeout: 20000 });
+    }
+    const controlled = await page.waitForFunction(
+      () => Boolean(navigator.serviceWorker && navigator.serviceWorker.controller), { timeout: 10000 },
+    ).then(() => true).catch(() => false);
+    interact('Installable app — the service worker controls the admin', controlled);
+
+    await page.addScriptTag({ url: `${baseUrl}/resources/js/sw-rules.js` });
+    const cacheState = await page.evaluate(async () => {
+      const keys = await caches.keys();
+      const urls = [];
+      for (const name of keys) {
+        for (const req of await (await caches.open(name)).keys()) urls.push(req.url);
+      }
+      const origin = location.origin;
+      const forbidden = urls.filter((url) => {
+        const path = new URL(url).pathname;
+        if (path === '/admin' || path.startsWith('/admin/')) return true;
+        if (path.startsWith('/api/')) return PortfolioSw.classify({ method: 'GET', url, origin }) !== 'public-api';
+        return false;
+      });
+      return { keys, count: urls.length, forbidden };
+    });
+    interact('Installable app — exactly one cache, named portfolio-<version>',
+      cacheState.keys.length === 1 && cacheState.keys[0].startsWith('portfolio-'), JSON.stringify(cacheState.keys));
+    interact('Installable app — no admin page or non-public API response is cached',
+      cacheState.forbidden.length === 0, `${cacheState.forbidden.length} of ${cacheState.count}: ${cacheState.forbidden.slice(0, 5).join(', ')}`);
+
+    await page.goto(`${baseUrl}/admin/`, { waitUntil: 'networkidle0', timeout: 20000 });
+    const button = await page.evaluate(() => {
+      const btn = document.getElementById('install-app-btn');
+      return btn ? { hidden: btn.hidden && getComputedStyle(btn).display === 'none' } : null;
+    });
+    interact('Installable app — Install app button present and hidden (no install prompt in headless Chrome)',
+      button !== null && button.hidden, JSON.stringify(button));
+
+    // A stand-in for the browser's install offer: the button appears, and a
+    // click shows the saved prompt once and hides the button again
+    const offer = await page.evaluate(async () => {
+      const event = new Event('beforeinstallprompt', { cancelable: true });
+      window.e2eInstallPrompts = 0;
+      event.prompt = () => { window.e2eInstallPrompts++; };
+      event.userChoice = Promise.resolve({ outcome: 'dismissed' });
+      window.dispatchEvent(event);
+      const btn = document.getElementById('install-app-btn');
+      const shown = !btn.hidden;
+      btn.click();
+      await new Promise((r) => setTimeout(r, 50));
+      return { prevented: event.defaultPrevented, shown, prompts: window.e2eInstallPrompts, hiddenAfter: btn.hidden };
+    });
+    interact('Installable app — an install offer shows the button; a click prompts once and hides it',
+      offer.prevented && offer.shown && offer.prompts === 1 && offer.hiddenAfter, JSON.stringify(offer));
+    interact('Installable app — no console errors on the admin pages', consoleErrors.length === 0, consoleErrors.join('; '));
+  } catch (e) {
+    interact('Installable app', false, e.message);
+  }
+
   // S-final: no unhandled JS exceptions fired during interactions (#397)
   // Uses pageErrorsAtLoad snapshot so errors already reported in S2b aren't double-counted.
   const interactionPageErrors = pageErrors.slice(pageErrorsAtLoad);

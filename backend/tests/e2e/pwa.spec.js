@@ -216,3 +216,16 @@ test('error reports still reach the test route while the worker controls the pag
   expect(status).toBe(200);
   expect(intercepted).toBe(1);
 });
+
+test('public pages swallow the install offer and never show a prompt', async ({ page }) => {
+  await page.goto('/blog/');
+  await page.waitForFunction(() => document.readyState === 'complete');
+  const result = await page.evaluate(() => {
+    const event = new Event('beforeinstallprompt', { cancelable: true });
+    let prompts = 0;
+    event.prompt = () => { prompts++; };
+    window.dispatchEvent(event);
+    return { prevented: event.defaultPrevented, prompts, button: Boolean(document.getElementById('install-app-btn')) };
+  });
+  expect(result).toEqual({ prevented: true, prompts: 0, button: false });
+});
