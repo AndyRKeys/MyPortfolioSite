@@ -912,6 +912,34 @@ SELECT value, updated_at FROM app_settings WHERE key = 'security_alerts_last_sen
 SQL
 ```
 
+### 14. Installable app and offline (#549)
+
+The site is an installable app (a PWA). It opens on the admin (`start_url` `/admin/`), but the whole site is in scope, and a service worker keeps visited public pages readable offline. What it may cache and why: [SECURITY.md → Service worker cache](SECURITY.md#service-worker-cache-549). Push notifications are parts 2 and 3 of #549, not here yet.
+
+**Install on Android (Chrome):** log in on the phone, open the admin dashboard and tap **Install app** (above the dashboard cards). The button only appears when Chrome offers to install and the app isn't installed already. Without it: Chrome menu ⋮ → **Add to Home screen** → **Install**. The app opens on `/admin/`; the 1-hour login still applies, so it often lands on the login page first. Public pages never show visitors an install prompt.
+
+**Which worker version is live?** nginx writes the deploy's commit into the first line of `sw.js`; it should match the `?v=` on the page's scripts:
+
+```bash
+# Prod (dev: https://dev.andykeys.me:3001 with -k, or https://localhost:3001 -k on the server)
+curl -s https://andykeys.me/sw.js | head -1
+# expect: const DEPLOY_VERSION = '<short commit>';   (never '__DEPLOY_VERSION__')
+curl -s https://andykeys.me/ | grep -o 'pwa.js?v=[^"]*'
+# expect: pwa.js?v=<the same short commit>
+```
+
+Every deploy's regression run checks this and logs `[deploy:sw] version=<served> site_version=<page ?v=>`, then `GET /sw.js is no-cache and carries the site version`.
+
+**After a deploy:** the next page load fetches the new `sw.js` (it is served `no-cache`), the new worker installs, takes over at once, and deletes every older `portfolio-*` cache. One reload is enough; there is no "update available" note.
+
+**A phone or browser stuck on old code or an odd offline page:**
+- Chrome DevTools → **Application** → **Service workers**: one worker for the site, its script's first line showing the live commit. **Cache storage**: a single `portfolio-<commit>` cache. **Unregister** and **Clear site data** (Application → Storage) reset it.
+- On Android: Chrome → ⋮ → **Settings** → **Site settings** → **All sites** → andykeys.me → **Clear & reset**. An installed app keeps working; it registers the worker again on the next load.
+
+**Offline behaviour (what you should see):** a public page you've opened before shows its saved copy; one you haven't shows "You're offline" (`offline.html`); any admin page shows "The admin needs a connection. Nothing is shown offline, to keep your data safe." Admin pages and admin data are never saved on the device.
+
+**Logs to grep:** the worker logs nothing about requests. A failed registration logs `[pwa] service worker registration failed — <reason>` in the browser console, which the client error logger sends to `/api/debug/errors` (Stats → client errors). `[pwa] install prompt answered — accepted|dismissed` is logged in the browser console when the Install app button is used.
+
 ---
 
 ## When Something Is Broken

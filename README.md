@@ -32,6 +32,8 @@ Browser → andykeys.me
            └── /*       → static files
 ```
 
+The site is also an installable app (#549): `manifest.webmanifest`, the service worker `sw.js` (cache rules in `resources/js/sw-rules.js`, registered by `resources/js/pwa.js`) and `offline.html` sit at the root. See `docs/RUNBOOK.md` §14.
+
 `resources/js/config.js` exports `API_BASE = '/api'` in every environment. API calls are always same-origin, and Nginx strips the `/api` prefix and proxies them to the backend.
 
 For a high-level view of where the project is heading and current priorities, see **[ROADMAP.md](./docs/ROADMAP.md)**.
@@ -295,11 +297,13 @@ scripts/
 │   ├── test-prune-client-errors.sh  Client error clean-up tests on real PostgreSQL (CI)
 │   ├── test-deploy-messages.sh Deploy steps warn only when something is wrong (CI)
 │   ├── test-deploy-report-email.sh  Deploy report email after every deploy: stdin not argv, once per verdict, switch (CI, #689)
-│   ├── test-nginx-versions.sh  Pages link to versioned styles and scripts (CI)
+│   ├── test-nginx-versions.sh  Pages link to versioned styles and scripts; manifest type and sw.js version (CI)
 │   ├── test-claude-session.sh  Claude Code session launcher and installer (CI)
 │   ├── test-ai-lab-daemon.sh   AI Lab host daemon (CI)
 │   ├── test-workspace-db.sh    Workspace tables and API on real PostgreSQL (CI)
 │   ├── test-workspace-format.mjs  Workspace page text and grouping (CI)
+│   ├── test-sw-rules.mjs       What the service worker may cache (CI, #549)
+│   ├── test-pwa-pages.mjs      Manifest and install tags on every page (CI, #549)
 │   ├── lib-postgres.sh         Throwaway PostgreSQL server shared by the tests that need one
 │   ├── lib-common.sh           pass/fail counters and the Passed/Failed summary line every shell test sources (#648)
 │   └── Test-PR<N>.ps1          Per-PR smoke tests, run from Windows

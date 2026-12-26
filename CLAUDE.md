@@ -175,6 +175,7 @@ No build step. HTML pages load ES modules directly via `<script type="module">`.
 - `resources/js/admin.js` — entry point for the admin dashboard (`admin/index.html`); each other admin page has its own `resources/js/admin-<page>-page.js`
 - `resources/js/admin/` — feature modules used by those entry points: `posts.js`, `travel.js`, `ai-blog.js`, `ai-drafts.js` (nightly AI drafts card and Draft now button, #605, #696), `deploy.js`, `ai-lab.js`, `cv.js`, `activity.js`, `auth.js`, `passkeys.js`, `stats.js`; Workspace modules in `admin/workspace/`
 - `resources/js/utils/` — shared utilities (escapeHtml, formatVisitDate, buildTimelineItem, etc.)
+- `resources/js/pwa.js` — on every page: registers the service worker, owns the install prompt (#549); `sw.js` (root) is the worker, `resources/js/sw-rules.js` decides what it may cache (never admin or authenticated responses), `offline.html` + `resources/js/offline.js` the offline page
 
 **Key pattern:** vanilla DOM APIs and fetch throughout — jQuery was fully removed in #389.
 

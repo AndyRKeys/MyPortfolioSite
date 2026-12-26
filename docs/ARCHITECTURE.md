@@ -92,6 +92,9 @@ This document describes the system architecture at a high level — how the piec
 ```text
 MyPortfolioSite/
 ├── index.html                ← Homepage
+├── manifest.webmanifest      ← Installable app manifest (#549)
+├── sw.js                     ← Service worker; cache rules in resources/js/sw-rules.js (#549)
+├── offline.html              ← Shown by the service worker offline (#549)
 ├── admin/, blog/, travel/, ai-blog/, github/, search/, login/, setup/  ← Page folders
 ├── resources/                ← Shared CSS, JS, images, vendored libraries
 ├── backend/                  ← Node.js/Express application
@@ -235,6 +238,12 @@ As an example of how the system works end-to-end:
 - jQuery fully removed (#176 admin panel, #385 public pages)
 - All JS is now vanilla ES modules — no global `$` dependency
 - Consistent DOM APIs throughout the codebase
+
+### How does the installable app work? (#549)
+
+- `manifest.webmanifest` makes the site installable (scope `/`, opens on `/admin/`); every page links it, with `resources/js/pwa.js`, which registers `sw.js` and keeps the install prompt to the admin's **Install app** button
+- `sw.js` (a classic worker) follows the rules in `resources/js/sw-rules.js`: public pages and the public post/travel/AI blog reads are cached for offline, admin pages and anything sent with a login never are. nginx writes the deploy commit into `sw.js`, so each deploy gets a fresh cache. Details: `docs/SECURITY.md` → Service worker cache
+- These three root files are single-file mounts in both compose files, like `index.html`
 
 ### How is the admin panel organised?
 
