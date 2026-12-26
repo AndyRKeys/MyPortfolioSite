@@ -44,11 +44,11 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.48.0",
-    "@vitest/coverage-v8": "^4.1.12",
+    "@vitest/coverage-v8": "^5.1.2",
     "pino-pretty": "^13.0.0",
     "puppeteer": "^25.19.0",
     "supertest": "^7.0.0",
-    "vitest": "^4.1.12"
+    "vitest": "^5.1.2"
   },
   "allowScripts": {
     "puppeteer": false
