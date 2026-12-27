@@ -359,12 +359,12 @@ Trips are admin only, so every check is about the owner's data staying private (
 ```bash
 # Inside the backend container, with DEPLOY_ENV=dev as on the dev server
 # Trip and booking bodies: types, local times, IANA zones, places, per-type details, unknown keys refused
-npx vitest run tests/utils/tripSchemas.test.js          # expect: 37 passed
+npx vitest run tests/utils/tripSchemas.test.js          # expect: 38 passed
 # Local wall-clock time plus zone: formatting, the zone label when it differs from the current zone, bad input
-npx vitest run tests/utils/tripTime.test.js             # expect: 13 passed
+npx vitest run tests/utils/tripTime.test.js             # expect: 17 passed
 # /api/trips (mocked DB): limiter before auth, 401 without a login, no-store reads, bad ids 400,
 # audit rows with ids and the booking type only, accept rules (409 when confirmed or unfiled)
-npx vitest run tests/routes/trips.test.js               # expect: 47 passed
+npx vitest run tests/routes/trips.test.js               # expect: 48 passed
 # currentZone: never throws, Europe/London on a DB error or an unknown zone, logs a change once
 npx vitest run tests/utils/tripZone.test.js             # expect: 6 passed
 # Trip push messages: title, local time and place only (never reference, address or notes), tap URLs
@@ -372,10 +372,10 @@ npx vitest run tests/utils/tripReminders.test.js        # expect: 14 passed
 # Real PostgreSQL: trips and bookings end to end, cascade delete, drafts, migration 011
 npx vitest run --config vitest.db.config.js tests/db/trips.db.test.js            # expect: 24 passed
 # Real PostgreSQL: which zone wins (booking started, ended, first booking, default; drafts never count)
-npx vitest run --config vitest.db.config.js tests/db/tripZone.db.test.js         # expect: 14 passed
+npx vitest run --config vitest.db.config.js tests/db/tripZone.db.test.js         # expect: 15 passed
 # Real PostgreSQL: booking and check-in reminders exactly once, lead times, switches, a missed tick
 # sends late but never after the start, summary lines, trip-upcoming once per local date
-npx vitest run --config vitest.db.config.js tests/db/tripReminders.db.test.js    # expect: 29 passed
+npx vitest run --config vitest.db.config.js tests/db/tripReminders.db.test.js    # expect: 36 passed
 # Trip pages' text, local times and timeline grouping (Workspace workflow, Node 22 or later)
 node --test scripts/tests/test-trips-format.mjs   # expect: pass 6, fail 0
 # Lead times shown in hours or days and saved in minutes (PWA workflow)
