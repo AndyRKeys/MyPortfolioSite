@@ -6,11 +6,14 @@
  * - notification_sends.kind widened with the five trip kinds, both on a
  *   database built from schema.sql and on one upgraded from migration 010.
  * - The local-time-plus-zone to UTC conversion the reminder code relies on.
+ * - The /trips API (Task 3): booking order by real time, matchTrip, trip
+ *   order, deleting a trip with its bookings, accepting a draft, unfiling.
  */
 import { describe, it, expect, beforeEach, beforeAll, afterAll } from 'vitest';
 import { readFile, readdir } from 'fs/promises';
 import pg from 'pg';
-import { pool, resetWorkspace } from './helpers.js';
+import { api, pool, resetWorkspace, auditRows } from './helpers.js';
+import { matchTrip, listTrips, insertBooking } from '../../utils/trips.js';
 
 const sqlFile = (path) => readFile(new URL(`../../db/${path}`, import.meta.url), 'utf8');
 const TRIP_KINDS = ['trip-booking', 'trip-checkin', 'trip-upcoming', 'trip-mail', 'trip-summary'];
@@ -179,5 +182,170 @@ describe('migration 011 on a database at migration 010', () => {
       `SELECT table_name FROM information_schema.tables
        WHERE table_schema = $1 AND table_name LIKE 'trip%' ORDER BY 1`, [UPGRADE]);
     expect(rows.map((r) => r.table_name)).toEqual(['trip_bookings', 'trip_mail_log', 'trips']);
+  });
+});
+
+// ── The /trips API
+describe('/trips API', () => {
+  beforeEach(async () => {
+    await resetWorkspace();
+    await pool.query('TRUNCATE trips, trip_bookings, trip_mail_log CASCADE');
+  });
+
+  const createTrip = async (body) => (await api('post', '/trips').send(body).expect(201)).body;
+  const createBooking = async (tripId, body) => {
+    const res = await api('post', `/trips/${tripId}/bookings`).send(body);
+    if (res.status !== 201) throw new Error(`create failed: ${res.status} ${JSON.stringify(res.body)}`);
+    return res.body;
+  };
+  const NYC = { name: 'New York', start_date: '2027-06-01', end_date: '2027-06-10' };
+
+  it('creates a trip and a booking, mapping places to columns and keeping local times as text', async () => {
+    const trip = await createTrip({ ...NYC, note: 'first visit' });
+    expect(trip).toMatchObject({ ...NYC, note: 'first visit', booking_count: 0, draft_count: 0 });
+    const b = await createBooking(trip.id, {
+      type: 'flight', title: 'LHR to JFK', start_local: '2027-06-01T22:00', start_tz: 'Europe/London',
+      end_local: '2027-06-02T01:10', end_tz: 'America/New_York',
+      start_place: { name: 'Heathrow', address: 'Hounslow', lat: 51.47, lng: -0.45 },
+      details: { flight_number: 'BA117', colour: 'red' },
+    });
+    expect(b).toMatchObject({
+      trip_id: trip.id, status: 'confirmed', source: 'manual', start_local: '2027-06-01T22:00', end_local: '2027-06-02T01:10',
+      start_place_name: 'Heathrow', start_address: 'Hounslow', start_lat: 51.47, start_lng: -0.45, end_place_name: null,
+      details: { flight_number: 'BA117' },
+    });
+    expect(new Date(b.start_utc).toISOString()).toBe('2027-06-01T21:00:00.000Z');
+    expect(new Date(b.end_utc).toISOString()).toBe('2027-06-02T05:10:00.000Z');
+    expect(await auditRows()).toEqual([
+      // actor: the test token has no user id, so audit.js records its sub (no title, reference or place)
+      { action: 'trips.trip.create', entity_type: 'trip', entity_id: trip.id, detail: { actor: 'db-test' } },
+      { action: 'trips.booking.create', entity_type: 'trip_booking', entity_id: b.id, detail: { actor: 'db-test', type: 'flight' } },
+    ]);
+  });
+
+  it('orders a trip\'s bookings by real time, across zones', async () => {
+    const trip = await createTrip(NYC);
+    await createBooking(trip.id, { type: 'other', title: 'London breakfast', start_local: '2027-06-02T08:00', start_tz: 'Europe/London' });
+    await createBooking(trip.id, {
+      type: 'flight', title: 'LHR to JFK', start_local: '2027-06-01T22:00', start_tz: 'Europe/London',
+      end_local: '2027-06-02T01:10', end_tz: 'America/New_York' });
+    await createBooking(trip.id, { type: 'other', title: 'Paris dinner', start_local: '2027-06-01T21:30', start_tz: 'Europe/Paris' });
+    const { body } = await api('get', `/trips/${trip.id}`).expect(200);
+    expect(body.trip).toMatchObject({ ...NYC, booking_count: 3 });
+    expect(body.bookings.map((b) => b.title)).toEqual(['Paris dinner', 'LHR to JFK', 'London breakfast']);
+  });
+
+  it('refuses a booking that ends before it starts in real time, and allows one that only looks backwards', async () => {
+    const trip = await createTrip(NYC);
+    // Lands at 01:10 New York, 06:10 London: after a 22:00 London start, though 01:10 < 22:00
+    await createBooking(trip.id, { type: 'flight', title: 'ok', start_local: '2027-06-01T22:00', start_tz: 'Europe/London',
+      end_local: '2027-06-02T01:10', end_tz: 'America/New_York' });
+    // 16:30 New York is 21:30 London: before a 22:00 London start
+    const res = await api('post', `/trips/${trip.id}/bookings`).send({ type: 'flight', title: 'bad',
+      start_local: '2027-06-01T22:00', start_tz: 'Europe/London', end_local: '2027-06-01T16:30', end_tz: 'America/New_York' });
+    expect(res.status).toBe(400);
+    const { rows } = await pool.query('SELECT count(*)::int AS n FROM trip_bookings');
+    expect(rows[0].n).toBe(1);
+  });
+
+  it('matchTrip picks the shorter of two overlapping trips and returns null outside both', async () => {
+    const long = await createTrip({ name: 'Summer', start_date: '2027-06-01', end_date: '2027-06-30' });
+    const short = await createTrip({ name: 'Weekend', start_date: '2027-06-12', end_date: '2027-06-14' });
+    expect(await matchTrip(pool, '2027-06-13T09:00', 'Europe/London')).toBe(short.id);
+    expect(await matchTrip(pool, '2027-06-14T23:30', 'Europe/London')).toBe(short.id);
+    expect(await matchTrip(pool, '2027-06-20T09:00', 'Europe/London')).toBe(long.id);
+    expect(await matchTrip(pool, '2027-07-01T09:00', 'Europe/London')).toBeNull();
+    expect(await matchTrip(pool, '2027-05-31T23:59', 'Europe/London')).toBeNull();
+  });
+
+  it('insertBooking files a draft with no trip, and refuses a confirmed booking with no trip', async () => {
+    const body = { type: 'other', title: 'x', start_local: '2027-06-02T10:00', start_tz: 'Europe/London' };
+    const client = await pool.connect();
+    try {
+      const id = await insertBooking(client, null, body, { status: 'draft', source: 'email', sourceMessageId: '<i1@mail.test>' });
+      expect((await pool.query('SELECT trip_id, status, source FROM trip_bookings WHERE id = $1', [id])).rows[0])
+        .toEqual({ trip_id: null, status: 'draft', source: 'email' });
+      await expect(insertBooking(client, null, body)).rejects.toMatchObject({ status: 400 });
+    } finally {
+      client.release();
+    }
+  });
+
+  it('lists current and upcoming trips first by start date, then past trips newest first', async () => {
+    const today = '2027-06-15';
+    for (const [name, start_date, end_date] of [
+      ['Old', '2027-01-01', '2027-01-05'], ['Current', '2027-06-10', '2027-06-20'], ['Later', '2027-09-01', '2027-09-05'],
+      ['Recent', '2027-05-01', '2027-05-05'], ['Soon', '2027-07-01', '2027-07-02'], ['Ends today', '2027-06-14', '2027-06-15'],
+    ]) await createTrip({ name, start_date, end_date });
+    expect((await listTrips(pool, { today })).map((t) => t.name))
+      .toEqual(['Current', 'Ends today', 'Soon', 'Later', 'Recent', 'Old']);
+  });
+
+  it('deleting a trip with 3 bookings returns bookings: 3 and removes them', async () => {
+    const trip = await createTrip(NYC);
+    for (const title of ['a', 'b', 'c']) {
+      await createBooking(trip.id, { type: 'other', title, start_local: '2027-06-02T10:00', start_tz: 'Europe/London' });
+    }
+    expect((await api('delete', `/trips/${trip.id}`).expect(200)).body).toEqual({ deleted: true, bookings: 3 });
+    expect((await pool.query('SELECT count(*)::int AS n FROM trip_bookings')).rows[0].n).toBe(0);
+    await api('get', `/trips/${trip.id}`).expect(404);
+  });
+
+  it('accepts a draft once, and lists drafts with their trip name', async () => {
+    const trip = await createTrip(NYC);
+    const draftId = await addBooking({ tripId: trip.id, type: 'stay', status: 'draft', source: 'email', messageId: '<d1@mail.test>' });
+    const unfiled = await addBooking({ status: 'draft', source: 'email', messageId: '<d2@mail.test>' });
+    const list = (await api('get', '/trips').expect(200)).body;
+    expect(list.trips[0]).toMatchObject({ name: 'New York', booking_count: 0, draft_count: 1 });
+    expect(list.drafts.map((d) => [d.id, d.trip_name])).toEqual([[draftId, 'New York'], [unfiled, null]]);
+
+    const accepted = (await api('post', `/trips/bookings/${draftId}/accept`).expect(200)).body;
+    expect(accepted).toMatchObject({ id: draftId, status: 'confirmed' });
+    expect((await api('post', `/trips/bookings/${draftId}/accept`)).status).toBe(409);
+    expect((await api('post', `/trips/bookings/${unfiled}/accept`)).body).toEqual({ error: 'Add it to a trip first' });
+    expect((await auditRows()).filter((r) => r.action === 'trips.booking.accept'))
+      .toEqual([{ action: 'trips.booking.accept', entity_type: 'trip_booking', entity_id: draftId, detail: { actor: 'db-test', type: 'stay' } }]);
+  });
+
+  it('only a draft may be moved to no trip; a draft may be filed on a trip', async () => {
+    const trip = await createTrip(NYC);
+    const confirmed = await createBooking(trip.id, { type: 'other', title: 'x', start_local: '2027-06-02T10:00', start_tz: 'Europe/London' });
+    expect((await api('patch', `/trips/bookings/${confirmed.id}`).send({ trip_id: null })).status).toBe(400);
+    expect((await pool.query('SELECT trip_id FROM trip_bookings WHERE id = $1', [confirmed.id])).rows[0].trip_id).toBe(trip.id);
+
+    const draft = await addBooking({ tripId: trip.id, status: 'draft', source: 'email', messageId: '<d3@mail.test>' });
+    expect((await api('patch', `/trips/bookings/${draft}`).send({ trip_id: null }).expect(200)).body.trip_id).toBeNull();
+    expect((await api('patch', `/trips/bookings/${draft}`).send({ trip_id: trip.id }).expect(200)).body.trip_id).toBe(trip.id);
+    const missing = '99999999-9999-4999-8999-999999999999';
+    expect((await api('patch', `/trips/bookings/${draft}`).send({ trip_id: missing })).status).toBe(400);
+  });
+
+  it('PATCH re-parses details for the type: changing type drops keys the new type lacks', async () => {
+    const trip = await createTrip(NYC);
+    const b = await createBooking(trip.id, { type: 'flight', title: 'x', start_local: '2027-06-02T10:00', start_tz: 'Europe/London',
+      details: { flight_number: 'BA117', seat: '12A' } });
+    // details sent without type: only the stored type's keys are kept
+    const kept = (await api('patch', `/trips/bookings/${b.id}`).send({ details: { seat: '14C', room_type: 'double' } }).expect(200)).body;
+    expect(kept.details).toEqual({ seat: '14C' });
+    const stay = (await api('patch', `/trips/bookings/${b.id}`).send({ type: 'stay' }).expect(200)).body;
+    expect(stay).toMatchObject({ type: 'stay', details: {} });
+    // a partial update leaves other fields alone; a sent place replaces the whole place
+    const placed = (await api('patch', `/trips/bookings/${b.id}`).send({ start_place: { name: 'Hotel' } }).expect(200)).body;
+    expect(placed).toMatchObject({ title: 'x', start_local: '2027-06-02T10:00', start_place_name: 'Hotel', start_lat: null });
+  });
+
+  it('PATCH refuses an end before the start, using the stored start', async () => {
+    const trip = await createTrip(NYC);
+    const b = await createBooking(trip.id, { type: 'other', title: 'x', start_local: '2027-06-02T10:00', start_tz: 'Europe/London' });
+    const res = await api('patch', `/trips/bookings/${b.id}`).send({ end_local: '2027-06-02T09:00', end_tz: 'Europe/London' });
+    expect(res.status).toBe(400);
+    expect((await api('get', `/trips/${trip.id}`)).body.bookings[0].end_local).toBeNull();
+  });
+
+  it('PATCH trip refuses an end date before the stored start date', async () => {
+    const trip = await createTrip(NYC);
+    expect((await api('patch', `/trips/${trip.id}`).send({ end_date: '2027-05-01' })).status).toBe(400);
+    expect((await api('patch', `/trips/${trip.id}`).send({ end_date: '2027-06-03' }).expect(200)).body)
+      .toMatchObject({ start_date: '2027-06-01', end_date: '2027-06-03' });
   });
 });
