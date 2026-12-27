@@ -18,9 +18,10 @@
 #   --new            open a fresh conversation in DIR in its own tmux window 'n-<MMDD-HHMMSS>'
 #                    of the session, creating the session if it is not running. Remote mode:
 #                    claude --remote-control --permission-mode MODE; terminal mode: claude.
-#                    Takes no other input. Refused together with --resume or --kill. Used by the
-#                    AI Lab page's New session button (#642). Starts with the startup prompts
-#                    unless they are off (#660, below).
+#                    Named '<UK date> #<n>' (#723, below). Takes no other input. Refused
+#                    together with --resume or --kill. Used by the AI Lab page's New session
+#                    button (#642). Starts with the startup prompts unless they are off
+#                    (#660, below).
 #   --startup-prompts on|off  whether a --new conversation starts with the startup prompts
 #                    (default on; config key STARTUP_PROMPTS, env CLAUDE_SESSION_STARTUP_PROMPTS).
 #                    Only on or off: the prompt text is fixed in this script, below.
@@ -50,8 +51,16 @@
 # sent together as claude's one initial prompt argument ("/superpowers:using-superpowers
 # Familiarise ..."), so the skill loads first and the recap request follows in the same
 # turn, with no timing or typing into tmux. Resume and the main window never get them.
+# Auto-start (#725): when a run opens the main window in remote mode (boot, or Wake), it also
+# runs --new, so one primed and named conversation is ready; the main window then doesn't
+# create its own empty one. Logged as primed=yes, off or failed (main window kept).
 # The text lives only here: the config, environment, flags and the AI Lab daemon can turn
 # it on or off, never change it. Logs say startup-prompts=2 (or off), never the text.
+#
+# Names (#723): a --new conversation is named with today's UK date and a number that starts
+# at 1 each day, e.g. "2026-12-27 #1" (claude --name; /rename still replaces it). The last
+# number used is kept in ~/.local/state/claude-session/new-count. If that can't be saved, the
+# name is the date and time instead and the conversation still starts.
 #
 # Settings, later ones win: built-in defaults, the config file written by
 # install-claude-session.sh (~/.config/claude-session/config), CLAUDE_SESSION_*
@@ -226,7 +235,7 @@ if [ "$KILL" -eq 1 ]; then
         exit 0
     fi
     if tmux kill-session -t "=$SESSION" 2>/dev/null; then
-        log "stopped session '$SESSION' — nothing restarts it; wake it again from the AI Lab page or at next boot"
+        log "stopped session '$SESSION' — nothing restarts it; wait a couple of minutes before Wake, or Remote Control may not start (#728)"
         exit 0
     fi
     log "ERROR: tmux could not stop session '$SESSION'"
@@ -253,7 +262,7 @@ if [ "$CLOSE_SET" -eq 1 ]; then
     win_count=$(grep -c . <<<"$win_list" || true)
     if tmux kill-window -t "$CLOSE_WINDOW" 2>/dev/null; then
         if [ "$win_count" -le 1 ]; then
-            log "closed window $CLOSE_WINDOW ('$win_name'), the last one — session '$SESSION' has ended; Wake starts it again"
+            log "closed window $CLOSE_WINDOW ('$win_name'), the last one — session '$SESSION' has ended; wait a couple of minutes before Wake, or Remote Control may not start (#728)"
         else
             log "closed window $CLOSE_WINDOW ('$win_name') in session '$SESSION' — $((win_count - 1)) still open"
         fi
@@ -293,6 +302,24 @@ if [ -z "$RESUME" ] && [ "$NEW" -eq 0 ] && tmux has-session -t "=$SESSION" 2>/de
     WAKE_INTO_SESSION=1
 fi
 
+# ── Name for a new conversation (#723)
+# Sets NEW_NAME. Only the clock and a checked number go in: it is single-quoted into the
+# tmux command line below, and anything else in the counter file is ignored.
+COUNT_FILE="$HOME/.local/state/claude-session/new-count"
+next_new_name() {
+    local today last="" n=1
+    today="$(TZ=Europe/London date +%F)"
+    if [ -r "$COUNT_FILE" ]; then read -r last < "$COUNT_FILE" || true; fi
+    # 10#: a leading zero would otherwise mean octal
+    if [[ "$last" =~ ^$today\ ([0-9]{1,6})$ ]]; then n=$((10#${BASH_REMATCH[1]} + 1)); fi
+    if mkdir -p "$(dirname "$COUNT_FILE")" 2>/dev/null && { echo "$today $n" > "$COUNT_FILE"; } 2>/dev/null; then
+        NEW_NAME="$today #$n"
+    else
+        NEW_NAME="$(TZ=Europe/London date '+%F %T')"
+        log "WARN: could not save the session number in $COUNT_FILE — using the time in the name instead"
+    fi
+}
+
 # ── Pick the command
 if [ "$NEW" -eq 1 ]; then
     # A timestamp, not a run id: no trigger value reaches tmux or the command line.
@@ -304,6 +331,8 @@ if [ "$NEW" -eq 1 ]; then
     else
         claude_cmd="claude"
     fi
+    next_new_name
+    claude_cmd="$claude_cmd --name '$NEW_NAME'"
     # One initial prompt argument: the skill command first, then the instruction (#660)
     if [ "$STARTUP_PROMPTS" = on ]; then
         claude_cmd="$claude_cmd '${STARTUP_PROMPT_LIST[*]}'"
@@ -323,6 +352,7 @@ elif [ -n "$RESUME" ]; then
     detail="resume=$id8"
 elif [ "$MODE" = remote ]; then
     claude_cmd="claude remote-control --permission-mode $PERMISSION_MODE --spawn $SPAWN"
+    if [ "$STARTUP_PROMPTS" = on ]; then claude_cmd="$claude_cmd --no-create-session-in-dir"; fi
     detail="permission-mode=$PERMISSION_MODE spawn=$SPAWN"
 else
     # Claude Code keeps each folder's conversations in ~/.claude/projects/<folder
@@ -360,7 +390,7 @@ if [ "$NEW" -eq 1 ]; then
         log "ERROR: tmux could not start session '$SESSION' for a new conversation in $DIR"
         exit 4
     fi
-    log "started new conversation in session '$SESSION' window '$window' dir=$DIR mode=$MODE $startup_detail"
+    log "started new conversation in session '$SESSION' window '$window' dir=$DIR mode=$MODE name='$NEW_NAME' $startup_detail"
     exit 0
 fi
 
@@ -390,12 +420,27 @@ if [ -n "$RESUME" ]; then
     exit 0
 fi
 
+# After the main window opens: one primed conversation beside it (#725). Sets primed_detail.
+# A failure is only a warning, because the main window is up and usable.
+open_primed_conversation() {
+    primed_detail="primed=off"
+    if [ "$MODE" != remote ] || [ "$STARTUP_PROMPTS" != on ]; then return 0; fi
+    if bash "${BASH_SOURCE[0]}" --new --session "$SESSION" --dir "$DIR" --mode "$MODE" \
+        --permission-mode "$PERMISSION_MODE" --startup-prompts on; then
+        primed_detail="primed=yes"
+    else
+        primed_detail="primed=failed"
+        log "WARN: the primed conversation did not open in session '$SESSION' — the main window is running; use New session"
+    fi
+}
+
 if [ "$WAKE_INTO_SESSION" -eq 1 ]; then
     if ! tmux new-window -d -t "=$SESSION:" -n main -c "$DIR" bash -lc "$inner"; then
         log "ERROR: tmux could not open the main window in session '$SESSION' (dir=$DIR)"
         exit 4
     fi
-    log "session '$SESSION' was running without its main window — opened it in $DIR mode=$MODE $detail ($claude_cmd)"
+    open_primed_conversation
+    log "session '$SESSION' was running without its main window — opened it in $DIR mode=$MODE $detail $primed_detail ($claude_cmd)"
     exit 0
 fi
 
@@ -409,4 +454,5 @@ if ! tmux new-session -d -s "$SESSION" -n main -c "$DIR" bash -lc "$inner"; then
     exit 4
 fi
 
-log "started session '$SESSION' in $DIR mode=$MODE $detail ($claude_cmd) — attach with: tmux attach -t $SESSION"
+open_primed_conversation
+log "started session '$SESSION' in $DIR mode=$MODE $detail $primed_detail ($claude_cmd) — attach with: tmux attach -t $SESSION"
