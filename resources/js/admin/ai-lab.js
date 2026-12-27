@@ -210,7 +210,7 @@ export function initAiLab() {
     newBtn.addEventListener('click', () => runAction('/ai-lab/new'));
 
     killBtn.addEventListener('click', () => {
-        if (!confirm('Stop the Claude session? Any open conversation windows end immediately — wake it again afterward when you need it.')) return;
+        if (!confirm('Stop the Claude session? Any open conversation windows end immediately. Wait a couple of minutes before pressing Wake, or Remote Control may not start.')) return;
         runAction('/ai-lab/kill');
     });
 
@@ -219,7 +219,7 @@ export function initAiLab() {
         if (!btn || btn.disabled) return;
         const last = btn.dataset.last === 'true';
         const question = last
-            ? `Close window ${btn.dataset.windowName}? It is the last one, so the whole Claude session stops — wake it again afterward when you need it.`
+            ? `Close window ${btn.dataset.windowName}? It is the last one, so the whole Claude session stops. Wait a couple of minutes before pressing Wake, or Remote Control may not start.`
             : `Close window ${btn.dataset.windowName}? The Claude conversation in it ends now; the other windows keep running.`;
         if (!confirm(question)) return;
         runAction('/ai-lab/close', { window_id: btn.dataset.windowId });

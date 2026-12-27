@@ -412,7 +412,7 @@ assert "close never kills the session or starts anything" '! grep -qE "kill-sess
 reset
 touch "$STATE/sessions/claude"; printf 'claude\n' > "$STATE/windows"
 launch --close-window @0; rc=$?
-assert "close the last window: exit 0, says the session ended" '[ "$rc" -eq 0 ] && grep -q "the last one — session .claude. has ended" "$WORK/err"'
+assert "close the last window: exit 0, says the session ended" '[ "$rc" -eq 0 ] && grep -q "the last one — session .claude. has ended" "$WORK/err" && grep -q "wait a couple of minutes before Wake" "$WORK/err"'
 
 reset
 touch "$STATE/sessions/claude"; printf 'claude\n' > "$STATE/windows"
@@ -449,6 +449,7 @@ touch "$STATE/sessions/claude"; echo bash >> "$STATE/windows"
 launch --kill; rc=$?
 assert "kill, session running: exit 0, session removed" '[ "$rc" -eq 0 ] && kill_session_line | grep -q -- "-t =claude" && [ ! -e "$STATE/sessions/claude" ]'
 assert "kill logs what it stopped" 'grep -q "stopped session .claude." "$WORK/err"'
+assert "kill says to wait before Wake (#728)" 'grep -q "wait a couple of minutes before Wake" "$WORK/err"'
 assert "kill never starts a new session" '! grep -q new-session "$STATE/calls"'
 
 reset

@@ -22,6 +22,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ### Fixed
 
+- **#728 (interim):** **Stop Claude says to wait before Wake.** A Wake soon after **Stop Claude** or closing the last window leaves the main window without Remote Control: Claude Code still counts the folder as served for at least 90 s, so `claude remote-control` exits with rc=69. Until #728 is fixed, the stop and close-last-window results (from the launcher, shown on the page and in `journalctl -t claude-session`) and their confirm dialogs say to wait a couple of minutes before Wake. Test: `test-claude-session.sh`.
+
 - **#727:** **A conversation that just ended can be resumed straight away.** The AI Lab counted any conversation whose transcript was written in the last 2 minutes as open, and a conversation writes its transcript as it exits, so after **Stop session** or **Close** it showed a disabled **Open** button for up to 2 minutes instead of **Resume**. That rule (`AI_LAB_OPEN_WINDOW_SECONDS`) is removed: a conversation is open only while a Claude process runs it (its `r-` window, a `--resume` process, or a live `~/.claude/sessions/<pid>.json`). Tested on the server: conversations the main window's Remote Control server starts write that file too, which the rule was meant to cover.
 
 - **#722:** **AI Lab shows the right conversation titles.** The recent list ignored names given with `/rename` and showed "(untitled)" when Claude had saved no title. It now shows the `/rename` name, then Claude's title, then the first typed prompt (120 characters), and "(untitled)" only when there is none. The first prompt can now appear in `status.json` and on the admin-only page; titles are still never logged.

@@ -235,7 +235,7 @@ if [ "$KILL" -eq 1 ]; then
         exit 0
     fi
     if tmux kill-session -t "=$SESSION" 2>/dev/null; then
-        log "stopped session '$SESSION' — nothing restarts it; wake it again from the AI Lab page or at next boot"
+        log "stopped session '$SESSION' — nothing restarts it; wait a couple of minutes before Wake, or Remote Control may not start (#728)"
         exit 0
     fi
     log "ERROR: tmux could not stop session '$SESSION'"
@@ -262,7 +262,7 @@ if [ "$CLOSE_SET" -eq 1 ]; then
     win_count=$(grep -c . <<<"$win_list" || true)
     if tmux kill-window -t "$CLOSE_WINDOW" 2>/dev/null; then
         if [ "$win_count" -le 1 ]; then
-            log "closed window $CLOSE_WINDOW ('$win_name'), the last one — session '$SESSION' has ended; Wake starts it again"
+            log "closed window $CLOSE_WINDOW ('$win_name'), the last one — session '$SESSION' has ended; wait a couple of minutes before Wake, or Remote Control may not start (#728)"
         else
             log "closed window $CLOSE_WINDOW ('$win_name') in session '$SESSION' — $((win_count - 1)) still open"
         fi
