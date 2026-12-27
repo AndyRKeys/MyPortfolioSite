@@ -20,8 +20,9 @@
 #           is already open (open:true) is refused. open means: an r-<id8> tmux window,
 #           a process running --resume <id>, a live Claude process whose
 #           ~/.claude/sessions/<pid>.json names the conversation (pid alive, same start time,
-#           so a recycled pid doesn't count; covers sessions started in a plain terminal),
-#           or a transcript written in the last AI_LAB_OPEN_WINDOW_SECONDS.
+#           so a recycled pid doesn't count; covers sessions started in a plain terminal and
+#           those the main window's Remote Control server starts). A recent transcript write
+#           alone never counts: a conversation that just ended writes its transcript too.
 #   close   claude-session-launch.sh --close-window @<n>. The id must be a window of the session
 #           in this daemon's own live tmux list at the time it runs; the name is never used to
 #           find it (two windows can share a name). Other windows keep running.
@@ -34,7 +35,7 @@
 # validation. Titles are written to status.json (admin page only) and never logged.
 #
 # Config/test seams: AI_LAB_QUEUE_DIR (~/ai-lab-queue), AI_LAB_POLL_SECONDS (2),
-# AI_LAB_STATUS_SECONDS (15), AI_LAB_TRIGGER_MAX_AGE_SECONDS (600), AI_LAB_OPEN_WINDOW_SECONDS (120), AI_LAB_LAUNCHER
+# AI_LAB_STATUS_SECONDS (15), AI_LAB_TRIGGER_MAX_AGE_SECONDS (600), AI_LAB_LAUNCHER
 # (claude-session-launch.sh beside this script), AI_LAB_CLAUDE_PROJECTS
 # (~/.claude/projects), AI_LAB_CLAUDE_SESSIONS (~/.claude/sessions; only <pid>.json is
 # read, never the .key files beside them), CLAUDE_SESSION_CONFIG (the launcher's KEY=VALUE file: SESSION,
@@ -51,7 +52,6 @@ QUEUE_DIR="${AI_LAB_QUEUE_DIR:-$HOME/ai-lab-queue}"
 POLL_SECONDS="${AI_LAB_POLL_SECONDS:-2}"
 STATUS_SECONDS="${AI_LAB_STATUS_SECONDS:-15}"
 TRIGGER_MAX_AGE_SECONDS="${AI_LAB_TRIGGER_MAX_AGE_SECONDS:-600}"
-OPEN_WINDOW_SECONDS="${AI_LAB_OPEN_WINDOW_SECONDS:-120}"
 DAEMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 LAUNCHER="${AI_LAB_LAUNCHER:-$DAEMON_DIR/claude-session-launch.sh}"
 CLAUDE_PROJECTS="${AI_LAB_CLAUDE_PROJECTS:-$HOME/.claude/projects}"
@@ -218,8 +218,7 @@ conversation_branch() {
 # JSON array, newest first, at most MAX_RECENT, per the status.json shape
 list_recent() {
   local folder pdir f base mtime windows id id8 open title branch
-  local rows=() now_s
-  now_s="$(date +%s)"
+  local rows=()
   while IFS= read -r folder; do
     pdir="$(project_dir_for "$folder")"
     [ -d "$pdir" ] || continue
@@ -245,9 +244,7 @@ list_recent() {
       elif pgrep -u "$(id -u)" -f -- "--resume $id" >/dev/null 2>&1; then
         open=true
       elif grep -qxF "$id" <<<"$live"; then
-        open=true # a live Claude process names this conversation (any window or terminal)
-      elif [ $((now_s - ${mtime%.*})) -lt "$OPEN_WINDOW_SECONDS" ]; then
-        open=true # written moments ago: a live conversation in another window
+        open=true # a live Claude process names this conversation (any window, terminal or Remote Control)
       fi
       title="$(conversation_title "$f")"
       branch="$(conversation_branch "$f")"
