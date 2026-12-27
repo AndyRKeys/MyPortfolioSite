@@ -351,6 +351,8 @@ bash -c 'source /home/modnar3/MyPortfolioSite-dev/scripts/deploy/deploy-lib.sh &
 - Run via `npm test` inside the backend container
 - Coverage tracked; aim for routes and middleware, not 100% everywhere
 
+**Dev sample data (per feature):** a feature that adds a new kind of owner-created content (a new items table) also adds samples to the dev seed (`backend/scripts/seed-data.js` + `SAMPLE_KINDS` in `backend/utils/devSeed.js`, `is_sample` column) in the same PR, safe on dev (nothing that sets off pushes or changes behaviour by itself), tested in `tests/db/devSeed.db.test.js`. Full rule: **[docs/AI.md](docs/AI.md) → Dev sample data for new features**.
+
 **Smoke tests (per-PR):**
 
 - `scripts/tests/test-regression.sh` — baseline (all basic flows); runs automatically post-deploy on the server
