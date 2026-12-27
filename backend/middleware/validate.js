@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { isValidZone } from '../utils/tripTime.js';
+import { TRIP_TITLE_MAX, TRIP_NOTES_MAX } from '../utils/constants.js';
 
 /**
  * Request body validation middleware.
@@ -262,6 +264,136 @@ export const UpdateRoutineSchema = routineFields.partial()
   .refine(changes => Object.keys(changes).length > 0, 'Nothing to change');
 
 export const ListRoutinesSchema = ListNotesSchema;
+
+// ── Trips (#731)
+
+// A local wall-clock time, 'YYYY-MM-DDTHH:MM', on a real calendar date. Its zone
+// is a separate field: the instant is start_local AT TIME ZONE start_tz.
+const localDateTime = z.string()
+  .regex(/^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$/, 'Must be a local date and time, as YYYY-MM-DDTHH:MM')
+  .refine(v => workspaceDate.safeParse(v.slice(0, 10)).success, 'Must be a real date between 2000 and 2099');
+
+const tripZone = z.string('Must be a time zone like Europe/London')
+  .refine(isValidZone, 'Must be a time zone like Europe/London');
+
+const tripTitle = text.trim().min(1, 'Title is required')
+  .max(TRIP_TITLE_MAX, `Must be ${TRIP_TITLE_MAX} characters or fewer`);
+const tripNotes = text.max(TRIP_NOTES_MAX, 'Must be 10,000 characters or fewer').nullable().optional();
+const shortText = text.trim().max(200, 'Must be 200 characters or fewer').nullable().optional();
+
+const tripFields = z.object({
+  name:       text.trim().min(1, 'Name is required').max(TRIP_TITLE_MAX, `Must be ${TRIP_TITLE_MAX} characters or fewer`),
+  start_date: workspaceDate,
+  end_date:   workspaceDate,
+  note:       tripNotes,
+});
+
+// End on or after start, when both are in the body (an update sending one is
+// checked by the table's CHECK)
+function endNotBeforeStart(trip, ctx) {
+  if (trip.start_date && trip.end_date && trip.end_date < trip.start_date) {
+    ctx.addIssue({ code: 'custom', path: ['end_date'], message: "Can't be before the start date" });
+  }
+}
+
+export const CreateTripSchema = tripFields.superRefine(endNotBeforeStart);
+
+export const UpdateTripSchema = tripFields.partial()
+  .refine(changes => Object.keys(changes).length > 0, 'Nothing to change')
+  .superRefine(endNotBeforeStart);
+
+// Type-specific booking fields, kept in the details JSONB. Unknown keys are
+// stripped. checkin_opens is local time in the departure (start) zone.
+const detailText = text.trim().max(200, 'Must be 200 characters or fewer').optional();
+const flightDetails = z.object({
+  airline:       detailText,
+  flight_number: detailText,
+  seat:          detailText,
+  terminal:      detailText,
+  checkin_opens: localDateTime.optional(),
+});
+const stayDetails = z.object({ room_type: detailText });
+const carDetails = z.object({ pickup_instructions: text.trim().max(2000, 'Must be 2,000 characters or fewer').optional() });
+
+export const BOOKING_TYPES = ['flight', 'transport', 'stay', 'car', 'activity', 'other'];
+
+export const BookingDetailsSchemas = {
+  flight:    flightDetails,
+  transport: z.object({}),
+  stay:      stayDetails,
+  car:       carDetails,
+  activity:  z.object({}),
+  other:     z.object({}),
+};
+
+// Every known details key, for an update that doesn't send the type: the route
+// re-parses with BookingDetailsSchemas[stored type] before saving
+const anyBookingDetails = flightDetails.extend(stayDetails.shape).extend(carDetails.shape);
+
+const place = z.object({
+  name:    text.trim().max(200, 'Must be 200 characters or fewer').nullable().optional(),
+  address: text.trim().max(500, 'Must be 500 characters or fewer').nullable().optional(),
+  lat:     z.number('Must be a number').min(-90, 'Must be between -90 and 90').max(90, 'Must be between -90 and 90').nullable().optional(),
+  lng:     z.number('Must be a number').min(-180, 'Must be between -180 and 180').max(180, 'Must be between -180 and 180').nullable().optional(),
+}).nullable().optional();
+
+// No status or source: a hand-entered booking is always confirmed/manual, and
+// email drafts are inserted by server code
+const bookingFields = z.object({
+  type:        z.enum(BOOKING_TYPES, 'Must be flight, transport, stay, car, activity or other'),
+  title:       tripTitle,
+  provider:    shortText,
+  reference:   shortText,
+  start_local: localDateTime,
+  start_tz:    tripZone,
+  end_local:   localDateTime.nullable().optional(),
+  end_tz:      tripZone.nullable().optional(),
+  start_place: place,
+  end_place:   place,
+  notes:       tripNotes,
+  details:     z.record(z.string(), z.unknown(), 'Must be an object').optional(),
+});
+
+// The end time and its zone come together or not at all. Whether end is after
+// start depends on the zones, so the route checks that in SQL.
+function endHasZone(booking, ctx) {
+  const hasEnd = booking.end_local != null;
+  const hasZone = booking.end_tz != null;
+  if (hasEnd && !hasZone) ctx.addIssue({ code: 'custom', path: ['end_tz'], message: 'An end time needs its time zone' });
+  if (hasZone && !hasEnd) ctx.addIssue({ code: 'custom', path: ['end_local'], message: 'An end time zone needs an end time' });
+}
+
+// Replaces details with its per-type parse (or the any-type parse), so issues
+// carry the details.<key> path
+function parseDetails(booking, ctx) {
+  if (booking.details === undefined) return booking;
+  const schema = booking.type ? BookingDetailsSchemas[booking.type] : anyBookingDetails;
+  const result = schema.safeParse(booking.details);
+  if (!result.success) {
+    for (const issue of result.error.issues) {
+      ctx.addIssue({ code: 'custom', path: ['details', ...issue.path], message: issue.message });
+    }
+    return z.NEVER;
+  }
+  return { ...booking, details: result.data };
+}
+
+export const CreateBookingSchema = bookingFields
+  .superRefine(endHasZone)
+  .transform(parseDetails);
+
+export const UpdateBookingSchema = bookingFields.partial()
+  .extend({ trip_id: z.guid('Must be a trip id').nullable().optional() })
+  .refine(changes => Object.keys(changes).length > 0, 'Nothing to change')
+  .superRefine((changes, ctx) => {
+    if (('end_local' in changes) !== ('end_tz' in changes)) {
+      const missing = 'end_local' in changes ? 'end_tz' : 'end_local';
+      ctx.addIssue({ code: 'custom', path: [missing], message: 'Send end_local and end_tz together' });
+      return;
+    }
+    endHasZone(changes, ctx);
+  })
+  .transform(parseDetails);
 
 // ── Dev sample data (#616) ────────────────────────────────────────────────────
 

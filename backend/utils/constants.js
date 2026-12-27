@@ -240,3 +240,12 @@ export const JOB_DAEMON_STALE_MS      = 5 * 60 * 1000;       // 5 minutes
 export const JOB_CLOCK_SKEW_MS        = 60 * 1000;           // a time this far ahead is not trusted
 export const JOB_CERT_PROBE_TIMEOUT_MS = 5 * 1000;
 export const STORAGE_CACHE_MS         = 5 * 60 * 1000;       // 5 minutes
+
+// ── Trips (#731)
+
+// Admin trip and booking routes (routes/trips.js): one budget for reads and writes
+export const TRIPS_RATE_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
+export const TRIPS_RATE_LIMIT     = 300;
+// Field limits, shared by the schemas (middleware/validate.js) and the pages
+export const TRIP_TITLE_MAX = 200;
+export const TRIP_NOTES_MAX = 10000;
