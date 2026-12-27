@@ -44,6 +44,7 @@ STUBEOF
 cat > "$WORK/launcher.sh" <<'STUBEOF'
 #!/usr/bin/env bash
 { echo "CALL"; for a in "$@"; do echo "arg:$a"; done; } >> "$STUB_DIR/launcher.log"
+echo "invocation_id=${INVOCATION_ID:-}" > "$STUB_DIR/launcher.env"
 echo "${LAUNCHER_MSG:-[claude-session] ok}"
 exit "${LAUNCHER_RC:-0}"
 STUBEOF
@@ -341,6 +342,21 @@ RID=$(run_id fail); F="$(nowms)-wake.json"
 trig "$F" "{\"action\":\"wake\",\"run_id\":\"$RID\"}"
 process_trigger "$Q/$F" 2>/dev/null
 assert "launcher failure: ok:false with its message and exit code" '[ "$(result "$RID" | jq -r .ok)" = false ] && [[ "$(result "$RID" | jq -r .message)" == *"tmux could not start session"* ]] && [[ "$(result "$RID" | jq -r .message)" == *"exit 4"* ]]'
+unset LAUNCHER_RC LAUNCHER_MSG
+
+# #728: the launcher exits 5 when the main window's Remote Control was refused (rc=69) and is
+# still waiting to retry; the page must show that as a failed Wake with the launcher's reason
+reset_state
+export LAUNCHER_RC=5 LAUNCHER_MSG="[claude-session] ERROR: Remote Control did not start in the main window yet: Claude Code still holds this folder for the stopped session (rc=69, #728). It retries by itself (attempt 3 in 90s), or Stop Claude and Wake again in a few minutes (session 'claude' remote-control=retrying attempt=3 delay=90s primed=yes)"
+RID=$(run_id rc69); F="$(nowms)-wake.json"
+trig "$F" "{\"action\":\"wake\",\"run_id\":\"$RID\",\"requested_at\":\"x\",\"env\":\"dev\"}"
+process_trigger "$Q/$F" 2>"$WORK/err"
+assert "wake refused with rc=69 (launcher exit 5): ok:false, the reason and exit 5 in the result (#728)" '[ "$(result "$RID" | jq -r .ok)" = false ] && [[ "$(result "$RID" | jq -r .message)" == *"Remote Control did not start in the main window yet"*"It retries by itself"* ]] && [[ "$(result "$RID" | jq -r .message)" == *"(exit 5)" ]]'
+assert "wake refused with rc=69: the daemon log says outcome=failed rc=5" 'grep -q "action=wake outcome=failed rc=5 reason=\[claude-session\] ERROR: Remote Control did not start" "$WORK/err"'
+RID=$(run_id inv); F="$(nowms)-wake.json"
+trig "$F" "{\"action\":\"wake\",\"run_id\":\"$RID\",\"requested_at\":\"x\",\"env\":\"dev\"}"
+INVOCATION_ID=abc process_trigger "$Q/$F" 2>/dev/null
+assert "the launcher runs without the unit's INVOCATION_ID, so its lines reach journalctl -t claude-session (#728)" '[ "$(cat "$STUB/launcher.env")" = "invocation_id=" ]'
 unset LAUNCHER_RC LAUNCHER_MSG
 
 reset_state; mkconv "$PD2/$ID3.jsonl" $((NOW-50)) "Second"
