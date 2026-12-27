@@ -29,6 +29,8 @@ Revisit this decision if: (a) module-level unit tests of complex frontend logic 
 
 ## Current Puppeteer suite
 
+> **Historical (as decided).** Since then all but two of these have been ported to Playwright specs or deleted; see the status column under "Suggested migration order" and `docs/TESTING.md` → Browser-Level Tests for today's suite (#527, #535).
+
 Chromium is baked into the backend Docker image specifically for these tests. All scripts run automatically inside the deployed container on every dev/prod deploy, gated by `RUN_ERROR_LOGGER=1`.
 
 | Script | npm script | What it covers |
@@ -127,15 +129,15 @@ The existing Puppeteer suite is valuable and runs on every deploy — it should 
 
 ### Suggested migration order
 
-| Order | Script | Complexity | Reason |
-|---|---|---|---|
-| 1 | `test-error-logger.js` | Low | Single page load, no auth, no request interception |
-| 2 | `test-error-logger-all-pages.js` | Low | Loop over static pages, no auth, straightforward interception |
-| 3 | `test-public-pages.js` | Medium | Dynamic slug discovery via API calls, page error listening, many pages |
-| 4 | `test-csp-violations.js` | Medium | `securitypolicyviolation` event listening, known-noise filtering |
-| 5 | `test-error-logger-browser.js` | Medium-high | Request interception to simulate backend up/down; buffering contracts |
-| 6 | `test-admin-e2e-csp.js` | Medium-high | Auth via JWT injection, Nominatim interactions, CSP event listening |
-| 7 | `test-admin-e2e.js` | High | Full CRUD flows, cleanup logic, deploy panel, JS exception detection |
+| Order | Script | Complexity | Reason | Status |
+|---|---|---|---|---|
+| 1 | `test-error-logger.js` | Low | Single page load, no auth, no request interception | Deleted (#535): no deploy ran it; its checks are in `error-logger-all-pages.spec.js` and contract 6 of `error-logger-contracts.spec.js` |
+| 2 | `test-error-logger-all-pages.js` | Low | Loop over static pages, no auth, straightforward interception | Migrated: `tests/e2e/error-logger-all-pages.spec.js` (#527); script deleted (#535) |
+| 3 | `test-public-pages.js` | Medium | Dynamic slug discovery via API calls, page error listening, many pages | Migrated: `tests/e2e/public-pages.spec.js` (#527); script deleted (#535) |
+| 4 | `test-csp-violations.js` | Medium | `securitypolicyviolation` event listening, known-noise filtering | Migrated: `tests/e2e/csp-violations.spec.js` (#535) |
+| 5 | `test-error-logger-browser.js` | Medium-high | Request interception to simulate backend up/down; buffering contracts | Migrated: `tests/e2e/error-logger-contracts.spec.js` (#535) |
+| 6 | `test-admin-e2e-csp.js` | Medium-high | Auth via JWT injection, Nominatim interactions, CSP event listening | Puppeteer (#535, later PR) |
+| 7 | `test-admin-e2e.js` | High | Full CRUD flows, cleanup logic, deploy panel, JS exception detection | Puppeteer (#535, later PR) |
 
 ### Docker image changes
 

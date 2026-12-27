@@ -161,10 +161,10 @@ The #642 smoke test is `scripts/tests/Test-PR643.ps1`; add `-Wake` to really que
 
 `scripts/tests/Test-PR662.ps1` (#654) checks the deployed route from Windows: `GET /api/ai-lab/github` is 401 without a login; with `-Token` it is 200 with `issues` and `pulls` arrays, a boolean `authenticated` and `Cache-Control: no-store`, and a second call straight after is `cached: true`. A 502 (GitHub unreachable or rate limited) is reported as a failure with the server's message. It only reads. Expect 6 passes with `-Token` (1 without).
 
-`scripts/tests/test-deploy-seed.sh` (#548, #616) checks that `deploy.sh --seed` is refused on prod, that seeding runs only after a clean deploy and never rolls one back, and that `seed-dev-data.sh` runs `node scripts/seed-dev.js` in the backend container (compose file and service from `.env` or the environment), passes its lines through to `run_dev_seed` and fails when it fails. What adding does (skipping what's there, the read-back, `is_sample`) is tested on real PostgreSQL in `backend/tests/db/devSeed.db.test.js`. It also runs `check_public_page_js` against stubbed Playwright output (#672): a clean run is `status=ok`; a run that hit Playwright's `Test timeout` with no failed page is `status=timeout` with a "timed out" warning, not "JS runtime errors detected"; a page that threw is still `status=failed`, even when the run also timed out. Since #726 the counts are Playwright's own summary for the whole set: a failure in another spec file (`pwa.spec.js`) with every page passing is `status=failed … failed=1` with the run's totals and a "test(s) failed, no page threw" warning; a timeout plus a real failure is `failed`, not `timeout`; colour codes don't change the counts; an error outside any test adds `errors=N`; and output with no Playwright summary adds `reason=no-playwright-summary`. Same workflow; it needs only bash.
+`scripts/tests/test-deploy-seed.sh` (#548, #616) checks that `deploy.sh --seed` is refused on prod, that seeding runs only after a clean deploy and never rolls one back, and that `seed-dev-data.sh` runs `node scripts/seed-dev.js` in the backend container (compose file and service from `.env` or the environment), passes its lines through to `run_dev_seed` and fails when it fails. What adding does (skipping what's there, the read-back, `is_sample`) is tested on real PostgreSQL in `backend/tests/db/devSeed.db.test.js`. It also runs `check_public_page_js` against stubbed Playwright output (#672): a clean run is `status=ok`; a run that hit Playwright's `Test timeout` with no failed page is `status=timeout` with a "timed out" warning, not "JS runtime errors detected"; a page that threw is still `status=failed`, even when the run also timed out. Since #726 the counts are Playwright's own summary for the whole set: a failure in another spec file (`pwa.spec.js`) with every page passing is `status=failed … failed=1` with the run's totals and a "test(s) failed, no page threw" warning; a timeout plus a real failure is `failed`, not `timeout`; colour codes don't change the counts; an error outside any test adds `errors=N`; and output with no Playwright summary adds `reason=no-playwright-summary`. Since #535 it also runs `test_error_logger_contracts` and `check_csp_violations` against stubbed output: each says `engine=playwright` and repeats `browsers=` from its summary line; a failed contract is `status=failed … failed=1` and only warns; a CSP violation is `status=failed` with `violations=N` and only warns; a page that never went network-idle is still `ok` with `navigation_errors=1`; a contracts run with no summary line is `failed` with zero counts. Same workflow; it needs only bash.
 
 ```bash
-bash scripts/tests/test-deploy-seed.sh   # expect: Passed: 24  Failed: 0
+bash scripts/tests/test-deploy-seed.sh   # expect: Passed: 30  Failed: 0
 ```
 
 `scripts/tests/Test-PR677.ps1` (#615) checks the deployed routes from Windows: no token or a junk one is 401; with `-RunnerToken` (minted on the server with `docker compose exec -T backend node scripts/mint-test-token.js`, see the script's help) the posts and travel lists are 200 and `POST /api/posts` without a title is 400, while stats, deploy, `auth/me`, passkeys, Workspace, the activity log, CV history and AI Blog answer 403; with `-ExpectRunnerOff` (prod) the token gets 403 `not enabled`; with `-Token` the admin JWT still reads posts, stats and deploy status. It saves nothing. Expect 17 passes on dev with both tokens (3 with none).
@@ -468,7 +468,7 @@ docker compose exec backend npm run test:coverage
 
 Browser tests run automatically inside the backend container after every dev/prod deploy (gated by `RUN_ERROR_LOGGER=1`; the backend image ships Chromium and Firefox ESR). They reach nginx by its docker-internal service name (`NGINX_URL`).
 
-Two scripts have been migrated from Puppeteer to **Playwright** (#527 — proof-of-concept); five remain as Puppeteer scripts pending follow-up PRs.
+Most browser tests are **Playwright** specs under `backend/tests/e2e/` (#527 started it; #535 PR A ported the error-logger contracts and the CSP scan and deleted three dead Puppeteer scripts). Two remain as Puppeteer scripts, the admin E2E and the admin CSP scan, until #535's later PRs port them.
 
 ### Migration status
 
@@ -476,9 +476,8 @@ Two scripts have been migrated from Puppeteer to **Playwright** (#527 — proof-
 |---|---|---|---|
 | `test:public-pages` | **Playwright** | `tests/e2e/public-pages.spec.js`, `tests/e2e/christmas-theme.spec.js`, `tests/e2e/post-detail-pages.spec.js`, `tests/e2e/pwa.spec.js` | The service worker registers with a `portfolio-<version>` cache, never stores admin pages or non-allow-listed API responses or other sites' requests, and offline shows cached pages, `offline.html` or the admin offline message; public pages swallow the install offer (#549). The blog, AI blog and travel post pages show the right title, date and "not found" state for fixed API replies (#648); all public pages load without unhandled JS exceptions (Chromium + Firefox), including three pages with the Christmas theme forced on; the header logo and name link to `/` on every public page, with one tab stop, a click on each going home and the phone menu button still toggling outside any link (#714); `/privacy/` loads with no console errors or CSP violations, every footer links to it, and the homepage has no `mailto:` and its Get in touch link goes to the contact form (#717, #719); the Christmas theme (#664) switches on only in December, its ❄ toggle is remembered, reduced motion gets no snow, the snow never catches clicks, text colours don't change and admin pages never load it |
 | `test:error-logger:all-pages` | **Playwright** | `tests/e2e/error-logger-all-pages.spec.js` | Logger initialises on every public page (Chromium + Firefox) |
-| `test:error-logger` | Puppeteer | `scripts/tests/test-error-logger.js` | Error logger initialises and reports on the `/api/debug/test-errors` page |
-| `test:error-logger:browser` | Puppeteer | `scripts/tests/test-error-logger-browser.js` | Behavioural **contracts** (see below) via request interception |
-| `test:csp-violations` | Puppeteer | `scripts/tests/test-csp-violations.js` | No first-party CSP violations on any page — catches missing allowlist entries (#341) |
+| `test:error-logger:browser` | **Playwright** | `tests/e2e/error-logger-contracts.spec.js` | Behavioural **contracts** (see below) with `page.route` answering `/api/debug/errors`; browsers from `E2E_BROWSERS` (default Chromium) |
+| `test:csp-violations` | **Playwright** | `tests/e2e/csp-violations.spec.js` | No first-party CSP violations on any page — catches missing allowlist entries (#341); browsers from `E2E_BROWSERS` (default Chromium) |
 | `test:admin-e2e-csp` | Puppeteer | `scripts/tests/test-admin-e2e-csp.js` | Authenticated admin interactions (Nominatim geocoding etc.) produce no CSP violations (#342) |
 | `test:admin-e2e` | Puppeteer | `scripts/tests/test-admin-e2e.js` | Full admin CRUD E2E — blog create/delete, travel create/delete, deploy panel smoke (#175); also checks for unhandled JS exceptions on load and during interactions (#397) |
 
@@ -509,28 +508,37 @@ docker compose exec backend npx playwright test tests/e2e/public-pages.spec.js -
 # Run via npm scripts (matches deploy pipeline):
 docker compose -f docker-compose.yml exec -T backend npm run test:public-pages -- https://nginx:3001
 docker compose -f docker-compose.yml exec -T backend npm run test:error-logger:all-pages -- https://nginx:3001
+
+# Steps whose npm script names no --project run on E2E_BROWSERS (default chromium):
+docker compose -f docker-compose.yml exec -T -e E2E_BROWSERS=chromium,firefox backend npm run test:csp-violations -- https://nginx:3001
 ```
 
-The Playwright config lives in `backend/playwright.config.js`. It reads `NGINX_URL` or `BASE_URL` for the base URL, and uses the system-installed Chromium and Firefox ESR (no downloads at runtime — `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`).
+The Playwright config lives in `backend/playwright.config.js`. It reads `NGINX_URL` or `BASE_URL` for the base URL, and uses the system-installed Chromium and Firefox ESR (no downloads at runtime — `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`). It sets `workers: 1` (one browser and one file at a time) and `retries: 0` (a flake must show, never be retried away) (#535).
 
-> **Important:** every script or spec that loads live pages intercepts and mocks `POST /api/debug/errors` responses. Headless browsers generate internal noise errors (e.g. "Couldn't load fs/zlib") that `error-logger.js` would otherwise capture and POST as real entries, polluting the `client_errors` table and triggering false alert emails. In Playwright specs use `page.route('**/api/debug/errors', ...)` to fulfill POST requests before navigation; in Puppeteer scripts use `page.setRequestInterception(true)` and mock the endpoint before calling `page.goto()`.
+**Browser choice (#535).** `scripts/tests/run-e2e.js` (every npm script's entry point) adds one `--project` per name in `E2E_BROWSERS` (`chromium`, `firefox`, or `chromium,firefox`; default `chromium`) when the script names no `--project` itself. The public steps (`test:public-pages`, `test:error-logger:all-pages`) name both, so they always run on both. An unknown, empty or repeated name exits 2 with a `[run-e2e]` message; the run prints `[run-e2e] browsers=<list> args=<n>`. The list is checked in `scripts/tests/e2e-browsers.js` (Vitest: `tests/scripts/e2e-browsers.test.js`). Nothing sets `E2E_BROWSERS` in the deploy yet, so the contracts and CSP steps run on Chromium; a later #535 PR adds the per-deploy choice.
 
-### Contract test (`test-error-logger-browser.js`)
+**Summary lines (#535).** The contracts and CSP specs' `[error-logger-browser]` and `[csp-violations]` lines come from one shared reporter, `tests/e2e/summary-reporter.js`, configured in `playwright.config.js` with a spec file → prefix map: `[<prefix>] status=OK|FAIL tests= passed= failed= skipped= browsers=…`, plus any numeric annotations a test adds (the CSP spec's `pages=` and `violations=`). It counts across every browser and every worker of the run (Playwright restarts the worker after a failed test, which resets an `afterAll` counter); a planned test that never reported counts as failed, and an error outside any test adds `errors=N`. Vitest: `tests/scripts/e2e-summary-reporter.test.js`. The older specs keep their own `afterAll` lines.
 
-Uses Puppeteer request interception to capture POSTs to `/api/debug/errors` and simulate the backend being up/down — so buffering can be exercised without actually taking the backend down. Verifies the *deployed* `error-logger.js`:
+> **Important:** every script or spec that loads live pages intercepts and mocks `POST /api/debug/errors` responses. Headless browsers generate internal noise errors (e.g. "Couldn't load fs/zlib") that `error-logger.js` would otherwise capture and POST as real entries, polluting the `client_errors` table and triggering false alert emails. In Playwright specs use `page.route('**/api/debug/errors', ...)` to fulfill POST requests before navigation; in the remaining Puppeteer scripts use `page.setRequestInterception(true)` and mock the endpoint before calling `page.goto()`.
+
+### Contract test (`error-logger-contracts.spec.js`)
+
+Answers POSTs to `/api/debug/errors` with `page.route` to capture them and simulate the backend being up/down — so buffering can be exercised without actually taking the backend down. Verifies the *deployed* `error-logger.js`, one test per contract, each on its own page:
 
 | # | Contract | Related issue |
 |---|------|---------------|
 | 1 | Resource-load failures (broken `<script src>`) captured via the capture-phase listener | #332 |
 | 2 | Runtime errors logged exactly once — capture-phase listener does not duplicate them | #332 |
+| 2b | Errors from browser-extension URLs are dropped; a genuine site error still reports | #356 |
 | 3 | Reports persisted to `localStorage` when the backend is unreachable | #334 |
 | 4 | Buffered reports flushed and `localStorage` cleared once the backend returns | #334 |
 | 5 | No browser hang when five errors fire against a failing backend | #331 |
+| 6 | `console.error`, `console.warn` and unhandled rejections are reported (folded in from `npm run test:error-logger`, removed in #535) | #535 |
 
-It prints a machine-parseable summary line collected into the deploy report:
+It prints a machine-parseable summary line collected into the deploy report (counts are tests, one per contract, per browser):
 
 ```text
-[error-logger-browser] status=OK passed=8 failed=0
+[error-logger-browser] status=OK tests=7 passed=7 failed=0 skipped=0 browsers=chromium
 ```
 
 ### Failure policy
@@ -548,16 +556,16 @@ docker compose -f docker-compose.yml -p portfolio_dev exec -T backend \
   npm run test:error-logger:browser -- https://nginx:3001
 ```
 
-### CSP violation scan (`test-csp-violations.js`)
+### CSP violation scan (`csp-violations.spec.js`)
 
-Loads every served page (`/`, `/blog/`, `/travel/`, `/login/`, `/admin/`, `/setup/`) in a real browser and listens for `securitypolicyviolation` events (#341). Reports any blocked resource with the directive, source, and remediation instruction. ISP-injected inline-script noise is expected; maintainers can record known-noise patterns in the `KNOWN_NOISE` array inside the script to suppress specific entries.
+Loads every served page (`/`, `/blog/`, `/travel/`, `/login/`, `/admin/`, `/admin/workspace/`, `/admin/workspace/tasks.html`, `/admin/ai-lab.html`, `/setup/`) in a real browser, one test per page, and listens for `securitypolicyviolation` events (#341). Reports any blocked resource with the directive, source, and remediation instruction. ISP-injected inline-script noise is expected; maintainers can record known-noise patterns in the `KNOWN_NOISE` array inside the spec to suppress specific entries. A self-check test injects an inline script and asserts the collector reports it. A page that fails to load is a warning, as before, and adds `navigation_errors=N` to the line; a page that loaded but never went network-idle (seen on `/travel/` in Firefox) still has its violations read. A violation that shows in only one browser is a real finding: report it, don't filter it.
 
 > **Note (#564):** until #564 nginx never actually sent the CSP header (location-level `add_header` dropped it), so this scan had nothing to report. Its earlier "0 violations" results didn't test the policy. The regression run now also checks the CSP header itself, and `vendor-sync.yml` runs `scripts/vendor/sync-vendor.mjs --check` on PRs touching `resources/vendor/`.
 
 Machine-parseable summary:
 
 ```text
-[csp-violations] status=OK pages=6 violations=0
+[csp-violations] status=OK tests=10 passed=10 failed=0 skipped=0 browsers=chromium pages=9 violations=0
 ```
 
 ### Authenticated admin E2E CSP scan (`test-admin-e2e-csp.js`)

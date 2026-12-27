@@ -15,6 +15,9 @@
  *   3. Reports buffered in localStorage when backend unreachable (#334)
  *   4. Buffer drained and emptied after backend returns (#334)
  *   5. No browser hang under error storm against failing backend (#331)
+ *   6. console.error, console.warn and unhandled rejections are reported
+ *      (folded in from the deleted scripts/tests/test-error-logger.js, which
+ *      checked them on the dev-only /api/debug/test-errors page)
  *
  * Each test loads its own page, so a failure in one never leaves state for the
  * next (test 4 buffers its own report first).
@@ -150,4 +153,24 @@ test('5 — no browser hang on error storm while down (#331)', async ({ page }) 
     return 'done';
   });
   expect(done, 'page remains responsive after 5-error storm').toBe('done');
+});
+
+// ── 6: console.error, console.warn and unhandled rejections are reported
+// Folded in from scripts/tests/test-error-logger.js (#535), which loaded the
+// dev-only /api/debug/test-errors page and checked that its console.error,
+// console.warn, uncaught error and unhandled rejection were sent. Triggered
+// here directly, on a page every environment serves.
+test('6 — console.error, console.warn and unhandled rejections reported', async ({ page }) => {
+  const state = await openWithLogger(page);
+  const marker = 'logger-' + Date.now();
+  await page.evaluate((m) => {
+    console.error(`${m} console.error`);
+    console.warn(`${m} console.warn`);
+    setTimeout(() => { Promise.reject(new Error(`${m} rejection`)); }, 0);
+  }, marker);
+  await page.waitForTimeout(800);
+  const has = (type, field) => state.captured.some((r) => r.type === type && String(r[field] || '').includes(marker));
+  expect.soft(has('console-error', 'message'), 'console.error reported').toBe(true);
+  expect.soft(has('console-warn', 'message'), 'console.warn reported').toBe(true);
+  expect.soft(has('unhandled-rejection', 'reason'), 'unhandled rejection reported').toBe(true);
 });

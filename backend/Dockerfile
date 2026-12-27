@@ -6,7 +6,7 @@
 # Firefox build, which is compiled for glibc. Switched in #527.
 FROM node:26-bookworm-slim
 
-# System tools + system Chromium (for Puppeteer's five legacy scripts)
+# System tools + system Chromium (for the two Puppeteer scripts left: admin E2E and admin CSP, #535)
 # wget: relied on by docker-compose.yml/.local.yml healthchecks and the
 # migration-restore.sh / server-setup.sh readiness polls — Debian's slim
 # base doesn't ship it the way Alpine's busybox did.

@@ -99,14 +99,14 @@ dlog "$(docker compose ps)"
 
 ## Handling Test Output
 
-Test scripts (e.g., `test-error-logger.js`) may print URLs, IPs, or service names. **Capture and redact:**
+Test scripts (e.g., `npm run test:error-logger:browser`) may print URLs, IPs, or service names. **Capture and redact:**
 
 ```bash
 # ❌ BAD
-npm run test:error-logger $URL
+npm run test:error-logger:browser $URL
 
 # ✅ GOOD
-test_output=$(npm run test:error-logger $URL 2>&1)
+test_output=$(npm run test:error-logger:browser $URL 2>&1)
 dlog "$test_output"  # Automatically redacted by dlog()
 ```
 
