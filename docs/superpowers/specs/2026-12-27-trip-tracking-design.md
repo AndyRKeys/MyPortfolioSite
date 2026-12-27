@@ -1,6 +1,8 @@
 # Trip tracking and email forwarding — design
 
-Issue #731, phase 1 of epic #734. Status: draft for the owner's approval (2026-12-27; push reminders added the same day).
+Issue #731, phase 1 of epic #734. Status: approved by the owner (2026-12-27), with push reminders added the same day.
+
+**Build order (owner, 2026-12-27):** trips, hand-entered bookings, the map and every push reminder first; the email mail check last. The first real forward through the Namecheap alias bounced, so the mail-check stage starts only once a forward arrives and its `Authentication-Results` confirm the sender check (DMARC or aligned DKIM pass). If the Namecheap hop can't pass it, the fallback is forwarding to the site mailbox's plus-address (`<mailbox>+trips@…`), with the Outlook rule matching that address; the sender check is unchanged.
 
 ## Intent
 
