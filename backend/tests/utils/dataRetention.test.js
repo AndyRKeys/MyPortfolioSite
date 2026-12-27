@@ -34,7 +34,7 @@ beforeEach(() => {
 });
 
 describe('retention limits', () => {
-  it('match /privacy/: login activity 90 days, error reports 30 days', () => {
+  it('login activity 90 days (as /privacy/ states), error reports 30 days', () => {
     expect(RETENTION.audit_log).toBe('90 days');
     expect(RETENTION.client_errors).toBe('30 days');
   });

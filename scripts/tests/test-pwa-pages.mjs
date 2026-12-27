@@ -153,19 +153,26 @@ test('the login page links to /privacy/', () => {
   assert.match(html, /<p class="login-privacy"><a href="\/privacy\/">Privacy<\/a>/);
 });
 
-// ── The notice names everything the review found missing (#717 review)
-test('/privacy/ states the lawful basis and every recipient and store', () => {
-  const html = readFileSync(join(ROOT, 'privacy', 'index.html'), 'utf8').replace(/\s+/g, ' ');
+// ── The notice holds what UK GDPR Article 13 asks for, and no more (#717)
+const notice = () => readFileSync(join(ROOT, 'privacy', 'index.html'), 'utf8').replace(/\s+/g, ' ');
+
+test('/privacy/ states the required items', () => {
+  const html = notice();
   for (const phrase of [
-    'legitimate interests',                 // UK GDPR lawful basis
+    'legitimate interests',                 // lawful basis
     'the page you came from',               // referer in nginx and pino-http lines
+    'any email address you enter',          // blocked login-link requests keep it
     'GitHub',                               // homepage fetches api.github.com from the browser
-    'copies of pages you visited',          // service worker cache
-    'Home Assistant',                       // the owner's alert webhook
-    'Microsoft Outlook',                    // the mail provider (Microsoft Graph, RUNBOOK §6)
-    'IP addresses removed',                 // deploy-failure log captures
+    'email and notification providers',     // recipients, by category
+    'outside the UK',                       // transfers
+    'copies of pages you visited',          // service worker cache (device storage)
+    'corrected', 'deleted', 'restrict', 'object', // rights
+    'complain to me',                       // complaint to the controller
+    'Information Commission',               // complaint to the regulator
   ]) assert.ok(html.includes(phrase), `missing: ${phrase}`);
-  // Failed logins store IP, method and reason; the browser goes only to the alert
-  const logins = html.match(/id="privacy-logins">(.*?)<\/li>/)[1];
-  assert.doesNotMatch(logins, /record your IP address and browser/);
+});
+
+test('/privacy/ does not describe how login attempts are handled', () => {
+  const main = notice().match(/<main>(.*?)<\/main>/)[1];
+  assert.doesNotMatch(main, /alert|push|Home Assistant|Outlook|partly hidden|other than mine|blocked|rate limit|why it failed|update to the site fails/i);
 });

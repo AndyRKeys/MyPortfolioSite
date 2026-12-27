@@ -7,7 +7,7 @@
     Read-only (GET and HEAD only, no login). After this branch is deployed to
     the target, checks:
       1. /privacy/ answers 200 with the site's CSP and no inline <script> body
-      2. the notice states each limit: 30 days, 90 days, about 3 hours, 7 days,
+      2. the notice states each limit: 30 days, 90 days, 8 days,
          and points to the contact form and the ICO
       3. every page with a footer links to /privacy/
       4. the homepage has no mailto: link and "Send me a message" goes to
@@ -61,7 +61,6 @@ Write-Host "--- 2. Limits and contacts on the page ---"
 $checks = [ordered]@{
     'Server logs: up to 30 days'  = 'Kept for up to 30 days'
     'Login attempts: 90 days'     = 'Kept for 90 days'
-    'Rate limiting: about 3 hours'= 'within about 3 hours'
     'Backups: up to 8 days'       = 'up to 8 days'
     'Contact form link'           = 'href="/#contact-form-section"'
     'ICO complaint link'          = 'href="https://ico.org.uk/'

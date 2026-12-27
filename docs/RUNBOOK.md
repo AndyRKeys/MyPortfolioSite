@@ -336,7 +336,7 @@ Settings (env, for a manual run): `LOG_MAX_DAYS` (30), `RECREATE_AFTER_DAYS` (28
 
 The database side (login activity 90 days, rate-limit rows about 3 hours, browser error reports 30 days) is kept by the backend's hourly `[retention]` job (`backend/utils/dataRetention.js`): `docker compose logs backend | grep '\[retention\]'`.
 
-A failed deploy copies the last 30–50 nginx and backend log lines into the deploy log; those copies go through `mask_ips` (`deploy-lib-health.sh`), so they hold no IP addresses, as `/privacy/` states.
+A failed deploy copies the last 30–50 nginx and backend log lines into the deploy log; those copies go through `mask_ips` (`deploy-lib-health.sh`), so they hold no IP addresses and the 30-day limit on `/privacy/` stays true.
 
 ---
 

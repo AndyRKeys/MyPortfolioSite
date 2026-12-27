@@ -185,7 +185,7 @@ Every other protected route refuses both scopes with 403: deploys (for `test-run
 
 ## Personal data recorded (#717)
 
-The public notice is [`/privacy/`](../privacy/index.html). What the site records about visitors, and how each limit is kept:
+The public notice is [`/privacy/`](../privacy/index.html). It says only what UK GDPR Article 13 requires and leaves out how security works. This table is the full record: what the site records about visitors, and how each limit is kept.
 
 | What | Where | Kept | Kept by |
 |---|---|---|---|
@@ -201,7 +201,7 @@ The public notice is [`/privacy/`](../privacy/index.html). What the site records
 
 No tracking or advertising cookies and no analytics, so no cookie banner. Third parties that see a visitor's IP: Google Fonts (every page), GitHub (the homepage's GitHub panel fetches `api.github.com` from the browser) and OpenStreetMap tiles (travel map). Login alerts (#684) send the owner the IP, browser and masked email, by push, through the owner's own Home Assistant (`SECURITY_WEBHOOK_URL`) or by email through the same mail provider. Lawful basis stated on the page: legitimate interests (security, replying to messages).
 
-**Keep it true:** any change to what is recorded, or how long it is kept, updates `/privacy/` (and this table) in the same PR (docs/AI.md, Documentation Hygiene).
+**Keep it true:** any change to what is recorded, or how long it is kept, updates this table in the same PR, and `/privacy/` if the notice would become untrue or incomplete (docs/AI.md, Documentation Hygiene). `test-pwa-pages.mjs` checks the notice has the required items and doesn't describe how login attempts are handled.
 
 ---
 
