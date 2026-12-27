@@ -3342,9 +3342,12 @@ try {
         tripFlightLeadMin: inUnit(r.tripFlightLeadMin, 60), tripOtherLeadMin: inUnit(r.tripOtherLeadMin, 1),
         tripCheckinLeadMin: inUnit(r.tripCheckinLeadMin, 60), tripUpcomingDays: inUnit(r.tripUpcomingDays, 1),
       };
+      const shownKeys = Object.keys(tripControls.values);
+      const mismatched = [...new Set([...Object.keys(expected), ...shownKeys])]
+        .filter((k) => tripControls.values[k] !== expected[k]);
       interact('Trips I20 (h) — Settings shows the Trips group with every saved trip setting (lead times in hours or days)',
-        realPush.status === 200 && tripControls.group === 'Trips' && JSON.stringify(tripControls.values) === JSON.stringify(expected),
-        JSON.stringify({ shown: tripControls, expected }));
+        realPush.status === 200 && tripControls.group === 'Trips' && mismatched.length === 0,
+        JSON.stringify({ status: realPush.status, group: tripControls.group, mismatched: mismatched.map((k) => ({ key: k, shown: tripControls.values[k], expected: expected[k] })) }));
 
       // Flight lead to 2 hours (4 if it is already 2, so there is a change): one save, in minutes
       const [hours, minutes] = realFlightLead === 120 ? ['4', 240] : ['2', 120];
