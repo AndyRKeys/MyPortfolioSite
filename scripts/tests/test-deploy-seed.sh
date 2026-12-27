@@ -118,5 +118,19 @@ assert "an error outside any test is counted, so a failed step never shows only 
 PW_OUT='Error: Cannot find module @playwright/test' PW_RC=1 pages
 assert "no Playwright summary: failed, with the counts marked unknown" '[[ "$OUT" == *"status=failed tests=0 passed=0 failed=0 skipped=0 pages=0 pages_failed=0 reason=no-playwright-summary"* ]]'
 
+echo "── test_error_logger_contracts: counts from the summary reporter's line (#535)"
+eval "$(grep -E '^_kv_str\(\)' "$ROOT/scripts/deploy/deploy-lib.sh")"
+export -f _kv_str
+contracts() { OUT=$(bash -c 'set -euo pipefail; source "$1"; test_error_logger_contracts' _ "$ROOT/scripts/deploy/deploy-lib-tests.sh" 2>&1); }
+
+PW_OUT='[run-e2e] browsers=chromium args=2\n\n  6 passed (10.6s)\n[error-logger-browser] status=OK tests=6 passed=6 failed=0 skipped=0 browsers=chromium' PW_RC=0 contracts
+assert "a clean contracts run reports ok, Playwright engine, its counts and browsers" '[[ "$OUT" == *"STATUS error-logger-contracts suite=frontend engine=playwright status=ok tests=6 passed=6 failed=0 skipped=0 browsers=chromium"* ]] && [[ "$OUT" != *WARN* ]]'
+
+PW_OUT='  1 failed\n  5 passed (26.4s)\n[error-logger-browser] status=FAIL tests=6 passed=5 failed=1 skipped=0 browsers=chromium' PW_RC=1 contracts
+assert "a failed contract is status=failed with failed=1 and only warns" '[[ "$OUT" == *"status=failed tests=6 passed=5 failed=1 skipped=0 browsers=chromium"* ]] && [[ "$OUT" == *"WARN Frontend error-logger contracts failed"* ]]'
+
+PW_OUT='Error: Cannot find module @playwright/test' PW_RC=1 contracts
+assert "no summary line: failed with zero counts" '[[ "$OUT" == *"STATUS error-logger-contracts suite=frontend engine=playwright status=failed tests=0 passed=0 failed=0 skipped=0"* ]]'
+
 echo
 test_summary

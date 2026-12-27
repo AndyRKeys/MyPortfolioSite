@@ -158,34 +158,42 @@ test_error_logger_all_pages() {
 }
 
 # Verify the deployed error-logger.js behavioural contracts against the live
-# site: resource-load capture (#332), no runtime-error duplication, localStorage
-# buffering + drain when the backend is unreachable (#334), and recursion safety
-# under an error storm (#331). Uses Puppeteer request interception to simulate
-# the backend being up/down without actually taking it down.
+# site: resource-load capture (#332), no runtime-error duplication, extension
+# errors filtered (#356), localStorage buffering + drain when the backend is
+# unreachable (#334), and recursion safety under an error storm (#331).
+# Playwright spec (tests/e2e/error-logger-contracts.spec.js, #535): it answers
+# POST /api/debug/errors itself (page.route) to simulate the backend being
+# up/down without actually taking it down. Browsers come from E2E_BROWSERS
+# (default chromium, via run-e2e.js). Counts are per test, from the shared
+# summary reporter's [error-logger-browser] line.
 #
 # Warn-only (matches test_error_logger_all_pages) — a frontend contract
 # regression is surfaced loudly inline but does not roll back the deploy.
 test_error_logger_contracts() {
-  dsection "Frontend tests — error-logger behavioural contracts (Puppeteer)"
+  dsection "Frontend tests — error-logger behavioural contracts (Playwright)"
 
   local base_url="${NGINX_URL:-}"
   if [ -z "$base_url" ]; then
     dwarn "NGINX_URL not set — skipping error logger contract test"
-    dstatus error-logger-contracts suite=frontend engine=puppeteer status=skipped reason=no-nginx-url
+    dstatus error-logger-contracts suite=frontend engine=playwright status=skipped reason=no-nginx-url
     return
   fi
 
   dinfo "Running contract test (capture, buffering, recursion safety)..."
 
-  local passed failed total
+  local passed failed skipped total browsers
   _run_browser_test "test:error-logger:browser" "error-logger-browser" || true
   passed=$(_kv_num "$BROWSER_TEST_SLINE" passed); failed=$(_kv_num "$BROWSER_TEST_SLINE" failed)
-  total=$(( ${passed:-0} + ${failed:-0} ))
+  skipped=$(_kv_num "$BROWSER_TEST_SLINE" skipped); total=$(_kv_num "$BROWSER_TEST_SLINE" tests)
+  browsers=$(_kv_str "$BROWSER_TEST_SLINE" browsers)
+  total=${total:-$(( ${passed:-0} + ${failed:-0} ))}
+  local counts=("tests=$total" "passed=${passed:-0}" "failed=${failed:-0}" "skipped=${skipped:-0}")
+  if [ -n "$browsers" ]; then counts+=("browsers=$browsers"); fi
   if [ "$BROWSER_TEST_RC" -eq 0 ]; then
-    dstatus error-logger-contracts suite=frontend engine=puppeteer status=ok tests="$total" passed="${passed:-0}" failed="${failed:-0}"
+    dstatus error-logger-contracts suite=frontend engine=playwright status=ok "${counts[@]}"
     dok "Frontend error-logger contracts passed — ${passed:-0}/${total} ✓"
   else
-    dstatus error-logger-contracts suite=frontend engine=puppeteer status=failed tests="$total" passed="${passed:-0}" failed="${failed:-0}"
+    dstatus error-logger-contracts suite=frontend engine=playwright status=failed "${counts[@]}"
     dwarn "Frontend error-logger contracts failed — output above"
   fi
 }
