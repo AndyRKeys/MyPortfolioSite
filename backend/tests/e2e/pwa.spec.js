@@ -61,6 +61,11 @@ async function cachedEntries(page) {
   });
 }
 
+// True once any cache holds a response for this same-origin path.
+async function isCached(page, path) {
+  return page.evaluate(async (url) => Boolean(await caches.match(url)), path);
+}
+
 // Loads the real rules into the page so cached URLs are checked against them.
 async function injectRules(page) {
   await page.addScriptTag({ url: '/resources/js/sw-rules.js' });
@@ -186,6 +191,13 @@ test('a cached upload image still loads offline; Range requests are not cached',
   expect([200, 206]).toContain(online.ranged);
 
   await injectRules(page); // before going offline: the page itself never loads the rules
+  // The worker stores the image after handing it over (storeLater), and a
+  // large original takes a second or two to land. Going offline before then
+  // makes the offline fetch fail on a busy run (#726), so wait until it's there.
+  await expect.poll(() => isCached(page, upload), {
+    message: `the worker stores ${upload} after the online fetch`,
+    timeout: 15_000,
+  }).toBe(true);
   await context.setOffline(true);
   const offline = await page.evaluate(async (url) => {
     const res = await fetch(url);

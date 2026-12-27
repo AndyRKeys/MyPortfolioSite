@@ -5,7 +5,10 @@
 # _run_browser_test <npm-script> <log-prefix> [extra dc exec flags...]
 # Runs: dc exec -T [extra flags] $BACKEND_SERVICE npm run <npm-script> -- $NGINX_URL
 # Sets globals: BROWSER_TEST_RC=0|N, BROWSER_TEST_SLINE=<matched summary line>,
-#   BROWSER_TEST_TIMED_OUT=1 if Playwright reported "Test timeout of Nms exceeded" (#672)
+#   BROWSER_TEST_TIMED_OUT=1 if Playwright reported "Test timeout of Nms exceeded" (#672),
+#   BROWSER_TEST_PW_SUMMARY=<Playwright's own end-of-run count lines, over every
+#   spec file of the run, ANSI stripped; empty if it printed none> (#726),
+#   BROWSER_TEST_NON_TIMEOUT_FAILURES=<failed Playwright tests whose error is not a timeout> (#726)
 # Logs test output to LOG_FILE on failure. Returns BROWSER_TEST_RC.
 _run_browser_test() {
   local npm_script="$1" log_prefix="$2"
@@ -13,7 +16,9 @@ _run_browser_test() {
   BROWSER_TEST_RC=0
   BROWSER_TEST_SLINE=""
   BROWSER_TEST_TIMED_OUT=0
-  local test_output
+  BROWSER_TEST_PW_SUMMARY=""
+  BROWSER_TEST_NON_TIMEOUT_FAILURES=0
+  local test_output plain
   if test_output=$(dc exec -T "$@" "$BACKEND_SERVICE" \
       npm run "$npm_script" -- "${NGINX_URL}" 2>&1); then
     BROWSER_TEST_RC=0
@@ -24,10 +29,28 @@ _run_browser_test() {
   if printf '%s\n' "$test_output" | grep -qE 'Test timeout of [0-9]+ms exceeded'; then
     BROWSER_TEST_TIMED_OUT=1
   fi
+  plain=$(printf '%s\n' "$test_output" | sed 's/\x1b\[[0-9;]*m//g')
+  # "  3 failed", "  40 passed (1.2m)": one line per outcome, after the failure list
+  BROWSER_TEST_PW_SUMMARY=$(printf '%s\n' "$plain" \
+    | grep -E '^ +[0-9]+ (passed|failed|flaky|skipped|interrupted|did not run)( \(.*\))?$|^ +[0-9]+ errors? (was|were) not a part of any test' || true)
+  # Each failure is listed as "  1) [chromium] › file:line:col › title" and its error
+  # below it; count the ones whose error is not a timeout
+  BROWSER_TEST_NON_TIMEOUT_FAILURES=$(printf '%s\n' "$plain" | awk '
+    /^ +[0-9]+\) \[/ { if (open && !timeout) n++; open = 1; timeout = 0; next }
+    /^ +[0-9]+ (passed|failed|flaky|skipped|interrupted|did not run)/ { if (open && !timeout) n++; open = 0; next }
+    open && /Test timeout of [0-9]+ms exceeded/ { timeout = 1 }
+    END { if (open && !timeout) n++; print n + 0 }')
   if [ "$BROWSER_TEST_RC" -ne 0 ]; then
     printf '%s\n' "$test_output" | tee -a "$LOG_FILE"
   fi
   return "$BROWSER_TEST_RC"
+}
+
+# _pw_count <outcome-regex> — that outcome's count in BROWSER_TEST_PW_SUMMARY, 0 if absent
+_pw_count() {
+  local n
+  n=$(printf '%s\n' "$BROWSER_TEST_PW_SUMMARY" | grep -E "^ +[0-9]+ $1( |\$)" | tail -1 | grep -oE '[0-9]+' | head -1 || true)
+  printf '%s' "${n:-0}"
 }
 
 # Run the backend Vitest suite inside the already-running container.
@@ -184,20 +207,42 @@ check_public_page_js() {
 
   dinfo "Loading public pages in Playwright (Chromium + Firefox) to check for unhandled JS errors..."
 
-  local passed failed total
+  # tests/passed/failed/skipped are Playwright's own counts over every spec file
+  # of the set (public-pages, christmas-theme, post-detail-pages, pwa), so a
+  # failure in any of them shows as failed>0 (#726). pages/pages_failed are the
+  # page checks from public-pages.spec.js's [public-pages] line.
+  local passed failed skipped tests pages pages_failed
   _run_browser_test "test:public-pages" "public-pages" || true
-  passed=$(_kv_num "$BROWSER_TEST_SLINE" passed); failed=$(_kv_num "$BROWSER_TEST_SLINE" failed); total=$(_kv_num "$BROWSER_TEST_SLINE" total)
+  pages=$(_kv_num "$BROWSER_TEST_SLINE" total); pages_failed=$(_kv_num "$BROWSER_TEST_SLINE" failed)
+  pages=${pages:-0}; pages_failed=${pages_failed:-0}
+  passed=$(( $(_pw_count passed) + $(_pw_count flaky) ))
+  failed=$(( $(_pw_count failed) + $(_pw_count interrupted) ))
+  skipped=$(( $(_pw_count skipped) + $(_pw_count 'did not run') ))
+  tests=$(( passed + failed + skipped ))
+  # No Playwright summary at all (it crashed or never started): the counts are
+  # unknown, and the line says so rather than claiming nothing failed
+  local counts=("tests=$tests" "passed=$passed" "failed=$failed" "skipped=$skipped" "pages=$pages" "pages_failed=$pages_failed")
+  if [ -z "$BROWSER_TEST_PW_SUMMARY" ]; then counts+=("reason=no-playwright-summary"); fi
+  # An error outside any test (a hook, a worker crash) fails the run with no failed test
+  local errors
+  errors=$(_pw_count 'errors?') # "1 error was …", "2 errors were …"
+  if [ "$errors" -gt 0 ]; then counts+=("errors=$errors"); fi
+
   if [ "$BROWSER_TEST_RC" -eq 0 ]; then
-    dstatus public-pages suite=frontend engine=playwright status=ok tests="${total:-0}" passed="${passed:-0}" failed="${failed:-0}"
-    dok "Public pages JS check passed — ${passed:-0}/${total:-0} ✓"
-  elif [ "$BROWSER_TEST_TIMED_OUT" -eq 1 ] && [ "${failed:-0}" -eq 0 ]; then
-    # Ran out of time with no page failing: not a JS error, so don't say it is (#672).
-    # A page that threw before the timeout still takes the failed branch below.
-    dstatus public-pages suite=frontend engine=playwright status=timeout tests="${total:-0}" passed="${passed:-0}" failed=0
+    dstatus public-pages suite=frontend engine=playwright status=ok "${counts[@]}"
+    dok "Public pages set passed — ${passed}/${tests} tests (${skipped} skipped), ${pages} page checks ✓"
+  elif [ "$BROWSER_TEST_TIMED_OUT" -eq 1 ] && [ "$pages_failed" -eq 0 ] && [ "$BROWSER_TEST_NON_TIMEOUT_FAILURES" -eq 0 ]; then
+    # Every failure was a timeout and no page threw: not a JS error, so don't say it is (#672).
+    # A page that threw, or any other failure, takes the failed branch below.
+    dstatus public-pages suite=frontend engine=playwright status=timeout "${counts[@]}"
     dwarn "Public pages check timed out before every page was checked (no JS errors seen) — see 'Test timeout' in the output above"
   else
-    dstatus public-pages suite=frontend engine=playwright status=failed tests="${total:-0}" passed="${passed:-0}" failed="${failed:-0}"
-    dwarn "JS runtime errors detected on public pages — see output above"
+    dstatus public-pages suite=frontend engine=playwright status=failed "${counts[@]}"
+    if [ "$pages_failed" -gt 0 ]; then
+      dwarn "JS runtime errors detected on public pages — see output above"
+    else
+      dwarn "Public pages set failed — ${failed} test(s) failed, ${errors} error(s) outside tests, no page threw a JS error; see the Playwright failures above"
+    fi
   fi
 }
 

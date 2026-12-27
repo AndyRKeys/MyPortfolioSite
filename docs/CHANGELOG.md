@@ -10,6 +10,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ## Unreleased (dev)
 
+### Fixed
+
+- **#726:** **The offline upload image test no longer fails on a busy deploy, and the public pages step counts every spec file.** The service worker stores an upload a second or two after handing it to the page (a large original takes that long to write); the Chromium test in `pwa.spec.js` went offline without waiting, so on a busy run the image wasn't stored yet and the offline fetch failed (`TypeError: Failed to fetch`). The test now waits until the cache holds the image before going offline. The worker itself is unchanged: an image viewed moments before the connection drops may not be stored yet, as with any runtime cache. `[deploy:public-pages]` took its counts from `public-pages.spec.js`'s summary only, so a failure in another file of the set (`pwa.spec.js`, `christmas-theme.spec.js`, `post-detail-pages.spec.js`) showed `status=failed … failed=0`. Its `tests`, `passed`, `failed` and new `skipped` are now Playwright's own counts for the whole run, the page checks move to `pages=` and `pages_failed=`, a failure that isn't a page's JS error says so instead of "JS runtime errors detected", `status=timeout` needs every failure to be a timeout, an error outside any test adds `errors=N`, and a run with no Playwright summary adds `reason=no-playwright-summary`.
+
 ### Changed
 
 - **#348:** the Home Assistant half of the server health monitoring docs (Glances integration steps, the Server Health dashboard spec and the example offline and reboot alerts) moved out of `docs/INFRASTRUCTURE.md` to the owner's private Home Assistant repo, with the remaining dashboard and alerts work. `INFRASTRUCTURE.md` keeps the server side: the Glances service, `setup-glances-monitoring.sh` and troubleshooting.
