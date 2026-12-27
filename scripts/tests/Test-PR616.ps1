@@ -91,7 +91,7 @@ if (-not $Token) {
     $r = Invoke-Api GET '/api/deploy/status' $null -Auth
     if ($r.StatusCode -eq 200) {
         $s = $r.Content | ConvertFrom-Json
-        $want = if ($Env -eq 'prod') { 'dry_run' } else { 'seed,dry_run,skip_regression,install_host_scripts' }  # #652 added the fourth
+        $want = if ($Env -eq 'prod') { 'dry_run' } else { 'seed,dry_run,skip_regression,skip_vitest,skip_browser,install_host_scripts' }  # #652 added the fourth
         $got  = ($s.deploy_options -join ',')
         # options_reason (#616 review): ok only while the daemon's features file is fresh
         $reasonOk = @('ok', 'missing', 'old-daemon', 'stale') -contains $s.options_reason -and (($s.options_reason -eq 'ok') -eq ($s.options_supported -eq $true))

@@ -458,7 +458,7 @@ async function resolveDeployBranch(requested) {
 }
 
 // Body: { branch?, options? } — options (#616) is { seed?, dry_run?,
-// skip_regression?, install_host_scripts? (#652) }, each true/false. Only known options, allowed in this env
+// skip_regression?, skip_vitest?, skip_browser? (#742), install_host_scripts? (#652) }, each true/false. Only known options, allowed in this env
 // (DEPLOY_OPTIONS in deployQueue.js): anything else is a 400 and nothing is
 // queued. The daemon checks them again before passing any flag to deploy.sh.
 router.post('/', deployWriteLimit, authenticateDeploy, async (req, res) => {

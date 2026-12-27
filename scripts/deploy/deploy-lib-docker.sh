@@ -145,6 +145,11 @@ mark_deploy_good() {
     dstatus last-good status=unchanged reason=regression-failed
     return 0
   fi
+  # #742: nothing says a commit with skipped tests is safe to go back to
+  if [ -n "$(skipped_test_suites)" ]; then
+    dstatus last-good status=unchanged reason=tests-skipped suites="$(skipped_test_suites)"
+    return 0
+  fi
   local branch sha
   branch=$(git rev-parse --abbrev-ref HEAD)
   sha=$(git rev-parse HEAD)

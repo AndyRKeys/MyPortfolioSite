@@ -261,8 +261,8 @@ describe('deploy options (#616)', () => {
       expect(LEGACY_DAEMON_OPTIONS).not.toContain('install_host_scripts');
     });
     it('#652: options= lists what a newer daemon applies; unknown names are dropped', async () => {
-      await write(`${FRESH}options=seed,dry_run,skip_regression,install_host_scripts,reboot\n`, 5);
-      expect((await daemonOptionsStatus()).options).toEqual(['seed', 'dry_run', 'skip_regression', 'install_host_scripts']);
+      await write(`${FRESH}options=seed,dry_run,skip_regression,skip_vitest,skip_browser,install_host_scripts,reboot\n`, 5);
+      expect((await daemonOptionsStatus()).options).toEqual(['seed', 'dry_run', 'skip_regression', 'skip_vitest', 'skip_browser', 'install_host_scripts']);
       await write(`${FRESH}options=\n`, 5);
       expect((await daemonOptionsStatus()).options).toEqual([]);
     });
@@ -310,7 +310,7 @@ describe('deploy options (#616)', () => {
     expect(parseDeployOptions({ nope: true }, 'dev').error).toMatch(/Unknown deploy option/);
     expect(parseDeployOptions({ seed: 'yes' }, 'dev').error).toMatch(/true or false/);
     expect(parseDeployOptions([], 'dev').error).toMatch(/object/);
-    expect(deployOptionsFor('dev')).toEqual(['seed', 'dry_run', 'skip_regression', 'install_host_scripts']);
+    expect(deployOptionsFor('dev')).toEqual(['seed', 'dry_run', 'skip_regression', 'skip_vitest', 'skip_browser', 'install_host_scripts']);
     expect(parseDeployOptions({ install_host_scripts: true }, 'dev')).toEqual({ options: ['install_host_scripts'] });
     expect(parseDeployOptions({ install_host_scripts: true }, 'prod').error).toMatch(/not available on prod/);
     expect(deployOptionsFor('prod')).toEqual(['dry_run']);

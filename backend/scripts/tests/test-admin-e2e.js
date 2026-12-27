@@ -937,7 +937,7 @@ try {
       return r.json();
     }, testToken);
     const isProd = realStatus.env === 'prod';
-    const expectedOptions = isProd ? ['dry_run'] : ['seed', 'dry_run', 'skip_regression', 'install_host_scripts'];
+    const expectedOptions = isProd ? ['dry_run'] : ['seed', 'dry_run', 'skip_regression', 'skip_vitest', 'skip_browser', 'install_host_scripts'];
     interact(`Deploy options — the backend offers ${expectedOptions.join(', ')} on ${realStatus.env}, and says whether the daemon applies them`,
       JSON.stringify(realStatus.deploy_options) === JSON.stringify(expectedOptions)
         && ['ok', 'missing', 'old-daemon', 'stale'].includes(realStatus.options_reason),
@@ -993,7 +993,18 @@ try {
       interact('Install host scripts — the request carries only the branch and { install_host_scripts: true }',
         JSON.stringify(hostSent) === JSON.stringify({ branch: branchShown, options: { install_host_scripts: true } }), JSON.stringify(hostSent));
 
-      // A #616 daemon (no options= line) knows only the first three: just this toggle is greyed out, with why
+      // #742: skipping tests is said in the confirm
+      await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
+      await page.click('#deploy-options input[name="skip_browser"]');
+      deployRequests.length = 0;
+      await page.$eval('#deploy-message', el => { el.textContent = ''; });
+      await page.click('#deploy-btn');
+      await page.waitForFunction(() => document.getElementById('deploy-message')?.textContent.trim().length > 0, { timeout: 10000 });
+      interact('Skip browser tests — the confirm says what it means, and only that option is sent',
+        /Options: skip browser tests\./.test(lastDialog) && /later failed deploy will not roll back to it/.test(lastDialog)
+          && JSON.stringify(JSON.parse(deployRequests[0]).options) === JSON.stringify({ skip_browser: true }), JSON.stringify({ lastDialog, sent: deployRequests[0] }));
+
+      // A #616 daemon (no options= line) knows only the first three: newer toggles are greyed out, with why
       statusReply = { ...realStatus, can_deploy: true, options_supported: true, options_reason: 'ok', daemon_options: ['seed', 'dry_run', 'skip_regression'] };
       await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
       await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
@@ -1002,8 +1013,8 @@ try {
         others: ['seed', 'dry_run', 'skip_regression'].every(n => !document.querySelector(`#deploy-options input[name="${n}"]`).disabled),
         hint:   document.getElementById('deploy-options-hint').textContent,
       }));
-      interact('Install host scripts — an older daemon greys out only this toggle, and says why',
-        legacy.host && legacy.others && /too old for: install host scripts/.test(legacy.hint), JSON.stringify(legacy));
+      interact('Install host scripts — an older daemon greys out only the newer toggles, and says why',
+        legacy.host && legacy.others && /too old for: skip backend tests, skip browser tests, install host scripts/.test(legacy.hint), JSON.stringify(legacy));
     }
 
     // #652: the host scripts install record — a warning while it isn't main

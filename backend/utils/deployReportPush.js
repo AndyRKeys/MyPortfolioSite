@@ -9,11 +9,13 @@
  * The push goes to this site's own devices (its own database), through the
  * login-alert sender (utils/push.js), unless the Deploy results switch is off.
  * It holds the verdict, env, branch (cleaned and redacted as the email does),
- * short sha and the Vitest / regression counts — never a problem line, a test
+ * short sha and the Vitest / regression counts and
+ * any skipped suites — never a problem line, a test
  * name, a secret or a .env value. The email (utils/deployReport.js) is separate
  * and unchanged.
  */
 import { parseDeployReport, cleanReportValue, shortSha, MAX_INPUT_BYTES } from './deployReport.js';
+import { skippedSuites } from './deployLogParser.js';
 import { checkVapidEnv } from './vapidConfig.js';
 import { sendToAllDevices } from './push.js';
 import { readPushSettings } from './pushSettings.js';
@@ -44,6 +46,8 @@ export function buildDeployPush(report) {
     : `${cleanReportValue(report.branch)}@${shortSha(report.sha)}`;
   const counts = deployCounts(report.reportLines);
   const lines = [first, ...Object.entries(counts).map(([k, c]) => `${LABELS[k]} ${c.passed} passed, ${c.failed} failed`)];
+  const skipped = [...new Set((report.reportLines ?? []).flatMap(skippedSuites))];
+  if (skipped.length) lines.push(`Tests skipped: ${skipped.join(', ')}`);
   return { title: `Deploy ${report.verdict} — ${env}`, body: lines.join('\n'), url: '/admin/deploy.html', tag: 'deploy', kind: 'deploy' };
 }
 
