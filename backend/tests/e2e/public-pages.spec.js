@@ -296,42 +296,50 @@ const FOOTER_PAGES = [
   '/github/', '/offline.html', '/privacy/',
 ];
 
-test('/privacy/ loads with no console errors or CSP violations (#717)', async ({ page, baseURL }) => {
-  await mockErrorReports(page);
-  // Collect CSP violations from the page itself (inline script or style, a blocked origin)
-  await page.addInitScript(() => {
-    window.__cspViolations = [];
-    document.addEventListener('securitypolicyviolation', (e) => {
-      window.__cspViolations.push(`${e.violatedDirective} ${e.blockedURI}`);
-    });
-  });
-  const problems = [];
-  page.on('pageerror', (err) => problems.push(`pageerror: ${err.message}`));
-  page.on('console', (msg) => {
-    // Only the page's own errors: a failed API call on a static harness is a network error, not the page's
-    if (msg.type() === 'error' && !/Failed to load resource/.test(msg.text())) problems.push(`console: ${msg.text()}`);
-  });
-  const res = await page.goto(`${baseURL}/privacy/`, { waitUntil: 'load' });
-  expect(res.status()).toBe(200);
-  await page.waitForTimeout(PAGE_SETTLE_MS);
-  const csp = await page.evaluate(() => window.__cspViolations);
-  console.log(`  [privacy] ${problems.length + csp.length === 0 ? 'PASS' : 'FAIL'} /privacy/ — console/page errors=${problems.length} csp=${csp.length}`);
-  expect(problems, 'console or page errors on /privacy/').toEqual([]);
-  expect(csp, 'CSP violations on /privacy/').toEqual([]);
+// The deploy opens the site as https://nginx:3001, a name the dev certificate
+// doesn't cover. ignoreHTTPSErrors hides that for pages, but not for Chromium's
+// service worker script, which logs a console error. The worker isn't tested
+// here (pwa.spec.js does that), so it is blocked.
+test.describe('privacy notice', () => {
+  test.use({ serviceWorkers: 'block' });
 
-  // The notice covers each thing the site records, with its limit
-  await expect(page.locator('h2', { hasText: 'Privacy notice' })).toBeVisible();
-  await expect(page.locator('#privacy-updated')).toContainText(/Last updated: \d{1,2} \w+ 20\d\d/);
-  await expect(page.locator('#privacy-server-logs')).toContainText('30 days');
-  await expect(page.locator('#privacy-logins')).toContainText('90 days');
-  await expect(page.locator('#privacy-backups')).toContainText('up to 8 days');
-  await expect(page.locator('#privacy-contact')).toContainText('does not store');
-  await expect(page.locator('main a[href="/#contact-form-section"]').first()).toBeVisible();
-  await expect(page.locator('main a[href^="https://www.odpa.gg/"]')).toBeVisible();
-  await expect(page.locator('#privacy-basis')).toContainText('legitimate interests');
-  await expect(page.locator('#privacy-other')).toContainText('GitHub');
-  // No email address anywhere on the page
-  expect(await page.locator('a[href^="mailto:"]').count()).toBe(0);
+  test('/privacy/ loads with no console errors or CSP violations (#717)', async ({ page, baseURL }) => {
+    await mockErrorReports(page);
+    // Collect CSP violations from the page itself (inline script or style, a blocked origin)
+    await page.addInitScript(() => {
+      window.__cspViolations = [];
+      document.addEventListener('securitypolicyviolation', (e) => {
+        window.__cspViolations.push(`${e.violatedDirective} ${e.blockedURI}`);
+      });
+    });
+    const problems = [];
+    page.on('pageerror', (err) => problems.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      // Only the page's own errors: a failed API call on a static harness is a network error, not the page's
+      if (msg.type() === 'error' && !/Failed to load resource/.test(msg.text())) problems.push(`console: ${msg.text()}`);
+    });
+    const res = await page.goto(`${baseURL}/privacy/`, { waitUntil: 'load' });
+    expect(res.status()).toBe(200);
+    await page.waitForTimeout(PAGE_SETTLE_MS);
+    const csp = await page.evaluate(() => window.__cspViolations);
+    console.log(`  [privacy] ${problems.length + csp.length === 0 ? 'PASS' : 'FAIL'} /privacy/ — console/page errors=${problems.length} csp=${csp.length}`);
+    expect(problems, 'console or page errors on /privacy/').toEqual([]);
+    expect(csp, 'CSP violations on /privacy/').toEqual([]);
+
+    // The notice covers each thing the site records, with its limit
+    await expect(page.locator('h2', { hasText: 'Privacy notice' })).toBeVisible();
+    await expect(page.locator('#privacy-updated')).toContainText(/Last updated: \d{1,2} \w+ 20\d\d/);
+    await expect(page.locator('#privacy-server-logs')).toContainText('30 days');
+    await expect(page.locator('#privacy-logins')).toContainText('90 days');
+    await expect(page.locator('#privacy-backups')).toContainText('up to 8 days');
+    await expect(page.locator('#privacy-contact')).toContainText('does not store');
+    await expect(page.locator('main a[href="/#contact-form-section"]').first()).toBeVisible();
+    await expect(page.locator('main a[href^="https://www.odpa.gg/"]')).toBeVisible();
+    await expect(page.locator('#privacy-basis')).toContainText('legitimate interests');
+    await expect(page.locator('#privacy-other')).toContainText('GitHub');
+    // No email address anywhere on the page
+    expect(await page.locator('a[href^="mailto:"]').count()).toBe(0);
+  });
 });
 
 test('every page footer links to /privacy/ (#717)', async ({ page, baseURL }) => {
