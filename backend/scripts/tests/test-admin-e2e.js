@@ -3353,6 +3353,8 @@ try {
       const [hours, minutes] = realFlightLead === 120 ? ['4', 240] : ['2', 120];
       const putsBefore = settingsPuts.length;
       const leadSave = tripPage.waitForResponse((res) => res.request().method() === 'PUT' && res.url().includes('/api/push/settings'), { timeout: 10000 });
+      // Set before the save goes, so a save that times out here (but lands) is still put back
+      changedLead = siteEnv !== 'prod';
       await tripPage.evaluate((v) => {
         const box = document.getElementById('push-trip-flight-lead');
         box.focus();
@@ -3362,7 +3364,6 @@ try {
         box.blur();   // leaving the box saves at once
       }, hours);
       const leadRes = await leadSave;
-      changedLead = siteEnv !== 'prod';
       const leadBody = await leadRes.json().catch(() => null);
       await tripPage.waitForFunction(() => !document.getElementById('push-trip-flight-lead').disabled, { timeout: 8000 }).catch(() => {});
       const leadShown = await tripPage.$eval('#push-trip-flight-lead', (el) => el.value);

@@ -181,8 +181,10 @@ function buildDetails(booking) {
     return {
         root,
         show,
+        // A datetime-local box may add seconds; the API takes minutes, as for start and end
         read: () => Object.fromEntries(Object.entries(inputs)
-            .map(([key, input]) => [key, input.value.trim()]).filter(([, value]) => value)),
+            .map(([key, input]) => [key, input.type === 'datetime-local' ? input.value.slice(0, 16) : input.value.trim()])
+            .filter(([, value]) => value)),
     };
 }
 

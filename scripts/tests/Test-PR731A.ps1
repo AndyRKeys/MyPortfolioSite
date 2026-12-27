@@ -4,8 +4,8 @@
     trip push settings.
 
 .DESCRIPTION
-    Read-only: GET requests only. No trip, booking or setting is created or
-    changed, so nothing can be pushed. After this branch is deployed to the
+    Read-only: GETs plus one unauthenticated POST that must be 401. No trip,
+    booking or setting is created or changed, so nothing can be pushed. After this branch is deployed to the
     target, checks:
       1. /api/trips without a login answers 401 (list, one trip, a write)
       2. /admin/trips.html and /admin/trip.html answer 200 with the site's CSP

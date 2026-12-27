@@ -498,7 +498,7 @@ Indexes on `trip_id` and `status`.
 
 ### `trip_mail_log`
 
-One row per forwarded booking email the mail check has read (#731, migration `011`): what happened to it, so a missing import can be diagnosed. Kept 90 days by the hourly retention job. No subject, body or full sender is stored.
+One row per forwarded booking email the mail check has read (#731, migration `011`): what happened to it, so a missing import can be diagnosed. To be kept 90 days by a retention job that arrives with the mail check (part B); until then nothing writes to it. No subject, body or full sender is stored.
 
 | Column | Type | Notes |
 |--------|------|-------|
