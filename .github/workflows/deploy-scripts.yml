@@ -27,6 +27,7 @@ on:
       - 'docs/INFRASTRUCTURE.md'
       - 'scripts/tests/test-deploy-daemon.sh'
       - 'scripts/tests/test-deploy-dry-run.sh'
+      - 'scripts/tests/test-env-sync.sh'
       - 'scripts/tests/test-install-deploy-daemon.sh'
       - 'scripts/config/deploy-daemon.service'
       - 'scripts/tests/test-log-rotate.sh'
@@ -93,6 +94,9 @@ jobs:
       # Real deploy.sh --dry-run in a temp HOME; docker, ip and sudo are stubs
       - name: Dry run is read-only (#616 review)
         run: bash scripts/tests/test-deploy-dry-run.sh
+      # temp .env and templates; no real settings
+      - name: Deploys keep .env settings the template doesn't list (#739)
+        run: bash scripts/tests/test-env-sync.sh
       # Temp HOME and throwaway repos; never touches ~/.local/lib or systemd
       - name: Deploy daemon installer (#629 review)
         run: bash scripts/tests/test-install-deploy-daemon.sh
