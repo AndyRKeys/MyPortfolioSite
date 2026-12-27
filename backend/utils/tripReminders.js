@@ -123,16 +123,20 @@ async function dueBookings(db, now, { flightLead, otherLead }) {
   return rows;
 }
 
-// checkin_opens is validated as YYYY-MM-DDTHH:MM on the way in; the pattern
-// keeps a hand-edited row from breaking every flight's check-in reminder
+// checkin_opens is validated as a real YYYY-MM-DDTHH:MM on the way in. A
+// hand-edited row that isn't (the wrong shape, or 2027-02-30) never reaches the
+// ::timestamp cast, which would stop every flight's check-in reminder: it falls
+// back to the lead time like a flight with none, and is logged by id when due.
 async function dueCheckins(db, now, { checkinLead }) {
   const { rows } = await db.query(
-    `SELECT ${BOOKING_COLS}, to_char(c.checkin_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS for_date
+    `SELECT ${BOOKING_COLS}, to_char(c.checkin_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS for_date,
+            (b.details ? 'checkin_opens' AND NOT o.ok) AS bad_checkin_opens
      FROM trip_bookings b
      CROSS JOIN LATERAL (SELECT b.start_local AT TIME ZONE b.start_tz AS start_at) s
+     CROSS JOIN LATERAL (SELECT COALESCE(b.details->>'checkin_opens' ~ '^\\d{4}-\\d{2}-\\d{2}T([01]\\d|2[0-3]):[0-5]\\d$'
+                                     AND pg_input_is_valid(b.details->>'checkin_opens', 'timestamp'), false) AS ok) o
      CROSS JOIN LATERAL (SELECT CASE
-         WHEN b.details->>'checkin_opens' ~ '^\\d{4}-\\d{2}-\\d{2}T([01]\\d|2[0-3]):[0-5]\\d$'
-           THEN (b.details->>'checkin_opens')::timestamp AT TIME ZONE b.start_tz
+         WHEN o.ok THEN (b.details->>'checkin_opens')::timestamp AT TIME ZONE b.start_tz
          ELSE s.start_at - make_interval(mins => $2::int) END AS checkin_at) c
      WHERE b.type = 'flight' AND b.status = 'confirmed' AND b.trip_id IS NOT NULL
        AND s.start_at > $1::timestamptz
@@ -144,6 +148,9 @@ async function dueCheckins(db, now, { checkinLead }) {
      LIMIT $4`,
     [now, checkinLead, REMINDER_MAX_ATTEMPTS, REMINDERS_PER_TICK],
   );
+  for (const b of rows) {
+    if (b.bad_checkin_opens) logger.warn(`${LOG} bad checkin_opens — kind=trip-checkin booking=${b.id} using=lead-time`);
+  }
   return rows;
 }
 

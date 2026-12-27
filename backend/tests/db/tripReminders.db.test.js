@@ -168,6 +168,71 @@ describe('trip-booking', () => {
     expect(await tick(minus(T, 179))).toMatchObject({ due: 0 });
   });
 
+  // ── Edits after a claim (review focus 2)
+
+  it('deleted while its push is going out: the send finishes, nothing more, never a throw', async () => {
+    const trip = await addTrip();
+    const id = await addBooking(trip, { startLocal: '2027-06-10 14:05' });
+    send.mockImplementationOnce(async () => {
+      await pool.query('DELETE FROM trip_bookings WHERE id = $1', [id]);
+      return { status: 'sent' };
+    });
+    expect(await tick(minus(T, 180))).toMatchObject({ due: 1, sent: 1 });
+    expect(await tick(minus(T, 179))).toMatchObject({ due: 0, sent: 0, failed: 0 });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('deleted after its reminder went: later ticks send nothing and never throw', async () => {
+    const trip = await addTrip();
+    const id = await addBooking(trip, { startLocal: '2027-06-10 14:05' });
+    await tick(minus(T, 180));
+    await pool.query('DELETE FROM trip_bookings WHERE id = $1', [id]);
+    const out = await tick(minus(T, 60));
+    expect(out).toMatchObject({ due: 0, sent: 0, failed: 0 });
+    expect(out.error).toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('changed to draft after a failed claim: the retry never goes', async () => {
+    const trip = await addTrip();
+    const id = await addBooking(trip, { startLocal: '2027-06-10 14:05' });
+    send.mockRejectedValueOnce(new Error('boom'));
+    expect(await tick(minus(T, 180))).toMatchObject({ failed: 1 });
+    await pool.query(`UPDATE trip_bookings SET status = 'draft' WHERE id = $1`, [id]);
+    expect(await tick(minus(T, 179))).toMatchObject({ due: 0, sent: 0 });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('changed to draft after sending, then moved a day: no further send', async () => {
+    const trip = await addTrip();
+    const id = await addBooking(trip, { startLocal: '2027-06-10 14:05' });
+    await tick(minus(T, 180));
+    await pool.query(`UPDATE trip_bookings SET status = 'draft', start_local = '2027-06-11 14:05' WHERE id = $1`, [id]);
+    expect(await tick(minus('2027-06-11T13:05:00Z', 180))).toMatchObject({ due: 0, sent: 0 });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('edited to a later time the same UTC day after sending: not sent again', async () => {
+    const trip = await addTrip();
+    const id = await addBooking(trip, { startLocal: '2027-06-10 14:05' });
+    await tick(minus(T, 180));
+    await pool.query(`UPDATE trip_bookings SET start_local = '2027-06-10 18:30', title = 'Flight BA125' WHERE id = $1`, [id]);
+    expect(await tick(minus('2027-06-10T17:30:00Z', 180))).toMatchObject({ due: 0, sent: 0 });
+    expect(await tick(minus('2027-06-10T17:30:00Z', 10))).toMatchObject({ due: 0, sent: 0 });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('moved earlier into the lead window: exactly one push straight away, not two', async () => {
+    const trip = await addTrip();
+    const id = await addBooking(trip, { startLocal: '2027-06-10 20:00' });   // 19:00Z: not due at 12:00Z
+    expect(await tick(utc('2027-06-10T12:00:00Z'))).toMatchObject({ due: 0 });
+    await pool.query(`UPDATE trip_bookings SET start_local = '2027-06-10 14:05' WHERE id = $1`, [id]);
+    expect(await tick(utc('2027-06-10T12:01:00Z'))).toMatchObject({ due: 1, sent: 1 });
+    expect(await tick(utc('2027-06-10T12:02:00Z'))).toMatchObject({ due: 0 });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await sends()).toEqual([{ kind: 'trip-booking', item_id: id, for_date: '2027-06-10', state: 'sent' }]);
+  });
+
   it('the payload never carries the reference, address or notes', async () => {
     const trip = await addTrip();
     await addBooking(trip, { startLocal: '2027-06-10 14:05' });
@@ -198,6 +263,19 @@ describe('trip-checkin', () => {
     expect(await tick(minus(T, 1440))).toMatchObject({ sent: 0 });
     expect(await tick(utc('2027-06-09T18:59:00Z'))).toMatchObject({ sent: 0 });
     expect(await tick(utc('2027-06-09T19:00:00Z'))).toMatchObject({ sent: 1 });
+  });
+
+  it('an impossible checkin_opens (2027-02-30, hand-edited) falls back to the lead time and never stops other flights', async () => {
+    const trip = await addTrip();
+    const bad = await addBooking(trip, { startLocal: '2027-06-10 14:05', details: { flight_number: 'BA1' } });
+    await pool.query(`UPDATE trip_bookings SET details = '{"flight_number":"BA1","checkin_opens":"2027-02-30T10:00"}' WHERE id = $1`, [bad]);
+    const good = await addBooking(trip, {
+      startLocal: '2027-06-10 15:05', details: { flight_number: 'BA2', checkin_opens: '2027-06-09T09:00' },
+    });
+    const out = await tick(utc('2027-06-09T13:05:00Z'));   // the bad one's 24 h point; the good one opened at 08:00Z
+    expect(out.error).toBeUndefined();
+    expect(out).toMatchObject({ due: 2, sent: 2 });
+    expect(pushed().map((p) => p.tag).sort()).toEqual([`trip-checkin-${bad}`, `trip-checkin-${good}`].sort());
   });
 
   it('only flights; never after departure; a custom lead time', async () => {
