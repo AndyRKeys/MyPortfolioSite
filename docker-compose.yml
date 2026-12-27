@@ -160,6 +160,7 @@ services:
       - ./blog:/usr/share/nginx/html/blog:ro
       - ./github:/usr/share/nginx/html/github:ro
       - ./login:/usr/share/nginx/html/login:ro
+      - ./privacy:/usr/share/nginx/html/privacy:ro
       - ./resources:/usr/share/nginx/html/resources:ro
       - ./search:/usr/share/nginx/html/search:ro
       - ./setup:/usr/share/nginx/html/setup:ro

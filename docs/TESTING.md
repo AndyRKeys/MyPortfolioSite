@@ -84,6 +84,25 @@ bash scripts/tests/test-log-rotate.sh        # expect: Passed: 12  Failed: 0
 bash scripts/tests/test-ops-status.sh        # expect: Passed: 24  Failed: 0
 ```
 
+### Privacy notice and data age limits (#717, #719)
+
+`scripts/tests/test-log-retention.sh` covers `scripts/ops/log-retention.sh` with a stub `docker` and a fake container list: `check` is read-only and fails only over 30 days; `enforce` recreates a project from 28 days with its own folder, compose file and `--no-build`, keeping nginx's `DEPLOY_VERSION`; Ollama, Home Assistant and any container not labelled `portfolio_prod`/`portfolio_dev` (or labelled but not named like it) are never touched; it never runs `docker logs`; compose failing, a missing compose file, a leftover one-off container and Docker unreachable each fail loudly; bad settings are refused; `rotate-ops-logs.sh` runs it and fails its Stats status file with it; and `/privacy/` states the same 30 days. Review fixes: `.env` is loaded with the deploy's `load_env` (a `$` and ` #` in a value reach compose verbatim, never on a command line), a config hash that differs from the running containers' label refuses the recreate (also in the dry run), a missing `.env` is refused, an unhealthy backend or exited nginx after the recreate fails (with a bounded wait for a backend still starting), one-off containers never trigger a recreate (over the limit they FAIL with the `docker rm` fix), and `mask_ips` strips IPv4/IPv6 addresses from every deploy-failure log capture while keeping times and versions. It runs in the Deploy scripts workflow. The recreate itself was also tried once against a real throwaway compose project: the new container's log started empty and kept `DEPLOY_VERSION`.
+
+```bash
+bash scripts/tests/test-log-retention.sh     # expect: Passed: 43  Failed: 0
+```
+
+Backend: `tests/utils/dataRetention.test.js` (mocked database and node-cron: the three fixed `DELETE`s, one table failing without stopping the others, never throwing, the hourly registration, and that every `*_RATE_WINDOW_MS` is 1 hour or less) and `tests/db/dataRetention.db.test.js` (real PostgreSQL: rows just past each limit go, rows inside stay). `tests/routes/contact.test.js` checks that a contact message is emailed and none of it is written to the database, and that a send failure no longer says to email directly.
+
+```bash
+npx vitest run tests/utils/dataRetention.test.js tests/routes/contact.test.js
+npx vitest run --config vitest.db.config.js tests/db/dataRetention.db.test.js   # expect: 4 passed
+```
+
+In the browser, `public-pages.spec.js` loads `/privacy/` with no console errors or CSP violations and checks each item and its limit, checks the small **Privacy** link on the login page, the footer **Privacy** link on every page with a footer (`[footer-privacy] PASS|FAIL <path>`, added to the `[public-pages]` counts) and that it opens `/privacy/`, and checks the homepage has no `mailto:` link and that **Send me a message** under "Get in touch" scrolls to the contact form on desktop and phone. `test-pwa-pages.mjs` checks the notice has each item Guernsey's data protection law requires and doesn't describe how login attempts are handled, the same footer link and no `mailto:` in every page's markup, and that every top-level page folder is mounted into nginx in both compose files (a missing mount is a 404 on the server only). The regression run checks `HEAD /privacy/` returns 200 (dev total 52, prod 53). The admin pages have no footer, so there is no admin E2E block for this.
+
+`scripts/tests/Test-PR721.ps1` (#717, #719) checks the deployed site from Windows, read-only and without a login: `/privacy/` is 200 with the CSP header and no inline scripts or style attributes, states each limit and links to the contact form and Guernsey's regulator; the 10 footer pages link to `/privacy/`; the homepage has no `mailto:` and its Send me a message link goes to `#contact-form-section`; and the homepage, `/privacy/`, the manifest and the main scripts contain no email address (it never prints one). Expect `Passed: 28  Failed: 0`.
+
 `scripts/tests/test-backup.sh` (#592) runs the real `db-backup.sh` and `offsite-sync.sh` in a throwaway home folder, with `docker` and `rclone` stubbed. It covers a good run with a checksum-verified restore, an empty volume, stopped containers, truncated or incomplete backups, rotation (including the latest-three rule), owner-only permissions (#587), and what gets copied offsite. It runs in the same workflow, on PRs touching `scripts/backup/`.
 
 ```bash
@@ -267,7 +286,7 @@ The service worker's cache rules and the install tags run on GitHub for every PR
 # What the worker may cache (resources/js/sw-rules.js): every allowed and refused shape. Node 22 or later.
 node --test scripts/tests/test-sw-rules.mjs    # expect: pass 17, fail 0
 # Every page's head block (manifest, theme-color, icons, pwa.js) and the manifest's fields and icon sizes
-node --test scripts/tests/test-pwa-pages.mjs   # expect: pass 6, fail 0
+node --test scripts/tests/test-pwa-pages.mjs   # expect: pass 11, fail 0 (with the #717 footer, mailto, mount, login-link and notice-content checks)
 # The tombstone worker for a rollback past #549 (scripts/config/sw-tombstone.js), and that RUNBOOK §14 explains it
 node --test scripts/tests/test-sw-tombstone.mjs   # expect: pass 2, fail 0
 ```
@@ -422,7 +441,7 @@ Two scripts have been migrated from Puppeteer to **Playwright** (#527 — proof-
 
 | npm script | Runner | Spec / Script | What it verifies |
 |---|---|---|---|
-| `test:public-pages` | **Playwright** | `tests/e2e/public-pages.spec.js`, `tests/e2e/christmas-theme.spec.js`, `tests/e2e/post-detail-pages.spec.js`, `tests/e2e/pwa.spec.js` | The service worker registers with a `portfolio-<version>` cache, never stores admin pages or non-allow-listed API responses or other sites' requests, and offline shows cached pages, `offline.html` or the admin offline message; public pages swallow the install offer (#549). The blog, AI blog and travel post pages show the right title, date and "not found" state for fixed API replies (#648); all public pages load without unhandled JS exceptions (Chromium + Firefox), including three pages with the Christmas theme forced on; the header logo and name link to `/` on every public page, with one tab stop, a click on each going home and the phone menu button still toggling outside any link (#714); the Christmas theme (#664) switches on only in December, its ❄ toggle is remembered, reduced motion gets no snow, the snow never catches clicks, text colours don't change and admin pages never load it |
+| `test:public-pages` | **Playwright** | `tests/e2e/public-pages.spec.js`, `tests/e2e/christmas-theme.spec.js`, `tests/e2e/post-detail-pages.spec.js`, `tests/e2e/pwa.spec.js` | The service worker registers with a `portfolio-<version>` cache, never stores admin pages or non-allow-listed API responses or other sites' requests, and offline shows cached pages, `offline.html` or the admin offline message; public pages swallow the install offer (#549). The blog, AI blog and travel post pages show the right title, date and "not found" state for fixed API replies (#648); all public pages load without unhandled JS exceptions (Chromium + Firefox), including three pages with the Christmas theme forced on; the header logo and name link to `/` on every public page, with one tab stop, a click on each going home and the phone menu button still toggling outside any link (#714); `/privacy/` loads with no console errors or CSP violations, every footer links to it, and the homepage has no `mailto:` and its Get in touch link goes to the contact form (#717, #719); the Christmas theme (#664) switches on only in December, its ❄ toggle is remembered, reduced motion gets no snow, the snow never catches clicks, text colours don't change and admin pages never load it |
 | `test:error-logger:all-pages` | **Playwright** | `tests/e2e/error-logger-all-pages.spec.js` | Logger initialises on every public page (Chromium + Firefox) |
 | `test:error-logger` | Puppeteer | `scripts/tests/test-error-logger.js` | Error logger initialises and reports on the `/api/debug/test-errors` page |
 | `test:error-logger:browser` | Puppeteer | `scripts/tests/test-error-logger-browser.js` | Behavioural **contracts** (see below) via request interception |

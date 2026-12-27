@@ -711,7 +711,7 @@ compose_up_with_rollback() {
   if ! dc up -d --build 2>&1 | _log_cmd; then
     dstatus compose status=failed service="$service_name"
     dfail "docker compose up failed. Container logs for $service_name:"
-    dc logs --tail=40 "$service_name" 2>&1 | tee -a "$LOG_FILE" || true
+    dc logs --tail=40 "$service_name" 2>&1 | mask_ips | tee -a "$LOG_FILE" || true
     _do_rollback "docker compose up failed"
     ddie "Deploy failed — see above for details."
   fi
@@ -730,7 +730,7 @@ compose_up_with_rollback() {
       dfail "Nginx container is not running (state: $nginx_state)"
       dfail ""
       dfail "Nginx logs:"
-      dc logs --tail=30 "$NGINX_SERVICE" 2>&1 | tee -a "$LOG_FILE" || true
+      dc logs --tail=30 "$NGINX_SERVICE" 2>&1 | mask_ips | tee -a "$LOG_FILE" || true
       _do_rollback "nginx failed to start"
       ddie "Nginx failed to start — check the nginx config and cert paths above."
     fi

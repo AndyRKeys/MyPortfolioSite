@@ -31,6 +31,9 @@ db="$STATE/containers"; touch "$db"
 case "$1" in
   ps)
     [ -n "${FAKE_PS_FAIL:-}" ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+    # log-retention.sh (#717, run by rotate-ops-logs.sh) lists by compose project:
+    # none of these containers have one (test-log-retention.sh covers that path)
+    case " $* " in *" --filter "*) exit 0 ;; esac
     cut -d'|' -f1 "$db" ;;
   inspect)
     fmt=""; names=()

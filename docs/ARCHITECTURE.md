@@ -95,7 +95,7 @@ MyPortfolioSite/
 ├── manifest.webmanifest      ← Installable app manifest (#549)
 ├── sw.js                     ← Service worker; cache rules in resources/js/sw-rules.js (#549)
 ├── offline.html              ← Shown by the service worker offline (#549)
-├── admin/, blog/, travel/, ai-blog/, github/, search/, login/, setup/  ← Page folders
+├── admin/, blog/, travel/, ai-blog/, github/, search/, login/, setup/, privacy/  ← Page folders
 ├── resources/                ← Shared CSS, JS, images, vendored libraries
 ├── backend/                  ← Node.js/Express application
 ├── docs/                     ← Documentation (you are here)
@@ -194,6 +194,7 @@ Served as static files by Nginx:
 ├── github/                     ← GitHub activity
 ├── search/                     ← Site search
 ├── login/                      ← Login page (passkey + magic link)
+├── privacy/                    ← Privacy notice (#717)
 ├── setup/                      ← Retired setup page (#282)
 └── admin/                      ← index, posts, travel, ai-blog, media, deploy,
                                   ai-lab, stats, activity, settings, workspace/ (index, tasks, notes, snippets, bookmarks, routines)
