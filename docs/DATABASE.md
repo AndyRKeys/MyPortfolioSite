@@ -33,6 +33,7 @@ Schema changes are managed by a lightweight migration runner (`backend/db/migrat
 - `backend/db/migrations/006_sample_data_flag.sql` — `is_sample` on `posts`, `workspace_tasks`, `workspace_notes` and `workspace_tags` (#616). No backfill.
 - `backend/db/migrations/007_workspace_snippets_bookmarks.sql` — Workspace snippets and bookmarks tables, each with `is_sample` from the start (#551).
 - `backend/db/migrations/008_workspace_routines.sql` — Workspace routines table (with `is_sample`), and `routine_id` / `routine_due` on `workspace_tasks` with the unique (`routine_id`, `routine_due`) index (#552).
+- `backend/db/migrations/011_trips.sql` — trip tracking tables `trips`, `trip_bookings` and `trip_mail_log`, and the five trip kinds on `notification_sends.kind` (#731).
 - `backend/db/migrate.js` — migration runner; call `runMigrations(pool)` on startup.
 - `backend/tests/utils/migrate.test.js` — Vitest suite for the runner.
 
@@ -433,7 +434,7 @@ One row per push reminder, summary or event (#549 part 3, migration `010`). It m
 | Column | Type | Notes |
 |--------|------|-------|
 | `id` | `UUID PK` | |
-| `kind` | `TEXT NOT NULL` | `task-reminder`, `morning-summary`, `routine-task` (a routine made a task) or `task-overdue` (CHECK) |
+| `kind` | `TEXT NOT NULL` | `task-reminder`, `morning-summary`, `routine-task` (a routine made a task) or `task-overdue`; since #731 (migration `011`) also `trip-booking`, `trip-checkin`, `trip-upcoming`, `trip-mail` and `trip-summary` (CHECK `notification_sends_kind_check`) |
 | `item_id` | `UUID` | The task. `NULL` for the summary. No foreign key: a task can be deleted after its send |
 | `for_date` | `DATE NOT NULL` | The UK day the send belongs to (for `routine-task`, the day the event was queued) |
 | `state` | `TEXT NOT NULL` | `queued` (an event waiting for the summary time), `claimed` (being sent, or cut off by a crash: never retried), `sent`, `failed` (no device took it: re-claimed on a later tick, 3 attempts in all) or `skipped` (switched off, empty, or no devices: final) |
@@ -441,6 +442,65 @@ One row per push reminder, summary or event (#549 part 3, migration `010`). It m
 | `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
 
 Constraint `notification_sends_once`: `UNIQUE NULLS NOT DISTINCT (kind, item_id, for_date)` (PostgreSQL 15+), so the summary's `NULL` item is still one per day. Index on (`kind`, `state`).
+
+---
+
+### `trips`
+
+A trip in the admin Trips area (#731, migration `011`). Admin only: never in `/api/search` or on a public page.
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | `UUID PK` | |
+| `name` | `TEXT NOT NULL` | |
+| `start_date` / `end_date` | `DATE NOT NULL` | CHECK `end_date >= start_date` (a one-day trip has both the same) |
+| `note` | `TEXT` | |
+| `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+
+---
+
+### `trip_bookings`
+
+A flight, transport, stay, car, activity or other booking (#731, migration `011`). Times are the local wall-clock time plus the IANA zone where they happen, so a 09:30 flight from Lisbon stays 09:30 wherever the viewer is; `start_local AT TIME ZONE start_tz` gives the instant (reminders use this).
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | `UUID PK` | |
+| `trip_id` | `UUID FK → trips(id)` | `ON DELETE CASCADE`. `NULL` for an unfiled draft |
+| `type` | `TEXT NOT NULL` | `flight`, `transport`, `stay`, `car`, `activity` or `other` (CHECK) |
+| `status` | `TEXT NOT NULL DEFAULT 'confirmed'` | `confirmed` or `draft` (CHECK); email imports start as `draft` |
+| `title` | `TEXT NOT NULL` | |
+| `provider` / `reference` | `TEXT` | Airline, hotel etc., and the booking reference. Never logged or audited |
+| `start_local` / `start_tz` | `TIMESTAMP NOT NULL` / `TEXT NOT NULL` | Local start time (no zone) and its IANA zone, e.g. `Europe/London` |
+| `end_local` / `end_tz` | `TIMESTAMP` / `TEXT` | Optional; CHECK both set or both `NULL` |
+| `start_place_name`, `start_address`, `start_lat`, `start_lng` | `TEXT`, `TEXT`, `DOUBLE PRECISION`, `DOUBLE PRECISION` | Where it starts. Addresses are never logged |
+| `end_place_name`, `end_address`, `end_lat`, `end_lng` | as above | Where it ends (flights, transport, car drop-off) |
+| `notes` | `TEXT` | |
+| `details` | `JSONB NOT NULL DEFAULT '{}'` | Type-specific fields (e.g. flight number, seat) |
+| `source` | `TEXT NOT NULL DEFAULT 'manual'` | `manual` or `email` (CHECK) |
+| `source_message_id` | `TEXT UNIQUE` | The email's Message-ID for an imported booking, so each email imports once. `NULL` for manual bookings (any number) |
+| `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+
+Indexes on `trip_id` and `status`.
+
+---
+
+### `trip_mail_log`
+
+One row per forwarded booking email the mail check has read (#731, migration `011`): what happened to it, so a missing import can be diagnosed. Kept 90 days by the hourly retention job. No subject, body or full sender is stored.
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | `UUID PK` | Also the `item_id` of its `trip-mail` push in `notification_sends` |
+| `message_id` | `TEXT NOT NULL UNIQUE` | The email's Message-ID |
+| `received_at` | `TIMESTAMPTZ` | When the mailbox received it |
+| `outcome` | `TEXT NOT NULL` | `imported`, `rejected`, `unreadable` or `duplicate` (CHECK) |
+| `reason` | `TEXT` | Why, e.g. the sender check that failed |
+| `sender_masked` | `TEXT` | The sender with most of the address masked |
+| `booking_id` | `UUID FK → trip_bookings(id)` | `ON DELETE SET NULL`: the log row outlives its booking |
+| `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+
+Index on `created_at` (for the 90-day clean-up).
 
 ---
 
