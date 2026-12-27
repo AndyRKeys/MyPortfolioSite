@@ -4,6 +4,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
+import { loggedText } from '../helpers/loggedText.js';
 import jwt from 'jsonwebtoken';
 import { createApp } from '../../app.js';
 
@@ -38,7 +39,7 @@ describe('POST /contact — dev fallback PII redaction', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
-    const logged = JSON.stringify(infoSpy.mock.calls);
+    const logged = loggedText(infoSpy);
     expect(logged).toContain('[contact]');                       // fallback line was logged
     expect(logged).not.toContain('alice@example.com');           // email redacted
     expect(logged).not.toContain('A very private message body'); // message not logged raw

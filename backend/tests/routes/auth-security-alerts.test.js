@@ -7,6 +7,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
+import { loggedText } from '../helpers/loggedText.js';
 
 const { mockQuery, counters, sendMail } = vi.hoisted(() => ({ mockQuery: vi.fn(), counters: new Map(), sendMail: vi.fn() }));
 
@@ -112,7 +113,7 @@ describe('failed and blocked logins alert (#684)', () => {
     expect(posts).toHaveLength(1);
     expect(posts[0]).toMatchObject({ event: 'auth.login_blocked', email: 'j***@g***.com' });
     expect(JSON.stringify(posts)).not.toContain('john.smith');
-    expect(JSON.stringify(logs.flatMap((l) => l.mock.calls)).toLowerCase()).not.toContain('john.smith');
+    expect(loggedText(logs).toLowerCase()).not.toContain('john.smith');
     for (const l of logs) l.mockRestore();
   });
 
