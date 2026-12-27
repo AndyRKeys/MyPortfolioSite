@@ -286,6 +286,9 @@ function savedText(field, value) {
 // the time is typed (07:00 → 01:00 → 12:00), so while the box has focus a
 // change only (re)starts a short wait; leaving the box saves at once. One
 // save, of the finished value, and the box is never disabled while focused.
+// A switch has no half-typed value, so it is always locked while its save is in
+// flight: otherwise a quick second flip is lost and the page shows the opposite
+// of what was saved.
 const TIME_SAVE_WAIT_MS = 2000;
 
 async function initSwitches() {
@@ -308,19 +311,22 @@ async function initSwitches() {
             }
             if (wanted === saved) return;
             const focused = document.activeElement === el;
-            if (!focused) el.disabled = true;
+            const isSwitch = el.type === 'checkbox';
+            if (isSwitch || !focused) el.disabled = true;
             setMessage('');
             try {
                 const res = await getJson('/push/settings', { method: 'PUT', body: JSON.stringify({ [field]: wanted }) });
                 if (!res.ok) throw new Error(res.body?.error || `could not save (${res.status})`);
                 saved = res.body?.[field] ?? wanted;
-                if (document.activeElement !== el || read(el) === wanted) show(el, saved);
+                if (isSwitch || document.activeElement !== el || read(el) === wanted) show(el, saved);
                 setMessage(savedText(field, saved));
             } catch (err) {
-                if (document.activeElement !== el) show(el, saved);
+                if (isSwitch || document.activeElement !== el) show(el, saved);
                 setMessage(err.message || 'Could not save the setting.', true);
             } finally {
                 el.disabled = false;
+                // Locking took the keyboard focus off the switch: put it back, unless it moved on
+                if (isSwitch && focused && document.activeElement === document.body) el.focus({ preventScroll: true });
             }
         };
         if (el.type === 'time') {

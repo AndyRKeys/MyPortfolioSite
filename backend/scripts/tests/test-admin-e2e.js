@@ -108,6 +108,27 @@ function interact(label, ok, detail = '') {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
+// Flip a notification switch and wait for the save it sends. The locator waits
+// for the switch to stop moving first, so a layout shift can't make the click
+// miss (a dev deploy of #720 rolled back on a switch click that sent nothing).
+// Returns what the page saw, for the failure message.
+async function flipSwitch(page, selector) {
+  await page.evaluate(() => {
+    window.__switchEvents = [];
+    if (window.__switchWatch) return;
+    window.__switchWatch = true;
+    for (const type of ['mousedown', 'click', 'change']) {
+      document.addEventListener(type, (e) => window.__switchEvents.push(`${type}:${e.target.id || e.target.tagName}`), true);
+    }
+  });
+  const sent = page.waitForRequest((r) => r.method() === 'PUT' && r.url().includes('/api/push/settings'), { timeout: 8000 })
+    .then(() => true, () => false);
+  await page.locator(selector).setTimeout(8000).click();
+  const requestSent = await sent;
+  await page.waitForFunction((sel) => !document.querySelector(sel).disabled, { timeout: 8000 }, selector).catch(() => {});
+  return { requestSent, events: await page.evaluate(() => window.__switchEvents) };
+}
+
 // Wait for an element matching selector to contain the given text (up to ms).
 async function waitForText(page, selector, text, ms = 8000) {
   await page.waitForFunction(
@@ -2646,13 +2667,12 @@ try {
       interact('Push I15 (g) — the Login alerts switch shows the saved value', typeof real.json?.loginAlerts === 'boolean' && shown === real.json.loginAlerts,
         JSON.stringify({ real: real.json, shown }));
       interceptSettingsPut = true;
-      await pushPage.click('#push-login-alerts');
-      await pushPage.waitForFunction(() => !document.getElementById('push-login-alerts').disabled, { timeout: 8000 }).catch(() => {});
+      const flip = await flipSwitch(pushPage, '#push-login-alerts');
       interceptSettingsPut = false;
       const restore = await api('PUT', '/api/push/settings', { loginAlerts: real.json?.loginAlerts });
       interact('Push I15 (g) — a change sends exactly { loginAlerts: <new> }; the real value is put back unchanged',
         settingsPuts.length === 1 && settingsPuts[0] === JSON.stringify({ loginAlerts: !real.json?.loginAlerts })
-          && restore.status === 200 && restore.json?.loginAlerts === real.json?.loginAlerts, JSON.stringify({ settingsPuts, restore }));
+          && restore.status === 200 && restore.json?.loginAlerts === real.json?.loginAlerts, JSON.stringify({ settingsPuts, flip, restore }));
 
       // (j) The Activity page shows the full blocked address as text
       auditStub = [{ id: 'p1', action: 'auth.login_blocked', entity_type: null, entity_id: null, ip: '203.0.113.7', created_at: new Date().toISOString(), username: null,
@@ -2749,6 +2769,7 @@ try {
     const remPage = await browser.newPage();
     const settingsPuts = [];
     let interceptSettings = false;
+    let holdSettings = null;   // (d) answers a held save itself: called with the request
     const remErrors = [];
     let realDeploy = null;
     const realPuts = [];   // settings PUTs from the page that reached the server
@@ -2769,6 +2790,7 @@ try {
       remPage.on('request', (req) => {
         const url = new URL(req.url());
         if (url.pathname === '/api/debug/errors') return req.respond({ status: 204, body: '' });
+        if (holdSettings && req.method() === 'PUT' && url.pathname === '/api/push/settings') return holdSettings(req);
         if (!interceptSettings && req.method() === 'PUT' && url.pathname === '/api/push/settings') realPuts.push(req.postData() || '');
         if (interceptSettings && req.method() === 'PUT' && url.pathname === '/api/push/settings') {
           const body = req.postData() || '{}';
@@ -2850,8 +2872,7 @@ try {
 
       // (d) Intercepted saves send exactly the one field changed
       interceptSettings = true;
-      await remPage.click('#push-task-reminders');
-      await remPage.waitForFunction(() => !document.getElementById('push-task-reminders').disabled, { timeout: 8000 }).catch(() => {});
+      await flipSwitch(remPage, '#push-task-reminders');
       // The time box, typed into on desktop Chrome/Edge: each part typed fires
       // `change` with a complete value (07:30 → 01:30 → 12:30 …). Nothing may be
       // saved mid-edit and the box must keep focus; one save, of the final value,
@@ -2879,20 +2900,52 @@ try {
           && settingsPuts.length === 2 && settingsPuts[1] === JSON.stringify({ summaryTime: '12:45' }),
         JSON.stringify({ putsMidEdit, midEdit, settingsPuts }));
 
+      // A switch is locked while its save is in flight: a second quick flip was
+      // dropped, leaving the page and the server disagreeing. All answered here.
+      const held = [];
+      holdSettings = (req) => { held.push(req); };
+      const overdue = '#push-overdue-events';
+      const switchState = () => remPage.$eval(overdue, (el) => ({ checked: el.checked, disabled: el.disabled }));
+      const atStart = await switchState();
+      await remPage.locator(overdue).click();
+      for (let i = 0; i < 40 && held.length === 0; i++) await new Promise((r) => setTimeout(r, 50));
+      const inFlight = await switchState();
+      await remPage.click(overdue);   // the second quick flip
+      const afterSecond = await switchState();
+      await held[0]?.respond({ status: 200, contentType: 'application/json', body: held[0].postData() });
+      await remPage.waitForFunction((sel) => !document.querySelector(sel).disabled, { timeout: 8000 }, overdue).catch(() => {});
+      await new Promise((r) => setTimeout(r, 200));
+      const settled = await switchState();
+      interact('Reminders I18 (d) — a switch is locked while saving, so a quick second flip cannot be lost',
+        held.length === 1 && inFlight.disabled && afterSecond.checked === !atStart.checked && settled.checked === !atStart.checked && !settled.disabled,
+        JSON.stringify({ puts: held.map((r) => r.postData()), atStart, inFlight, afterSecond, settled }));
+
+      // A refused save: the switch goes back to the saved value, with the reason shown
+      const errorsBefore = remErrors.length;
+      holdSettings = (req) => req.respond({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'E2E refused save' }) });
+      await remPage.locator(overdue).click();
+      await remPage.waitForFunction(() => /E2E refused save/.test(document.getElementById('notifications-message')?.textContent || ''), { timeout: 8000 }).catch(() => {});
+      const refused = await remPage.evaluate((sel) => ({ checked: document.querySelector(sel).checked, disabled: document.querySelector(sel).disabled,
+        message: document.getElementById('notifications-message').textContent }), overdue);
+      holdSettings = null;
+      await new Promise((r) => setTimeout(r, 200));
+      remErrors.splice(errorsBefore);   // the browser's own "500" line for the refusal above
+      interact('Reminders I18 (d) — a refused save puts the switch back and says why',
+        refused.checked === settled.checked && !refused.disabled && refused.message === 'E2E refused save', JSON.stringify({ settled, refused }));
+
       // (e) Deploy results. On dev: one real save, a reload shows it, put back in
       // finally. On prod the E2E runs at every deploy, so a run cut off before
       // `finally` would leave deploy pushes off: there the save is answered here.
       if (siteEnv === 'prod') {
         interceptSettings = true;
         const before = settingsPuts.length;
-        await remPage.click('#push-deploy-results');
-        await remPage.waitForFunction(() => !document.getElementById('push-deploy-results').disabled, { timeout: 8000 }).catch(() => {});
+        await flipSwitch(remPage, '#push-deploy-results');
         interceptSettings = false;
         interact('Reminders I18 (e) — on prod the Deploy results switch sends { deployResults: <flipped> } (answered here, not saved)',
           settingsPuts.length === before + 1 && settingsPuts[before] === JSON.stringify({ deployResults: !realDeploy }), JSON.stringify(settingsPuts));
       } else {
         const realSave = remPage.waitForResponse((r) => r.request().method() === 'PUT' && r.url().includes('/api/push/settings'), { timeout: 10000 });
-        await remPage.click('#push-deploy-results');
+        await remPage.locator('#push-deploy-results').click();
         const realRes = await realSave;
         changedDeploy = true;
         await remPage.reload({ waitUntil: 'networkidle0', timeout: 20000 });
