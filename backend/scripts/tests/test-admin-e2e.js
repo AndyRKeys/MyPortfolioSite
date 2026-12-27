@@ -71,6 +71,8 @@ const TEST_SNIPPET_BODY = '  docker compose ps\n<script>window.e2eXss=1</script>
 const TEST_BOOKMARK = `${TEST_PREFIX} Workspace bookmark`;
 const TEST_BOOKMARK_URL = 'https://example.com/e2e-bookmark';
 const TEST_ROUTINE = `${TEST_PREFIX} Workspace routine`;
+const TEST_REMINDER_TASK = `${TEST_PREFIX} Reminder task`;
+const TEST_REMINDER_ROUTINE = `${TEST_PREFIX} Reminder routine`;
 
 // No userId: audit_log.user_id must match a real user, so audit rows record
 // `sub` as the actor instead, and the Activity page names it (#683)
@@ -105,6 +107,33 @@ function interact(label, ok, detail = '') {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+// Click a switch after centring it on screen. Puppeteer only scrolls to an
+// element that is outside the window, so a switch hidden under the sticky menu
+// counts as visible and the click lands on the menu (rolled back #720 twice).
+async function clickCentred(page, selector) {
+  await page.$eval(selector, (el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  await page.locator(selector).setTimeout(8000).click();
+}
+
+// Flip a notification switch and wait for the save it sends. Returns what the
+// page saw, for the failure message.
+async function flipSwitch(page, selector) {
+  await page.evaluate(() => {
+    window.__switchEvents = [];
+    if (window.__switchWatch) return;
+    window.__switchWatch = true;
+    for (const type of ['mousedown', 'click', 'change']) {
+      document.addEventListener(type, (e) => window.__switchEvents.push(`${type}:${e.target.id || e.target.tagName}`), true);
+    }
+  });
+  const sent = page.waitForRequest((r) => r.method() === 'PUT' && r.url().includes('/api/push/settings'), { timeout: 8000 })
+    .then(() => true, () => false);
+  await clickCentred(page, selector);
+  const requestSent = await sent;
+  await page.waitForFunction((sel) => !document.querySelector(sel).disabled, { timeout: 8000 }, selector).catch(() => {});
+  return { requestSent, events: await page.evaluate(() => window.__switchEvents) };
+}
 
 // Wait for an element matching selector to contain the given text (up to ms).
 async function waitForText(page, selector, text, ms = 8000) {
@@ -227,6 +256,11 @@ try {
   // ALWAYS answered here, never sent: a real Remove would delete sample data
   // someone added to the dev site on purpose.
   let statusReply = null;
+  // I5r (#738): GET /api/deploy/stream is answered with this when set
+  let streamReply = null;
+  const streamRequests = [];
+  // I5r: answer this many GET /api/deploy/status with a 502, as nginx does during a restart
+  let statusDownFor = 0;
   let seedStatusReply = null;
   let olderListReply = null;
   const seedRequests = [];
@@ -364,8 +398,19 @@ try {
       req.respond(branchesReply);
       return;
     }
+    if (statusDownFor > 0 && req.method() === 'GET' && reqPath === '/api/deploy/status') {
+      statusDownFor--;
+      req.respond({ status: 502, contentType: 'text/html', body: '<h1>502 Bad Gateway</h1>' });
+      return;
+    }
     if (statusReply && req.method() === 'GET' && reqPath === '/api/deploy/status') {
       req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(statusReply) });
+      return;
+    }
+    if (streamReply && req.method() === 'GET' && reqPath === '/api/deploy/stream') {
+      streamRequests.push(req.url());
+      // A promise holds the reply back, so I5r can look at the page mid-run
+      Promise.resolve(streamReply).then((reply) => req.respond(reply)).catch(() => {});
       return;
     }
     if (reqPath === '/api/dev/seed' || reqPath === '/api/dev/seed/older-copies') {
@@ -392,6 +437,21 @@ try {
     }
     req.continue();
   });
+
+  // This suite runs during a deploy, so the real status names that deploy as the
+  // active run (#738): the Deploy page would follow it and keep Deploy disabled.
+  // Hide every active run except I5r's own.
+  const ACTIVE_RUN_ID = '00000000-0000-4000-8000-000000000738';
+  await page.evaluateOnNewDocument((testRunId) => {
+    const realFetch = window.fetch;
+    window.fetch = async (...args) => {
+      const res = await realFetch(...args);
+      if (!res.ok || !String(args[0]).endsWith('/deploy/status')) return res;
+      const body = await res.json();
+      if (body.active_run?.run_id !== testRunId) body.active_run = null;
+      return new Response(JSON.stringify(body), { status: res.status, headers: { 'Content-Type': 'application/json' } });
+    };
+  }, ACTIVE_RUN_ID);
 
   // Collect console errors and unhandled JS exceptions for smoke checks (#397).
   const consoleErrors = [];
@@ -777,6 +837,67 @@ try {
     interact('Rollback buttons follow the deploy branch', false, e.message);
   }
 
+  // ── I5r: a deploy in progress comes back after a refresh (#738) ──────────
+  console.log('\n🔄 I5r — a deploy in progress is shown again (status and stream intercepted)');
+  try {
+    const live = await page.evaluate(async (token) => {
+      const r = await fetch('/api/deploy/status', { headers: { Authorization: `Bearer ${token}` } });
+      return r.json();
+    }, testToken);
+    const run = { run_id: ACTIVE_RUN_ID, state: 'running', kind: 'deploy', branch: 'feature/x', started_at: '2026-12-27 14:01:25' };
+    const openWith = async (active_run, stream) => {
+      statusReply = { ...live, can_deploy: true, daemon: { running: true, heartbeat_age_seconds: 3, reason: 'ok' }, active_run };
+      streamReply = stream;
+      streamRequests.length = 0;
+      await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await page.waitForSelector('#commit-list .commit-row', { timeout: 8000 });
+    };
+    const view = () => page.evaluate(() => ({
+      message:  document.getElementById('deploy-message').textContent,
+      output:   document.getElementById('deploy-output').textContent,
+      shown:    !document.getElementById('deploy-output').classList.contains('hidden'),
+      disabled: document.getElementById('deploy-btn').disabled,
+    }));
+
+    await openWith(run, sse({ type: 'line', text: 'building the image' }, { type: 'done', status: 'rolled_back' }));
+    await page.waitForFunction(() => /rolled back/.test(document.getElementById('deploy-message').textContent), { timeout: 8000 });
+    let v = await view();
+    interact('Active run — its output and outcome are shown after a refresh',
+      v.shown && v.output.includes('building the image') && !v.disabled && streamRequests.length === 1 && streamRequests[0].endsWith(`runId=${ACTIVE_RUN_ID}`),
+      JSON.stringify({ ...v, streamRequests }));
+
+    // Still going: the stream request is left unanswered while the page is checked
+    let answer;
+    const held = new Promise((resolve) => { answer = resolve; });
+    statusReply = { ...statusReply, active_run: { ...run, state: 'queued' } };
+    streamReply = held;
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+    await page.waitForFunction(() => /waiting to start/.test(document.getElementById('deploy-message').textContent), { timeout: 8000 });
+    await page.waitForSelector('#commit-list .commit-row .commit-sha', { timeout: 8000 });
+    v = await view();
+    const rollbackOpen = await page.$$eval('#commit-list .rollback-btn:not([disabled])', (els) => els.length);
+    interact('Active run — while it waits or runs, Deploy and Roll back are disabled',
+      v.disabled && rollbackOpen === 0 && v.message.includes('feature/x'), JSON.stringify({ ...v, rollbackOpen }));
+    answer(sse({ type: 'done', status: 'ok' }));
+    await page.waitForFunction(() => /Deploy complete/.test(document.getElementById('deploy-message').textContent), { timeout: 8000 });
+    await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
+
+    statusDownFor = 2;
+    await openWith(run, sse({ type: 'done', status: 'ok' }));
+    await page.waitForFunction(() => /Deploy complete/.test(document.getElementById('deploy-message').textContent), { timeout: 10000 });
+    interact('Active run — a page opened while the backend restarts waits, then follows the run', statusDownFor === 0 && streamRequests.length === 1, JSON.stringify(streamRequests));
+
+    await openWith(null, sse({ type: 'done', status: 'ok' }));
+    v = await view();
+    interact('No active run — the page opens as usual, nothing is followed', !v.shown && !v.disabled && v.message === '' && streamRequests.length === 0, JSON.stringify({ ...v, streamRequests }));
+  } catch (e) {
+    interact('Active run — a deploy in progress is shown after a refresh', false, e.message);
+  } finally {
+    statusReply = null;
+    streamReply = null;
+    statusDownFor = 0;
+  }
+
   // ── I5d: no branch list still loads the commit browser (#629 review) ─────
   // GET /deploy/branches is answered with a 429 by the interception above.
   console.log('\n🌿 I5d — branch list unavailable falls back to the deploy branch');
@@ -816,7 +937,7 @@ try {
       return r.json();
     }, testToken);
     const isProd = realStatus.env === 'prod';
-    const expectedOptions = isProd ? ['dry_run'] : ['seed', 'dry_run', 'skip_regression', 'install_host_scripts'];
+    const expectedOptions = isProd ? ['dry_run'] : ['seed', 'dry_run', 'skip_regression', 'skip_vitest', 'skip_browser', 'install_host_scripts'];
     interact(`Deploy options — the backend offers ${expectedOptions.join(', ')} on ${realStatus.env}, and says whether the daemon applies them`,
       JSON.stringify(realStatus.deploy_options) === JSON.stringify(expectedOptions)
         && ['ok', 'missing', 'old-daemon', 'stale'].includes(realStatus.options_reason),
@@ -872,7 +993,18 @@ try {
       interact('Install host scripts — the request carries only the branch and { install_host_scripts: true }',
         JSON.stringify(hostSent) === JSON.stringify({ branch: branchShown, options: { install_host_scripts: true } }), JSON.stringify(hostSent));
 
-      // A #616 daemon (no options= line) knows only the first three: just this toggle is greyed out, with why
+      // #742: skipping tests is said in the confirm
+      await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
+      await page.click('#deploy-options input[name="skip_browser"]');
+      deployRequests.length = 0;
+      await page.$eval('#deploy-message', el => { el.textContent = ''; });
+      await page.click('#deploy-btn');
+      await page.waitForFunction(() => document.getElementById('deploy-message')?.textContent.trim().length > 0, { timeout: 10000 });
+      interact('Skip browser tests — the confirm says what it means, and only that option is sent',
+        /Options: skip browser tests\./.test(lastDialog) && /later failed deploy will not roll back to it/.test(lastDialog)
+          && JSON.stringify(JSON.parse(deployRequests[0]).options) === JSON.stringify({ skip_browser: true }), JSON.stringify({ lastDialog, sent: deployRequests[0] }));
+
+      // A #616 daemon (no options= line) knows only the first three: newer toggles are greyed out, with why
       statusReply = { ...realStatus, can_deploy: true, options_supported: true, options_reason: 'ok', daemon_options: ['seed', 'dry_run', 'skip_regression'] };
       await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
       await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
@@ -881,8 +1013,8 @@ try {
         others: ['seed', 'dry_run', 'skip_regression'].every(n => !document.querySelector(`#deploy-options input[name="${n}"]`).disabled),
         hint:   document.getElementById('deploy-options-hint').textContent,
       }));
-      interact('Install host scripts — an older daemon greys out only this toggle, and says why',
-        legacy.host && legacy.others && /too old for: install host scripts/.test(legacy.hint), JSON.stringify(legacy));
+      interact('Install host scripts — an older daemon greys out only the newer toggles, and says why',
+        legacy.host && legacy.others && /too old for: skip backend tests, skip browser tests, install host scripts/.test(legacy.hint), JSON.stringify(legacy));
     }
 
     // #652: the host scripts install record — a warning while it isn't main
@@ -2644,13 +2776,12 @@ try {
       interact('Push I15 (g) — the Login alerts switch shows the saved value', typeof real.json?.loginAlerts === 'boolean' && shown === real.json.loginAlerts,
         JSON.stringify({ real: real.json, shown }));
       interceptSettingsPut = true;
-      await pushPage.click('#push-login-alerts');
-      await pushPage.waitForFunction(() => !document.getElementById('push-login-alerts').disabled, { timeout: 8000 }).catch(() => {});
+      const flip = await flipSwitch(pushPage, '#push-login-alerts');
       interceptSettingsPut = false;
       const restore = await api('PUT', '/api/push/settings', { loginAlerts: real.json?.loginAlerts });
       interact('Push I15 (g) — a change sends exactly { loginAlerts: <new> }; the real value is put back unchanged',
         settingsPuts.length === 1 && settingsPuts[0] === JSON.stringify({ loginAlerts: !real.json?.loginAlerts })
-          && restore.status === 200 && restore.json?.loginAlerts === real.json?.loginAlerts, JSON.stringify({ settingsPuts, restore }));
+          && restore.status === 200 && restore.json?.loginAlerts === real.json?.loginAlerts, JSON.stringify({ settingsPuts, flip, restore }));
 
       // (j) The Activity page shows the full blocked address as text
       auditStub = [{ id: 'p1', action: 'auth.login_blocked', entity_type: null, entity_id: null, ip: '203.0.113.7', created_at: new Date().toISOString(), username: null,
@@ -2733,6 +2864,225 @@ try {
     interact('Header home link — Enter on it goes to the homepage', landed === '/', `landed at ${page.url()}`);
   } catch (e) {
     interact('Header home link (I17)', false, e.message);
+  }
+
+  // ── I18 (#549 part 3): reminder times and the notification switches ──────
+  // Its own page (the shared page's request handler is not edited) in the
+  // logged-in default context. Its task and routine are due in 2099, so no
+  // reminder can ever fire. Only ONE real setting is saved, Deploy results, on
+  // dev only, and it is put back in `finally`; on prod, and for every other
+  // switch and time save, the request is answered here, so this block can never
+  // cause a real reminder push or leave prod's deploy pushes off.
+  console.log('\n🔔 I18 — reminder times and notification switches');
+  {
+    const remPage = await browser.newPage();
+    const settingsPuts = [];
+    let interceptSettings = false;
+    let holdSettings = null;   // (d) answers a held save itself: called with the request
+    const remErrors = [];
+    let realDeploy = null;
+    const realPuts = [];   // settings PUTs from the page that reached the server
+    let siteEnv = null;
+    let changedDeploy = false;
+    const ids = { task: null, routine: null };
+    const api = (method, path, body) => remPage.evaluate(async ({ method, path, body, token }) => {
+      const res = await fetch(path, {
+        method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      let json = null;
+      try { json = await res.json(); } catch {}
+      return { status: res.status, json };
+    }, { method, path, body, token: testToken });
+    try {
+      await remPage.setRequestInterception(true);
+      remPage.on('request', (req) => {
+        const url = new URL(req.url());
+        if (url.pathname === '/api/debug/errors') return req.respond({ status: 204, body: '' });
+        if (holdSettings && req.method() === 'PUT' && url.pathname === '/api/push/settings') return holdSettings(req);
+        if (!interceptSettings && req.method() === 'PUT' && url.pathname === '/api/push/settings') realPuts.push(req.postData() || '');
+        if (interceptSettings && req.method() === 'PUT' && url.pathname === '/api/push/settings') {
+          const body = req.postData() || '{}';
+          settingsPuts.push(body);
+          return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...JSON.parse(body), source: 'db' }) });
+        }
+        req.continue();
+      });
+      remPage.on('console', (msg) => { if (msg.type() === 'error') remErrors.push(msg.text()); });
+      remPage.on('pageerror', (err) => remErrors.push(err.message));
+      remPage.on('dialog', async (d) => { await d.accept(); });
+      await remPage.goto(`${baseUrl}/admin/workspace/tasks.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+
+      // (a) Task form: due 2099-12-31 with a reminder at 09:15
+      await remPage.type('#new-task-title', TEST_REMINDER_TASK);
+      await remPage.evaluate(() => {
+        const form = document.getElementById('new-task');
+        form.querySelector('details').open = true;
+        form.querySelector('input[type=date]').value = '2099-12-31';
+        form.querySelector('input[type=time]').value = '09:15';
+      });
+      const created = remPage.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/api/workspace/tasks'), { timeout: 10000 });
+      await remPage.click('#new-task button[type=submit]');
+      const createdTask = await (await created).json();
+      ids.task = createdTask.id;
+      await remPage.waitForFunction((t) => [...document.querySelectorAll('.task-title')].some((el) => el.textContent === t), { timeout: 10000 }, TEST_REMINDER_TASK);
+      const rowReminder = await remPage.evaluate((t) => {
+        const row = [...document.querySelectorAll('.task-title')].find((el) => el.textContent === t).closest('li');
+        return row.querySelector('.task-reminder')?.textContent ?? null;
+      }, TEST_REMINDER_TASK);
+      const saved = await api('GET', `/api/workspace/tasks/${ids.task}`);
+      interact('Reminders I18 (a) — a task saved with a reminder shows "Reminder 09:15" and the API has 09:15',
+        rowReminder === 'Reminder 09:15' && saved.json?.reminder_time === '09:15', JSON.stringify({ rowReminder, api: saved.json?.reminder_time }));
+
+      // ... and clearing it in the edit form saves null
+      await remPage.evaluate((t) => [...document.querySelectorAll('.task-title')].find((el) => el.textContent === t).click(), TEST_REMINDER_TASK);
+      await remPage.waitForSelector('.task-editor input[type=time]', { timeout: 5000 });
+      await remPage.evaluate(() => { document.querySelector('.task-editor input[type=time]').value = ''; });
+      const patched = remPage.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes(`/api/workspace/tasks/${ids.task}`), { timeout: 10000 });
+      await remPage.click('.task-editor button[type=submit]');
+      const patchedTask = await (await patched).json();
+      interact('Reminders I18 (a) — clearing the time in the edit form saves null', patchedTask.reminder_time === null, JSON.stringify(patchedTask.reminder_time));
+
+      // (b) Routine form: next due 2099-12-31 with a reminder at 07:00
+      await remPage.goto(`${baseUrl}/admin/workspace/routines.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await remPage.click('#new-routine');
+      await remPage.waitForSelector('.item-editor [data-field="reminder_time"]', { timeout: 5000 });
+      await remPage.evaluate((title) => {
+        const set = (key, value) => {
+          const input = document.querySelector(`.item-editor [data-field="${key}"]`);
+          input.value = value;
+          input.dispatchEvent(new Event('input'));
+        };
+        set('title', title); set('interval_count', '1'); set('next_due', '2099-12-31'); set('lead_days', '0'); set('reminder_time', '07:00');
+      }, TEST_REMINDER_ROUTINE);
+      const routineSaved = remPage.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/api/workspace/routines'), { timeout: 10000 });
+      await remPage.click('.item-editor button[type=submit]');
+      const routineBody = await (await routineSaved).json();
+      ids.routine = routineBody.id;
+      await remPage.waitForFunction((t) => [...document.querySelectorAll('.routine-title')].some((el) => el.textContent === t), { timeout: 10000 }, TEST_REMINDER_ROUTINE);
+      const routineLine = await remPage.evaluate((t) => {
+        const row = [...document.querySelectorAll('.routine-row')].find((r) => r.querySelector('.routine-title')?.textContent === t);
+        return row?.querySelector('.routine-schedule')?.textContent ?? '';
+      }, TEST_REMINDER_ROUTINE);
+      interact('Reminders I18 (b) — a routine saved with a reminder shows "Reminder 07:00"',
+        routineBody.reminder_time === '07:00' && routineLine.includes('Reminder 07:00'), JSON.stringify({ api: routineBody.reminder_time, routineLine }));
+
+      // (c) Settings: each new control shows the saved value
+      siteEnv = (await api('GET', '/api/deploy/status')).json?.env ?? null;
+      const real = await api('GET', '/api/push/settings');
+      realDeploy = real.json?.deployResults;
+      await remPage.goto(`${baseUrl}/admin/settings.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await remPage.waitForFunction(() => document.querySelectorAll('[data-push-setting]').length >= 7, { timeout: 8000 }).catch(() => {});
+      const shown = await remPage.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-push-setting]')]
+        .map((el) => [el.dataset.pushSetting, el.type === 'checkbox' ? el.checked : el.value])));
+      const fields = ['morningSummary', 'summaryTime', 'taskReminders', 'routineEvents', 'overdueEvents', 'deployResults', 'loginAlerts'];
+      interact('Reminders I18 (c) — every notification control shows the saved value',
+        real.status === 200 && fields.every((f) => shown[f] === real.json[f]), JSON.stringify({ shown, real: real.json }));
+
+      // (d) Intercepted saves send exactly the one field changed
+      interceptSettings = true;
+      await flipSwitch(remPage, '#push-task-reminders');
+      // The time box, typed into on desktop Chrome/Edge: each part typed fires
+      // `change` with a complete value (07:30 → 01:30 → 12:30 …). Nothing may be
+      // saved mid-edit and the box must keep focus; one save, of the final value,
+      // when it loses focus.
+      const midEdit = await remPage.evaluate(async () => {
+        const t = document.getElementById('push-summary-time');
+        t.focus();
+        for (const v of ['01:00', '12:00', '12:45']) {
+          t.value = v;
+          t.dispatchEvent(new Event('input', { bubbles: true }));
+          t.dispatchEvent(new Event('change', { bubbles: true }));
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        return { focused: document.activeElement === t, disabled: t.disabled };
+      });
+      const putsMidEdit = settingsPuts.length;
+      await remPage.evaluate(() => document.getElementById('push-summary-time').blur());
+      await new Promise((r) => setTimeout(r, 800));
+      await remPage.waitForFunction(() => !document.getElementById('push-summary-time').disabled, { timeout: 8000 }).catch(() => {});
+      interceptSettings = false;
+      interact('Reminders I18 (d) — a switch sends exactly { taskReminders: <flipped> }',
+        settingsPuts[0] === JSON.stringify({ taskReminders: !real.json?.taskReminders }), JSON.stringify(settingsPuts));
+      interact('Reminders I18 (d) — typing a time part by part saves nothing and keeps focus; leaving the box saves once, { summaryTime: "12:45" }',
+        putsMidEdit === 1 && midEdit.focused && !midEdit.disabled
+          && settingsPuts.length === 2 && settingsPuts[1] === JSON.stringify({ summaryTime: '12:45' }),
+        JSON.stringify({ putsMidEdit, midEdit, settingsPuts }));
+
+      // A switch is locked while its save is in flight: a second quick flip was
+      // dropped, leaving the page and the server disagreeing. All answered here.
+      const held = [];
+      holdSettings = (req) => { held.push(req); };
+      const overdue = '#push-overdue-events';
+      const switchState = () => remPage.$eval(overdue, (el) => ({ checked: el.checked, disabled: el.disabled }));
+      const atStart = await switchState();
+      await clickCentred(remPage, overdue);
+      for (let i = 0; i < 40 && held.length === 0; i++) await new Promise((r) => setTimeout(r, 50));
+      const inFlight = await switchState();
+      await remPage.click(overdue);   // the second quick flip
+      const afterSecond = await switchState();
+      await held[0]?.respond({ status: 200, contentType: 'application/json', body: held[0].postData() });
+      await remPage.waitForFunction((sel) => !document.querySelector(sel).disabled, { timeout: 8000 }, overdue).catch(() => {});
+      await new Promise((r) => setTimeout(r, 200));
+      const settled = await switchState();
+      interact('Reminders I18 (d) — a switch is locked while saving, so a quick second flip cannot be lost',
+        held.length === 1 && inFlight.disabled && afterSecond.checked === !atStart.checked && settled.checked === !atStart.checked && !settled.disabled,
+        JSON.stringify({ puts: held.map((r) => r.postData()), atStart, inFlight, afterSecond, settled }));
+
+      // A refused save: the switch goes back to the saved value, with the reason shown
+      const errorsBefore = remErrors.length;
+      holdSettings = (req) => req.respond({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'E2E refused save' }) });
+      await clickCentred(remPage, overdue);
+      await remPage.waitForFunction(() => /E2E refused save/.test(document.getElementById('notifications-message')?.textContent || ''), { timeout: 8000 }).catch(() => {});
+      const refused = await remPage.evaluate((sel) => ({ checked: document.querySelector(sel).checked, disabled: document.querySelector(sel).disabled,
+        message: document.getElementById('notifications-message').textContent }), overdue);
+      holdSettings = null;
+      await new Promise((r) => setTimeout(r, 200));
+      remErrors.splice(errorsBefore);   // the browser's own "500" line for the refusal above
+      interact('Reminders I18 (d) — a refused save puts the switch back and says why',
+        refused.checked === settled.checked && !refused.disabled && refused.message === 'E2E refused save', JSON.stringify({ settled, refused }));
+
+      // (e) Deploy results. On dev: one real save, a reload shows it, put back in
+      // finally. On prod the E2E runs at every deploy, so a run cut off before
+      // `finally` would leave deploy pushes off: there the save is answered here.
+      if (siteEnv === 'prod') {
+        interceptSettings = true;
+        const before = settingsPuts.length;
+        await flipSwitch(remPage, '#push-deploy-results');
+        interceptSettings = false;
+        interact('Reminders I18 (e) — on prod the Deploy results switch sends { deployResults: <flipped> } (answered here, not saved)',
+          settingsPuts.length === before + 1 && settingsPuts[before] === JSON.stringify({ deployResults: !realDeploy }), JSON.stringify(settingsPuts));
+      } else {
+        const realSave = remPage.waitForResponse((r) => r.request().method() === 'PUT' && r.url().includes('/api/push/settings'), { timeout: 10000 });
+        await clickCentred(remPage, '#push-deploy-results');
+        const realRes = await realSave;
+        changedDeploy = true;
+        await remPage.reload({ waitUntil: 'networkidle0', timeout: 20000 });
+        await remPage.waitForFunction(() => document.querySelectorAll('[data-push-setting]').length >= 7, { timeout: 8000 }).catch(() => {});
+        const afterReload = await remPage.$eval('#push-deploy-results', (el) => el.checked);
+        interact('Reminders I18 (e) — the Deploy results switch saves for real and survives a reload',
+          realRes.status() === 200 && afterReload === !realDeploy, JSON.stringify({ status: realRes.status(), afterReload, realDeploy }));
+      }
+      interact(`Reminders I18 (e) — on prod the page saves no real setting (site: ${siteEnv})`,
+        siteEnv !== 'prod' || realPuts.length === 0, JSON.stringify(realPuts));
+
+      // (f) No console errors on these pages
+      const realErrors = remErrors.filter((e) => !e.includes('zlib'));
+      interact('Reminders I18 (f) — no console errors on these pages', realErrors.length === 0, realErrors.join('; '));
+    } catch (e) {
+      interact('Reminder times and switches (I18)', false, e.message);
+    } finally {
+      try {
+        if (changedDeploy && typeof realDeploy === 'boolean') {
+          const restored = await api('PUT', '/api/push/settings', { deployResults: realDeploy });
+          interact('Reminders I18 (e) — the real Deploy results value is put back', restored.status === 200 && restored.json?.deployResults === realDeploy,
+            JSON.stringify(restored));
+        }
+        if (ids.task) await api('DELETE', `/api/workspace/tasks/${ids.task}`);
+        if (ids.routine) await api('DELETE', `/api/workspace/routines/${ids.routine}`);
+      } catch {}
+      await remPage.close().catch(() => {});
+    }
   }
 
   // S-final: no unhandled JS exceptions fired during interactions (#397)

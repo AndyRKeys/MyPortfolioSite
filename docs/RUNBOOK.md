@@ -147,9 +147,17 @@ echo '{"env":"dev","branch":"dev","requested_at":"'"$(date -u +%Y-%m-%dT%H:%M:%S
 
 **Deploy options (#616):** a trigger from the Deploy page may carry `"options": {"seed": true, "dry_run": true, "skip_regression": true}`. The daemon checks it again (the backend already did): only those three names, only `true`/`false`, and `seed` / `skip_regression` on dev only. It maps each to a fixed flag (`--seed`, `--dry-run`, `--skip-regression`); nothing from the trigger goes on the command line. Anything else refuses the whole run with `[deploy-daemon] refused deploy options env=… reason=…` between start and `DEPLOY FAILED` banners, before the branch switch. A good run logs `[deploy-daemon] deploy env=… branch=… options=… flags=…` in the deploy log and `triggering deploy … flags=…` in the journal. Rollbacks ignore options (and say so). Since #652 a dev trigger may also carry `"install_host_scripts": true` (→ `--install-host-scripts`, dev only; see *Install host scripts from a dev deploy* under AI Lab page below).
 
-**Which options the daemon applies (#652).** The features file also lists them: `options=seed,dry_run,skip_regression,install_host_scripts`. A daemon from #616 writes no `options=` line; the backend then assumes only the first three, greys out **Install host scripts** with "too old for: install host scripts", and answers a ticked one with 409 `reason: option-unsupported` (`[deploy] options refused — daemon instance=… does not apply install_host_scripts, nothing queued`). Install and restart the newer daemon (below) to use it. Plain deploys and the older options keep working.
+**Which options the daemon applies (#652).** The features file also lists them: `options=seed,dry_run,skip_regression,skip_vitest,skip_browser,install_host_scripts`. A daemon from #616 writes no `options=` line; the backend then assumes only the first three, greys out **Install host scripts** with "too old for: install host scripts", and answers a ticked one with 409 `reason: option-unsupported` (`[deploy] options refused — daemon instance=… does not apply install_host_scripts, nothing queued`). Install and restart the newer daemon (below) to use it. Plain deploys and the older options keep working.
+
+**Quick deploys (#742).** On dev, **Skip backend tests** (`--skip-vitest`) and **Skip browser tests** (`--skip-browser`, all six browser suites, most of a deploy's time) go with **Skip regression tests**. Build, health checks and their rollback still run. A deploy that skipped anything logs `[deploy:tests] status=skipped suites=…` and a warning, and is named in the report email, the push and Deploy history. It is not saved as the last-good commit (`[deploy:last-good] status=unchanged reason=tests-skipped`), so a later failed deploy goes back to the last fully tested one. That also applies to `--skip-regression`, on dev and prod. The daemon must know the options: until it is updated from `main` (or by hand, below), the two new toggles are greyed out. A branch from before #742 is refused before the switch, as with older branches below.
 
 **Older branches (#652 review).** Before switching for a deploy with `install_host_scripts`, the daemon fetches `origin/<branch>` and checks that its `deploy.sh` handles `--install-host-scripts`. For a dry run it checks the current checkout's `deploy.sh`. If it doesn't, the run is refused, **without switching the checkout**: `[deploy-daemon] refused deploy options … reason=deploy.sh on origin/<branch> does not support --install-host-scripts (the branch predates the option; merge dev into it, or untick the option)`. If `deploy.sh` ever exits non-zero without an end banner, the daemon logs `deploy.sh exited rc=N without an end banner … journalctl -u deploy-daemon -n 30` and writes `DEPLOY FAILED`, so the dashboard stream ends instead of timing out.
+
+**Settings the branch's template doesn't list (#739).** Every deploy rebuilds `.env` from the branch's `.env*.example`. A setting that isn't in it but has a value is kept under `# ── Kept by the deploy (#739)` at the end of `.env`, and the deploy warns with its name. To retire a setting for good, delete its line there. A branch from before #739 runs its own older deploy script, which still drops them: the next deploy warns `… had a value in .env.bak-<date>`. To copy settings back without showing them (here the push keys), then redeploy:
+
+```bash
+cd ~/MyPortfolioSite-dev && sed -i '/^VAPID_/d' .env && grep '^VAPID_' .env.bak-<date> >> .env
+```
 
 **What a dry run does and doesn't touch (#616 review).** A dry run never runs `switch-branch.sh`: the checkout's branch, `HEAD` and working tree stay exactly as they are. That matters because nginx serves `admin/` and `resources/` straight from the checkout, so a switch would put the target's frontend live (and on prod, hard-reset to `origin/main`). The daemon only runs `git fetch origin <branch>` as your user (refs under `.git` change, nothing else) and logs `[deploy-daemon] dry run — no switch; would deploy env=… branch=… from=<branch>@<sha> to=origin/<branch>@<sha> commits_behind=N files_changed=N`. Then `deploy.sh --dry-run` compares the checkout with `origin/<branch>` (`[deploy:dry-run-target] … behind= ahead= files_changed= dirty=`), runs the pre-flight checks **on the current checkout's files** and ends with `🧪 DEPLOY DRY RUN`. It writes only the deploy log: `.env` is not rebuilt or migrated and no `.env.bak-*` is made (it reports `[deploy:envsync] status=dry-run would_add=… would_drop=…`), `LAN_IP` is not written, certs are not generated (`[deploy:certs] status=dry-run`), stale compose stacks are not torn down (even with `--auto-yes`), nothing is rebuilt, restarted or rolled back, and no last-good marker or backup is written. The one container it starts is the throwaway `docker compose run --rm nginx nginx -t`; the running ones are not touched. If the fetch fails the run is refused (`dry run fetch failed … nothing was changed`). `dev-deploy.ps1 -DryRun $true` / `prod-deploy.ps1 -DryRun $true` do the same (fetch, no `switch-branch.sh`).
 
@@ -192,6 +200,8 @@ Reload the Deploy page: the warning goes and Deploy is enabled. `daemon=clock-sk
 | `lock held by another live daemon (pid N) … waiting` | a second copy is running (e.g. someone ran the script by hand). This one runs no triggers until that process exits. Find it with `ps -fp N` and stop it. |
 
 The daemon never deletes the lock file, and you shouldn't either: deleting it while a daemon is waiting could let two daemons run at once. There is no stale-lock workaround to apply any more.
+
+**Refreshing the Deploy page during a deploy (#738).** The page finds the run again and follows it to its outcome. A run with no end banner (a crash or reboot) stops being shown once its log has been quiet for 15 minutes, or at once if the daemon has stopped or restarted since. The backend log says why: `[deploy-status] run has no end banner but is over — reason=…`.
 
 **Overlapping deploys (#632):** triggers run one at a time, oldest first. A deploy or rollback requested while another is running is queued, not refused. Its dashboard shows `[admin] Waiting for the deploy daemon — another deploy may still be running…` after 30 s, then its own run once the first one ends. Each request's stream follows its own `run_id`, so it never reports the earlier run's result. The stream has two limits (#629 review): it waits up to **30 minutes** for the daemon to start the request, enough to sit behind another full deploy, and then allows the run **15 minutes from its own marker**. Hitting either shows an error that names the limit: `Wait limit reached: the deploy daemon did not start this request within 30 min` (check `journalctl -u deploy-daemon -n 50`), or `Run limit reached: no end banner 15 min after this deploy started` (check Deploy history later). The deploy itself carries on either way.
 
@@ -298,6 +308,45 @@ bash ~/MyPortfolioSite/scripts/ops/rotate-ops-logs.sh
 bash ~/MyPortfolioSite/scripts/ops/container-check.sh status-file; cat ~/logs/containers-status.json
 bash ~/MyPortfolioSite/scripts/ops/container-check.sh --install-cron
 ```
+
+#### Server log age limit (#717)
+
+`/privacy/` promises that server logs (nginx's access log and the backend's request lines: IP address, page, browser) are kept for **up to 30 days**. They live in Docker's `json-file` logs (`x-logging` in `docker-compose.yml`: 20 MB × 5 files per container), which have no age option and are root-only under `/var/lib/docker/containers`, so they can't be trimmed without sudo. A container's log is deleted with the container, though, and every deploy recreates all of them (`docker compose down` + `up`).
+
+So `scripts/ops/log-retention.sh` keeps every container of `portfolio_prod` and `portfolio_dev` younger than the limit, by its creation time (a log can't hold a line older than its container): from **28 days** (two nights' margin) it recreates that project from its own compose file and `.env` (`docker compose up -d --force-recreate --no-build`, keeping nginx's `DEPLOY_VERSION`), as a deploy would, minus the build. It loads `.env` exactly as `deploy.sh` does (`load_env` from `deploy-lib-env.sh`: values verbatim, so a `$` or ` #` in a password is kept; compose's own parser would cut it). Before recreating, it compares `docker compose config --hash '*'` with each running container's `com.docker.compose.config-hash` label: if `.env` or the compose file changed since the last deploy, it refuses (`config changed since last deploy`) and recreates nothing. After recreating, it waits up to 3 minutes for every service to be running and the backend healthy. One-off containers (`docker compose run`, label `com.docker.compose.oneoff=True`) never trigger a recreate. The site is down for about 30 seconds while it does this, at 03:17, and only after 28 days without a deploy. It reads no log content, and looks only at containers labelled with those two compose projects and named `<project>-…`: never Ollama, the Claude session, Home Assistant or anything else.
+
+`rotate-ops-logs.sh` runs `log-retention.sh enforce` every night (the existing 03:17 cron, from the prod checkout, covering prod and dev). A failure makes that run fail, so the Stats page's **Log rotation** row goes red. No sudo and no new cron line.
+
+```bash
+# How old is each portfolio container? (read-only; exit 1 if any is over 30 days)
+bash ~/MyPortfolioSite/scripts/ops/log-retention.sh check
+
+# What would tonight's run do? (changes nothing)
+bash ~/MyPortfolioSite/scripts/ops/log-retention.sh enforce --dry-run
+
+# Last night's lines
+grep '\[log-retention\]' ~/logs/log-rotate.log | tail -20
+```
+
+Log lines: `[log-retention] ok mode=… containers=N recreated=N limit_days=30 recreate_after_days=28` when all is well; `WARN name=… age_days=…` from 28 days; `recreate project=…` and `recreated project=…` when it acts; `FAIL …` with a reason otherwise:
+
+| `FAIL` reason | Meaning | Fix |
+|---|---|---|
+| `name=… age_days=… limit_days=30` | A container is over the limit (logged before the recreate fixes it, or on `check`) | Nothing if the run then says `recreated`; else see the lines below it |
+| `reason=compose-up-failed` | The recreate failed; compose's own output is above it, prefixed | `docker compose -p <project> ps`; run a deploy for that environment |
+| `reason=compose-file-missing` / `no-compose-dir` | The compose file the containers were made from is gone | Run a deploy for that environment |
+| `reason=config-changed-since-deploy service=…` | `.env` or the compose file changed since the last deploy, so a recreate would start a config nobody has tested; nothing was recreated | Run a deploy for that environment (it validates, health-checks and can roll back) |
+| `reason=env-missing` / `compose-config-failed` | No `.env` in the compose folder, or compose can't read its config | Fix the checkout; run a deploy |
+| `reason=unhealthy-after-recreate … <name>:<state>` | After the recreate a service isn't running, or the backend isn't healthy, within 3 minutes. **The site may be down**, and the Stats page with it, so this line (in `~/logs/log-rotate.log`) and the exit code are the record; `container-check.sh status-file` also reports the container as a problem within 5 minutes (`~/logs/container-check.log`) | `docker compose -p <project> ps`, `docker compose -p <project> logs --tail=50 backend`; run a deploy |
+| `reason=old-one-off age_days=…` | A leftover one-off container (`compose run`) is over the limit; it is never recreated | `docker rm <name>` |
+| `reason=still-old-after-recreate` | A service container the recreate didn't replace | `docker rm <name>`; run a deploy |
+| `reason=docker-unreachable` | Docker isn't answering | `sudo systemctl status docker` |
+
+Settings (env, for a manual run): `LOG_MAX_DAYS` (30), `RECREATE_AFTER_DAYS` (28, must be below the limit), `LOG_RETENTION_PROJECTS` (`portfolio_prod portfolio_dev`), `LOG_RETENTION_WAIT` (180 s to wait for a healthy stack), `LOG_RETENTION_POLL` (5 s). If you change the limit, change `/privacy/` in the same PR (`test-log-retention.sh` checks they match). `RECREATE_AFTER_DAYS=0` with `LOG_RETENTION_PROJECTS=portfolio_dev` recreates the dev containers now, to try it on dev.
+
+The database side (login activity 90 days, rate-limit rows about 3 hours, browser error reports 30 days) is kept by the backend's hourly `[retention]` job (`backend/utils/dataRetention.js`): `docker compose logs backend | grep '\[retention\]'`.
+
+A failed deploy copies the last 30–50 nginx and backend log lines into the deploy log; those copies go through `mask_ips` (`deploy-lib-health.sh`), so they hold no IP addresses and the 30-day limit on `/privacy/` stays true.
 
 ---
 
@@ -1032,6 +1081,73 @@ docker compose logs backend --since 1h | grep -E '\[push|\[security-alert\].*cha
 4. On Android: Chrome's (or the app's) notification permission, and battery optimisation for Chrome (Settings → Apps → Chrome → Battery → *Unrestricted*), which can delay pushes for hours.
 
 **Testing on dev:** dev pushes start with `[dev] ` and dev's Login alerts switch defaults to off, so turn it on in the dev Notifications card first. A blocked login link request (a magic link for any other email) is the quickest real alert to trigger.
+
+#### Reminders, the morning summary and deploy results (#549 part 3)
+
+Part 3 adds more switches to **Settings → Notifications**. Each is saved on its own (`app_settings`, keys `push_*`); until one is saved the default applies:
+
+| Switch | Prod default | Dev default | What it sends |
+| --- | --- | --- | --- |
+| Morning summary, at 07:30 | on | off | One push at the set time (UK time): tasks due today and overdue, the first 3 titles, overdue first |
+| Task reminders | on | off | One push per task that has a **Reminder time**, at that time on its due date |
+| Routine added a task | off | off | Held until the summary time, then in the summary (or its own push if the summary is off) |
+| Task now overdue | off | off | Tasks that were due yesterday and aren't done, at the summary time |
+| Deploy results | on | **on** (owner decision) | One push after every dev and prod deploy: complete, failed or rolled back |
+
+A routine's **Reminder time** is copied to every task it makes. Pausing a routine drops its held events but keeps reminders on tasks it already made (follow-up #716).
+
+**How sending works.** A tick runs every minute (`utils/remindersJob.js`, Europe/London). Each send is claimed once in `notification_sends` (one row per kind, task and day), so a restart, two ticks or a second backend never send twice. A failed send is retried on the next tick, up to 3 attempts in all; a row left `claimed` by a crash is never retried (no double push). **Catch-up:** a task reminder whose time passed while the backend was down is still sent later the same UK day; the summary and events are sent up to 4 hours after the summary time, the same day, and are skipped after that. Nothing is sent on a day with nothing to say. Titles are inside the encrypted push only; logs carry kinds and counts.
+
+**Reading the logs:**
+
+```bash
+docker compose logs backend --since 1h | grep -E '\[reminders|\[scheduler/routines\] could not queue'
+# [reminders/job] scheduled — every minute, Europe/London          (at startup; missing = no reminders)
+# [reminders] sent — kind=task-reminder count=1
+# [reminders] sent — kind=morning-summary count=3                  (the summary plus the events it carried)
+# [reminders] failed — kind=task-reminder count=1 reason=no-device-took-it   (retried next minute, 3 attempts)
+# [reminders] skipped — kind=morning-summary count=0 reason=empty dropped=0
+# [reminders/job] tick failed | tick skipped — the previous tick is still going
+```
+
+Quiet ticks log at `debug` only (`LOG_LEVEL=debug` shows `[reminders] tick — due=… sent=… summary=…`).
+
+**What was sent today, and why not** (state `queued` = held event, `claimed` = in flight or crashed mid-send, `sent`, `failed` = retrying while attempts < 3, `skipped` = switched off, nothing to send or no devices):
+
+```bash
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT kind, for_date, state, attempts, updated_at FROM notification_sends ORDER BY updated_at DESC LIMIT 20;"'
+```
+
+To send today's summary again (for testing), delete its row: `DELETE FROM notification_sends WHERE kind = 'morning-summary' AND for_date = CURRENT_DATE;` and it goes out on the next tick if still within 4 hours of the summary time.
+
+**Deploy results.** Right after the deploy email, the deploy runs `backend/scripts/send-deploy-push.js` inside the backend container with the same report on stdin (never on a command line), limited to 30 s (`DEPLOY_REPORT_PUSH_TIMEOUT`). The push says `Deploy COMPLETE|FAILED|ROLLED BACK — dev|prod`, the branch and commit (or `ROLLED BACK a → b`) and the Vitest/Regression counts only: no problem lines, test names or secrets. Tapping it opens the Deploy page. It never fails or slows the deploy. The deploy log carries one line:
+
+```bash
+grep 'deploy:report-push' ~/logs/dev-deploy.log | tail -3     # prod: ~/logs/prod-deploy.log
+# [deploy:report-push] step=N status=sent reason=sent devices=1 verdict=COMPLETE
+```
+
+| `reason` | Meaning |
+| --- | --- |
+| `sent` | Delivered to `devices` devices |
+| `off` | The Deploy results switch is off |
+| `no-devices` | No device has notifications enabled |
+| `unset` / `invalid` | VAPID keys not set / half set or malformed (see above) |
+| `all-failed` | Every device refused; see the `[push]` lines and the device list |
+| `db` | The database couldn't be read (for example it is down after a failed deploy) |
+| `timeout` | No answer within the time limit |
+| `bad-report` / `error` | The report couldn't be read / unexpected error (see the backend output in the deploy log) |
+| `dry-run` / `no-backend` | Not attempted: a dry run, or no backend container was running |
+| `no-status-line` | The backend predates part 3 (a rollback to an older release); the email still went |
+
+When a deploy fails so early that the backend never started, `no-backend` or `db` is expected: the email is the record then.
+
+**Testing on dev and the phone:**
+
+1. On the phone, enable notifications on the **dev** app (AK dev) if not already, and check **Settings → Notifications → Deploy results** is on (it is by default on dev).
+2. Deploy dev from the admin Deploy page. When it finishes, the phone shows `[dev] Deploy COMPLETE — dev` with the branch and counts. The log line above shows `status=sent`.
+3. Reminders: turn on **Task reminders**, then in Workspace → Tasks give a task today's due date and a **Reminder time** two minutes ahead. Within a minute of that time the phone shows `[dev] <task title>` with the task's details (or "Due today"); tapping opens Tasks. The `notification_sends` query shows a `task-reminder` row `sent`.
+4. Morning summary: turn it on and set the time a minute or two ahead; with tasks due today the phone shows `[dev] Morning summary` ("2 tasks today, 1 overdue" and the first titles). Only one summary is sent per day: delete its row (above) to see it again.
 
 ---
 

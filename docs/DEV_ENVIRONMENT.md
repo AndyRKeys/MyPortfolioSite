@@ -161,6 +161,8 @@ bash ~/MyPortfolioSite-dev/scripts/deploy/deploy.sh --env dev
 
 Logs are written to `~/logs/dev-deploy.log` on the server.
 
+**Container log age limit (#717):** the dev containers' Docker logs are kept to 30 days too, by the prod checkout's nightly cron (`log-retention.sh enforce` covers `portfolio_dev` as well), so it needs this change on `main`. Until then, check by hand: `bash ~/MyPortfolioSite-dev/scripts/ops/log-retention.sh check`. See [RUNBOOK §2](RUNBOOK.md#2-check-logs), "Server log age limit".
+
 ### From the admin dashboard (any branch, #627)
 
 On `https://dev.andykeys.me:3001/admin/deploy.html`, pick a branch in the **Branch** dropdown (or choose *Other* and type one) and press **Deploy latest**. No SSH needed:
@@ -186,6 +188,8 @@ Prod's dashboard has no branch selector: it always deploys `main`.
 | Add sample data after deploying | `--seed` | dev only |
 | Dry run (fetch and check only — nothing is switched, rebuilt or restarted) | `--dry-run` | dev and prod |
 | Skip regression tests | `--skip-regression` | dev only |
+| Skip backend tests (#742) | `--skip-vitest` | dev only |
+| Skip browser tests (#742) | `--skip-browser` | dev only |
 | Install host scripts from this branch (#652) | `--install-host-scripts` | dev only |
 
 The confirm names the options you ticked, and they are cleared after each deploy. The backend accepts only these names, each `true`/`false`, and only where allowed (anything else is a 400 and nothing is queued); it records them in the `deploy.start` audit entry and the `[deploy] queued … options=…` log line. The daemon checks them again and passes fixed flags, logging `[deploy-daemon] deploy env=… options=… flags=…` in the deploy log. A dry run never switches the checkout: it fetches the branch, logs the current commit → `origin/<branch>` commit with commits behind and files changed, runs the pre-flight checks on the current checkout and ends with **Dry run complete — the branch was fetched; the site, checkout, .env, containers and database were not changed**. It doesn't touch `.env`, certs or the running containers (details in [RUNBOOK §0](RUNBOOK.md#0-deploy-daemon-first-time-setup-and-management), "What a dry run does and doesn't touch"). With `--seed`, a seeding failure doesn't roll the deploy back, as with `-Seed $true`.

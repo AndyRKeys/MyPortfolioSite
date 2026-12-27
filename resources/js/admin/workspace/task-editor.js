@@ -12,20 +12,28 @@ function field(text, input, className = '') {
     return label;
 }
 
-// Due, priority, tags and details: shared by "Add task" and the open form
+// Due, reminder time, priority, tags and details: shared by "Add task" and the open form
 export function buildTaskFields(task = {}) {
     const due = el('input', { type: 'date', min: '2000-01-01', max: '2099-12-31' });
+    // A push reminder on the due date (#549); an empty box clears it
+    const reminder = el('input', { type: 'time' });
     const priority = el('select');
     PRIORITIES.forEach(([value, textContent]) => priority.append(el('option', { value, textContent })));
     const tags = buildTagInput((task.tags || []).map(t => t.name));
     const details = el('textarea', { rows: '4', maxlength: '10000' });
     due.value = task.due_date || '';
+    reminder.value = task.reminder_time || '';
     priority.value = task.priority || 'normal';
     details.value = task.details || '';
 
     const root = el('div', { className: 'task-fields' });
-    root.append(field('Due', due), field('Priority', priority), tags.root, field('Details', details, 'full'));
-    const read = () => ({ due_date: due.value || null, priority: priority.value, tags: tags.read(), details: details.value.trim() || null });
+    const reminderField = field('Reminder time', reminder);
+    reminderField.append(el('span', { className: 'item-hint', textContent: 'Sent on the due date.' }));
+    root.append(field('Due', due), reminderField, field('Priority', priority), tags.root, field('Details', details, 'full'));
+    const read = () => ({
+        due_date: due.value || null, reminder_time: reminder.value ? reminder.value.slice(0, 5) : null,
+        priority: priority.value, tags: tags.read(), details: details.value.trim() || null,
+    });
     const before = JSON.stringify(read());
     return {
         root,

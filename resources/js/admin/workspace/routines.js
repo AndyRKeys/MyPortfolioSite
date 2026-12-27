@@ -5,7 +5,7 @@
 import { el } from '../../utils/dom.js';
 import { api, showError } from './api.js';
 import { initItemPage } from './item-page.js';
-import { intervalText, nextDueText, leadText } from './routine-format.js';
+import { intervalText, nextDueText, leadText, routineReminderText } from './routine-format.js';
 
 const ukToday = () => new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -19,6 +19,7 @@ const FIELDS = [
     { key: 'next_due', label: 'Next due date', type: 'date', required: true, default: ukToday,
         hint: 'Later dates count from this one. Months ending on the 31st move to the month\'s last day.' },
     { key: 'lead_days', label: 'Make the task this many days early', type: 'number', min: 0, max: 90, default: 0, blank: 0 },
+    { key: 'reminder_time', label: 'Reminder time', type: 'time', hint: 'Copied into each task. Sent on the due date.' },
     { key: 'details', label: 'Details', multiline: true, rows: 3, maxlength: 10000,
         hint: 'Copied into each task.' },
 ];
@@ -80,6 +81,8 @@ export function initWorkspaceRoutines() {
         );
         const lead = leadText(routine);
         if (lead) schedule.append(el('span', { textContent: lead }));
+        const reminder = routineReminderText(routine);
+        if (reminder) schedule.append(el('span', { className: 'routine-reminder', textContent: reminder }));
         routine.tags.forEach(tag => schedule.append(el('span', { className: 'tag-chip', textContent: tag.name })));
         row.append(schedule);
 

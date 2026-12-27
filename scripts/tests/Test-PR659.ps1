@@ -89,13 +89,13 @@ if (-not $Token) {
         Fail "GET /api/deploy/status -> $($r.StatusCode)"
     } else {
         $s = $r.Content | ConvertFrom-Json
-        $want = if ($Env -eq 'prod') { 'dry_run' } else { 'seed,dry_run,skip_regression,install_host_scripts' }
+        $want = if ($Env -eq 'prod') { 'dry_run' } else { 'seed,dry_run,skip_regression,skip_vitest,skip_browser,install_host_scripts' }
         $got  = ($s.deploy_options -join ',')
         if ($got -eq $want) { Pass "deploy_options=$got" } else { Fail "deploy_options=$got (expected $want)" }
 
         # daemon_options: what the running daemon applies; a #616 daemon lacks install_host_scripts
         $daemon = @($s.daemon_options)
-        $subset = -not ($daemon | Where-Object { $_ -notin @('seed', 'dry_run', 'skip_regression', 'install_host_scripts') })
+        $subset = -not ($daemon | Where-Object { $_ -notin @('seed', 'dry_run', 'skip_regression', 'skip_vitest', 'skip_browser', 'install_host_scripts') })
         $emptyUnlessOk = ($s.options_supported -eq $true) -or ($daemon.Count -eq 0)
         if ($null -ne $s.daemon_options -and $subset -and $emptyUnlessOk) {
             $note = if ($daemon -contains 'install_host_scripts') { 'daemon applies install_host_scripts' } else { 'daemon too old for install_host_scripts: toggle greyed out' }

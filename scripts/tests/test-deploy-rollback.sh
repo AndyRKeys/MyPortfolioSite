@@ -49,6 +49,7 @@ reset_case() {
   DEPLOY_ROLLED_BACK=0; ROLLBACK_FROM_SHA=""; ROLLBACK_TO_SHA=""
   LAST_GOOD_STATE_FILE="$WORK/last-good"; rm -f "$LAST_GOOD_STATE_FILE"
   BRANCH=main; ROLLBACK_BRANCH=main; PRE_SHA=none; REGRESSION_RC=0
+  SKIP_REGRESSION=0; SKIP_VITEST=0; SKIP_BROWSER=0
   rm -f "$REPO_DIR/.git/pre-deploy-sha"
 }
 head_sha() { git -C "$REPO_DIR" rev-parse HEAD; }
@@ -120,6 +121,14 @@ assert_eq "regression failure leaves last-good untouched" "$(_restore_last_good_
 reset_case "$C3"; _save_last_good_state main "$C1"; DEPLOY_ROLLED_BACK=1
 mark_deploy_good >/dev/null 2>&1
 assert_eq "rolled-back deploy leaves last-good untouched" "$(_restore_last_good_state | awk '{print $2}')" "$C1"
+
+# …nor when tests were skipped (#742): nothing says that commit is safe to go back to.
+for v in SKIP_REGRESSION SKIP_VITEST SKIP_BROWSER; do
+  reset_case "$C3"; _save_last_good_state main "$C1"; printf -v "$v" 1
+  mark_deploy_good >/dev/null 2>&1
+  assert_eq "$v leaves last-good untouched" "$(_restore_last_good_state | awk '{print $2}')" "$C1"
+done
+assert_eq "  and says why" "$(grep -c "last-good status=unchanged reason=tests-skipped" "$STATUS_LOG")" 1
 
 # 9. wait_for_health must no longer save last-good (static check — it needs HTTP).
 if declare -f wait_for_health | grep -q "_save_last_good_state"; then

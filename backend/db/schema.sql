@@ -406,3 +406,22 @@ CREATE TABLE IF NOT EXISTS workspace_routines (
 ALTER TABLE workspace_tasks ADD COLUMN IF NOT EXISTS routine_id  UUID REFERENCES workspace_routines(id) ON DELETE SET NULL;
 ALTER TABLE workspace_tasks ADD COLUMN IF NOT EXISTS routine_due DATE;
 CREATE UNIQUE INDEX IF NOT EXISTS workspace_tasks_routine_due ON workspace_tasks (routine_id, routine_due);
+
+-- Push reminders (#549, part 3): reminder times, and notification_sends, whose
+-- unique (kind, item_id, for_date) key makes each reminder go out at most once.
+-- Routine events wait there as 'queued' until the morning summary time.
+ALTER TABLE workspace_tasks    ADD COLUMN IF NOT EXISTS reminder_time TIME;
+ALTER TABLE workspace_routines ADD COLUMN IF NOT EXISTS reminder_time TIME;
+
+CREATE TABLE IF NOT EXISTS notification_sends (
+  id         UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  kind       TEXT        NOT NULL CHECK (kind IN ('task-reminder', 'morning-summary', 'routine-task', 'task-overdue')),
+  item_id    UUID,
+  for_date   DATE        NOT NULL,
+  state      TEXT        NOT NULL CHECK (state IN ('queued', 'claimed', 'sent', 'failed', 'skipped')),
+  attempts   INT         NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT notification_sends_once UNIQUE NULLS NOT DISTINCT (kind, item_id, for_date)
+);
+CREATE INDEX IF NOT EXISTS notification_sends_kind_state ON notification_sends (kind, state);

@@ -9,6 +9,7 @@ import {
 } from '../utils/repoGit.js';
 import { parseDeployRuns, readRecentDeployLog } from '../utils/deployLogParser.js';
 import { readDaemonLiveness } from '../utils/jobStatus.js';
+import { readActiveRun } from '../utils/deployActiveRun.js';
 import { logger }        from '../utils/logger.js';
 import { logAudit }      from '../utils/audit.js';
 import {
@@ -254,13 +255,17 @@ router.get('/branches', deployReadLimit, authenticateDeploy, async (req, res) =>
 // daemon_options (#652): which of them this daemon applies (an older one
 // knows fewer); the page greys out the rest. host_scripts (#652): where the
 // installed host scripts came from (null when there is no record).
+// active_run (#738): the deploy or rollback running or queued here, or null, so
+// the page can follow it again (GET /stream?runId=) after a refresh.
 async function optionsStatus() {
   const [daemon, hostScripts, live] = await Promise.all([daemonOptionsStatus(), readHostScriptsRecord(), readDaemonLiveness()]);
+  const activeRun = await readActiveRun({ env: DEPLOY_ENV, logPath: DEPLOY_LOG, daemon: live });
   return {
     deploy_options: deployOptionsFor(DEPLOY_ENV), options_supported: daemon.supported, options_reason: daemon.reason,
     daemon_options: daemon.supported ? daemon.options : [],
     host_scripts: hostScripts,
     daemon: { running: live.running, heartbeat_age_seconds: live.heartbeatAgeSeconds, reason: live.reason },
+    active_run: activeRun,
   };
 }
 
@@ -453,7 +458,7 @@ async function resolveDeployBranch(requested) {
 }
 
 // Body: { branch?, options? } — options (#616) is { seed?, dry_run?,
-// skip_regression?, install_host_scripts? (#652) }, each true/false. Only known options, allowed in this env
+// skip_regression?, skip_vitest?, skip_browser? (#742), install_host_scripts? (#652) }, each true/false. Only known options, allowed in this env
 // (DEPLOY_OPTIONS in deployQueue.js): anything else is a 400 and nothing is
 // queued. The daemon checks them again before passing any flag to deploy.sh.
 router.post('/', deployWriteLimit, authenticateDeploy, async (req, res) => {

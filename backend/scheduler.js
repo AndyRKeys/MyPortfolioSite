@@ -280,3 +280,6 @@ async function runOnce(now, trigger) {
 
 // ── Workspace routines (#552): their own daily job, registered at boot by server.js
 export { startRoutinesJob } from './utils/routinesJob.js';
+
+// ── Push reminders (#549 part 3): the once-a-minute tick, registered at boot by server.js
+export { startRemindersJob } from './utils/remindersJob.js';

@@ -680,6 +680,16 @@ describe_host_scripts_install() {
   done
 }
 
+# The suites this deploy's flags leave out, e.g. "backend,browser" (#742);
+# nothing if none. The names are the contract with backend/utils/deployLogParser.js.
+skipped_test_suites() {
+  local s=""
+  if [ "${SKIP_VITEST:-0}" = "1" ];     then s="backend"; fi
+  if [ "${SKIP_BROWSER:-0}" = "1" ];    then s="${s:+$s,}browser"; fi
+  if [ "${SKIP_REGRESSION:-0}" = "1" ]; then s="${s:+$s,}regression"; fi
+  printf '%s' "$s"
+}
+
 install_host_scripts() {
   HOST_SCRIPTS_RC=0
   local entry name path flag branch sha skip="" out rc
@@ -708,6 +718,8 @@ install_host_scripts() {
     return 0
   fi
   dsection "Host scripts (install from ${branch})"
+  skip=$(skipped_test_suites)
+  [ -n "$skip" ] && dwarn "Host scripts: installing from a commit whose tests were skipped (${skip//,/, })"
   for entry in "${HOST_SCRIPT_INSTALLERS[@]}"; do
     IFS='|' read -r name path flag <<<"$entry"
     if [ ! -f "$REPO_DIR/$path" ]; then

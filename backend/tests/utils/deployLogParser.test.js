@@ -46,6 +46,13 @@ describe('parseDeployRuns', () => {
     banner,
   ].join('\n');
 
+  it('lists the suites a run skipped, once, known names only (#742)', () => {
+    const line = '[deploy:tests] step=24 status=skipped suites=backend,browser,nope reason=skip-flag';
+    const run = ['║  🚀 Dev Deploy — 2026-12-20 10:00:00  ║', line, `║  ${line}  ║`, '║  ✅  DEPLOY COMPLETE — dev — 2026-12-20 10:01:00  ║'].join('\n');
+    expect(parseDeployRuns(run)[0].tests_skipped).toEqual(['backend', 'browser']);
+    expect(parseDeployRuns(makeRun(1))[0].tests_skipped).toEqual([]);
+  });
+
   it('parses a rolled-back run with status "rolled_back" (#584)', () => {
     const runs = parseDeployRuns(runWithBanner('║  ↩️   DEPLOY ROLLED BACK — dev — 2026-12-20 10:05:00  ║'));
     expect(runs).toHaveLength(1);

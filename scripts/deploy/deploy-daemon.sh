@@ -17,15 +17,17 @@
 #                 before anything else of this run, so the admin console's
 #                 stream follows only its own run, never an earlier one's banner.
 #   options       (#616, deploys only) {"seed":true,"dry_run":true,
-#                 "skip_regression":true,"install_host_scripts":true}. Checked
+#                 "skip_regression":true,"skip_vitest":true,
+#                 "skip_browser":true,"install_host_scripts":true}. Checked
 #                 again here (the backend already did): only these names, only
 #                 true/false, all but dry_run dev only. Each maps to a FIXED
 #                 flag string (--seed, --dry-run, --skip-regression,
+#                 --skip-vitest, --skip-browser, #742;
 #                 --install-host-scripts, #652); nothing from the trigger is
 #                 ever put on the deploy.sh command line. Anything else refuses
 #                 the whole run. No field: no flags, as before.
 #                 Ignored (and logged) on a rollback.
-#                 --install-host-scripts (#652 review): before the switch, the
+#                 --install-host-scripts and the #742 flags (#652 review): before the switch, the
 #                 deploy.sh that will run (origin/<branch>'s, or the checkout's
 #                 for a dry run) must handle the flag, or the run is refused
 #                 and the checkout is not switched (FLAGS_NEEDING_SUPPORT).
@@ -216,7 +218,7 @@ run_deploy_sh_closed() {
 # (origin/<branch>'s for a real deploy, the current checkout's for a dry run)
 # and refuses the run — before any switch — if it doesn't handle the flag.
 # The #616 flags are older than every branch still deployed, so not listed.
-FLAGS_NEEDING_SUPPORT=(--install-host-scripts)
+FLAGS_NEEDING_SUPPORT=(--install-host-scripts --skip-vitest --skip-browser)
 
 # Prints the first flag in OPTION_FLAGS that needs support and is missing
 # from the deploy.sh text in $1 (a "  --flag)" case line); nothing if all are there.
@@ -264,7 +266,7 @@ is_safe_run_id() {
 # The names this daemon applies, in flag order; written to the features file
 # as options=… so the backend offers only these (#652: a #616 daemon writes no
 # options= line and knows only the first three).
-DAEMON_OPTIONS=(seed dry_run skip_regression install_host_scripts)
+DAEMON_OPTIONS=(seed dry_run skip_regression skip_vitest skip_browser install_host_scripts)
 OPTION_FLAGS=()
 OPTION_NAMES=""
 OPTION_ERROR=""
@@ -296,6 +298,8 @@ deploy_option_flags() {
       seed)            OPTION_FLAGS+=(--seed) ;;
       dry_run)         OPTION_FLAGS+=(--dry-run) ;;
       skip_regression) OPTION_FLAGS+=(--skip-regression) ;;
+      skip_vitest)     OPTION_FLAGS+=(--skip-vitest) ;;
+      skip_browser)    OPTION_FLAGS+=(--skip-browser) ;;
       install_host_scripts) OPTION_FLAGS+=(--install-host-scripts) ;;
       *) OPTION_ERROR="option $name has no flag"; return 1 ;;
     esac

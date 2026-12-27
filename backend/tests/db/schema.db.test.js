@@ -27,6 +27,8 @@ describe('Workspace tables', () => {
     await pool.query(await sqlFile('migrations/008_workspace_routines.sql'));
     await pool.query(await sqlFile('migrations/009_push_subscriptions.sql'));
     await pool.query(await sqlFile('migrations/009_push_subscriptions.sql'));   // #549: re-runnable
+    await pool.query(await sqlFile('migrations/010_push_reminders.sql'));
+    await pool.query(await sqlFile('migrations/010_push_reminders.sql'));      // #549 part 3: re-runnable
     const { rows } = await pool.query('SELECT count(*)::int AS n FROM workspace_tasks');
     expect(rows[0].n).toBe(0);
   });
@@ -43,6 +45,7 @@ describe('Workspace tables', () => {
     await pool.query(await sqlFile('migrations/006_sample_data_flag.sql'));
     await pool.query(await sqlFile('migrations/007_workspace_snippets_bookmarks.sql'));
     await pool.query(await sqlFile('migrations/008_workspace_routines.sql'));
+    await pool.query(await sqlFile('migrations/010_push_reminders.sql'));
     expect(fromSchema.length).toBeGreaterThan(0);
     expect(await columns()).toEqual(fromSchema);
   });

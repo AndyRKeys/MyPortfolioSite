@@ -106,6 +106,8 @@ bash ~/MyPortfolioSite/scripts/deploy/deploy.sh --env prod --rollback <sha>
 
 Deploy logs are written to `~/logs/prod-deploy.log`.
 
+**Container log age limit (#717):** the containers' Docker logs (nginx access log, backend request lines) are kept for up to 30 days, as `/privacy/` states. The nightly `rotate-ops-logs.sh` cron (03:17, from this checkout) runs `scripts/ops/log-retention.sh enforce`, which recreates the `portfolio_prod` or `portfolio_dev` containers if they reach 28 days without a deploy (about 30 seconds down). The `x-logging` size cap is unchanged. See [RUNBOOK §2](RUNBOOK.md#2-check-logs), "Server log age limit".
+
 ---
 
 ## Prod operational commands

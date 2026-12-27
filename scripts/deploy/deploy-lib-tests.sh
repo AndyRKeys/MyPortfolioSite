@@ -71,6 +71,42 @@ run_deploy_tests() {
   fi
 }
 
+# run_post_deploy_tests <backend_service>
+# The deploy's test phase: Vitest, the browser suites, then the curl CSP check
+# (always). A suite left out by --skip-vitest / --skip-browser (#742) logs
+# status=skipped, and one [deploy:tests] line sums them up (regression too) for
+# the report, the push and Deploy history (deployLogParser.js reads it).
+# Plain ifs: a false `[ … ] && x` would end the deploy under set -e.
+run_post_deploy_tests() {
+  local skipped name
+  skipped=$(skipped_test_suites)
+  if [ -n "$skipped" ]; then
+    dstatus tests status=skipped suites="$skipped" reason=skip-flag
+    dwarn "Tests skipped on request: ${skipped//,/, }. This deploy is not fully checked, and a later failed deploy will not roll back to it"
+  fi
+
+  if [ "${SKIP_VITEST:-0}" = "1" ]; then
+    dstatus vitest suite=backend engine=vitest status=skipped reason=skip-flag
+  elif [ "$RUN_VITEST" = "1" ]; then
+    run_deploy_tests "$1"
+  fi
+
+  if [ "${SKIP_BROWSER:-0}" = "1" ]; then
+    for name in error-logger error-logger-contracts public-pages csp-violations admin-e2e-csp admin-e2e; do
+      dstatus "$name" suite=frontend status=skipped reason=skip-flag
+    done
+  else
+    if [ "$RUN_ERROR_LOGGER" = "1" ]; then test_error_logger_all_pages; fi
+    if [ "$RUN_ERROR_LOGGER" = "1" ]; then test_error_logger_contracts; fi
+    if [ "$RUN_PUBLIC_PAGES" = "1" ]; then check_public_page_js; fi
+    if [ "$RUN_ERROR_LOGGER" = "1" ]; then check_csp_violations; fi
+    if [ "$RUN_ERROR_LOGGER" = "1" ]; then check_admin_e2e_csp; fi
+    if [ "$RUN_ADMIN_E2E"    = "1" ]; then check_admin_e2e; fi
+  fi
+
+  test_csp_reporting
+}
+
 test_error_logger_all_pages() {
   dsection "Frontend tests — error-logger present on all pages (Playwright: Chromium + Firefox)"
 
