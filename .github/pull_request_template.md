@@ -2,7 +2,7 @@
 
 <!-- One or two sentences describing what this PR does and why -->
 
-<!-- Use Refs, never Closes/Fixes/Resolves: dev is the default branch, so a closing keyword closes the issue on merge, before the release. Issues are closed at release. -->
+<!-- Use Refs, never Closes/Fixes/Resolves: dev is the default branch, so a closing keyword closes the issue on merge, before the release. Only the release commit, the release PR's squash message and the post-release main → dev sync PR use Closes. -->
 Refs #<!-- issue number -->
 
 ## Changes

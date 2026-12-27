@@ -132,7 +132,7 @@ Always apply both a **state label** and any relevant **type labels**:
   - When starting work on an issue: apply `in progress`.
   - When opening a PR to `dev` for that issue: switch to `awaiting review`.
   - After the PR is merged to `dev` but before it is released to `main`: switch to `awaiting release`.
-  - After the change is deployed to production (release PR merged to `main`): switch to `released` and close the issue.
+  - After the change is deployed to production (release PR merged to `main`): switch to `released`. The post-release sync PR closes the issue (see [Release to Production](#5-release-to-production)); close it by hand if it is still open.
 
 - **Type labels** (add all that apply)
   - `bug` / `feature` — based on the issue template or description.
@@ -170,7 +170,7 @@ Before writing code:
 Once implementation is complete:
 
 1. Raise a PR from the branch → `dev`
-2. Link the issue number with `Refs #N`. Never use a closing keyword (`Closes`, `Fixes`, `Resolves`) in the PR or its squash commit message: `dev` is the repo's default branch, so GitHub would close the issue on merge to `dev`, before the release. Issues are closed by hand once the release is live (#729)
+2. Link the issue number with `Refs #N`. Never use a closing keyword (`Closes`, `Fixes`, `Resolves`) in the PR or its squash commit message: `dev` is the repo's default branch, so GitHub would close the issue on merge to `dev`, before the release. Issues close at release instead: only the release commit, the release PR's squash message and the post-release sync PR carry `Closes` lines (#729)
 3. Include a clear summary of what changed and why
 4. Fill in the PR template at `.github/pull_request_template.md` in full — summary, changes, test plan, smoke test checkbox, and documentation checklist
 5. Update the linked issue's state label to `awaiting review` (if not already set)
@@ -224,13 +224,16 @@ The AI will:
    - The entry in `docs/RELEASE_NOTES.md`, with that PR number (see [Doc Lifecycle](#doc-lifecycle) below)
    - The `Unreleased` entries in `docs/CHANGELOG.md` moved under the new release heading
    - Any planning docs whose work is now fully shipped, archived (see [Doc Lifecycle](#doc-lifecycle) below)
+
+   The release commit message ends with one `Closes #N` line per issue the release ships (from step 2). Release PRs are squash-merged, so put the same lines in the release PR's suggested squash message. Merging into `main` closes nothing (it isn't the default branch); the lines take effect when the release reaches `dev` in step 8. This is the only place, with step 8, where a closing keyword is allowed
 5. Check it merges into `main` without conflicts (`git merge-tree --write-tree origin/main HEAD`), then push once and immediately raise the PR from `release/YYYY-MM-DD` → `main` with a summary:
    - All features added (with issue numbers)
    - All bugs fixed (with issue numbers)
    - Any breaking changes or deployment notes
    - Links to all related PRs merged since last release
 6. Check the PR got the predicted number. If it didn't, say so in the PR and fix the number in the post-release back-merge to `dev`; it can't be pushed to the release branch
-7. After the release is deployed to prod (not when the PR opens), move the linked issues from `awaiting release` to `released` and close them, as `CLAUDE.md` says. Nothing closes them automatically (#729)
+7. After the release is deployed to prod (not when the PR opens), move the linked issues from `awaiting release` to `released`, as `CLAUDE.md` says
+8. Open the post-release sync PR, `main` → `dev` (merged with a merge commit, taking `main`'s CHANGELOG), with one `Closes #N` line per released issue in its description. `dev` is the default branch, so merging it closes them. Merge it only once the prod deploy has succeeded: if the deploy rolled back, the issues stay open. Afterwards, close by hand any released issue that is still open (#729)
 
 You will:
 
@@ -238,6 +241,7 @@ You will:
 2. Test any critical paths on `release/YYYY-MM-DD` if needed
 3. Approve and merge the PR to `main` (the AI does not merge)
 4. The deployment script will pull from `main` and go live
+5. Once the prod deploy has succeeded, merge the `main` → `dev` sync PR, which closes the released issues
 
 ### 6. Hotfixes (Emergency Production Fixes)
 
