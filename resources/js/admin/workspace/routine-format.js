@@ -21,6 +21,11 @@ export function leadText({ lead_days: days }) {
     return `Task made ${days} day${days === 1 ? '' : 's'} early`;
 }
 
+// Its push reminder time, copied into each task (#549): "Reminder 07:00"
+export function routineReminderText({ reminder_time: time }) {
+    return time ? `Reminder ${time}` : '';
+}
+
 // The hub's count: "3 routines, 1 paused", "1 routine", "No routines yet"
 export function routineCountText({ active = 0, paused = 0 }) {
     const total = active + paused;

@@ -49,10 +49,6 @@ updates:
       frontend-vendor-minor-patch:
         update-types: [minor, patch]
     ignore:
-      # marked > 9 made parse() async-capable in ways blog-post.js does not
-      # handle; it is pinned to v9 for the synchronous API (see post pages).
-      - dependency-name: marked
-        update-types: [version-update:semver-major]
       # Browser and server WebAuthn libraries must change major together;
       # upgrade both by hand (backend/package.json + this manifest).
       - dependency-name: "@simplewebauthn/browser"

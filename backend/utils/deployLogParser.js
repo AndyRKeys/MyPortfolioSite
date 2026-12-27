@@ -16,6 +16,14 @@ const END_STATUS = {
   'DRY RUN':     'dry_run',
 };
 
+// The suites a deploy left out on request (#742), from its [deploy:tests] line
+// (run_post_deploy_tests in deploy-lib-tests.sh). Known names only.
+const SKIPPED_RE = /^\[deploy:tests\] (?:step=\d+ )?status=skipped suites=(\S+)/;
+const SUITES = ['backend', 'browser', 'regression'];
+export function skippedSuites(line) {
+  return (SKIPPED_RE.exec(line)?.[1] ?? '').split(',').filter((name) => SUITES.includes(name));
+}
+
 export function parseDeployRuns(logText, limit = 2) {
   if (!limit) return [];
   const lines = logText.split('\n');
@@ -25,16 +33,19 @@ export function parseDeployRuns(logText, limit = 2) {
   for (const line of lines) {
     const startMatch = line.match(START_RE);
     if (startMatch) {
-      current = { started_at: startMatch[1], lines: [] };
+      current = { started_at: startMatch[1], lines: [], skipped: [] };
     }
     if (current) {
       current.lines.push(line);
+      const skipped = skippedSuites(line);
+      if (skipped.length) current.skipped = skipped;
       const end = line.match(END_RE);
       if (end) {
         runs.push({
           started_at: current.started_at,
           ended_at:   end[2],
           status:     END_STATUS[end[1]],
+          tests_skipped: current.skipped,
           raw:        stripAnsi(current.lines.join('\n')),
         });
         current = null;

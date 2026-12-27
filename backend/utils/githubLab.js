@@ -65,11 +65,13 @@ export function summariseReviews(reviews) {
 
 /**
  * GETs one API path and returns `{ body, rateLimitRemaining }`. On any
- * failure it logs a warning naming `logPath` (never the full URL) and
- * throws an Error with `.status = 502`, plus `.rateLimited = true` when
- * GitHub refused because the rate limit is used up.
+ * failure it logs a warning under `[${area}]` naming `logPath` (never the
+ * full URL) and throws an Error with `.status = 502`, `.githubStatus` (the
+ * HTTP status GitHub answered, null when it could not be reached), plus
+ * `.rateLimited = true` when GitHub refused because the rate limit is used
+ * up. Also used by the Security alerts card (#695, dependabotLab.js).
  */
-async function ghGet(path, { logPath, kind, token, fetchImpl }) {
+export async function ghGet(path, { logPath, kind, token, fetchImpl, area = 'ai-lab/github' }) {
   const headers = {
     'Accept':               'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',
@@ -78,10 +80,11 @@ async function ghGet(path, { logPath, kind, token, fetchImpl }) {
   if (token) headers.Authorization = `Bearer ${token}`;
 
   const fail = (status, rateLimitRemaining) => {
-    logger.warn({ path: logPath, status, rateLimitRemaining }, `[ai-lab/github] GitHub request failed — ${kind}`);
+    logger.warn({ path: logPath, status, rateLimitRemaining }, `[${area}] GitHub request failed — ${kind}`);
     const rateLimited = (status === 403 || status === 429) && rateLimitRemaining === '0';
     return Object.assign(new Error(`GitHub ${kind} request failed (${status ?? 'network'}) for ${logPath}`), {
-      status: 502,
+      status:       502,
+      githubStatus: status,
       ...(rateLimited && { rateLimited: true }),
     });
   };

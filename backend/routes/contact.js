@@ -39,7 +39,7 @@ router.post('/', contactRateLimit, resolveUser, validate(ContactSchema), async (
     res.json({ success: true });
   } catch (err) {
     logger.error({ err }, '[contact] Failed to send contact email');
-    res.status(500).json({ error: 'Failed to send message. Please email directly.' });
+    res.status(500).json({ error: 'Failed to send message. Please try again later.' });
   }
 });
 

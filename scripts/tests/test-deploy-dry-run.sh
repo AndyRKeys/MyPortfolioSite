@@ -68,7 +68,8 @@ WEBAUTHN_ORIGIN=https://dev.test.invalid:39999
 FRONTEND_URL=https://dev.test.invalid:39999
 ADMIN_EMAIL=admin@test.invalid
 LAN_IP=192.168.x.x
-OBSOLETE_KEY=gone-from-template
+OBSOLETE_KEY=
+OTHER_BRANCH_KEY=kept-value
 EOF
 
 # ── Stubs: record every call; answer only what a dry run asks
@@ -121,7 +122,7 @@ assert_has "ends on the DRY RUN banner" "DEPLOY DRY RUN — dev —" "$LOG"
 assert_lacks "no FAILED banner after it (EXIT trap)" "DEPLOY FAILED" "$LOG"
 assert_has "compares checkout with origin/feature/x: 1 behind, 1 file" "\[deploy:dry-run-target\] (step=[0-9]+ )?status=ok current=dev current_sha=[0-9a-f]{7} branch=feature/x target_sha=[0-9a-f]{7} behind=1 ahead=0 files_changed=1 dirty=0" "$LOG"
 assert_has "says a real deploy would switch dev → feature/x" "would switch the checkout from dev to feature/x" "$LOG"
-assert_has ".env rebuild reported, not done" "\[deploy:envsync\] (step=[0-9]+ )?status=dry-run .*would_drop=1" "$LOG"
+assert_has ".env rebuild reported, not done" "\[deploy:envsync\] (step=[0-9]+ )?status=dry-run .*would_drop=1 would_keep=1" "$LOG"
 assert_has "NGINX_SERVICE migration reported, not done (despite --auto-yes)" "dry run — .env not changed; a real deploy with --auto-yes would set NGINX_SERVICE='nginx'" "$LOG"
 assert_has "LAN_IP detected for the checks, not written" "\[deploy:lan-ip\] (step=[0-9]+ )?status=detected reason=dry-run-not-written" "$LOG"
 assert_has "stale stack reported, not torn down (despite --auto-yes)" "dry run — not torn down; a real deploy with --auto-yes would run: docker compose -p .* down" "$LOG"

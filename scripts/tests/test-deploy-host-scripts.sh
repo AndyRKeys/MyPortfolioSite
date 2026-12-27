@@ -157,6 +157,9 @@ assert "  not main: WARN that it keeps running until main is reinstalled" '[[ "$
 assert "  installer output goes to the deploy log" 'grep -q "\[claude-session-install\] refresh launcher=" "$LOG_FILE"'
 assert "  HOST_SCRIPTS_RC=0" '[[ "$OUT" == *"HOST_SCRIPTS_RC=0"* ]]'
 
+SKIP_BROWSER=1 run install_host_scripts
+assert "tests skipped (#742): still installs, with a WARN naming what was skipped" '[ -s "$WORK/installer-calls" ] && [[ "$OUT" == *"WARN Host scripts: installing from a commit whose tests were skipped (browser)"* ]]'
+
 DEPLOY_ROLLED_BACK=1 run install_host_scripts
 assert "after a rollback: skipped, says why, installer not run" '[[ "$OUT" == *"status=skipped reason=rolled-back"* ]] && [[ "$OUT" == *"WARN Host scripts not installed: rolled-back"* ]] && [ ! -s "$WORK/installer-calls" ]'
 REGRESSION_RC=1 run install_host_scripts

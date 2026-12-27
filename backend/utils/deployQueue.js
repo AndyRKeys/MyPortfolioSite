@@ -10,8 +10,8 @@ import { logger } from './logger.js';
 // Phase 2 "Deployment details" that happens to contain "DEPLOY COMPLETE" —
 // can never falsely end the stream early.
 // DRY RUN (#616): a dry run from the dashboard ends on that banner, not COMPLETE.
-const SENTINEL_RE = /║\s+.*DEPLOY (COMPLETE|FAILED|ROLLED BACK|DRY RUN) —/;
-const ANSI_RE     = /\x1b\[[0-9;]*m/g;
+export const SENTINEL_RE = /║\s+.*DEPLOY (COMPLETE|FAILED|ROLLED BACK|DRY RUN) —/;
+export const ANSI_RE     = /\x1b\[[0-9;]*m/g;
 const POLL_MS = 150;
 export const MAX_WAIT_MS = 15 * 60 * 1000; // 15 minutes per run, from its marker
 
@@ -28,6 +28,9 @@ export const DEPLOY_OPTIONS = {
   seed:            { flag: '--seed',            envs: ['dev'] },
   dry_run:         { flag: '--dry-run',         envs: ['dev', 'prod'] },
   skip_regression: { flag: '--skip-regression', envs: ['dev'] },
+  // #742: quick dev deploys without the backend tests / the browser suites
+  skip_vitest:     { flag: '--skip-vitest',     envs: ['dev'] },
+  skip_browser:    { flag: '--skip-browser',    envs: ['dev'] },
   // #652: after a clean dev deploy, refresh the sudo-free host installs
   // (HOST_SCRIPT_INSTALLERS in deploy-lib-checks.sh) from the deployed branch
   install_host_scripts: { flag: '--install-host-scripts', envs: ['dev'] },

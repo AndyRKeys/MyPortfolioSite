@@ -4,7 +4,11 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <link rel="shortcut icon" href="/resources/img/AK.jpg" type="image/x-icon">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <meta name="theme-color" content="#1a1a1a">
+    <link rel="icon" type="image/png" sizes="32x32" href="/resources/img/icons/favicon-32.png">
+    <link rel="apple-touch-icon" href="/resources/img/icons/apple-touch-icon.png">
+    <script type="module" src="/resources/js/pwa.js"></script>
     <link rel="stylesheet" href="/resources/css/reset.css" />
     <link rel="stylesheet" href="/resources/css/styles.css" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -20,8 +24,8 @@
 
 <body>
     <header id="home">
-        <h1>A|K</h1>
-        <h2>Andy | Keys</h2>
+        <h1><a href="/" class="header-home" aria-current="page">A|K</a></h1>
+        <h2><a href="/" class="header-home" tabindex="-1" aria-hidden="true">Andy | Keys</a></h2>
         <h2>Portfolio</h2>
     </header>
     <nav>
@@ -333,7 +337,7 @@
             <div class="contact-wrapper">
                 <div class="contact-info">
                     <h3>Get in touch</h3>
-                    <p><a href="mailto:andy.r.keys@outlook.com">andy.r.keys@outlook.com</a></p>
+                    <p><a href="#contact-form-section">Send me a message</a></p>
                 </div>
                 <div class="footer-links">
                     <h3>Find me online</h3>
@@ -343,6 +347,7 @@
             </div>
             <div class="footer-bottom">
                 <p>© 2026 Andrew Keys. All Rights Reserved.</p>
+                <p class="footer-privacy"><a href="/privacy/">Privacy</a></p>
                 <p class="footer-visits" id="visit-counter-line" style="display:none">
                     <span id="visit-count"></span> visits
                 </p>

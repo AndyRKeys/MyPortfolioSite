@@ -59,12 +59,13 @@ load_env() {
 }
 
 # Print the current .env with secret values masked.
-# Keys matching *SECRET*|*TOKEN*|*PASS*|*KEY*|*REFRESH*|*CREDENTIAL*|*EMAIL*|*_ID|*WEBHOOK* have their
-# value replaced with [redacted]. Safe to include in deploy logs. WEBHOOK (#684):
-# a webhook URL carries its id (SECURITY_WEBHOOK_URL, ERROR_WEBHOOK_URL).
+# Keys matching *SECRET*|*TOKEN*|*PASS*|*KEY*|*REFRESH*|*CREDENTIAL*|*EMAIL*|*_ID|*WEBHOOK*|*VAPID* have
+# their value replaced with [redacted]. Safe to include in deploy logs. WEBHOOK (#684):
+# a webhook URL carries its id (SECURITY_WEBHOOK_URL, ERROR_WEBHOOK_URL). VAPID (#549):
+# the push signing key, and VAPID_SUBJECT, which may be a mailto: address.
 redact_env() {
   local file="${1:-$ENV_FILE}"
-  local sensitive_pattern='SECRET|TOKEN|PASS|KEY|REFRESH|CREDENTIAL|EMAIL|_ID|WEBHOOK'
+  local sensitive_pattern='SECRET|TOKEN|PASS|KEY|REFRESH|CREDENTIAL|EMAIL|_ID|WEBHOOK|VAPID'
 
   while IFS= read -r line; do
     # Pass through blank lines and comments unchanged
@@ -92,19 +93,46 @@ redact_env() {
   done < "$file"
 }
 
-# _envsync_backup_and_replace <tmp_env> <carried_count> <new_keys_arr_name> <dropped_keys_arr_name> <placeholder_keys_arr_name>
+# _envsync_warn_kept <key>...
+# Names settings kept although the template doesn't list them (#739). Names
+# only: a value may be a secret.
+_envsync_warn_kept() {
+  [ "$#" -gt 0 ] || return 0
+  dwarn "  not in this branch's template — values kept at the end of .env:"
+  local k
+  for k in "$@"; do dwarn "    = $k"; done
+}
+
+# _envsync_warn_lost <new_key>...
+# A deploy script from before #739 drops such settings itself, and the next
+# template brings them back empty. If the newest backup had a value for one,
+# say so (names and backup file only); restoring it is left to the operator,
+# who may have emptied it on purpose.
+_envsync_warn_lost() {
+  local backup k
+  backup=$(find "$(dirname "$ENV_FILE")" -maxdepth 1 -name "$(basename "$ENV_FILE").bak-*" 2>/dev/null | sort | tail -n1)
+  [ -n "$backup" ] || return 0
+  for k in "$@"; do
+    if grep -qE "^${k}=." "$backup"; then
+      dwarn "  $k is new or empty in .env, but had a value in $(basename "$backup") — copy it back if it is still wanted"
+    fi
+  done
+}
+
+# _envsync_backup_and_replace <tmp_env> <carried_count> <new_keys_arr_name> <dropped_keys_arr_name> <placeholder_keys_arr_name> <kept_keys_arr_name>
 # Backs up ENV_FILE, replaces it atomically with tmp_env, logs the diff summary.
 # Returns 1 if placeholder keys require operator action, 0 otherwise.
 _envsync_backup_and_replace() {
   local tmp_env="$1" carried_count="$2"
-  local -n _new_keys="$3" _dropped_keys="$4" _placeholder_keys="$5"
+  local -n _new_keys="$3" _dropped_keys="$4" _placeholder_keys="$5" _kept_keys="$6"
 
   # If nothing would change (no new, no dropped) we still rebuild — the
   # template may have re-ordered or re-commented sections — but only swap
   # the file if it actually differs, to avoid noisy timestamps.
   if cmp -s "$tmp_env" "$ENV_FILE"; then
     rm -f "$tmp_env"
-    dstatus envsync status=ok carried="$carried_count"
+    dstatus envsync status=ok carried="$carried_count" kept="${#_kept_keys[@]}"
+    _envsync_warn_kept ${_kept_keys[@]+"${_kept_keys[@]}"}
     dok ".env already matches template structure — no changes needed"
     return 0
   fi
@@ -112,13 +140,17 @@ _envsync_backup_and_replace() {
   # Dry run: say what the rebuild would do, change nothing (no backup either)
   if _dry_run; then
     rm -f "$tmp_env"
-    dstatus envsync status=dry-run carried="$carried_count" would_add="${#_new_keys[@]}" would_drop="${#_dropped_keys[@]}" placeholders="${#_placeholder_keys[@]}"
+    dstatus envsync status=dry-run carried="$carried_count" would_add="${#_new_keys[@]}" would_drop="${#_dropped_keys[@]}" would_keep="${#_kept_keys[@]}" placeholders="${#_placeholder_keys[@]}"
     dinfo "Dry run: .env not changed. A real deploy would rebuild it from the template (backup first): ${#_new_keys[@]} key(s) added, ${#_dropped_keys[@]} dropped."
     local k
     for k in "${_new_keys[@]:-}"; do [ -n "$k" ] && dinfo "    + $k"; done
     for k in "${_dropped_keys[@]:-}"; do [ -n "$k" ] && dinfo "    - $k"; done
+    _envsync_warn_kept ${_kept_keys[@]+"${_kept_keys[@]}"}
     return 0
   fi
+
+  # Before this run adds its own backup: compares with the previous one
+  _envsync_warn_lost ${_new_keys[@]+"${_new_keys[@]}"}
 
   # Back up the old .env, then atomically replace.
   local backup="${ENV_FILE}.bak-$(date '+%Y%m%d-%H%M%S')"
@@ -148,29 +180,34 @@ _envsync_backup_and_replace() {
     fi
   fi
   if [ "${#_dropped_keys[@]}" -gt 0 ]; then
-    dlog "  dropped keys (not in template — preserved only in backup):"
+    dlog "  dropped keys (not in template, and empty):"
     local k
     for k in "${_dropped_keys[@]}"; do
       dlog "    - $k"
     done
   fi
 
+  _envsync_warn_kept ${_kept_keys[@]+"${_kept_keys[@]}"}
+
   if [ "${#_placeholder_keys[@]}" -gt 0 ]; then
-    dstatus envsync status=keys-added carried="$carried_count" added="${#_new_keys[@]}" dropped="${#_dropped_keys[@]}" reason=action-required
+    dstatus envsync status=keys-added carried="$carried_count" added="${#_new_keys[@]}" dropped="${#_dropped_keys[@]}" kept="${#_kept_keys[@]}" reason=action-required
     dwarn ""
     dwarn "  Action required: edit $ENV_FILE and set the new vars above before re-running."
     return 1
   fi
 
-  dstatus envsync status=rebuilt carried="$carried_count" added=0 dropped="${#_dropped_keys[@]}"
+  dstatus envsync status=rebuilt carried="$carried_count" added=0 dropped="${#_dropped_keys[@]}" kept="${#_kept_keys[@]}"
   return 0
 }
 
 # Rebuild .env from the template, carrying over values for any keys still
 # present in the template. The template becomes the canonical structure
 # (ordering, comments, section headers); the operator's existing values are
-# preserved verbatim. Keys no longer in the template are dropped (but the
-# previous .env is timestamped and kept as a backup).
+# preserved verbatim. A key that isn't in the template is kept, in a marked
+# section at the end, if it has a value: the branch may simply be older than
+# the setting (#739). When a later template lists it again, its value goes back
+# to its normal place. Without a value it is dropped. The previous .env is
+# timestamped and kept as a backup.
 #
 # Returns 0 if the rebuilt .env contains no template placeholders for new
 # keys, 1 if newly-introduced keys still hold their template default and
@@ -253,17 +290,26 @@ sync_env_from_template() {
     fi
   done < "$ENV_TEMPLATE"
 
-  # ── Phase 4: detect dropped keys
-  local dropped_keys=()
+  # ── Phase 4: keys the template doesn't list
+  # With a value: kept in the section below. Without: dropped.
+  local dropped_keys=() kept_keys=() seen_extra=$'\n'
   while IFS= read -r k; do
     [ -z "$k" ] && continue
-    if ! printf '%s' "$template_keys_list" | grep -qx "$k"; then
-      dropped_keys+=("$k")
-    fi
+    printf '%s' "$template_keys_list" | grep -qx "$k" && continue
+    [[ "$seen_extra" == *$'\n'"$k"$'\n'* ]] && continue
+    seen_extra+="${k}"$'\n'
+    if [ -n "${existing_values[$k]}" ]; then kept_keys+=("$k"); else dropped_keys+=("$k"); fi
   done <<< "$existing_keys_list"
+  if [ "${#kept_keys[@]}" -gt 0 ]; then
+    {
+      printf '\n# ── Kept by the deploy (#739)\n'
+      printf "# The deployed branch's template doesn't list these. Delete a line to retire it.\n"
+      for k in "${kept_keys[@]}"; do printf '%s=%s\n' "$k" "${existing_values[$k]}"; done
+    } >> "$tmp_env"
+  fi
 
   # ── Phase 5: apply
-  _envsync_backup_and_replace "$tmp_env" "$carried_count" new_keys dropped_keys placeholder_keys
+  _envsync_backup_and_replace "$tmp_env" "$carried_count" new_keys dropped_keys placeholder_keys kept_keys
 }
 
 # Log a redacted snapshot of the current .env to the deploy log.

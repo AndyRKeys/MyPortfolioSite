@@ -247,6 +247,15 @@ assert_eq "#652 review: this repo's real deploy.sh passes the daemon's flag chec
 assert_eq "  an empty deploy.sh does not" "$(missing_deploy_flag "")" "--install-host-scripts"
 OPTION_FLAGS=()
 
+reset_case
+run_trigger '{"env":"dev","branch":"feature/x","options":{"skip_browser":true}}' opts
+assert_eq "#742 a branch whose deploy.sh predates --skip-browser → refused, no switch" "$(calls)" ""
+OPTION_FLAGS=(--skip-vitest --skip-browser)
+assert_eq "  this repo's deploy.sh passes the check" "$(missing_deploy_flag "$(cat "$DEPLOY_DIR/deploy.sh")")" ""
+deploy_option_flags dev '{"skip_browser":true,"skip_vitest":true,"skip_regression":true}'
+assert_eq "  fixed flags, fixed order" "${OPTION_FLAGS[*]}" "--skip-regression --skip-vitest --skip-browser"
+OPTION_FLAGS=()
+
 echo "── deploy.sh fails without an end banner (#652 review)"
 reset_case
 echo 1 > "$WORK/deploy-rc"
@@ -272,7 +281,7 @@ reset_case
 run_trigger '{"env":"dev","branch":"dev","options":{"install_host_scripts":false}}'
 assert_eq "#652 install_host_scripts false: no flag" "$(calls)" "switch dev $WORK/dev|deploy --env dev dev"
 
-for opt in seed skip_regression install_host_scripts; do
+for opt in seed skip_regression skip_vitest skip_browser install_host_scripts; do
   reset_case
   run_trigger "{\"env\":\"prod\",\"options\":{\"$opt\":true}}"
   assert_eq "prod $opt: refused, nothing run (not even the switch)" "$(calls)" ""
@@ -367,11 +376,11 @@ assert_grep "a leftover file is removed at start, and the journal says whose it 
 assert_no_grep "  the leftover's pid is gone from the new file" "^pid=4242$" "$FEATURES_FILE"
 assert_grep "features file says deploy_options=1" "^deploy_options=1$" "$FEATURES_FILE"
 assert_grep "  names the option queue the backend checks for" "^options_queue=opts$" "$FEATURES_FILE"
-assert_grep "  #652: lists the options it applies, in flag order" "^options=seed,dry_run,skip_regression,install_host_scripts$" "$FEATURES_FILE"
+assert_grep "  #652: lists the options it applies, in flag order" "^options=seed,dry_run,skip_regression,skip_vitest,skip_browser,install_host_scripts$" "$FEATURES_FILE"
 assert_grep "  carries a per-start instance id" "^instance=[0-9]+-[0-9a-f]{16}$" "$FEATURES_FILE"
 assert_grep "  and pid, start time, commit and heartbeat interval" "^pid=$$$" "$FEATURES_FILE"
 assert_grep "  commit (checkout when not installed)" "^commit=[A-Za-z0-9]+$" "$FEATURES_FILE"
-assert_grep "  journal says it was written, with the instance" "features file written .*deploy_options=1 options_queue=opts options=seed,dry_run,skip_regression,install_host_scripts instance=$DAEMON_INSTANCE" "$WORK/features.log"
+assert_grep "  journal says it was written, with the instance" "features file written .*deploy_options=1 options_queue=opts options=seed,dry_run,skip_regression,skip_vitest,skip_browser,install_host_scripts instance=$DAEMON_INSTANCE" "$WORK/features.log"
 assert_eq "  no temp file left" "$(ls -A "$QUEUE_DIR" | tr '\n' ' ')" ".daemon-features "
 first_instance="$DAEMON_INSTANCE"
 write_daemon_features > "$WORK/features.log" 2>&1

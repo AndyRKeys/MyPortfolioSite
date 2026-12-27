@@ -5,7 +5,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Settings | Admin | AK Portfolio</title>
-    <link rel="shortcut icon" href="/resources/img/AK.jpg" type="image/x-icon">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <meta name="theme-color" content="#1a1a1a">
+    <link rel="icon" type="image/png" sizes="32x32" href="/resources/img/icons/favicon-32.png">
+    <link rel="apple-touch-icon" href="/resources/img/icons/apple-touch-icon.png">
+    <script type="module" src="/resources/js/pwa.js"></script>
     <link rel="stylesheet" href="/resources/css/reset.css" />
     <link rel="stylesheet" href="/resources/css/styles.css" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -14,8 +18,8 @@
 </head>
 <body>
     <header>
-        <h1>A|K</h1>
-        <h2>Andy | Keys</h2>
+        <h1><a href="/" class="header-home">A|K</a></h1>
+        <h2><a href="/" class="header-home" tabindex="-1" aria-hidden="true">Andy | Keys</a></h2>
         <h2>Admin</h2>
     </header>
     <nav>
@@ -44,6 +48,79 @@
                     <button id="add-passkey-btn" type="button" class="btn-primary">Add passkey</button>
                 </div>
                 <p id="passkey-message" class="admin-message"></p>
+            </div>
+
+            <!-- This device (#549): one section per feature; pwa.js fills the install section -->
+            <div id="device-card" class="admin-card device-card">
+                <h2 class="admin-card-title">This device</h2>
+                <p class="admin-card-intro">Install the admin as an app and get notifications on this phone or computer.</p>
+                <div id="device-install" class="device-section">
+                    <p id="install-status" class="device-status" role="status">To install, open this page in Chrome on your phone, or use your browser's Install option.</p>
+                    <div id="install-actions" class="form-actions" hidden>
+                        <button id="install-app-btn" type="button" class="btn-primary">Install app</button>
+                    </div>
+                </div>
+                <!-- Push notifications (#549): admin/push.js fills it -->
+                <div id="device-push" class="device-section">
+                    <p id="push-status" class="device-status" role="status"></p>
+                    <div id="push-actions" class="form-actions">
+                        <button id="push-enable-btn" type="button" class="btn-primary" hidden>Enable notifications</button>
+                        <button id="push-disable-btn" type="button" class="btn-secondary" hidden>Disable</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Notifications (#549): settings for every device -->
+            <div id="notifications-card" class="admin-card">
+                <h2 class="admin-card-title">Notifications</h2>
+                <p class="admin-card-intro">These settings apply to every device.</p>
+                <!-- admin/push.js saves each control on change (#549) -->
+                <h3 class="push-group">Tasks and routines</h3>
+                <div class="push-setting">
+                    <label for="push-morning-summary">Morning summary</label>
+                    <p class="hint" id="push-morning-summary-hint">Tasks due today and overdue.</p>
+                    <input type="checkbox" role="switch" class="push-switch" id="push-morning-summary" data-push-setting="morningSummary" aria-describedby="push-morning-summary-hint">
+                </div>
+                <div class="push-setting">
+                    <label for="push-summary-time">Summary time</label>
+                    <p class="hint" id="push-summary-time-hint">New routine tasks and overdue tasks are sent then too.</p>
+                    <input type="time" class="push-time" id="push-summary-time" data-push-setting="summaryTime" aria-describedby="push-summary-time-hint">
+                </div>
+                <div class="push-setting">
+                    <label for="push-task-reminders">Task reminders</label>
+                    <p class="hint" id="push-task-reminders-hint">Only for tasks with a reminder time.</p>
+                    <input type="checkbox" role="switch" class="push-switch" id="push-task-reminders" data-push-setting="taskReminders" aria-describedby="push-task-reminders-hint">
+                </div>
+                <div class="push-setting">
+                    <label for="push-routine-events">Routine added a task</label>
+                    <p class="hint" id="push-routine-events-hint">When a routine makes a new task.</p>
+                    <input type="checkbox" role="switch" class="push-switch" id="push-routine-events" data-push-setting="routineEvents" aria-describedby="push-routine-events-hint">
+                </div>
+                <div class="push-setting">
+                    <label for="push-overdue-events">Task now overdue</label>
+                    <p class="hint" id="push-overdue-events-hint">When a task passes its due date.</p>
+                    <input type="checkbox" role="switch" class="push-switch" id="push-overdue-events" data-push-setting="overdueEvents" aria-describedby="push-overdue-events-hint">
+                </div>
+                <h3 class="push-group">Site</h3>
+                <div class="push-setting">
+                    <label for="push-login-alerts">Login alerts</label>
+                    <p class="hint" id="push-login-alerts-hint">Push only. Home Assistant and email alerts keep working either way.</p>
+                    <input type="checkbox" role="switch" class="push-switch" id="push-login-alerts" data-push-setting="loginAlerts" aria-describedby="push-login-alerts-hint">
+                </div>
+                <div class="push-setting">
+                    <label for="push-deploy-results">Deploy results</label>
+                    <p class="hint" id="push-deploy-results-hint">Every deploy: complete, failed or rolled back. The deploy email is unchanged.</p>
+                    <input type="checkbox" role="switch" class="push-switch" id="push-deploy-results" data-push-setting="deployResults" aria-describedby="push-deploy-results-hint">
+                </div>
+                <p id="notifications-message" class="admin-message"></p>
+                <h3 class="saved-list-title">Devices</h3>
+                <div id="push-device-list">
+                    <p class="hint">Loading devices…</p>
+                </div>
+                <div class="form-actions push-test-actions">
+                    <button id="push-test-btn" type="button" class="btn-small">Send test</button>
+                </div>
+                <p id="push-test-result" class="push-test-result" role="status"></p>
             </div>
         </section>
     </main>

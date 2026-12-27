@@ -71,6 +71,8 @@ const TEST_SNIPPET_BODY = '  docker compose ps\n<script>window.e2eXss=1</script>
 const TEST_BOOKMARK = `${TEST_PREFIX} Workspace bookmark`;
 const TEST_BOOKMARK_URL = 'https://example.com/e2e-bookmark';
 const TEST_ROUTINE = `${TEST_PREFIX} Workspace routine`;
+const TEST_REMINDER_TASK = `${TEST_PREFIX} Reminder task`;
+const TEST_REMINDER_ROUTINE = `${TEST_PREFIX} Reminder routine`;
 
 // No userId: audit_log.user_id must match a real user, so audit rows record
 // `sub` as the actor instead, and the Activity page names it (#683)
@@ -105,6 +107,33 @@ function interact(label, ok, detail = '') {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+// Click a switch after centring it on screen. Puppeteer only scrolls to an
+// element that is outside the window, so a switch hidden under the sticky menu
+// counts as visible and the click lands on the menu (rolled back #720 twice).
+async function clickCentred(page, selector) {
+  await page.$eval(selector, (el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  await page.locator(selector).setTimeout(8000).click();
+}
+
+// Flip a notification switch and wait for the save it sends. Returns what the
+// page saw, for the failure message.
+async function flipSwitch(page, selector) {
+  await page.evaluate(() => {
+    window.__switchEvents = [];
+    if (window.__switchWatch) return;
+    window.__switchWatch = true;
+    for (const type of ['mousedown', 'click', 'change']) {
+      document.addEventListener(type, (e) => window.__switchEvents.push(`${type}:${e.target.id || e.target.tagName}`), true);
+    }
+  });
+  const sent = page.waitForRequest((r) => r.method() === 'PUT' && r.url().includes('/api/push/settings'), { timeout: 8000 })
+    .then(() => true, () => false);
+  await clickCentred(page, selector);
+  const requestSent = await sent;
+  await page.waitForFunction((sel) => !document.querySelector(sel).disabled, { timeout: 8000 }, selector).catch(() => {});
+  return { requestSent, events: await page.evaluate(() => window.__switchEvents) };
+}
 
 // Wait for an element matching selector to contain the given text (up to ms).
 async function waitForText(page, selector, text, ms = 8000) {
@@ -227,6 +256,11 @@ try {
   // ALWAYS answered here, never sent: a real Remove would delete sample data
   // someone added to the dev site on purpose.
   let statusReply = null;
+  // I5r (#738): GET /api/deploy/stream is answered with this when set
+  let streamReply = null;
+  const streamRequests = [];
+  // I5r: answer this many GET /api/deploy/status with a 502, as nginx does during a restart
+  let statusDownFor = 0;
   let seedStatusReply = null;
   let olderListReply = null;
   const seedRequests = [];
@@ -239,6 +273,12 @@ try {
   // so the card does not depend on GitHub; every request to it is recorded
   let aiLabGithubReply = null;
   const aiLabGithubRequests = [];
+  // I14 (#695): GET /api/ai-lab/dependabot is answered with this { status, body } when
+  // set, so stubbed alerts never reach GitHub; with it null the real route answers
+  // (dev has no GITHUB_READ_TOKEN, so it says "not set" without asking GitHub).
+  // Every request to it is recorded.
+  let dependabotReply = null;
+  const dependabotRequests = [];
   // I5h (#606, #534): GET /api/stats/jobs and /api/stats/storage are answered
   // with these when set (read-only routes; real data is used otherwise)
   let statsJobsReply = null;
@@ -260,6 +300,13 @@ try {
   // it goes to the server, which must answer 401 (nothing can start).
   let aiDraftsRunReply = null;
   const aiDraftsRunRequests = [];
+  // I5l (#703): POST /api/ai-blog/generate WITH a login is ALWAYS answered here
+  // (409 unless set), never sent: a real Generate with AI would call the AI
+  // model on every dev deploy. GET /api/ai-blog/generate/:jobId is answered
+  // with aiGenPollReply when set (an object, or a function returning one).
+  let aiGenStartReply = null;
+  let aiGenPollReply = null;
+  const aiGenRequests = [];
   // I5j (#682): GET /api/ai-blog/all (the admin AI Dev Blog list) is answered
   // with this when set (read-only route; real data is used otherwise)
   let aiBlogAllReply = null;
@@ -267,6 +314,13 @@ try {
   page.on('request', (req) => {
     const aiLabPath = new URL(req.url()).pathname.replace(/\/+$/, '');
     if (aiLabPath.startsWith('/api/ai-lab/')) {
+      if (aiLabPath === '/api/ai-lab/dependabot') {
+        dependabotRequests.push({ method: req.method(), url: req.url(), body: req.postData() || '' });
+        if (dependabotReply) {
+          req.respond({ status: dependabotReply.status, contentType: 'application/json', body: JSON.stringify(dependabotReply.body) });
+          return;
+        }
+      }
       if (aiLabPath === '/api/ai-lab/github') {
         aiLabGithubRequests.push({ method: req.method(), url: req.url(), body: req.postData() || '' });
         if (aiLabGithubReply) {
@@ -293,6 +347,17 @@ try {
       aiDraftsRunRequests.push({ method: req.method() });
       const reply = aiDraftsRunReply || { status: 409, body: { error: 'A drafts run is already in progress. Wait for it to finish.' } };
       req.respond({ status: reply.status, contentType: 'application/json', body: JSON.stringify(reply.body) });
+      return;
+    }
+    if (reqPath === '/api/ai-blog/generate' && req.headers().authorization) {
+      aiGenRequests.push({ method: req.method(), body: req.postData() || '' });
+      const reply = aiGenStartReply || { status: 409, body: { error: 'A draft is already being generated. Wait for it to finish.' } };
+      req.respond({ status: reply.status, contentType: 'application/json', body: JSON.stringify(reply.body) });
+      return;
+    }
+    if (aiGenPollReply && reqPath.startsWith('/api/ai-blog/generate/')) {
+      const reply = typeof aiGenPollReply === 'function' ? aiGenPollReply() : aiGenPollReply;
+      req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(reply) });
       return;
     }
     if (reqPath === '/api/ai-blog/schedule') {
@@ -333,8 +398,19 @@ try {
       req.respond(branchesReply);
       return;
     }
+    if (statusDownFor > 0 && req.method() === 'GET' && reqPath === '/api/deploy/status') {
+      statusDownFor--;
+      req.respond({ status: 502, contentType: 'text/html', body: '<h1>502 Bad Gateway</h1>' });
+      return;
+    }
     if (statusReply && req.method() === 'GET' && reqPath === '/api/deploy/status') {
       req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(statusReply) });
+      return;
+    }
+    if (streamReply && req.method() === 'GET' && reqPath === '/api/deploy/stream') {
+      streamRequests.push(req.url());
+      // A promise holds the reply back, so I5r can look at the page mid-run
+      Promise.resolve(streamReply).then((reply) => req.respond(reply)).catch(() => {});
       return;
     }
     if (reqPath === '/api/dev/seed' || reqPath === '/api/dev/seed/older-copies') {
@@ -361,6 +437,21 @@ try {
     }
     req.continue();
   });
+
+  // This suite runs during a deploy, so the real status names that deploy as the
+  // active run (#738): the Deploy page would follow it and keep Deploy disabled.
+  // Hide every active run except I5r's own.
+  const ACTIVE_RUN_ID = '00000000-0000-4000-8000-000000000738';
+  await page.evaluateOnNewDocument((testRunId) => {
+    const realFetch = window.fetch;
+    window.fetch = async (...args) => {
+      const res = await realFetch(...args);
+      if (!res.ok || !String(args[0]).endsWith('/deploy/status')) return res;
+      const body = await res.json();
+      if (body.active_run?.run_id !== testRunId) body.active_run = null;
+      return new Response(JSON.stringify(body), { status: res.status, headers: { 'Content-Type': 'application/json' } });
+    };
+  }, ACTIVE_RUN_ID);
 
   // Collect console errors and unhandled JS exceptions for smoke checks (#397).
   const consoleErrors = [];
@@ -746,6 +837,67 @@ try {
     interact('Rollback buttons follow the deploy branch', false, e.message);
   }
 
+  // ── I5r: a deploy in progress comes back after a refresh (#738) ──────────
+  console.log('\n🔄 I5r — a deploy in progress is shown again (status and stream intercepted)');
+  try {
+    const live = await page.evaluate(async (token) => {
+      const r = await fetch('/api/deploy/status', { headers: { Authorization: `Bearer ${token}` } });
+      return r.json();
+    }, testToken);
+    const run = { run_id: ACTIVE_RUN_ID, state: 'running', kind: 'deploy', branch: 'feature/x', started_at: '2026-12-27 14:01:25' };
+    const openWith = async (active_run, stream) => {
+      statusReply = { ...live, can_deploy: true, daemon: { running: true, heartbeat_age_seconds: 3, reason: 'ok' }, active_run };
+      streamReply = stream;
+      streamRequests.length = 0;
+      await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await page.waitForSelector('#commit-list .commit-row', { timeout: 8000 });
+    };
+    const view = () => page.evaluate(() => ({
+      message:  document.getElementById('deploy-message').textContent,
+      output:   document.getElementById('deploy-output').textContent,
+      shown:    !document.getElementById('deploy-output').classList.contains('hidden'),
+      disabled: document.getElementById('deploy-btn').disabled,
+    }));
+
+    await openWith(run, sse({ type: 'line', text: 'building the image' }, { type: 'done', status: 'rolled_back' }));
+    await page.waitForFunction(() => /rolled back/.test(document.getElementById('deploy-message').textContent), { timeout: 8000 });
+    let v = await view();
+    interact('Active run — its output and outcome are shown after a refresh',
+      v.shown && v.output.includes('building the image') && !v.disabled && streamRequests.length === 1 && streamRequests[0].endsWith(`runId=${ACTIVE_RUN_ID}`),
+      JSON.stringify({ ...v, streamRequests }));
+
+    // Still going: the stream request is left unanswered while the page is checked
+    let answer;
+    const held = new Promise((resolve) => { answer = resolve; });
+    statusReply = { ...statusReply, active_run: { ...run, state: 'queued' } };
+    streamReply = held;
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+    await page.waitForFunction(() => /waiting to start/.test(document.getElementById('deploy-message').textContent), { timeout: 8000 });
+    await page.waitForSelector('#commit-list .commit-row .commit-sha', { timeout: 8000 });
+    v = await view();
+    const rollbackOpen = await page.$$eval('#commit-list .rollback-btn:not([disabled])', (els) => els.length);
+    interact('Active run — while it waits or runs, Deploy and Roll back are disabled',
+      v.disabled && rollbackOpen === 0 && v.message.includes('feature/x'), JSON.stringify({ ...v, rollbackOpen }));
+    answer(sse({ type: 'done', status: 'ok' }));
+    await page.waitForFunction(() => /Deploy complete/.test(document.getElementById('deploy-message').textContent), { timeout: 8000 });
+    await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
+
+    statusDownFor = 2;
+    await openWith(run, sse({ type: 'done', status: 'ok' }));
+    await page.waitForFunction(() => /Deploy complete/.test(document.getElementById('deploy-message').textContent), { timeout: 10000 });
+    interact('Active run — a page opened while the backend restarts waits, then follows the run', statusDownFor === 0 && streamRequests.length === 1, JSON.stringify(streamRequests));
+
+    await openWith(null, sse({ type: 'done', status: 'ok' }));
+    v = await view();
+    interact('No active run — the page opens as usual, nothing is followed', !v.shown && !v.disabled && v.message === '' && streamRequests.length === 0, JSON.stringify({ ...v, streamRequests }));
+  } catch (e) {
+    interact('Active run — a deploy in progress is shown after a refresh', false, e.message);
+  } finally {
+    statusReply = null;
+    streamReply = null;
+    statusDownFor = 0;
+  }
+
   // ── I5d: no branch list still loads the commit browser (#629 review) ─────
   // GET /deploy/branches is answered with a 429 by the interception above.
   console.log('\n🌿 I5d — branch list unavailable falls back to the deploy branch');
@@ -785,7 +937,7 @@ try {
       return r.json();
     }, testToken);
     const isProd = realStatus.env === 'prod';
-    const expectedOptions = isProd ? ['dry_run'] : ['seed', 'dry_run', 'skip_regression', 'install_host_scripts'];
+    const expectedOptions = isProd ? ['dry_run'] : ['seed', 'dry_run', 'skip_regression', 'skip_vitest', 'skip_browser', 'install_host_scripts'];
     interact(`Deploy options — the backend offers ${expectedOptions.join(', ')} on ${realStatus.env}, and says whether the daemon applies them`,
       JSON.stringify(realStatus.deploy_options) === JSON.stringify(expectedOptions)
         && ['ok', 'missing', 'old-daemon', 'stale'].includes(realStatus.options_reason),
@@ -841,7 +993,18 @@ try {
       interact('Install host scripts — the request carries only the branch and { install_host_scripts: true }',
         JSON.stringify(hostSent) === JSON.stringify({ branch: branchShown, options: { install_host_scripts: true } }), JSON.stringify(hostSent));
 
-      // A #616 daemon (no options= line) knows only the first three: just this toggle is greyed out, with why
+      // #742: skipping tests is said in the confirm
+      await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
+      await page.click('#deploy-options input[name="skip_browser"]');
+      deployRequests.length = 0;
+      await page.$eval('#deploy-message', el => { el.textContent = ''; });
+      await page.click('#deploy-btn');
+      await page.waitForFunction(() => document.getElementById('deploy-message')?.textContent.trim().length > 0, { timeout: 10000 });
+      interact('Skip browser tests — the confirm says what it means, and only that option is sent',
+        /Options: skip browser tests\./.test(lastDialog) && /later failed deploy will not roll back to it/.test(lastDialog)
+          && JSON.stringify(JSON.parse(deployRequests[0]).options) === JSON.stringify({ skip_browser: true }), JSON.stringify({ lastDialog, sent: deployRequests[0] }));
+
+      // A #616 daemon (no options= line) knows only the first three: newer toggles are greyed out, with why
       statusReply = { ...realStatus, can_deploy: true, options_supported: true, options_reason: 'ok', daemon_options: ['seed', 'dry_run', 'skip_regression'] };
       await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
       await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
@@ -850,8 +1013,8 @@ try {
         others: ['seed', 'dry_run', 'skip_regression'].every(n => !document.querySelector(`#deploy-options input[name="${n}"]`).disabled),
         hint:   document.getElementById('deploy-options-hint').textContent,
       }));
-      interact('Install host scripts — an older daemon greys out only this toggle, and says why',
-        legacy.host && legacy.others && /too old for: install host scripts/.test(legacy.hint), JSON.stringify(legacy));
+      interact('Install host scripts — an older daemon greys out only the newer toggles, and says why',
+        legacy.host && legacy.others && /too old for: skip backend tests, skip browser tests, install host scripts/.test(legacy.hint), JSON.stringify(legacy));
     }
 
     // #652: the host scripts install record — a warning while it isn't main
@@ -1273,6 +1436,66 @@ try {
     aiDraftsRunReply = null;
   }
 
+  // ── I5l: Generate with AI starts a job and polls (#703) ──────────────────
+  // Generate with a login is ALWAYS answered by the interceptor (see above):
+  // the E2E runs on every dev deploy and must never call the AI model. The
+  // route itself (202 / running / done / failed / 409 / 401 / 404 / expiry)
+  // is covered by tests/routes/ai-blog-generate.test.js. One real request is
+  // sent: without a login, which the server must refuse (401).
+  console.log('\n✨ I5l — Generate with AI (start and poll intercepted)');
+  const genState = () => page.evaluate(() => ({
+    btnText: document.getElementById('ai-blog-gen-btn')?.textContent || '',
+    btnDisabled: document.getElementById('ai-blog-gen-btn')?.disabled,
+    message: document.getElementById('ai-blog-gen-message')?.textContent || '',
+    messageColor: document.getElementById('ai-blog-gen-message')?.style.color || '',
+    title: document.getElementById('ai-blog-title')?.value || '',
+    body: document.getElementById('ai-blog-body')?.value || '',
+  }));
+  try {
+    await page.goto(`${baseUrl}/admin/ai-blog.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    await page.waitForFunction(() => { const b = document.getElementById('ai-blog-gen-btn'); return b && !b.disabled; }, { timeout: 10000 });
+
+    // The real route without a login: refused, nothing generated
+    const unauthStatus = await page.evaluate(async () => (await fetch('/api/ai-blog/generate', { method: 'POST' })).status);
+    smoke('Generate with AI (real) — POST /api/ai-blog/generate without a login is 401', unauthStatus === 401, `status ${unauthStatus}`);
+
+    // Started (202): working state, then the poll says done and the form fills
+    let genPolls = 0;
+    aiGenStartReply = { status: 202, body: { jobId: 'e2e-gen-0001', status: 'running' } };
+    aiGenPollReply = () => (++genPolls === 1 ? { status: 'running', startedAt: '2027-01-14T10:00:00.000Z' }
+      : { status: 'done', title: 'Day 3 — E2E generated', body_markdown: '_E2E generated body._', dayNumber: 3, provider: 'ollama' });
+    await page.$eval('#ai-blog-gen-context', (el) => { el.value = 'e2e context'; });
+    const sentBefore = aiGenRequests.length;
+    await page.click('#ai-blog-gen-btn');
+    await waitForText(page, '#ai-blog-gen-message', 'Generating');
+    const working = await genState();
+    interact('Generate with AI — shows it is working and disables the button while it runs',
+      working.btnDisabled === true && /Generating/.test(working.btnText), JSON.stringify(working));
+    let sent = null;
+    try { sent = JSON.parse(aiGenRequests.at(-1)?.body || 'null'); } catch { /* reported below */ }
+    interact('Generate with AI — sends POST { context } (intercepted, not sent)',
+      aiGenRequests.length === sentBefore + 1 && aiGenRequests.at(-1).method === 'POST' && sent?.context === 'e2e context', JSON.stringify(aiGenRequests.at(-1)));
+    await waitForText(page, '#ai-blog-gen-message', 'Draft generated', 20000);
+    const filled = await genState();
+    interact('Generate with AI — when the poll says done, the title and body fill and the button comes back',
+      filled.title === 'Day 3 — E2E generated' && filled.body === '_E2E generated body._' && filled.btnDisabled === false && filled.btnText === 'Generate with AI' && genPolls >= 2,
+      JSON.stringify({ ...filled, genPolls }));
+
+    // Failed: the reason is shown in red
+    genPolls = 0;
+    aiGenPollReply = () => (++genPolls === 1 ? { status: 'running' }
+      : { status: 'failed', reason: 'AI generation failed — upstream API error.', code: 502 });
+    await page.click('#ai-blog-gen-btn');
+    await waitForText(page, '#ai-blog-gen-message', 'upstream API error', 20000);
+    const failed = await genState();
+    interact('Generate with AI — a failed job shows the reason in red', /error/.test(failed.messageColor) && failed.btnDisabled === false, JSON.stringify(failed));
+  } catch (e) {
+    interact('Generate with AI — start and poll', false, e.message);
+  } finally {
+    aiGenStartReply = null;
+    aiGenPollReply = null;
+  }
+
   // ── I5j: AI Dev Blog list shows a text preview per post (#682) ─────────────
   // The list is stubbed: a draft with a Markdown excerpt, and one whose excerpt
   // is hostile HTML, which must render as text.
@@ -1323,8 +1546,9 @@ try {
       configured: true,
       daemon: { online: true, reason: 'ok', age_seconds: 3 },
       mode: 'remote',
-      session: { name: 'claude', running: true, windows: ['main', 'r-11111111', 'n-1224-151226'],
-        window_list: [{ id: '@0', name: 'main' }, { id: '@4', name: 'r-11111111' }, { id: '@5', name: 'n-1224-151226' }] },
+      session: { name: 'claude', running: true, windows: ['main', 'r-11111111', 'n-1224-151226', 'n-1227-101552'],
+        window_list: [{ id: '@0', name: 'main' }, { id: '@4', name: 'r-11111111' }, { id: '@5', name: 'n-1224-151226' },
+          { id: '@6', name: 'n-1227-101552', session_id: '11111111-2222-4333-8444-555555555555' }] },
       remote_control: true,
       recent: [{
         id: '11111111-2222-4333-8444-555555555555',
@@ -1511,6 +1735,7 @@ try {
     interact('AI Lab — open windows listed with what they hold (resumed title escaped, new, main)',
       wins.imgs === 0 && JSON.stringify(wins.rows) === JSON.stringify([
         ['main', 'Main window'], ['r-11111111', 'Resumed: <img src=x onerror=alert(1)>'], ['n-1224-151226', 'New conversation (started 24/12 15:12)'],
+        ['n-1227-101552', 'New: <img src=x onerror=alert(1)>'],
       ]), JSON.stringify(wins));
     aiLabRequests.length = 0;
     lastDialog = '';
@@ -1566,6 +1791,150 @@ try {
     interact('AI Lab — page works', false, e.message);
   } finally {
     aiLabStatusReply = null;
+    aiLabGithubReply = null;
+  }
+
+  // ── I14: AI Lab Security alerts card (#695) ──────────────────────────────
+  // First the real route (dev has no GITHUB_READ_TOKEN: "not set", GitHub never
+  // asked), then stubbed replies, answered above and never sent to GitHub.
+  console.log('\n🛡 I14 — AI Lab Security alerts card (Dependabot)');
+  try {
+    const DEPENDABOT_TEXT = {
+      no_token:  'GITHUB_READ_TOKEN is not set',
+      no_access: 'The token cannot read Dependabot alerts',
+      empty:     'No open Dependabot alerts.',
+    };
+    const readDependabot = () => page.evaluate(() => {
+      const card = document.getElementById('ai-lab-dependabot-card');
+      const stateEl = document.getElementById('ai-lab-dependabot-state');
+      const table = document.getElementById('ai-lab-dependabot-table');
+      return {
+        title:   card?.querySelector('h2.admin-card-title')?.textContent.trim(),
+        counts:  document.getElementById('ai-lab-dependabot-counts')?.textContent,
+        meta:    document.getElementById('ai-lab-dependabot-meta')?.textContent,
+        state:   stateEl && !stateEl.classList.contains('hidden') ? stateEl.textContent : '',
+        error:   document.getElementById('ai-lab-dependabot-error')?.textContent,
+        tableShown: Boolean(table && !table.classList.contains('hidden')),
+        limitedShown: !document.getElementById('ai-lab-dependabot-limited')?.classList.contains('hidden'),
+        rows: [...document.querySelectorAll('#ai-lab-dependabot-table tbody tr')].map(tr => [...tr.cells].map(td => td.textContent.trim())),
+        links: [...document.querySelectorAll('#ai-lab-dependabot-table tbody tr')].map(tr => {
+          const a = tr.querySelector('a');
+          return a ? { href: a.getAttribute('href'), rel: a.getAttribute('rel'), target: a.getAttribute('target') } : null;
+        }),
+        badges: [...document.querySelectorAll('#ai-lab-dependabot-table tbody .activity-badge')].map(b => b.className),
+        imgs:    card ? card.querySelectorAll('img').length : -1,
+        scripts: card ? card.querySelectorAll('script').length : -1,
+      };
+    });
+    const waitRendered = () => page.waitForFunction(() => {
+      const meta = document.getElementById('ai-lab-dependabot-meta')?.textContent;
+      const btn = document.getElementById('ai-lab-dependabot-refresh');
+      return meta !== 'Loading…' && btn && !btn.disabled;
+    }, { timeout: 15000 });
+
+    // The GitHub card on the same page is stubbed, so this block spends none of the
+    // unauthenticated GitHub budget the public homepage widget shares
+    aiLabGithubReply = { status: 200, body: { repo: 'AndyRKeys/MyPortfolioSite', authenticated: true, fetchedAt: new Date().toISOString(),
+      partial: false, rateLimited: false, issuesLimited: false, detailsLimited: false, issues: [], pulls: [] } };
+
+    // Real route: whatever the server answers, the card shows that state
+    dependabotReply = null;
+    dependabotRequests.length = 0;
+    consoleErrors.length = 0;
+    const realResponse = page.waitForResponse(r => new URL(r.url()).pathname === '/api/ai-lab/dependabot', { timeout: 20000 });
+    await page.goto(`${baseUrl}/admin/ai-lab.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    const realRes = await realResponse;
+    const realBody = await realRes.json().catch(() => ({}));
+    await waitRendered();
+    const real = await readDependabot();
+    const realReq = dependabotRequests[0];
+    interact('Security alerts — the card is on the AI Lab page',
+      real.title?.startsWith('Security alerts (Dependabot)'), JSON.stringify(real));
+    interact('Security alerts — the page sends a plain GET with no body or query string',
+      dependabotRequests.length >= 1 && realReq.method === 'GET' && realReq.body === '' && new URL(realReq.url).search === '', JSON.stringify(dependabotRequests));
+    let realOk;
+    if (realRes.status() !== 200) realOk = real.error.length > 0;
+    else if (realBody.state === 'no_token') realOk = real.state.includes(DEPENDABOT_TEXT.no_token) && !real.tableShown;
+    else if (realBody.state === 'no_access') realOk = real.state.includes(DEPENDABOT_TEXT.no_access) && !real.tableShown;
+    else if (realBody.state === 'ok') realOk = realBody.total === 0 ? real.state === DEPENDABOT_TEXT.empty : real.rows.length === realBody.alerts.length;
+    interact(`Security alerts — real route (HTTP ${realRes.status()}, state ${realBody.state ?? '—'}) renders that state`,
+      realOk === true, JSON.stringify({ status: realRes.status(), state: realBody.state, real }));
+    const dependabotErrors = consoleErrors.filter(e => !e.includes('zlib') && !e.includes('502'));
+    interact('Security alerts — no console errors on load', dependabotErrors.length === 0, dependabotErrors.join('; '));
+
+    // Stubbed alerts: hostile text escaped, sorted rows kept in order, GitHub-only links
+    const ALERT_URL = 'https://github.com/AndyRKeys/MyPortfolioSite/security/dependabot/9001';
+    dependabotReply = { status: 200, body: {
+      repo: 'AndyRKeys/MyPortfolioSite', state: 'ok', fetchedAt: new Date().toISOString(),
+      total: 3, limited: true, cached: false,
+      counts: { critical: 1, high: 0, medium: 2, low: 0, unknown: 0 },
+      alerts: [
+        { number: 9001, severity: 'critical', package: '<img src=x onerror=alert(1)>', ecosystem: 'npm', scope: 'runtime',
+          manifest: 'backend/package-lock.json', summary: '<script>alert(2)</script> bad', ghsaId: 'GHSA-e2e0-0000-0001',
+          cveId: 'CVE-2026-9001', fixedIn: null, createdAt: new Date().toISOString(), url: ALERT_URL },
+        { number: 9002, severity: 'medium', package: '@vitest/mocker', ecosystem: 'npm', scope: 'development',
+          manifest: 'backend/package-lock.json', summary: 'Code injection', ghsaId: 'GHSA-e2e0-0000-0002',
+          cveId: null, fixedIn: '4.1.12', createdAt: new Date().toISOString(), url: 'https://github.com/AndyRKeys/MyPortfolioSite/security/dependabot/9002' },
+        { number: 9003, severity: 'medium', package: 'left-pad', ecosystem: 'npm', scope: null,
+          manifest: 'package-lock.json', summary: 'Not a GitHub link', ghsaId: null,
+          cveId: null, fixedIn: '2.0.0', createdAt: new Date().toISOString(), url: 'https://evil.example/alert' },
+      ],
+    } };
+    await page.click('#ai-lab-dependabot-refresh');
+    await page.waitForSelector('#ai-lab-dependabot-table tbody tr', { timeout: 8000 });
+    const stub = await readDependabot();
+    const [crit, med, plain] = stub.rows;
+    interact('Security alerts — heading shows the counts by severity',
+      stub.counts === '— 1 critical · 2 medium', JSON.stringify(stub.counts));
+    interact('Security alerts — package and advisory text are escaped (no element created)',
+      stub.imgs === 0 && stub.scripts === 0 && crit?.[1] === '<img src=x onerror=alert(1)> (npm)' && crit?.[4].startsWith('<script>alert(2)</script> bad'), JSON.stringify(crit));
+    interact('Security alerts — rows in the server order, severity badges, critical marked',
+      stub.rows.length === 3 && crit?.[0] === 'critical' && med?.[0] === 'medium' && stub.badges[0].includes('dependabot-critical'), JSON.stringify({ rows: stub.rows, badges: stub.badges }));
+    interact('Security alerts — dependency scope, manifest, ids and fixed version in words',
+      crit?.[2] === 'Runtime' && med?.[2] === 'Development' && plain?.[2] === '—' && crit?.[3] === 'backend/package-lock.json'
+        && crit?.[4].includes('GHSA-e2e0-0000-0001 · CVE-2026-9001') && crit?.[5] === 'no fix yet' && med?.[5] === '4.1.12', JSON.stringify(stub.rows));
+    interact('Security alerts — advisory links to the alert on GitHub in a new tab with noopener',
+      stub.links[0]?.href === ALERT_URL && (stub.links[0]?.rel || '').includes('noopener') && stub.links[0]?.target === '_blank', JSON.stringify(stub.links));
+    interact('Security alerts — a non-GitHub url is plain text, never a link',
+      stub.links[2] === null && plain?.[4] === 'Not a GitHub link', JSON.stringify(stub.links));
+    interact('Security alerts — a full page says only the first 100 are shown',
+      stub.limitedShown === true, JSON.stringify(stub));
+
+    // No open alerts: says so plainly
+    dependabotReply = { status: 200, body: { ...dependabotReply.body, total: 0, limited: false, counts: { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }, alerts: [] } };
+    await page.click('#ai-lab-dependabot-refresh');
+    await page.waitForFunction(() => document.getElementById('ai-lab-dependabot-table').classList.contains('hidden'), { timeout: 8000 }).catch(() => {});
+    const none = await readDependabot();
+    interact('Security alerts — no open alerts: says so, counts "none open", no table',
+      none.state === DEPENDABOT_TEXT.empty && none.counts === '— none open' && !none.tableShown && !none.limitedShown, JSON.stringify(none));
+
+    // Token without the permission (GitHub 403/404)
+    dependabotReply = { status: 200, body: { repo: 'AndyRKeys/MyPortfolioSite', state: 'no_access', githubStatus: 403, fetchedAt: new Date().toISOString(),
+      total: 0, limited: false, counts: { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }, alerts: [], cached: false } };
+    await page.click('#ai-lab-dependabot-refresh');
+    await page.waitForFunction((t) => document.getElementById('ai-lab-dependabot-state').textContent.includes(t), { timeout: 8000 }, DEPENDABOT_TEXT.no_access).catch(() => {});
+    const noAccess = await readDependabot();
+    interact('Security alerts — token lacks the permission: says so, no table',
+      noAccess.state.includes(DEPENDABOT_TEXT.no_access) && noAccess.state.includes('Dependabot alerts: read-only') && !noAccess.tableShown && noAccess.counts === '', JSON.stringify(noAccess));
+
+    // GitHub unavailable: Refresh shows the server's reason; the rest of the page still works
+    dependabotReply = { status: 502, body: { error: 'Could not reach GitHub (HTTP 503)' } };
+    await page.click('#ai-lab-dependabot-refresh');
+    await page.waitForFunction(() => document.getElementById('ai-lab-dependabot-error').textContent.includes('HTTP 503'), { timeout: 8000 }).catch(() => {});
+    const failed = await page.evaluate(() => ({
+      error: document.getElementById('ai-lab-dependabot-error').textContent,
+      wake:  Boolean(document.getElementById('ai-lab-wake-btn')),
+      refreshEnabled: !document.getElementById('ai-lab-dependabot-refresh').disabled,
+    }));
+    interact('Security alerts — 502: shows the server reason, Refresh usable again',
+      failed.error === 'Could not reach GitHub (HTTP 503)' && failed.refreshEnabled && failed.wake, JSON.stringify(failed));
+
+    // Leave the page so the AI Lab status poll stops
+    await page.goto(`${baseUrl}/admin/`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+  } catch (e) {
+    interact('Security alerts card', false, e.message);
+  } finally {
+    dependabotReply = null;
     aiLabGithubReply = null;
   }
 
@@ -2138,6 +2507,582 @@ try {
     interact('Workspace routine — deleted', true);
   } catch (e) {
     interact('Workspace routine', false, e.message);
+  }
+
+  // ── I13: installable app — the service worker on admin pages (#549) ─────
+  // After every admin page above ran with the worker active: it controls the
+  // admin, keeps one cache named portfolio-<version>, and that cache holds no
+  // admin page and no API response outside the public allow-list. Headless
+  // Chrome fires no beforeinstallprompt, so the Install app button stays hidden.
+  console.log('\n📲 I13 — installable app: service worker and caches');
+  try {
+    consoleErrors.length = 0;
+    for (const path of ['/admin/', '/admin/posts.html', '/admin/workspace/tasks.html']) {
+      await page.goto(`${baseUrl}${path}`, { waitUntil: 'networkidle0', timeout: 20000 });
+    }
+    const controlled = await page.waitForFunction(
+      () => Boolean(navigator.serviceWorker && navigator.serviceWorker.controller), { timeout: 10000 },
+    ).then(() => true).catch(() => false);
+    interact('Installable app — the service worker controls the admin', controlled);
+
+    await page.addScriptTag({ url: `${baseUrl}/resources/js/sw-rules.js` });
+    const cacheState = await page.evaluate(async () => {
+      const keys = await caches.keys();
+      const urls = [];
+      for (const name of keys) {
+        for (const req of await (await caches.open(name)).keys()) urls.push(req.url);
+      }
+      const origin = location.origin;
+      const forbidden = urls.filter((url) => {
+        const path = new URL(url).pathname;
+        if (path === '/admin' || path.startsWith('/admin/')) return true;
+        if (path.startsWith('/api/')) return PortfolioSw.classify({ method: 'GET', url, origin }) !== 'public-api';
+        return false;
+      });
+      return { keys, count: urls.length, forbidden };
+    });
+    interact('Installable app — exactly one cache, named portfolio-<version>',
+      cacheState.keys.length === 1 && cacheState.keys[0].startsWith('portfolio-'), JSON.stringify(cacheState.keys));
+    interact('Installable app — no admin page or non-public API response is cached',
+      cacheState.forbidden.length === 0, `${cacheState.forbidden.length} of ${cacheState.count}: ${cacheState.forbidden.slice(0, 5).join(', ')}`);
+
+    // The dashboard has no install button: it lives on Settings → This device
+    await page.goto(`${baseUrl}/admin/`, { waitUntil: 'networkidle0', timeout: 20000 });
+    interact('Installable app — the dashboard has no install button',
+      await page.$('#install-app-btn') === null);
+
+    const INSTALL_TEXT = {
+      installed: "Installed — you're using the app.",
+      ready: 'Ready to install on this device.',
+      dismissed: "Not installed — you can install it from Chrome's menu.",
+      unavailable: "To install, open this page in Chrome on your phone, or use your browser's Install option.",
+    };
+    const readCard = () => page.evaluate(() => {
+      const card = document.getElementById('device-card');
+      const btn = document.getElementById('install-app-btn');
+      return {
+        title: card && card.querySelector('h2.admin-card-title')?.textContent.trim(),
+        status: document.getElementById('install-status')?.textContent.trim(),
+        buttonShown: Boolean(btn && !btn.hidden && btn.offsetParent !== null),
+      };
+    });
+    // Headless Chrome fires no beforeinstallprompt: the card explains how to install
+    await page.goto(`${baseUrl}/admin/settings.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+    const idle = await readCard();
+    interact('Installable app — Settings has the This device card, with no offer the install hint and no button',
+      idle.title === 'This device' && idle.status === INSTALL_TEXT.unavailable && !idle.buttonShown, JSON.stringify(idle));
+
+    // A stand-in for the browser's install offer (outcome given per run)
+    const offerInstall = (outcome) => page.evaluate(async (outcome) => {
+      const event = new Event('beforeinstallprompt', { cancelable: true });
+      window.e2eInstallPrompts = 0;
+      event.prompt = () => { window.e2eInstallPrompts++; };
+      event.userChoice = Promise.resolve({ outcome });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    }, outcome);
+    const prevented = await offerInstall('dismissed');
+    const ready = await readCard();
+    await page.click('#install-app-btn');
+    await page.waitForFunction((t) => document.getElementById('install-status').textContent.trim() === t, { timeout: 3000 }, INSTALL_TEXT.dismissed).catch(() => {});
+    const dismissed = { ...(await readCard()), prompts: await page.evaluate(() => window.e2eInstallPrompts) };
+    interact('Installable app — an offer shows Install app; a click prompts once, then "Not installed" with no button',
+      prevented && ready.buttonShown && ready.status === INSTALL_TEXT.ready
+        && dismissed.prompts === 1 && !dismissed.buttonShown && dismissed.status === INSTALL_TEXT.dismissed,
+      JSON.stringify({ prevented, ready, dismissed }));
+
+    await offerInstall('accepted');
+    await page.click('#install-app-btn');
+    await page.waitForFunction((t) => document.getElementById('install-status').textContent.trim() === t, { timeout: 3000 }, INSTALL_TEXT.installed).catch(() => {});
+    const accepted = await readCard();
+    interact('Installable app — an accepted offer shows "Installed" with no button',
+      accepted.status === INSTALL_TEXT.installed && !accepted.buttonShown, JSON.stringify(accepted));
+    interact('Installable app — no console errors on the admin pages', consoleErrors.length === 0, consoleErrors.join('; '));
+  } catch (e) {
+    interact('Installable app', false, e.message);
+  }
+
+  // ── I15 (#549): push notifications. Its own page and request interception, so
+  // the shared handler above is not edited. POST /api/push/test is ALWAYS
+  // answered here (a real one would notify the owner's phone), and so is the
+  // switch's first save; the magic-link verify is answered too (a real one would
+  // raise a login alert). The stub device's push host, push.invalid, never resolves.
+  console.log('\n📣 I15 — push notifications');
+  {
+    const { createECDH, randomBytes, createHash } = await import('node:crypto');
+    // A fresh browser profile: the shared one is logged in by the blocks above,
+    // and (i) needs a logged-out start (first dev deploy of #711 failed on this).
+    // --ignore-certificate-errors is browser-wide, so the dev cert still passes.
+    const pushContext = await browser.createBrowserContext();
+    const pushPage = await pushContext.newPage();
+    const ecdh = createECDH('prime256v1'); ecdh.generateKeys();
+    const stub = {
+      endpoint: `https://push.invalid/e2e-${Date.now()}`,
+      keys: { p256dh: ecdh.getPublicKey().toString('base64url'), auth: randomBytes(16).toString('base64url') },
+    };
+    const stubHash = createHash('sha256').update(stub.endpoint, 'utf8').digest('hex').slice(0, 16);
+    const PUSH_TEXT = {
+      unsupported: "This browser can't receive notifications.",
+      notConfigured: "Push isn't set up on this server yet.",
+      denied: 'Notifications are blocked for this site. Allow them in the browser\'s site settings, then try again.',
+      off: 'Notifications are off on this device.',
+      on: 'Notifications are on for this device.',
+      removed: 'This device was removed from the list. Enable to turn notifications back on.',
+    };
+    const pushRequests = [];   // every /api/push/* request the page made: "METHOD path"
+    const passedTest = [];     // POST /api/push/test requests that reached the backend (must stay empty)
+    const settingsPuts = [];   // intercepted PUT bodies
+    let interceptSettingsPut = false;
+    const verifyBodies = [];
+    let auditStub = null;
+    const pushErrors = [];
+    const api = (method, path, body) => pushPage.evaluate(async ({ method, path, body }) => {
+      const res = await fetch(path, {
+        method, headers: { Authorization: `Bearer ${localStorage.getItem('adminToken')}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      let json = null;
+      try { json = await res.json(); } catch {}
+      return { status: res.status, cacheControl: res.headers.get('cache-control'), json };
+    }, { method, path, body });
+
+    try {
+      await pushPage.setRequestInterception(true);
+      pushPage.on('request', (req) => {
+        const url = new URL(req.url());
+        if (url.pathname.startsWith('/api/push/')) pushRequests.push(`${req.method()} ${url.pathname}`);
+        if (url.pathname === '/api/debug/errors') return req.respond({ status: 204, body: '' });
+        if (req.method() === 'POST' && url.pathname === '/api/push/test') {
+          return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({
+            status: 'sent', sent: 1, failed: 1, removed: 0,
+            results: [{ id: 'x', label: '<img src=x onerror=window.__pushXss=1>', result: 'failed', status: 500, reason: 'http-500' }],
+          }) });
+        }
+        if (interceptSettingsPut && req.method() === 'PUT' && url.pathname === '/api/push/settings') {
+          settingsPuts.push(req.postData() || '');
+          const body = JSON.parse(req.postData() || '{}');
+          return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ loginAlerts: body.loginAlerts, source: 'db' }) });
+        }
+        if (req.method() === 'POST' && url.pathname === '/api/auth/email/verify') {
+          verifyBodies.push(req.postData() || '');
+          return req.respond({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'Invalid or expired link' }) });
+        }
+        if (auditStub && req.method() === 'GET' && url.pathname === '/api/audit') {
+          return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(auditStub) });
+        }
+        if (req.method() === 'POST' && url.pathname === '/api/push/test') passedTest.push(url.pathname);
+        req.continue();
+      });
+      pushPage.on('console', (msg) => { if (msg.type() === 'error') pushErrors.push(msg.text()); });
+      pushPage.on('pageerror', (err) => pushErrors.push(err.message));
+      pushPage.on('dialog', async (d) => { await d.accept(); });
+
+      // (i) Return to the page after login: first with no token
+      await pushPage.goto(`${baseUrl}/admin/settings.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await pushPage.waitForFunction(() => location.pathname === '/login/', { timeout: 8000 }).catch(() => {});
+      const loginUrl = new URL(pushPage.url());
+      interact('Push I15 (i) — a logged-out admin page goes to /login/?next=<that page>',
+        loginUrl.pathname === '/login/' && loginUrl.search === '?next=%2Fadmin%2Fsettings.html', pushPage.url());
+
+      // The magic link is unaffected (fragment, then the legacy query form)
+      await pushPage.goto(`${baseUrl}/login/#token=e2e-not-a-token`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await pushPage.waitForFunction(() => /Invalid or expired link/.test(document.getElementById('verify-status')?.textContent || ''), { timeout: 8000 }).catch(() => {});
+      const frag = { url: pushPage.url(), status: await pushPage.$eval('#verify-status', (e) => e.textContent.trim()).catch(() => '') };
+      interact('Push I15 (i) — #token= is still sent in the body, cleared from the address bar, and an error shown',
+        verifyBodies[0] === JSON.stringify({ token: 'e2e-not-a-token' }) && !frag.url.includes('e2e-not-a-token') && /Invalid or expired link/.test(frag.status),
+        JSON.stringify({ verifyBodies, frag }));
+      await pushPage.goto(`${baseUrl}/login/?token=e2e-not-a-token&next=/admin/posts.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await pushPage.waitForFunction(() => /Invalid or expired link/.test(document.getElementById('verify-status')?.textContent || ''), { timeout: 8000 }).catch(() => {});
+      interact('Push I15 (i) — the legacy ?token= is still sent and cleared from the address bar',
+        verifyBodies.length === 2 && verifyBodies[1] === JSON.stringify({ token: 'e2e-not-a-token' }) && !pushPage.url().includes('e2e-not-a-token'),
+        JSON.stringify({ verifyBodies, url: pushPage.url() }));
+
+      // Logged in: ?next= is followed for a same-origin path, refused for anything else
+      await pushPage.evaluate((t) => localStorage.setItem('adminToken', t), testToken);
+      await pushPage.goto(`${baseUrl}/login/?next=/admin/settings.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      interact('Push I15 (i) — /login/?next=/admin/settings.html lands on Settings when logged in',
+        new URL(pushPage.url()).pathname === '/admin/settings.html', pushPage.url());
+      const hostile = {};
+      // Final review C1: dot-segments that normalise to //host, sent encoded so they arrive as typed
+      const dotted = ['/.//evil.example', '/a/..//evil.example', '/%2e//evil.example', '/%2E%2E//evil.example', '/./\\evil.example'].map(encodeURIComponent);
+      for (const next of ['//evil.example', 'https://evil.example/', '%2F%5Cevil.example', 'javascript:alert(1)', ...dotted]) {
+        await pushPage.goto(`${baseUrl}/login/?next=${next}`, { waitUntil: 'networkidle0', timeout: 20000 });
+        const u = new URL(pushPage.url());
+        hostile[next] = `${u.origin === new URL(baseUrl).origin ? '' : u.origin}${u.pathname}`;
+      }
+      interact('Push I15 (i) — a hostile ?next= lands on /admin/ on this site',
+        Object.values(hostile).every((p) => p === '/admin/'), JSON.stringify(hostile));
+
+      // (a) Dashboard load: no subscription in headless Chrome → nothing registered
+      pushRequests.length = 0;
+      await pushPage.goto(`${baseUrl}/admin/`, { waitUntil: 'networkidle0', timeout: 20000 });
+      interact('Push I15 (a) — the dashboard registers nothing when this browser has no subscription',
+        !pushRequests.includes('POST /api/push/subscribe'), JSON.stringify(pushRequests));
+
+      // (b) Settings: the This device push status and the Notifications card
+      await pushPage.goto(`${baseUrl}/admin/settings.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await pushPage.waitForFunction(() => (document.getElementById('push-status')?.textContent || '').trim().length > 0, { timeout: 8000 }).catch(() => {});
+      const settingsView = await pushPage.evaluate(() => ({
+        inCard: Boolean(document.querySelector('#device-card #device-push #push-status')),
+        status: document.getElementById('push-status')?.textContent.trim(),
+        intro: document.querySelector('#notifications-card')?.textContent || '',
+      }));
+      interact('Push I15 (b) — Settings shows the push status in This device and the Notifications card',
+        settingsView.inCard && Object.values(PUSH_TEXT).includes(settingsView.status) && settingsView.intro.includes('These settings apply to every device.'),
+        JSON.stringify(settingsView));
+
+      // (c) Public key, real API
+      const pk = await api('GET', '/api/push/public-key');
+      interact('Push I15 (c) — GET /api/push/public-key answers, no-store, configured is a boolean',
+        pk.status === 200 && pk.cacheControl === 'no-store' && typeof pk.json?.configured === 'boolean', JSON.stringify(pk));
+
+      if (pk.json?.configured !== true) {
+        interact('Push I15 (d) — subscribe (push not configured on this site — set VAPID keys (RUNBOOK §15))', true);
+        interact('Push I15 (e) — remove (push not configured on this site — set VAPID keys (RUNBOOK §15))', true);
+      } else {
+        // (d) Subscribe, real API; the list shows the hash, never the endpoint or keys
+        const sub = await api('POST', '/api/push/subscribe', stub);
+        await pushPage.goto(`${baseUrl}/admin/settings.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+        await pushPage.waitForSelector('.push-device-row', { timeout: 8000 }).catch(() => {});
+        const rowId = await pushPage.$$eval('.push-device-row', (rows, h) => rows.find((r) => r.dataset.hash === h)?.dataset.id ?? null, stubHash);
+        const html = await pushPage.content();
+        interact('Push I15 (d) — a subscribed device is listed, with neither its endpoint nor its key in the page',
+          sub.status === 201 && Boolean(rowId) && !html.includes('push.invalid') && !html.includes(stub.keys.p256dh), JSON.stringify({ sub: sub.status, rowId }));
+
+        // (e) Remove through the UI
+        if (rowId) {
+          await pushPage.click(`.push-device-row[data-id="${rowId}"] .push-device-remove`);
+          await pushPage.waitForFunction((id) => !document.querySelector(`.push-device-row[data-id="${id}"]`), { timeout: 8000 }, rowId).catch(() => {});
+        }
+        const gone = await pushPage.$(`.push-device-row[data-id="${rowId}"]`) === null;
+        const listed = await api('GET', '/api/push/devices');
+        interact('Push I15 (e) — Remove takes the device off the page and the server',
+          Boolean(rowId) && gone && !(listed.json?.devices || []).some((d) => d.endpointHash === stubHash), JSON.stringify({ gone, n: listed.json?.devices?.length }));
+      }
+
+      // (f) Send test, intercepted: a hostile label never becomes markup
+      await pushPage.click('#push-test-btn');
+      await pushPage.waitForFunction(() => /Sent to/.test(document.getElementById('push-test-result')?.textContent || ''), { timeout: 8000 }).catch(() => {});
+      const testView = await pushPage.evaluate(() => ({
+        text: document.getElementById('push-test-result')?.textContent.trim(),
+        xss: window.__pushXss, imgs: document.querySelectorAll('#notifications-card img').length,
+      }));
+      interact('Push I15 (f) — Send test reports "Sent to 1 device, 1 failed"; nothing reaches the backend; a hostile label stays text',
+        testView.text === 'Sent to 1 device, 1 failed' && testView.xss === undefined && testView.imgs === 0 && passedTest.length === 0, JSON.stringify({ testView, passedTest }));
+
+      // (g) The switch: shows the real value; a change sends exactly { loginAlerts }
+      const real = await api('GET', '/api/push/settings');
+      const shown = await pushPage.$eval('#push-login-alerts', (el) => el.checked);
+      interact('Push I15 (g) — the Login alerts switch shows the saved value', typeof real.json?.loginAlerts === 'boolean' && shown === real.json.loginAlerts,
+        JSON.stringify({ real: real.json, shown }));
+      interceptSettingsPut = true;
+      const flip = await flipSwitch(pushPage, '#push-login-alerts');
+      interceptSettingsPut = false;
+      const restore = await api('PUT', '/api/push/settings', { loginAlerts: real.json?.loginAlerts });
+      interact('Push I15 (g) — a change sends exactly { loginAlerts: <new> }; the real value is put back unchanged',
+        settingsPuts.length === 1 && settingsPuts[0] === JSON.stringify({ loginAlerts: !real.json?.loginAlerts })
+          && restore.status === 200 && restore.json?.loginAlerts === real.json?.loginAlerts, JSON.stringify({ settingsPuts, flip, restore }));
+
+      // (j) The Activity page shows the full blocked address as text
+      auditStub = [{ id: 'p1', action: 'auth.login_blocked', entity_type: null, entity_id: null, ip: '203.0.113.7', created_at: new Date().toISOString(), username: null,
+        detail: { method: 'email_magic_link', reason: 'not_admin_email', email: 'a***@e***.com', email_full: '<img src=x onerror=window.__auditXss=1>@evil.example' } }];
+      await pushPage.goto(`${baseUrl}/admin/activity.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await pushPage.waitForFunction(() => /submitted/.test(document.getElementById('activity-tbody')?.textContent || ''), { timeout: 8000 }).catch(() => {});
+      const auditView = await pushPage.evaluate(() => ({
+        text: document.querySelector('#activity-tbody td.activity-detail')?.textContent || '',
+        imgs: document.querySelectorAll('#activity-tbody img').length, xss: window.__auditXss,
+      }));
+      interact('Push I15 (j) — Activity shows "submitted <full address>" as text, never markup',
+        auditView.text.includes('submitted <img src=x onerror=window.__auditXss=1>@evil.example') && auditView.imgs === 0 && auditView.xss === undefined,
+        JSON.stringify(auditView));
+      auditStub = null;
+
+      // (h) No console errors (the logged-out load's expected 401s are left out)
+      const realPushErrors = pushErrors.filter((e) => !e.includes('zlib') && !/401|Unauthorized/.test(e) && !/status of 400/.test(e));
+      interact('Push I15 (h) — no console errors on these pages', realPushErrors.length === 0, realPushErrors.join('; '));
+    } catch (e) {
+      interact('Push notifications (I15)', false, e.message);
+    } finally {
+      try {
+        const list = await api('GET', '/api/push/devices');
+        for (const d of list.json?.devices || []) {
+          if (d.endpointHash === stubHash) await api('DELETE', `/api/push/devices/${d.id}`);
+        }
+      } catch {}
+      await pushPage.close().catch(() => {});
+      await pushContext.close().catch(() => {});
+    }
+  }
+
+  // ── I17 (#714): the header logo and name link to the homepage ──────────────
+  // One admin page and one Workspace page, in the shared logged-in browser.
+  // The logo is the one link in the tab order (the name's link is hidden from
+  // the keyboard and screen readers), the first Tab reaches it with a visible
+  // focus ring, and Enter goes to the public homepage.
+  console.log('\n🏠 I17 — header home link');
+  try {
+    await page.setViewport({ width: 800, height: 600 });
+    for (const path of ['/admin/posts.html', '/admin/workspace/notes.html']) {
+      await page.goto(`${baseUrl}${path}`, { waitUntil: 'networkidle0', timeout: 20000 });
+      const header = await page.evaluate(() => {
+        const links = [...document.querySelectorAll('body > header a')].map((a) => ({
+          href: a.getAttribute('href'), text: a.textContent.trim(), tab: a.tabIndex, hidden: a.getAttribute('aria-hidden'),
+          heading: a.parentElement.tagName,
+        }));
+        const label = document.querySelector('.nav-toggle-label');
+        return { links, labelInLink: Boolean(label && label.closest('a')) };
+      });
+      const [logo, name] = header.links;
+      interact(`Header home link — ${path}: A|K and Andy | Keys link to /, only A|K in the tab order`,
+        header.links.length === 2 && logo.href === '/' && logo.text === 'A|K' && logo.heading === 'H1' && logo.tab === 0 && logo.hidden === null
+          && name.href === '/' && name.text === 'Andy | Keys' && name.heading === 'H2' && name.tab === -1 && name.hidden === 'true',
+        JSON.stringify(header.links));
+      interact(`Header home link — ${path}: the menu button's A|K is not inside a link`, !header.labelInLink);
+
+      await page.evaluate(() => { if (document.activeElement) document.activeElement.blur(); });
+      await page.keyboard.press('Tab');
+      const focus = await page.evaluate(() => {
+        const el = document.activeElement;
+        const s = getComputedStyle(el);
+        return {
+          isLogo: el.matches('body > header h1 a.header-home'), focusVisible: el.matches(':focus-visible'),
+          outline: `${s.outlineStyle} ${s.outlineWidth}`, cursor: s.cursor,
+        };
+      });
+      interact(`Header home link — ${path}: the first Tab reaches it with a visible focus ring`,
+        focus.isLogo && focus.focusVisible && focus.outline !== 'none 0px' && !focus.outline.startsWith('none') && focus.cursor === 'pointer',
+        JSON.stringify(focus));
+    }
+    // Enter on the logo itself follows it home (focus() throws if there is no
+    // such link, so another focused link to / cannot pass this)
+    await page.focus('body > header h1 a.header-home');
+    await Promise.all([
+      page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 20000 }),
+      page.keyboard.press('Enter'),
+    ]);
+    const landed = new URL(page.url()).pathname;
+    interact('Header home link — Enter on it goes to the homepage', landed === '/', `landed at ${page.url()}`);
+  } catch (e) {
+    interact('Header home link (I17)', false, e.message);
+  }
+
+  // ── I18 (#549 part 3): reminder times and the notification switches ──────
+  // Its own page (the shared page's request handler is not edited) in the
+  // logged-in default context. Its task and routine are due in 2099, so no
+  // reminder can ever fire. Only ONE real setting is saved, Deploy results, on
+  // dev only, and it is put back in `finally`; on prod, and for every other
+  // switch and time save, the request is answered here, so this block can never
+  // cause a real reminder push or leave prod's deploy pushes off.
+  console.log('\n🔔 I18 — reminder times and notification switches');
+  {
+    const remPage = await browser.newPage();
+    const settingsPuts = [];
+    let interceptSettings = false;
+    let holdSettings = null;   // (d) answers a held save itself: called with the request
+    const remErrors = [];
+    let realDeploy = null;
+    const realPuts = [];   // settings PUTs from the page that reached the server
+    let siteEnv = null;
+    let changedDeploy = false;
+    const ids = { task: null, routine: null };
+    const api = (method, path, body) => remPage.evaluate(async ({ method, path, body, token }) => {
+      const res = await fetch(path, {
+        method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      let json = null;
+      try { json = await res.json(); } catch {}
+      return { status: res.status, json };
+    }, { method, path, body, token: testToken });
+    try {
+      await remPage.setRequestInterception(true);
+      remPage.on('request', (req) => {
+        const url = new URL(req.url());
+        if (url.pathname === '/api/debug/errors') return req.respond({ status: 204, body: '' });
+        if (holdSettings && req.method() === 'PUT' && url.pathname === '/api/push/settings') return holdSettings(req);
+        if (!interceptSettings && req.method() === 'PUT' && url.pathname === '/api/push/settings') realPuts.push(req.postData() || '');
+        if (interceptSettings && req.method() === 'PUT' && url.pathname === '/api/push/settings') {
+          const body = req.postData() || '{}';
+          settingsPuts.push(body);
+          return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...JSON.parse(body), source: 'db' }) });
+        }
+        req.continue();
+      });
+      remPage.on('console', (msg) => { if (msg.type() === 'error') remErrors.push(msg.text()); });
+      remPage.on('pageerror', (err) => remErrors.push(err.message));
+      remPage.on('dialog', async (d) => { await d.accept(); });
+      await remPage.goto(`${baseUrl}/admin/workspace/tasks.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+
+      // (a) Task form: due 2099-12-31 with a reminder at 09:15
+      await remPage.type('#new-task-title', TEST_REMINDER_TASK);
+      await remPage.evaluate(() => {
+        const form = document.getElementById('new-task');
+        form.querySelector('details').open = true;
+        form.querySelector('input[type=date]').value = '2099-12-31';
+        form.querySelector('input[type=time]').value = '09:15';
+      });
+      const created = remPage.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/api/workspace/tasks'), { timeout: 10000 });
+      await remPage.click('#new-task button[type=submit]');
+      const createdTask = await (await created).json();
+      ids.task = createdTask.id;
+      await remPage.waitForFunction((t) => [...document.querySelectorAll('.task-title')].some((el) => el.textContent === t), { timeout: 10000 }, TEST_REMINDER_TASK);
+      const rowReminder = await remPage.evaluate((t) => {
+        const row = [...document.querySelectorAll('.task-title')].find((el) => el.textContent === t).closest('li');
+        return row.querySelector('.task-reminder')?.textContent ?? null;
+      }, TEST_REMINDER_TASK);
+      const saved = await api('GET', `/api/workspace/tasks/${ids.task}`);
+      interact('Reminders I18 (a) — a task saved with a reminder shows "Reminder 09:15" and the API has 09:15',
+        rowReminder === 'Reminder 09:15' && saved.json?.reminder_time === '09:15', JSON.stringify({ rowReminder, api: saved.json?.reminder_time }));
+
+      // ... and clearing it in the edit form saves null
+      await remPage.evaluate((t) => [...document.querySelectorAll('.task-title')].find((el) => el.textContent === t).click(), TEST_REMINDER_TASK);
+      await remPage.waitForSelector('.task-editor input[type=time]', { timeout: 5000 });
+      await remPage.evaluate(() => { document.querySelector('.task-editor input[type=time]').value = ''; });
+      const patched = remPage.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes(`/api/workspace/tasks/${ids.task}`), { timeout: 10000 });
+      await remPage.click('.task-editor button[type=submit]');
+      const patchedTask = await (await patched).json();
+      interact('Reminders I18 (a) — clearing the time in the edit form saves null', patchedTask.reminder_time === null, JSON.stringify(patchedTask.reminder_time));
+
+      // (b) Routine form: next due 2099-12-31 with a reminder at 07:00
+      await remPage.goto(`${baseUrl}/admin/workspace/routines.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await remPage.click('#new-routine');
+      await remPage.waitForSelector('.item-editor [data-field="reminder_time"]', { timeout: 5000 });
+      await remPage.evaluate((title) => {
+        const set = (key, value) => {
+          const input = document.querySelector(`.item-editor [data-field="${key}"]`);
+          input.value = value;
+          input.dispatchEvent(new Event('input'));
+        };
+        set('title', title); set('interval_count', '1'); set('next_due', '2099-12-31'); set('lead_days', '0'); set('reminder_time', '07:00');
+      }, TEST_REMINDER_ROUTINE);
+      const routineSaved = remPage.waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/api/workspace/routines'), { timeout: 10000 });
+      await remPage.click('.item-editor button[type=submit]');
+      const routineBody = await (await routineSaved).json();
+      ids.routine = routineBody.id;
+      await remPage.waitForFunction((t) => [...document.querySelectorAll('.routine-title')].some((el) => el.textContent === t), { timeout: 10000 }, TEST_REMINDER_ROUTINE);
+      const routineLine = await remPage.evaluate((t) => {
+        const row = [...document.querySelectorAll('.routine-row')].find((r) => r.querySelector('.routine-title')?.textContent === t);
+        return row?.querySelector('.routine-schedule')?.textContent ?? '';
+      }, TEST_REMINDER_ROUTINE);
+      interact('Reminders I18 (b) — a routine saved with a reminder shows "Reminder 07:00"',
+        routineBody.reminder_time === '07:00' && routineLine.includes('Reminder 07:00'), JSON.stringify({ api: routineBody.reminder_time, routineLine }));
+
+      // (c) Settings: each new control shows the saved value
+      siteEnv = (await api('GET', '/api/deploy/status')).json?.env ?? null;
+      const real = await api('GET', '/api/push/settings');
+      realDeploy = real.json?.deployResults;
+      await remPage.goto(`${baseUrl}/admin/settings.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await remPage.waitForFunction(() => document.querySelectorAll('[data-push-setting]').length >= 7, { timeout: 8000 }).catch(() => {});
+      const shown = await remPage.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-push-setting]')]
+        .map((el) => [el.dataset.pushSetting, el.type === 'checkbox' ? el.checked : el.value])));
+      const fields = ['morningSummary', 'summaryTime', 'taskReminders', 'routineEvents', 'overdueEvents', 'deployResults', 'loginAlerts'];
+      interact('Reminders I18 (c) — every notification control shows the saved value',
+        real.status === 200 && fields.every((f) => shown[f] === real.json[f]), JSON.stringify({ shown, real: real.json }));
+
+      // (d) Intercepted saves send exactly the one field changed
+      interceptSettings = true;
+      await flipSwitch(remPage, '#push-task-reminders');
+      // The time box, typed into on desktop Chrome/Edge: each part typed fires
+      // `change` with a complete value (07:30 → 01:30 → 12:30 …). Nothing may be
+      // saved mid-edit and the box must keep focus; one save, of the final value,
+      // when it loses focus.
+      const midEdit = await remPage.evaluate(async () => {
+        const t = document.getElementById('push-summary-time');
+        t.focus();
+        for (const v of ['01:00', '12:00', '12:45']) {
+          t.value = v;
+          t.dispatchEvent(new Event('input', { bubbles: true }));
+          t.dispatchEvent(new Event('change', { bubbles: true }));
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        return { focused: document.activeElement === t, disabled: t.disabled };
+      });
+      const putsMidEdit = settingsPuts.length;
+      await remPage.evaluate(() => document.getElementById('push-summary-time').blur());
+      await new Promise((r) => setTimeout(r, 800));
+      await remPage.waitForFunction(() => !document.getElementById('push-summary-time').disabled, { timeout: 8000 }).catch(() => {});
+      interceptSettings = false;
+      interact('Reminders I18 (d) — a switch sends exactly { taskReminders: <flipped> }',
+        settingsPuts[0] === JSON.stringify({ taskReminders: !real.json?.taskReminders }), JSON.stringify(settingsPuts));
+      interact('Reminders I18 (d) — typing a time part by part saves nothing and keeps focus; leaving the box saves once, { summaryTime: "12:45" }',
+        putsMidEdit === 1 && midEdit.focused && !midEdit.disabled
+          && settingsPuts.length === 2 && settingsPuts[1] === JSON.stringify({ summaryTime: '12:45' }),
+        JSON.stringify({ putsMidEdit, midEdit, settingsPuts }));
+
+      // A switch is locked while its save is in flight: a second quick flip was
+      // dropped, leaving the page and the server disagreeing. All answered here.
+      const held = [];
+      holdSettings = (req) => { held.push(req); };
+      const overdue = '#push-overdue-events';
+      const switchState = () => remPage.$eval(overdue, (el) => ({ checked: el.checked, disabled: el.disabled }));
+      const atStart = await switchState();
+      await clickCentred(remPage, overdue);
+      for (let i = 0; i < 40 && held.length === 0; i++) await new Promise((r) => setTimeout(r, 50));
+      const inFlight = await switchState();
+      await remPage.click(overdue);   // the second quick flip
+      const afterSecond = await switchState();
+      await held[0]?.respond({ status: 200, contentType: 'application/json', body: held[0].postData() });
+      await remPage.waitForFunction((sel) => !document.querySelector(sel).disabled, { timeout: 8000 }, overdue).catch(() => {});
+      await new Promise((r) => setTimeout(r, 200));
+      const settled = await switchState();
+      interact('Reminders I18 (d) — a switch is locked while saving, so a quick second flip cannot be lost',
+        held.length === 1 && inFlight.disabled && afterSecond.checked === !atStart.checked && settled.checked === !atStart.checked && !settled.disabled,
+        JSON.stringify({ puts: held.map((r) => r.postData()), atStart, inFlight, afterSecond, settled }));
+
+      // A refused save: the switch goes back to the saved value, with the reason shown
+      const errorsBefore = remErrors.length;
+      holdSettings = (req) => req.respond({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'E2E refused save' }) });
+      await clickCentred(remPage, overdue);
+      await remPage.waitForFunction(() => /E2E refused save/.test(document.getElementById('notifications-message')?.textContent || ''), { timeout: 8000 }).catch(() => {});
+      const refused = await remPage.evaluate((sel) => ({ checked: document.querySelector(sel).checked, disabled: document.querySelector(sel).disabled,
+        message: document.getElementById('notifications-message').textContent }), overdue);
+      holdSettings = null;
+      await new Promise((r) => setTimeout(r, 200));
+      remErrors.splice(errorsBefore);   // the browser's own "500" line for the refusal above
+      interact('Reminders I18 (d) — a refused save puts the switch back and says why',
+        refused.checked === settled.checked && !refused.disabled && refused.message === 'E2E refused save', JSON.stringify({ settled, refused }));
+
+      // (e) Deploy results. On dev: one real save, a reload shows it, put back in
+      // finally. On prod the E2E runs at every deploy, so a run cut off before
+      // `finally` would leave deploy pushes off: there the save is answered here.
+      if (siteEnv === 'prod') {
+        interceptSettings = true;
+        const before = settingsPuts.length;
+        await flipSwitch(remPage, '#push-deploy-results');
+        interceptSettings = false;
+        interact('Reminders I18 (e) — on prod the Deploy results switch sends { deployResults: <flipped> } (answered here, not saved)',
+          settingsPuts.length === before + 1 && settingsPuts[before] === JSON.stringify({ deployResults: !realDeploy }), JSON.stringify(settingsPuts));
+      } else {
+        const realSave = remPage.waitForResponse((r) => r.request().method() === 'PUT' && r.url().includes('/api/push/settings'), { timeout: 10000 });
+        await clickCentred(remPage, '#push-deploy-results');
+        const realRes = await realSave;
+        changedDeploy = true;
+        await remPage.reload({ waitUntil: 'networkidle0', timeout: 20000 });
+        await remPage.waitForFunction(() => document.querySelectorAll('[data-push-setting]').length >= 7, { timeout: 8000 }).catch(() => {});
+        const afterReload = await remPage.$eval('#push-deploy-results', (el) => el.checked);
+        interact('Reminders I18 (e) — the Deploy results switch saves for real and survives a reload',
+          realRes.status() === 200 && afterReload === !realDeploy, JSON.stringify({ status: realRes.status(), afterReload, realDeploy }));
+      }
+      interact(`Reminders I18 (e) — on prod the page saves no real setting (site: ${siteEnv})`,
+        siteEnv !== 'prod' || realPuts.length === 0, JSON.stringify(realPuts));
+
+      // (f) No console errors on these pages
+      const realErrors = remErrors.filter((e) => !e.includes('zlib'));
+      interact('Reminders I18 (f) — no console errors on these pages', realErrors.length === 0, realErrors.join('; '));
+    } catch (e) {
+      interact('Reminder times and switches (I18)', false, e.message);
+    } finally {
+      try {
+        if (changedDeploy && typeof realDeploy === 'boolean') {
+          const restored = await api('PUT', '/api/push/settings', { deployResults: realDeploy });
+          interact('Reminders I18 (e) — the real Deploy results value is put back', restored.status === 200 && restored.json?.deployResults === realDeploy,
+            JSON.stringify(restored));
+        }
+        if (ids.task) await api('DELETE', `/api/workspace/tasks/${ids.task}`);
+        if (ids.routine) await api('DELETE', `/api/workspace/routines/${ids.routine}`);
+      } catch {}
+      await remPage.close().catch(() => {});
+    }
   }
 
   // S-final: no unhandled JS exceptions fired during interactions (#397)

@@ -201,7 +201,7 @@ async function routinesRow({ routines, now }) {
 
 // ── Security: login alerts (#684)
 // Failed, blocked and rate-limited login attempts in the last 24 hours, the last
-// one, and whether alerts can be sent. Red only when alerts can't get through
+// one, and whether alerts can be sent (push #549, webhook, email). Red only when alerts can't get through
 // (attempts alone never turn it red: the alert itself tells the owner).
 
 async function securityRow({ security, env }) {
@@ -217,15 +217,18 @@ async function securityRow({ security, env }) {
   const details = {
     failed24h: s.counts.failed, blocked24h: s.counts.blocked, rateLimited24h: s.counts.rateLimited,
     lastAction: s.last?.action ?? null, lastReason: s.last?.reason ?? null, lastMethod: s.last?.method ?? null,
-    channel: channels.webhook === 'ok' ? 'webhook' : (channels.email ? 'email' : null),
-    emailFallback: channels.webhook === 'ok' && channels.email,
+    channels: [channels.push === 'ok' && 'push', channels.webhook === 'ok' && 'webhook', channels.email && 'email'].filter(Boolean),
     lastSendResult: s.lastSend?.result ?? null, lastSendChannel: s.lastSend?.channel ?? null, lastSendAt: s.lastSend?.at ?? null,
+    lastSendDelivered: Array.isArray(s.lastSend?.delivered) ? s.lastSend.delivered.map(String) : null,
   };
   if (s.lastSend?.webhookError) details.webhookError = String(s.lastSend.webhookError).slice(0, 40);
+  if (s.lastSend?.pushError) details.pushError = String(s.lastSend.pushError).slice(0, 40);
   const row = (state, reason) => jobRow('security', label, state, reason, s.last?.at ?? null, details);
+  if (channels.push === 'invalid') return row('fail', 'push-invalid');
   if (channels.webhook === 'invalid') return row('fail', 'webhook-invalid');
-  if (channels.webhook !== 'ok' && !channels.email) return row('fail', 'no-channel');
+  if (!details.channels.length) return row('fail', 'no-channel');
   if (s.lastSend?.result === 'failed') return row('fail', 'alert-failed');
+  if (s.lastSend?.pushError && channels.push === 'ok') return row('fail', 'push-failed');
   if (s.lastSend?.webhookError && channels.webhook === 'ok') return row('fail', 'webhook-failed');
   return row('ok', 'ok');
 }

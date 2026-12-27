@@ -5,7 +5,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>AI Lab | Admin | AK Portfolio</title>
-    <link rel="shortcut icon" href="/resources/img/AK.jpg" type="image/x-icon">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <meta name="theme-color" content="#1a1a1a">
+    <link rel="icon" type="image/png" sizes="32x32" href="/resources/img/icons/favicon-32.png">
+    <link rel="apple-touch-icon" href="/resources/img/icons/apple-touch-icon.png">
+    <script type="module" src="/resources/js/pwa.js"></script>
     <link rel="stylesheet" href="/resources/css/reset.css" />
     <link rel="stylesheet" href="/resources/css/styles.css" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -14,8 +18,8 @@
 </head>
 <body>
     <header>
-        <h1>A|K</h1>
-        <h2>Andy | Keys</h2>
+        <h1><a href="/" class="header-home">A|K</a></h1>
+        <h2><a href="/" class="header-home" tabindex="-1" aria-hidden="true">Andy | Keys</a></h2>
         <h2>Admin</h2>
     </header>
     <nav>
@@ -138,6 +142,33 @@
                     </table>
                 </div>
                 <p id="ai-lab-github-limited" class="hint hidden">Checks, reviews and merge state are shown for the 10 most recently updated pull requests.</p>
+            </div>
+
+            <div class="admin-card" id="ai-lab-dependabot-card">
+                <h2 class="admin-card-title">Security alerts (Dependabot) <span id="ai-lab-dependabot-counts" class="dependabot-counts"></span></h2>
+                <p id="ai-lab-dependabot-meta" class="hint">Loading…</p>
+                <div class="form-actions">
+                    <button type="button" id="ai-lab-dependabot-refresh" class="btn-small">Refresh</button>
+                </div>
+                <p id="ai-lab-dependabot-error" class="admin-message" role="status" aria-live="polite"></p>
+                <p id="ai-lab-dependabot-state" class="hint hidden"></p>
+                <div class="ai-lab-table-wrap">
+                    <table id="ai-lab-dependabot-table" class="activity-table hidden">
+                        <thead>
+                            <tr>
+                                <th>Severity</th>
+                                <th>Package</th>
+                                <th>Dependency</th>
+                                <th>Manifest</th>
+                                <th>Advisory</th>
+                                <th>Fixed in</th>
+                                <th>Opened</th>
+                            </tr>
+                        </thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+                <p id="ai-lab-dependabot-limited" class="hint hidden">Showing the first 100 open alerts; see the repo's Security tab for the rest.</p>
             </div>
         </section>
     </main>

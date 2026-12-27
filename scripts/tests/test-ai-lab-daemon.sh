@@ -29,7 +29,8 @@ case "$1" in
   list-windows)
     [ -f "$STUB_DIR/session" ] || exit 0
     # a -F format with #{window_id} gets "@<line-1><TAB>name", like tmux's id + name rows
-    if [[ "$*" == *window_id* ]]; then awk '{ printf "@%d\t%s\n", NR-1, $0 }' "$STUB_DIR/windows" 2>/dev/null
+    if [[ "$*" == *pane_pid* ]]; then cat "$STUB_DIR/panes" 2>/dev/null
+    elif [[ "$*" == *window_id* ]]; then awk '{ printf "@%d\t%s\n", NR-1, $0 }' "$STUB_DIR/windows" 2>/dev/null
     else cat "$STUB_DIR/windows" 2>/dev/null; fi
     exit 0 ;;
   *) exit 1 ;;
@@ -55,9 +56,6 @@ export AI_LAB_CLAUDE_PROJECTS="$WORK/projects"
 export AI_LAB_CLAUDE_SESSIONS="$WORK/sessions"
 export AI_LAB_LAUNCHER="$WORK/launcher.sh"
 export CLAUDE_SESSION_CONFIG="$WORK/none"
-# Fixture transcripts are written moments ago; 0 turns the recent-write "open" rule off so the
-# other tests see only tmux windows / --resume processes. The recent-write block below turns it on.
-export AI_LAB_OPEN_WINDOW_SECONDS=0
 # Triggers without an env get env=test (see trig); the ALLOW_ENVS tests below change this
 export AI_LAB_ALLOW_ENVS="test,dev"
 mkdir -p "$AI_LAB_QUEUE_DIR/results" "$AI_LAB_CLAUDE_PROJECTS" "$AI_LAB_CLAUDE_SESSIONS" "$WORK/repo" "$WORK/repo2"
@@ -111,22 +109,45 @@ assert "none open yet" '[ "$(jq -r "map(.open)|unique|join(\",\")" <<<"$out")" =
 mkconv "$PD/$(uuid 4).jsonl" $((NOW-5))
 assert "no ai-title line: (untitled)" '[ "$(list_recent | jq -r ".[0].title")" = "(untitled)" ]'
 find "$PD" -maxdepth 1 -name "$(uuid 4).jsonl" -delete
+
+# ── Titles (#722): /rename name, then Claude's own title, then the first typed prompt
+title_of() { # transcript lines on stdin
+  cat > "$WORK/title.jsonl"; conversation_title "$WORK/title.jsonl" 2>"$WORK/titleerr"
+}
+AI='{"type":"ai-title","aiTitle":"Auto title"}'
+human() { jq -nc --arg t "$1" '{type:"user",isSidechain:false,origin:{kind:"human"},message:{role:"user",content:[{type:"text",text:$t}]}}'; }
+SLASH='{"type":"user","origin":{"kind":"human"},"message":{"content":"<command-message>superpowers:using-superpowers</command-message>\n<command-args>Familiarise yourself</command-args>"}}'
+assert "a renamed conversation shows its name, even with a later ai-title" '[ "$(printf "%s\n" "{\"type\":\"custom-title\",\"customTitle\":\"Christmas-Eve-Dev\"}" "$AI" | title_of)" = "Christmas-Eve-Dev" ]'
+assert "the last rename wins" '[ "$(printf "%s\n" "{\"type\":\"custom-title\",\"customTitle\":\"One\"}" "{\"type\":\"custom-title\",\"customTitle\":\"Two\"}" | title_of)" = "Two" ]'
+assert "an empty rename falls back to the ai-title" '[ "$(printf "%s\n" "{\"type\":\"custom-title\",\"customTitle\":\"\"}" "$AI" | title_of)" = "Auto title" ]'
+assert "ai-title beats the first prompt" '[ "$({ human "A prompt"; echo "$AI"; } | title_of)" = "Auto title" ]'
+assert "no title: the first typed prompt, not a later one" '[ "$({ human "Server is down"; human "done"; } | title_of)" = "Server is down" ]'
+assert "prompt stored as a plain string, no origin (older transcripts)" '[ "$(echo "{\"type\":\"user\",\"message\":{\"content\":\"Plain prompt\"}}" | title_of)" = "Plain prompt" ]'
+assert "prompt line breaks become single spaces" '[ "$(human "$(printf "one\n\n  two\tthree")" | title_of)" = "one two three" ]'
+assert "prompt cut to 120 chars" '[ "$(human "$(printf "é%.0s" $(seq 200))" | title_of | jq -Rr length)" = 120 ]'
+assert "slash commands (the #660 startup prompts) are skipped" '[ "$({ echo "$SLASH"; human "Real question"; } | title_of)" = "Real question" ]'
+assert "injected, subagent, summary, other-session and tool-result records are skipped" '[ "$({
+  echo "{\"type\":\"user\",\"isMeta\":true,\"message\":{\"content\":\"meta\"}}"
+  echo "{\"type\":\"user\",\"isSidechain\":true,\"message\":{\"content\":\"side\"}}"
+  echo "{\"type\":\"user\",\"isCompactSummary\":true,\"message\":{\"content\":\"summary\"}}"
+  echo "{\"type\":\"user\",\"origin\":{\"kind\":\"peer\"},\"message\":{\"content\":\"peer\"}}"
+  echo "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"tool\"}]}}"
+  human "Mine"; } | title_of)" = "Mine" ]'
+assert "a broken line is skipped, not fatal" '[ "$({ echo "{\"type\":\"user\",broken"; human "After"; } | title_of)" = "After" ] && [ ! -s "$WORK/titleerr" ]'
+assert "only a slash command: (untitled)" '[ "$(echo "$SLASH" | title_of)" = "(untitled)" ]'
+assert "a title quoted inside a prompt is not taken as the title" '[ "$(human "why {\"type\":\"custom-title\",\"customTitle\":\"Fake\"}" | title_of)" != "Fake" ]'
 echo "r-${ID1:0:8}" > "$STUB/windows"
 echo "--resume $ID2" > "$STUB/procs"
 out="$(list_recent)"
 assert "open via tmux window r-<id8>" '[ "$(jq -r ".[2].open" <<<"$out")" = true ]'
 assert "open via a --resume process" '[ "$(jq -r ".[1].open" <<<"$out")" = true ] && [ "$(jq -r ".[0].open" <<<"$out")" = false ]'
-# recent transcript write = open (a live conversation in the main window or claude.ai/code)
+# a transcript written moments ago with no live process is NOT open: a conversation ended by
+# Stop session or Close writes its transcript as it exits, and must be resumable at once
 reset_state; clear_convs
-OPEN_WINDOW_SECONDS=120
-mkconv "$PD/$ID1.jsonl" $((NOW-10)) "Live"
+mkconv "$PD/$ID1.jsonl" $((NOW-2)) "Just ended"
 mkconv "$PD/$ID2.jsonl" $((NOW-600)) "Idle"
 out="$(list_recent)"
-assert "mtime 10 s ago: open (live conversation in another window)" '[ "$(jq -r "[.[]|select(.id==\"$ID1\")][0].open" <<<"$out")" = true ]'
-assert "mtime 10 min ago: not open" '[ "$(jq -r "[.[]|select(.id==\"$ID2\")][0].open" <<<"$out")" = false ]'
-OPEN_WINDOW_SECONDS=0
-out="$(list_recent)"
-assert "window 0 disables the mtime rule" '[ "$(jq -r "[.[]|select(.id==\"$ID1\")][0].open" <<<"$out")" = false ]'
+assert "transcript written 2 s ago, no live process: not open" '[ "$(jq -r "[.[]|select(.id==\"$ID1\")][0].open" <<<"$out")" = false ]'
 # a live Claude process's ~/.claude/sessions/<pid>.json marks its conversation open, even
 # when it was started in a plain terminal (no r- window, no --resume) and is idle
 SD="$AI_LAB_CLAUDE_SESSIONS"
@@ -167,6 +188,20 @@ write_status
 assert "allow_envs published as a list" 'jq -e ".allow_envs==[\"test\",\"dev\"]" "$S.keep" >/dev/null'
 assert "window_list: id and name per window, in tmux order" 'jq -e ".session.window_list==[{\"id\":\"@0\",\"name\":\"claude\"},{\"id\":\"@1\",\"name\":\"r-aaaaaaaa\"}]" "$S.keep" >/dev/null'
 assert "no session / no remote control: running=false, windows=[], remote_control=false" 'jq -e ".session.running==false and .session.windows==[] and .remote_control==false" "$S" >/dev/null'
+
+# ── Which conversation a window holds (#723): its Claude process is a child of the window's shell
+reset_state
+sleep 60 & KID=$!
+KIDSTART="$(awk '{sub(/.*\) /, ""); print $20}' /proc/$KID/stat)"
+printf 'main\nn-1227-101552\n' > "$STUB/windows"
+printf '@0\t4194303\n@1\t%s\n' "$BASHPID" > "$STUB/panes"
+sess "$KID" "$KID" "$ID2" "$KIDSTART"
+write_status
+assert "window_list: session_id on the window whose shell started that Claude, absent on others" 'jq -e ".session.window_list==[{\"id\":\"@0\",\"name\":\"main\"},{\"id\":\"@1\",\"name\":\"n-1227-101552\",\"session_id\":\"$ID2\"}]" "$S" >/dev/null'
+kill "$KID"; wait "$KID" 2>/dev/null
+write_status
+assert "window_list: no session_id once that Claude has exited" 'jq -e "[.session.window_list[]|has(\"session_id\")]|any|not" "$S" >/dev/null'
+rm -f "$SD"/*
 
 echo "── process_trigger"
 # name json; a JSON object with no env gets env=test, like a real trigger always carries one.
@@ -283,14 +318,13 @@ refuse_case noid "{\"action\":\"resume\",\"run_id\":\"$(run_id noid)\"}" "invali
 refuse_case badact "{\"action\":\"rm\",\"run_id\":\"$(run_id badact)\"}" "unknown action" "$(nowms)-wake.json"
 refuse_case stale "{\"action\":\"wake\",\"run_id\":\"$(run_id stale)\"}" "too old" "$(( $(nowms) - 700000 ))-wake.json"
 refuse_case nonnum "{\"action\":\"wake\",\"run_id\":\"$(run_id nonnum)\"}" "no usable timestamp" "abc-wake.json"
-recent_resume_refused() {
-  reset_state; mkconv "$PD2/$ID3.jsonl" $((NOW-5)) "Second"; OPEN_WINDOW_SECONDS=120
-  local rid fname; rid=$(run_id recent); fname="$(nowms)-resume.json"; trig "$fname" "{\"action\":\"resume\",\"run_id\":\"$rid\",\"session_id\":\"$ID3\"}"
+just_ended_resume_runs() {
+  reset_state; mkconv "$PD2/$ID3.jsonl" $((NOW-2)) "Second"
+  local rid fname; rid=$(run_id justended); fname="$(nowms)-resume.json"; trig "$fname" "{\"action\":\"resume\",\"run_id\":\"$rid\",\"session_id\":\"$ID3\"}"
   process_trigger "$Q/$fname" 2>/dev/null
-  assert "resume of a conversation written 5 s ago: refused as already open, launcher not called" '[ "$(launcher_calls)" = 0 ] && [[ "$(result "$rid" | jq -r .message)" == *"already open"* ]]'
-  OPEN_WINDOW_SECONDS=0
+  assert "resume of a conversation that ended 2 s ago (no live process): launcher called" '[ "$(launcher_calls)" = 1 ] && [ "$(result "$rid" | jq -r .ok)" = true ]'
 }
-recent_resume_refused
+just_ended_resume_runs
 refuse_case isopen "{\"action\":\"resume\",\"run_id\":\"$(run_id isopen)\",\"session_id\":\"$ID3\"}" "already open" "$(nowms)-resume.json" "r-${ID3:0:8}"
 
 reset_state

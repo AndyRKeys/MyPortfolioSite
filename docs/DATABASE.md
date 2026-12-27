@@ -195,6 +195,8 @@ DB-backed rate limiting for the API (`backend/middleware/postgresStore.js`). One
 
 **Logic:** Each request runs one upsert: it increments `count`, or resets it to 1 if the window has expired. The request is rejected once `count` passes the limit. If the database query fails, the request is allowed and the error is logged.
 
+**Retention (#717):** the limiter never deletes a row, so the hourly `[retention]` job (`backend/utils/dataRetention.js`) deletes rows whose `window_start` is over 2 hours old (the longest window is 1 hour, so no live window is touched; a deleted row just means the next request starts a new window, as it would anyway). An IP stays for about 3 hours at most.
+
 ---
 
 ## Indexes
@@ -223,7 +225,7 @@ DB-backed rate limiting for the API (`backend/middleware/postgresStore.js`). One
 
 ### `audit_log`
 
-Records admin actions with user, timestamp, action type, and structured context. Powers the admin activity dashboard (#155). Rows older than 90 days are deleted. Sensitive fields (tokens, passwords, hashes) are never stored in `detail`.
+Records admin actions with user, timestamp, action type, and structured context. Powers the admin activity dashboard (#155). Rows older than 90 days are deleted at startup and by the hourly `[retention]` job (`backend/utils/dataRetention.js`, #717), as `/privacy/` states. Sensitive fields (tokens, passwords, hashes) are never stored in `detail`.
 
 | Column | Type | Notes |
 |--------|------|-------|
@@ -236,7 +238,7 @@ Records admin actions with user, timestamp, action type, and structured context.
 | `ip` | `TEXT` | Client IP from `x-forwarded-for` or socket |
 | `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
 
-**Login security actions (#684):** `auth.login` (detail `{ method, browser }`, browser a short form like `Chrome on Windows`, used by the login alerts' "seen before" check), `auth.login_failed` (`{ method, reason }`), `auth.login_blocked` (a magic-link request for an email that isn't `ADMIN_EMAIL`: `{ method, reason: 'not_admin_email', email }`, the email masked as `j***@g***.com`, never the full address) and `auth.rate_limited` (`{ limiter, method, path }`, the first block per client per window on an `/api/auth/*` limiter). No schema change: the "seen before" lookup uses the `audit_log_user_id` index.
+**Login security actions (#684):** `auth.login` (detail `{ method, browser }`, browser a short form like `Chrome on Windows`, used by the login alerts' "seen before" check), `auth.login_failed` (`{ method, reason }`), `auth.login_blocked` (a magic-link request for an email that isn't `ADMIN_EMAIL`: `{ method, reason: 'not_admin_email', email }`, the email masked as `j***@g***.com`; since #549 part 2 the full submitted address is also kept in `detail.email_full` for the owner's review; `/privacy/` says that any email address entered is kept) and `auth.rate_limited` (`{ limiter, method, path }`, the first block per client per window on an `/api/auth/*` limiter). No schema change: the "seen before" lookup uses the `audit_log_user_id` index.
 
 **API:** `GET /api/audit?limit=50&type=<prefix|all|security>` — auth required. `security` returns the three login security actions above (`auth.login_failed`, `auth.login_blocked`, `auth.rate_limited`), not a prefix (#684).
 
@@ -266,7 +268,7 @@ Tracks every uploaded CV version with a timestamp. Only one row may have `is_cur
 
 ### `client_errors`
 
-Browser errors reported by `error-logger.js`. Query strings are stripped from URLs before storing (#567). Every deploy deletes rows older than 30 days (`prune_client_errors`) and logs how many, or warns with the database error if it fails.
+Browser errors reported by `error-logger.js`. Query strings are stripped from URLs before storing (#567). Every deploy deletes rows older than 30 days (`prune_client_errors`) and logs how many, or warns with the database error if it fails; the hourly `[retention]` job does the same between deploys (#717).
 
 | Column | Type | Notes |
 |--------|------|-------|
@@ -303,6 +305,13 @@ Keys in use:
 | `ai_blog_covered_until` | ISO time the last saved-or-empty run covered activity up to; the next run starts here (#605). A Draft now run (#696) moves it too | `scheduler.js` |
 | `workspace_routines_last_run` | JSON `{ result, trigger, at, checked?, due?, created?, error? }`; result `ok` or `failed`, trigger `schedule` or `boot` (#552) | `utils/routinesJob.js` |
 | `security_alerts_last_send` | JSON `{ result, channel, event, at, webhookError?, reason?, error? }`; result `sent` or `failed`, channel `webhook`, `email` or `null`. The last login alert's outcome, for the Stats Security row (#684) | `utils/securityAlerts.js` |
+| `push_login_alerts` | `true` / `false`: login alerts on push (#549). Push only; the webhook and email are not affected. Unsaved: on in prod, off on dev | `PUT /api/push/settings` |
+| `push_morning_summary` | `true` / `false`: the morning summary push (#549 part 3). Unsaved: on in prod, off on dev | `PUT /api/push/settings` |
+| `push_summary_time` | `HH:MM`, UK time: the summary's time; held events go then too. Unsaved or invalid: `07:30` | `PUT /api/push/settings` |
+| `push_task_reminders` | `true` / `false`: a push at each timed task's reminder time. Unsaved: on in prod, off on dev | `PUT /api/push/settings` |
+| `push_event_routine_task` | `true` / `false`: "routine added a task", held until the summary time. Unsaved: off | `PUT /api/push/settings` |
+| `push_event_task_overdue` | `true` / `false`: "task now overdue", held until the summary time. Unsaved: off | `PUT /api/push/settings` |
+| `push_deploy_results` | `true` / `false`: one push per deploy (complete, failed or rolled back). Unsaved: on in prod **and on dev** (owner decision; `DEPLOY_RESULTS_ON_DEV` in `utils/pushSettings.js`) | `PUT /api/push/settings` |
 
 Until `ai_blog_schedule_enabled` / `ai_blog_schedule_time` are saved, the nightly drafts follow `AI_BLOG_SCHEDULE` from `.env`.
 
@@ -325,6 +334,7 @@ Tasks in the admin Workspace (#548).
 | `is_sample` | `BOOLEAN NOT NULL DEFAULT false` | Dev sample data (#616) |
 | `routine_id` | `UUID FK → workspace_routines(id)` | The routine that made the task (#552). `ON DELETE SET NULL`: deleting the routine keeps its tasks |
 | `routine_due` | `DATE` | The routine due date the task was made for. Stays put if the task's own `due_date` is edited |
+| `reminder_time` | `TIME` | Optional push reminder time, UK local time (#549, migration `010`). Sent on the due date only; ignored when there's no due date. The API takes and returns `HH:MM` |
 
 Unique index `workspace_tasks_routine_due` on (`routine_id`, `routine_due`): one task per routine per due date, enforced by the database, so the daily job can run any number of times (or twice at once, or be cut off by a restart) without making a second task. Tasks not made by a routine have `NULL` in both, which the index allows any number of.
 
@@ -391,10 +401,46 @@ Recurring chores in the admin Workspace (#552). Each one makes a task when it co
 | `lead_days` | `INT NOT NULL DEFAULT 0` | `>= 0` (CHECK); the API allows 0 to 90. The task is made this many days before `next_due` |
 | `active` | `BOOLEAN NOT NULL DEFAULT true` | Paused routines (`false`) make no tasks on their own; Run now still works |
 | `last_done_at` | `TIMESTAMPTZ` | When its task was last ticked |
+| `reminder_time` | `TIME` | Optional; copied onto each task the routine makes (#549, migration `010`). `HH:MM` in the API |
 | `is_sample` | `BOOLEAN NOT NULL DEFAULT false` | Dev sample data (#616); the tasks a sample routine makes are flagged too |
 | `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
 
 **Next due date.** Ticking the task for the current `next_due` moves it on by the interval from that due date, not from the day it was ticked, so the schedule doesn't drift. Months keep the day of the month, clamped to the month's end (31 Jan + 1 month = 28 Feb, or 29 in a leap year; the next step counts from that date, so it then stays on the 28th). If the new date has already gone by (the task was done late), it moves on again until it is after today, so a late chore doesn't leave a string of overdue tasks. Reopening and ticking the task again does not move it twice. The arithmetic is in `backend/utils/routineSchedule.js`.
+
+---
+
+### `push_subscriptions`
+
+Devices the owner turned push notifications on for (#549, migration `009`). Admin-only. Managed on Settings → This device and the Notifications card.
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | `UUID PK` | |
+| `user_id` | `UUID` | `REFERENCES users(id) ON DELETE CASCADE`. NULL for a device added with a token that names no user (the admin E2E's stub device) |
+| `endpoint` | `TEXT NOT NULL UNIQUE` | The push service URL the browser gave. Upserted on: subscribing again replaces the keys. Never logged or returned by the API (the device list gives a 16-character SHA-256 `endpointHash` instead) |
+| `p256dh`, `auth` | `TEXT NOT NULL` | The browser's keys the payload is encrypted with. Never logged or returned |
+| `label` | `TEXT NOT NULL` | "Chrome on Android", from the subscribing request's User-Agent |
+| `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+| `last_success_at` / `last_failure_at` | `TIMESTAMPTZ` | The last push the service accepted / refused |
+| `failure_count` | `INT NOT NULL DEFAULT 0` | Failures since the last success. A 404 or 410 from the push service deletes the row instead |
+
+---
+
+### `notification_sends`
+
+One row per push reminder, summary or event (#549 part 3, migration `010`). It makes each one go out at most once: the reminders tick claims a send by inserting (or, for a failed one, re-claiming) its row in one statement **before** the push, so a double tick, a restart or a second backend instance never sends twice. It is also the record to read when a reminder didn't arrive (RUNBOOK §15).
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | `UUID PK` | |
+| `kind` | `TEXT NOT NULL` | `task-reminder`, `morning-summary`, `routine-task` (a routine made a task) or `task-overdue` (CHECK) |
+| `item_id` | `UUID` | The task. `NULL` for the summary. No foreign key: a task can be deleted after its send |
+| `for_date` | `DATE NOT NULL` | The UK day the send belongs to (for `routine-task`, the day the event was queued) |
+| `state` | `TEXT NOT NULL` | `queued` (an event waiting for the summary time), `claimed` (being sent, or cut off by a crash: never retried), `sent`, `failed` (no device took it: re-claimed on a later tick, 3 attempts in all) or `skipped` (switched off, empty, or no devices: final) |
+| `attempts` | `INT NOT NULL DEFAULT 0` | Claims so far |
+| `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+
+Constraint `notification_sends_once`: `UNIQUE NULLS NOT DISTINCT (kind, item_id, for_date)` (PostgreSQL 15+), so the summary's `NULL` item is still one per day. Index on (`kind`, `state`).
 
 ---
 

@@ -14,15 +14,15 @@ import { pool } from '../db/pool.js';
 import { nextDueAfter } from './routineSchedule.js';
 
 // Copies each routine matched by `where` into a task due on its next_due,
-// tags and all. Returns the tasks made: [{ id, routine_id, title, due_date }].
+// tags and reminder time (#549) and all. Returns the tasks made: [{ id, routine_id, title, due_date }].
 // A routine that already has a task for that date gets nothing.
 function makeTasksSql(where) {
   return `
     WITH due AS (
-      SELECT r.id, r.title, r.details, r.next_due, r.is_sample FROM workspace_routines r WHERE ${where}
+      SELECT r.id, r.title, r.details, r.next_due, r.reminder_time, r.is_sample FROM workspace_routines r WHERE ${where}
     ), made AS (
-      INSERT INTO workspace_tasks (title, details, due_date, routine_id, routine_due, is_sample)
-      SELECT title, details, next_due, id, next_due, is_sample FROM due
+      INSERT INTO workspace_tasks (title, details, due_date, reminder_time, routine_id, routine_due, is_sample)
+      SELECT title, details, next_due, reminder_time, id, next_due, is_sample FROM due
       ON CONFLICT (routine_id, routine_due) DO NOTHING
       RETURNING id, routine_id, title, due_date
     ), tagged AS (

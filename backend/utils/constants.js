@@ -53,6 +53,31 @@ export const SECURITY_ALERT_HOURLY_CAP        = 6;
 export const SECURITY_ALERT_WEBHOOK_TIMEOUT_MS = 5 * 1000;
 export const SECURITY_LOGIN_SEEN_DAYS         = 90;
 
+// Push notifications (#549, utils/push.js and routes/push.js). Each device is
+// sent to in parallel with its own timeout; past PUSH_MAX_DEVICES a new device is
+// refused. Payload limits keep well under the push services' 4 KB.
+export const PUSH_SEND_TIMEOUT_MS   = 5 * 1000;
+export const PUSH_MAX_DEVICES       = 20;
+export const PUSH_TITLE_MAX         = 120;
+export const PUSH_BODY_MAX          = 1000;
+export const PUSH_PAYLOAD_MAX_BYTES = 3000;
+export const PUSH_RATE_WINDOW_MS    = 60 * 1000; // 1 minute
+export const PUSH_RATE_LIMIT        = 30;
+
+// Push reminders (#549 part 3, utils/reminders.js). A push that reached no device
+// is retried on later ticks up to REMINDER_MAX_ATTEMPTS in all; the summary and
+// held events catch up for SUMMARY_CATCH_UP_MS after the summary time, same UK day.
+export const REMINDER_MAX_ATTEMPTS = 3;
+export const REMINDERS_PER_TICK    = 20;
+export const SUMMARY_CATCH_UP_MS   = 4 * 60 * 60 * 1000; // 4 hours
+export const SUMMARY_TITLES_MAX    = 3;
+export const REMINDER_TTL_S        = 3600;
+export const SUMMARY_TTL_S         = 4 * 3600;
+// Deploy results by push (#549 part 3, utils/deployReportPush.js): bounded well
+// inside the deploy's own DEPLOY_REPORT_PUSH_TIMEOUT (30 s) so it never holds the lock.
+export const DEPLOY_PUSH_TIMEOUT_MS = 20 * 1000;
+export const DEPLOY_PUSH_TTL_S      = 3600;
+
 // ── GitHub ────────────────────────────────────────────────────────────────────
 
 // Repository (owner/name) used by the GitHub activity proxy and scheduler.

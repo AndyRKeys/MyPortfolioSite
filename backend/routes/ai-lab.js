@@ -10,6 +10,7 @@ import { logger }             from '../utils/logger.js';
 import { logAudit }           from '../utils/audit.js';
 import { readStatus, writeTrigger, readResult, RUN_ID_RE } from '../utils/aiLabQueue.js';
 import { fetchRepoView }      from '../utils/githubLab.js';
+import { fetchDependabotAlerts, emptyView as emptyDependabotView } from '../utils/dependabotLab.js';
 import {
   AI_LAB_READ_RATE_WINDOW_MS,  AI_LAB_READ_RATE_LIMIT,
   AI_LAB_WRITE_RATE_WINDOW_MS, AI_LAB_WRITE_RATE_LIMIT,
@@ -160,6 +161,72 @@ router.get('/github', aiLabReadLimit, authenticate, async (_req, res) => {
     res.status(502).json({
       error: err.rateLimited ? 'GitHub rate limit reached — set GITHUB_READ_TOKEN' : 'Could not reach GitHub',
     });
+  }
+});
+
+// ── GET /ai-lab/dependabot
+
+// Open Dependabot alerts for GITHUB_REPO, read live from GitHub (#695) and held in memory
+// for AI_LAB_GITHUB_CACHE_MS: nothing is stored. Takes no input from the browser. Needs
+// GITHUB_READ_TOKEN with "Dependabot alerts: read-only"; with no token GitHub is never
+// asked. Package names and advisory text are never logged, only counts by severity.
+let dependabotCache    = null; // { view, expiresAt }
+let dependabotInFlight = null; // the running cold-cache fetch, shared by concurrent requests
+
+/** Clears the in-memory Dependabot view (tests). */
+export function resetDependabotCache() {
+  dependabotCache    = null;
+  dependabotInFlight = null;
+}
+
+// One fetch at a time: a request that arrives while one runs awaits the same promise.
+// The ok and no_access views are both cached; a failure never is.
+function loadDependabotView(token) {
+  if (!dependabotInFlight) {
+    dependabotInFlight = fetchDependabotAlerts({ token })
+      .then((view) => {
+        dependabotCache = { view, expiresAt: Date.now() + AI_LAB_GITHUB_CACHE_MS };
+        return view;
+      })
+      .finally(() => { dependabotInFlight = null; });
+  } else {
+    logger.info('[ai-lab/dependabot] joined in-flight fetch');
+  }
+  return dependabotInFlight;
+}
+
+function dependabotServed(view, cached) {
+  logger.info({ state: view.state, cached, counts: view.counts, total: view.total }, '[ai-lab/dependabot] served');
+}
+
+router.get('/dependabot', aiLabReadLimit, authenticate, async (_req, res) => {
+  const token = process.env.GITHUB_READ_TOKEN?.trim() || undefined;
+
+  if (!token) {
+    const view = emptyDependabotView('no_token');
+    dependabotServed(view, false);
+    return res.json({ ...view, cached: false });
+  }
+
+  if (dependabotCache && Date.now() < dependabotCache.expiresAt) {
+    dependabotServed(dependabotCache.view, true);
+    return res.json({ ...dependabotCache.view, cached: true });
+  }
+
+  try {
+    const view = await loadDependabotView(token);
+    dependabotServed(view, false);
+    res.json({ ...view, cached: false });
+  } catch (err) {
+    // err.message holds only the API path and status, never package names or advisory text
+    const reason = err.rateLimited
+      ? 'GitHub rate limit reached — try again later'
+      : `Could not reach GitHub (${err.githubStatus ? `HTTP ${err.githubStatus}` : 'no response'})`;
+    logger.warn(
+      { githubStatus: err.githubStatus ?? null, rateLimited: Boolean(err.rateLimited), err: err.message, reason },
+      '[ai-lab/dependabot] GitHub unavailable',
+    );
+    res.status(502).json({ error: reason });
   }
 });
 

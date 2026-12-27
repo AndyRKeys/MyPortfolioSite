@@ -11,11 +11,12 @@
  * fail, in this order of precedence:
  *   required-missing       a REQUIRED_ENV var is unset (startup normally refuses first)
  *   email-not-set          neither Outlook nor SMTP is set: login links can't be sent
- *   partial                a group is half set (some Outlook vars, or SMTP user xor password)
+ *   partial                a group is half set (some Outlook vars, SMTP user xor password, or some VAPID vars)
  *   service-secret-reused  SERVICE_JWT_SECRET equals JWT_SECRET, so service tokens are refused
  * ok otherwise. Unset optional vars are listed in details.optionalUnset but are not a failure.
  */
 import { REQUIRED_ENV } from './validateEnv.js';
+import { VAPID_ENV } from './vapidConfig.js';
 
 const OUTLOOK = ['OUTLOOK_CLIENT_ID', 'OUTLOOK_CLIENT_SECRET', 'OUTLOOK_REFRESH_TOKEN', 'OUTLOOK_EMAIL'];
 const SMTP_LOGIN = ['SMTP_USER', 'SMTP_PASS'];
@@ -31,6 +32,7 @@ export const OPTIONAL_ENV = [
   'ALLOW_TEST_RUNNER_TOKENS', // test-runner tokens off the dev site (#615); unset = dev only
   'WORKSPACE_ROUTINE_SCHEDULE', // Workspace routines daily job time (#552); unset runs it at 00:05 UK
   'DEPLOY_REPORT_EMAIL', // deploy report email all|failures|off, read by deploy.sh (#689); unset = all
+  ...VAPID_ENV,          // push notifications (#549); all three or none, unset = push off
 ];
 
 const isSet = (env, k) => env[k] !== undefined && env[k] !== null && String(env[k]).trim() !== '';
@@ -39,9 +41,11 @@ export function envRow(env = process.env) {
   const missing = REQUIRED_ENV.filter((k) => !isSet(env, k));
   const outlookSet = OUTLOOK.filter((k) => isSet(env, k));
   const smtpSet = SMTP_LOGIN.filter((k) => isSet(env, k));
+  const vapidSet = VAPID_ENV.filter((k) => isSet(env, k));
   const partial = [
     ...(outlookSet.length && outlookSet.length < OUTLOOK.length ? OUTLOOK.filter((k) => !isSet(env, k)) : []),
     ...(smtpSet.length === 1 ? SMTP_LOGIN.filter((k) => !isSet(env, k)) : []),
+    ...(vapidSet.length && vapidSet.length < VAPID_ENV.length ? VAPID_ENV.filter((k) => !isSet(env, k)) : []),
   ];
   let email = null;
   if (outlookSet.length === OUTLOOK.length) email = 'outlook';

@@ -66,8 +66,8 @@ const deploy = (body) => request(app).post('/deploy').set('Authorization', auth(
 let queueDir;
 const FRESH = 'deploy_options=1\noptions_queue=opts\ninstance=0123abcd\npid=1\n';
 // A daemon from #652 on: lists the options it applies
-const FRESH_652 = `${FRESH}options=seed,dry_run,skip_regression,install_host_scripts\n`;
-const DEV_OPTIONS = ['seed', 'dry_run', 'skip_regression', 'install_host_scripts'];
+const FRESH_652 = `${FRESH}options=seed,dry_run,skip_regression,skip_vitest,skip_browser,install_host_scripts\n`;
+const DEV_OPTIONS = ['seed', 'dry_run', 'skip_regression', 'skip_vitest', 'skip_browser', 'install_host_scripts'];
 const SHA = 'abcdef0123456789abcdef0123456789abcdef01';
 const hostRecord = (text) => writeFileSync(join(queueDir, '.host-scripts'), text);
 const daemonFeatures = (text) => writeFileSync(join(queueDir, '.daemon-features'), text);
@@ -247,7 +247,7 @@ describe('GET /deploy/status — options for the page (#616)', () => {
     expect(res.body).toMatchObject({ deploy_options: DEV_OPTIONS, options_supported: false, options_reason: 'missing', daemon_options: [] });
   });
 
-  it('#652: daemon_options — a #616 daemon applies the first three only, a newer one all four', async () => {
+  it('#652: daemon_options — a #616 daemon applies the first three only, a newer one all of them', async () => {
     let res = await request(app).get('/deploy/status').set('Authorization', auth());
     expect(res.body.daemon_options).toEqual(['seed', 'dry_run', 'skip_regression']);
     daemonFeatures(FRESH_652);
@@ -259,6 +259,21 @@ describe('GET /deploy/status — options for the page (#616)', () => {
     ageFeatures(90);
     const res = await request(app).get('/deploy/status').set('Authorization', auth());
     expect(res.body).toMatchObject({ options_supported: false, options_reason: 'stale' });
+  });
+});
+
+describe('Skip backend and browser tests (#742)', () => {
+  it('are queued in a fixed order with a daemon that lists them', async () => {
+    daemonFeatures(FRESH_652);
+    const res = await deploy({ branch: 'feature/x', options: { skip_browser: true, skip_vitest: true } });
+    expect(res.status).toBe(200);
+    expect(writeQueueTrigger).toHaveBeenCalledWith('dev', expect.objectContaining({ options: ['skip_vitest', 'skip_browser'] }));
+  });
+
+  it('409 from an older daemon: nothing queued', async () => {
+    const res = await deploy({ branch: 'feature/x', options: { skip_browser: true } });
+    expect(res.status).toBe(409);
+    expect(writeQueueTrigger).not.toHaveBeenCalled();
   });
 });
 

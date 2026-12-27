@@ -62,6 +62,8 @@ This applies to:
 
 The rule: **if the repo structure changes, the docs that describe that structure change in the same commit.**
 
+**Privacy notice (#717):** any change to what the site records about visitors (a new log field, table column, cookie, `localStorage` key, third-party request, alert content) or how long it keeps it updates the table in `docs/SECURITY.md` → "Personal data recorded" in the same PR. Update `/privacy/` (`privacy/index.html`, with its "Last updated" date) too when the change makes the notice untrue or incomplete. **The notice says only what Guernsey's data protection law requires,** in plain words: who, purposes, lawful basis, recipients by category, transfers, how long, rights (the ODPA's "Information to be Given" checklist on odpa.gg). It never describes how security works (alerts, how login attempts are handled, rate limits, log handling).
+
 ---
 
 ## Markdown List Conventions
@@ -95,7 +97,14 @@ feature/* or fix/* (per GitHub issue)
 
 **Critical guardrails:**
 
-- **One branch at a time for security work.** Do not open or develop multiple branches simultaneously when the work touches security (auth, tokens, secrets, rate limiting). These changes are interdependent and easy to get subtly wrong in parallel — finish, PR, and get one merged before starting the next. Ops/infra and other work may proceed in parallel; this restriction is specific to security.
+- **Security work runs in parallel only when it doesn't overlap.** Security work is anything touching auth, tokens, secrets, rate limiting, crypto, CSP, or untrusted input reaching a shell. There's no fixed limit on how many security branches can be open. These conditions apply instead; they exist because several overlapping security changes at once made a login or token bug impossible to trace to one change.
+  1. **Declare the area first.** Before starting, each security branch states in its issue (or the lane brief) the files and behaviour it will touch.
+  2. **No shared files.** Two open security branches never touch the same file. The one exception is shared files that every feature adds to: `docs/*.md` (CHANGELOG, TESTING, RUNBOOK, SECURITY…), `resources/css/styles.css` and `backend/scripts/tests/test-admin-e2e.js`. Several branches may each add their own new section there, but never edit lines another open branch added. Conflicts in these files are resolved at merge.
+  3. **The shared core is one at a time.** Only one open security branch at a time may touch the shared security core: `backend/routes/auth.js`, `backend/middleware/authenticate.js`, `backend/utils/serviceToken.js`, JWT, session or passkey handling, rate limiters, `scripts/config/nginx-security-headers.conf` (CSP), and `.env`/secret handling.
+  4. **Stay inside the declared area.** If a branch finds it needs a file outside that area, it stops and reports. It doesn't quietly widen the area, so the overlap check can run again.
+  5. **Deploy and merge one at a time.** Each security PR goes to dev, is verified and merged on its own. Any other open security branch is then updated from the new `dev`, and runs its full suite and a dev deploy again before it merges.
+
+  Ops/infra and other work may proceed in parallel freely.
 - **Always develop on a feature or fix branch** (`feature/issue-N-*` or `fix/issue-N-*`). Never commit directly to `dev` or `main`.
 - **Pull requests** go `feature|fix/* → dev` for integration testing and review.
 - **Release branches** go `release/YYYY-MM-DD → main` when you instruct the AI to prepare a release.
@@ -125,7 +134,7 @@ Always apply both a **state label** and any relevant **type labels**:
   - When starting work on an issue: apply `in progress`.
   - When opening a PR to `dev` for that issue: switch to `awaiting review`.
   - After the PR is merged to `dev` but before it is released to `main`: switch to `awaiting release`.
-  - After the change is deployed to production (release PR merged to `main`): switch to `released`.
+  - After the change is deployed to production (release PR merged to `main`): switch to `released`. The post-release sync PR closes the issue (see [Release to Production](#5-release-to-production)); close it by hand if it is still open.
 
 - **Type labels** (add all that apply)
   - `bug` / `feature` — based on the issue template or description.
@@ -163,7 +172,7 @@ Before writing code:
 Once implementation is complete:
 
 1. Raise a PR from the branch → `dev`
-2. Link the issue number (`Closes #N`)
+2. Link the issue number with `Refs #N`. Never use a closing keyword (`Closes`, `Fixes`, `Resolves`) in the PR or its squash commit message: `dev` is the repo's default branch, so GitHub would close the issue on merge to `dev`, before the release. Issues close at release instead: only the release commit, the release PR's squash message and the post-release sync PR carry `Closes` lines (#729)
 3. Include a clear summary of what changed and why
 4. Fill in the PR template at `.github/pull_request_template.md` in full — summary, changes, test plan, smoke test checkbox, and documentation checklist
 5. Update the linked issue's state label to `awaiting review` (if not already set)
@@ -177,7 +186,7 @@ Once implementation is complete:
 
 The AI does not merge PRs — you will review, test locally, and merge when ready.
 
-**Recommend a squash commit message with every PR.** After opening the PR, post (in the PR description or as a chat reply) a ready-to-copy squash commit message for the owner to paste when squash-merging on test completion. The repo merges via squash, so the PR's individual commits are discarded — this message becomes the permanent history entry. Format it the same as a normal commit: imperative summary ≤50 chars, blank line, a short body covering what changed and why, and the `Co-Authored-By: <actual model name> <noreply@anthropic.com>` footer. Present it in a fenced code block so it can be copied verbatim.
+**Recommend a squash commit message with every PR.** After opening the PR, post (in the PR description or as a chat reply) a ready-to-copy squash commit message for the owner to paste when squash-merging on test completion. The repo merges via squash, so the PR's individual commits are discarded — this message becomes the permanent history entry. Format it the same as a normal commit: imperative summary ≤50 chars, blank line, a short body covering what changed and why, a `Refs #N` line (never a closing keyword), and the `Co-Authored-By: <actual model name> <noreply@anthropic.com>` footer. Present it in a fenced code block so it can be copied verbatim.
 
 **PR test plans must include:**
 
@@ -211,12 +220,14 @@ The AI will:
 > **Release branches take one push.** `release/*` is protected: the first push creates the branch, and after that every change must go through a pull request. So everything in steps 1–4 is committed locally before anything is pushed.
 
 1. Create a `release/YYYY-MM-DD` branch from `dev` locally (or `release/YYYY-MM-DD-2`, etc. if already released today). Don't push it yet
-2. List the PRs merged to `dev` since the last release, and the issues they close
+2. List the PRs merged to `dev` since the last release, and the issues they reference
 3. Work out the release PR's number: the newest issue or PR number plus one (`gh api "repos/AndyRKeys/MyPortfolioSite/issues?state=all&per_page=1" -q '.[0].number'`)
 4. Commit, all on the release branch:
    - The entry in `docs/RELEASE_NOTES.md`, with that PR number (see [Doc Lifecycle](#doc-lifecycle) below)
    - The `Unreleased` entries in `docs/CHANGELOG.md` moved under the new release heading
    - Any planning docs whose work is now fully shipped, archived (see [Doc Lifecycle](#doc-lifecycle) below)
+
+   The release commit message ends with one `Closes #N` line per issue the release ships (from step 2). Release PRs are squash-merged, so put the same lines in the release PR's suggested squash message. Merging into `main` closes nothing (it isn't the default branch); the lines take effect when the release reaches `dev` in step 8. This is the only place, with step 8, where a closing keyword is allowed
 5. Check it merges into `main` without conflicts (`git merge-tree --write-tree origin/main HEAD`), then push once and immediately raise the PR from `release/YYYY-MM-DD` → `main` with a summary:
    - All features added (with issue numbers)
    - All bugs fixed (with issue numbers)
@@ -224,6 +235,7 @@ The AI will:
    - Links to all related PRs merged since last release
 6. Check the PR got the predicted number. If it didn't, say so in the PR and fix the number in the post-release back-merge to `dev`; it can't be pushed to the release branch
 7. After the release is deployed to prod (not when the PR opens), move the linked issues from `awaiting release` to `released`, as `CLAUDE.md` says
+8. Open the post-release sync PR, `main` → `dev` (merged with a merge commit, taking `main`'s CHANGELOG), with one `Closes #N` line per released issue in its description. `dev` is the default branch, so merging it closes them. Merge it only once the prod deploy has succeeded: if the deploy rolled back, the issues stay open. Afterwards, close by hand any released issue that is still open (#729)
 
 You will:
 
@@ -231,6 +243,7 @@ You will:
 2. Test any critical paths on `release/YYYY-MM-DD` if needed
 3. Approve and merge the PR to `main` (the AI does not merge)
 4. The deployment script will pull from `main` and go live
+5. Once the prod deploy has succeeded, merge the `main` → `dev` sync PR, which closes the released issues
 
 ### 6. Hotfixes (Emergency Production Fixes)
 
@@ -242,7 +255,7 @@ If a critical bug is discovered on production:
 4. After merging to `main`, instruct: `Merge hotfix into dev to keep branches in sync`
 5. The AI will merge `main` back to `dev`
 6. A hotfix entry is appended to `docs/RELEASE_NOTES.md`
-7. Update the linked issue's state label to `released` once the hotfix is live on `main`.
+7. Update the linked issue's state label to `released` and close it once the hotfix is live on `main`.
 
 ### Branching diagram
 
@@ -497,7 +510,7 @@ For urgent production bugs that can't wait for the normal release cycle:
 2. Fix, commit, and raise a PR → `main` with a hotfix summary
 3. After merging to `main`, merge back to `dev` to keep branches in sync
 4. Append a hotfix entry to `docs/RELEASE_NOTES.md`
-5. Update the linked issue's state label to `released` once the hotfix is live on `main`.
+5. Update the linked issue's state label to `released` and close it once the hotfix is live on `main`.
 
 Pattern: `hotfix/issue-N-* → main` (you approve), then `main → dev`
 

@@ -377,6 +377,7 @@ for path in /.env /.env.example /.git/HEAD /.git/config /docker-compose.yml \
 done
 check "HEAD / still serves the homepage (200)" HEAD "$BASE_URL/" 200 "" -I
 check "HEAD /resources/js/config.js still served (200)" HEAD "$BASE_URL/resources/js/config.js" 200 "" -I
+check "HEAD /privacy/ serves the privacy notice (200; its folder is mounted, #717)" HEAD "$BASE_URL/privacy/" 200 "" -I
 
 # ── Versioned styles and scripts (#612) ───────────────────────────────────────────
 # Stylesheets are cached for a year, so a link without ?v=<commit> leaves
@@ -394,6 +395,42 @@ for path in / /admin/; do
   fi
 done
 
+# ── Installable app (#549) ────────────────────────────────────────────────────────
+# nginx writes the deploy version into sw.js, so each deploy is a new service
+# worker with a new cache; a stale or unsubstituted sw.js leaves phones on old
+# code. curl -i keeps the headers in the body so they can be matched.
+
+say "${C_CYAN}${C_BOLD}🔷 ── Installable app ───────────────────────────────────────${C_RESET}"
+
+home=$(curl -s $INSECURE "${RESOLVE_ARGS[@]}" "$BASE_URL/" 2>/dev/null || true)
+site_version=$(grep -oE '\.css\?v=[^"]+"' <<< "$home" | head -n 1 | sed -E 's/.*\?v=([^"]+)"/\1/' || true)
+sw=$(curl -s -i $INSECURE "${RESOLVE_ARGS[@]}" "$BASE_URL/sw.js" 2>/dev/null || true)
+sw_version=$(grep -oE "^const DEPLOY_VERSION = '[^']*';" <<< "$sw" | sed -E "s/.*= '([^']*)';/\1/" || true)
+# Checkpoint line for the deploy report (#549): plain, at the start of the
+# line and printed even when DEPLOY_QUIET hides the rest
+_sw_state=$([ -n "$sw_version" ] && [ "$sw_version" = "$site_version" ] && echo ok || echo mismatch)
+echo "[deploy:sw] version=${sw_version:-none} site_version=${site_version:-none} status=${_sw_state}"
+if grep -qE '^HTTP/[0-9.]+ 200' <<< "$sw" && grep -qi '^cache-control: no-cache' <<< "$sw" \
+   && ! grep -qF '__DEPLOY_VERSION__' <<< "$sw" && [ -n "$site_version" ] && [ "$sw_version" = "$site_version" ]; then
+  say "  ${C_GREEN}${C_BOLD}✅ [PASS]${C_RESET}  GET /sw.js is no-cache and carries the site version ($site_version)"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${C_RED}${C_BOLD}❌ [FAIL]${C_RESET}  GET /sw.js is no-cache and carries the site version — ${C_DIM}status: $(head -n 1 <<< "$sw" | tr -d '\r'); sw version: ${sw_version:-none}; site version: ${site_version:-none}; cache-control: $(grep -i '^cache-control:' <<< "$sw" | tr -d '\r' || true)${C_RESET}"
+  FAIL=$((FAIL + 1))
+fi
+
+manifest=$(curl -s -i $INSECURE "${RESOLVE_ARGS[@]}" "$BASE_URL/manifest.webmanifest" 2>/dev/null || true)
+if grep -qE '^HTTP/[0-9.]+ 200' <<< "$manifest" && grep -qi '^content-type: application/manifest+json' <<< "$manifest" \
+   && grep -qE '"start_url": *"/admin/"' <<< "$manifest"; then
+  say "  ${C_GREEN}${C_BOLD}✅ [PASS]${C_RESET}  GET /manifest.webmanifest is application/manifest+json with start_url /admin/"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${C_RED}${C_BOLD}❌ [FAIL]${C_RESET}  GET /manifest.webmanifest is application/manifest+json with start_url /admin/ — ${C_DIM}status: $(head -n 1 <<< "$manifest" | tr -d '\r'); $(grep -i '^content-type:' <<< "$manifest" | tr -d '\r' || echo 'no content-type')${C_RESET}"
+  FAIL=$((FAIL + 1))
+fi
+
+say ""
+
 # ── Vendored libraries + CSP (#564) ───────────────────────────────────────────────
 # Third-party JS is self-hosted; CSP script-src must stay 'self' only. With -I,
 # curl writes the response headers to the body file, so the CSP is matchable.
@@ -402,7 +439,7 @@ say "${C_CYAN}${C_BOLD}🔷 ── Vendored libraries + CSP ──────�
 
 for path in /resources/vendor/leaflet@1.9.4/leaflet.js /resources/vendor/leaflet@1.9.4/leaflet.css \
             /resources/vendor/leaflet@1.9.4/images/marker-icon.png \
-            /resources/vendor/marked@9.1.6/marked.min.js /resources/vendor/dompurify@3.5.2/purify.es.js \
+            /resources/vendor/marked@18.4.4/marked.esm.js /resources/vendor/dompurify@3.5.2/purify.es.js \
             /resources/vendor/simplewebauthn-browser@7.4.0/index.js /resources/vendor/exifr@7.1.3/full.esm.js; do
   check "HEAD $path served (200)" HEAD "$BASE_URL$path" 200 "" -I
 done
@@ -450,6 +487,10 @@ check "DELETE /api/travel/1 without auth returns 401" \
 # Expect only the status (the body could contain stored URLs).
 check "GET /api/debug/errors without auth returns 401" \
   GET "$BASE_URL/api/debug/errors?limit=1" 401
+
+# #549: the push device list is admin-only
+check "GET /api/push/devices without auth returns 401" \
+  GET "$BASE_URL/api/push/devices" 401
 
 say ""
 

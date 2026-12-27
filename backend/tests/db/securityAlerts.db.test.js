@@ -127,6 +127,22 @@ describe('Stats Security row from real audit rows', () => {
     await recordLastSend({ result: 'sent', channel: 'email', at: new Date().toISOString() });
     expect(await securityRow(emailEnv)).toMatchObject({ state: 'ok', reason: 'ok' });
   });
+
+  // #549: per-channel results survive the round trip, and a push that reached no device is red
+  it('a push that reached no device is recorded and turns the row red, even though the webhook delivered', async () => {
+    const { generateVAPIDKeys } = await import('web-push');
+    const k = generateVAPIDKeys();
+    const vapidEnv = { ...emailEnv, VAPID_PUBLIC_KEY: k.publicKey, VAPID_PRIVATE_KEY: k.privateKey, VAPID_SUBJECT: 'https://andykeys.me' };
+    const entry = {
+      result: 'sent', channel: 'webhook', delivered: ['webhook'], event: 'auth.login_failed', at: new Date().toISOString(),
+      push: { status: 'failed', reason: 'all-failed', sent: 0, failed: 1, removed: 0 }, pushError: 'all-failed',
+    };
+    await recordLastSend(entry);
+    expect((await readSecurityStatus()).lastSend).toEqual(entry);
+    const row = await securityRow(vapidEnv);
+    expect(row).toMatchObject({ state: 'fail', reason: 'push-failed' });
+    expect(row.details).toMatchObject({ pushError: 'all-failed', lastSendDelivered: ['webhook'] });
+  });
 });
 
 describe('GET /audit?type=security', () => {

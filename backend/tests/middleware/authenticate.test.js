@@ -32,12 +32,14 @@ function serviceToken(claims = {}, { secret = SERVICE_SECRET, ttl = 600, ...opts
 function run(mw, token, url = '/posts') {
   const req = { headers: token === undefined ? {} : { authorization: `Bearer ${token}` }, originalUrl: `/api${url}?q=secret-query`, method: 'POST' };
   let status = null, body = null, nextCalled = false;
+  const headers = {};
   const res = {
+    set(k, v) { headers[k.toLowerCase()] = v; return this; },
     status(s) { status = s; return this; },
     json(b) { body = b; return this; },
   };
   mw(req, res, () => { nextCalled = true; });
-  return { req, status, body, nextCalled };
+  return { req, status, body, nextCalled, headers };
 }
 
 const testRunnerRoute = authenticateAllowing('test-runner');
@@ -93,7 +95,7 @@ describe('admin JWT', () => {
     expect(run(authenticate, undefined).status).toBe(401);
     const req = { headers: { authorization: 'Basic abc' }, originalUrl: '/api/posts' };
     let status;
-    authenticate(req, { status(s) { status = s; return this; }, json() { return this; } }, () => {});
+    authenticate(req, { set() { return this; }, status(s) { status = s; return this; }, json() { return this; } }, () => {});
     expect(status).toBe(401);
   });
 
@@ -247,5 +249,25 @@ describe('logging', () => {
     }
     expect(text).not.toContain('secret-query');
     expect(text).not.toContain(SERVICE_SECRET);
+  });
+});
+
+
+// ── #549: nothing behind the login, and no refusal, is cacheable
+const adminToken = () => jwt.sign({ id: 1, email: 'a@example.com', username: 'admin' }, ADMIN_SECRET, { algorithm: 'HS256', expiresIn: 600 });
+describe('Cache-Control', () => {
+  it('a passing admin token gets no-store', () => {
+    const r = run(authenticate, adminToken());
+    expect(r.nextCalled).toBe(true);
+    expect(r.headers['cache-control']).toBe('no-store');
+  });
+
+  it('a refusal (no token, bad token) gets no-store too', () => {
+    expect(run(authenticate, undefined).headers['cache-control']).toBe('no-store');
+    expect(run(authenticate, 'not-a-jwt').headers['cache-control']).toBe('no-store');
+  });
+
+  it('a service-allowing route gets no-store', () => {
+    expect(run(testRunnerRoute, adminToken()).headers['cache-control']).toBe('no-store');
   });
 });

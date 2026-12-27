@@ -1,0 +1,16 @@
+{
+  "id": "/admin/",
+  "name": "Andy Keys",
+  "short_name": "Andy Keys",
+  "description": "Andy Keys: portfolio and admin",
+  "start_url": "/admin/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#1a1a1a",
+  "background_color": "#1a1a1a",
+  "icons": [
+    { "src": "/resources/img/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/resources/img/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/resources/img/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

@@ -26,6 +26,35 @@ beforeEach(async () => {
 });
 afterAll(() => pool.end());
 
+describe('reminder time (#549)', () => {
+  const reminderOf = async (taskId) => (await pool.query(
+    `SELECT to_char(reminder_time, 'HH24:MI') AS t FROM workspace_tasks WHERE id = $1`, [taskId])).rows[0].t;
+
+  it('saves, changes and clears a routine reminder time', async () => {
+    const r = await createRoutine({ ...MONTHLY, reminder_time: '07:00' });
+    expect(r.reminder_time).toBe('07:00');
+    const changed = (await api('patch', `/workspace/routines/${r.id}`).send({ reminder_time: '08:30' }).expect(200)).body;
+    expect(changed).toMatchObject({ reminder_time: '08:30', title: MONTHLY.title });
+    expect((await api('patch', `/workspace/routines/${r.id}`).send({ reminder_time: null }).expect(200)).body.reminder_time).toBeNull();
+  });
+
+  it("a routine's task copies its reminder time (daily job and Run now)", async () => {
+    const daily = await createRoutine({ ...MONTHLY, title: 'Daily one', reminder_time: '07:00' });
+    await makeDueTasks(today);
+    expect(await reminderOf((await routineTasks(daily.id))[0].id)).toBe('07:00');
+    const later = await createRoutine({ ...MONTHLY, title: 'Run now one', next_due: addDays(today, 30), reminder_time: '18:45' });
+    const made = await makeTaskNow(later.id);
+    expect(await reminderOf(made.taskId)).toBe('18:45');
+    expect((await api('get', `/workspace/tasks/${made.taskId}`).expect(200)).body.reminder_time).toBe('18:45');
+  });
+
+  it('a routine with no reminder time makes tasks with none', async () => {
+    const r = await createRoutine(MONTHLY);
+    await makeDueTasks(today);
+    expect(await reminderOf((await routineTasks(r.id))[0].id)).toBeNull();
+  });
+});
+
 describe('saving', () => {
   it('creates a routine with tags and returns it', async () => {
     const res = await api('post', '/workspace/routines').send({
@@ -39,7 +68,7 @@ describe('saving', () => {
     });
     expect(Object.keys(res.body).sort()).toEqual([
       'active', 'create_on', 'created_at', 'details', 'id', 'interval_count', 'interval_unit', 'last_done_at',
-      'lead_days', 'next_due', 'open_task_id', 'tags', 'title', 'updated_at',
+      'lead_days', 'next_due', 'open_task_id', 'reminder_time', 'tags', 'title', 'updated_at',
     ]);
     expect(res.body.tags.map((t) => t.name)).toEqual(['Email', 'server']);
     expect(await getRoutine(res.body.id)).toEqual(res.body);

@@ -110,10 +110,17 @@ function jobDetails(job) {
                 const what = SECURITY_ACTION_TEXT[d.lastAction] || String(d.lastAction);
                 parts.push(`last: ${what}${d.lastReason ? ` (${d.lastReason})` : ''}`);
             }
-            if (d.channel === 'webhook') parts.push(d.emailFallback ? 'alerts by webhook, email fallback' : 'alerts by webhook (no email fallback)');
-            else if (d.channel === 'email') parts.push('alerts by email (no webhook set)');
+            // #549: push and the webhook send together; email is the fallback
+            const channels = Array.isArray(d.channels) ? d.channels.map(String) : [];
+            const primary = channels.filter((c) => c !== 'email');
+            if (primary.length) parts.push(`alerts by ${primary.join(' + ')}${channels.includes('email') ? ', email fallback' : ''}`);
+            else if (channels.includes('email')) parts.push('alerts by email only');
+            if (d.pushError) parts.push(`push error: ${d.pushError}`);
             if (d.webhookError) parts.push(`webhook error: ${d.webhookError}`);
-            if (d.lastSendAt) parts.push(`last alert ${d.lastSendResult === 'sent' ? `sent by ${d.lastSendChannel}` : 'not sent'} ${formatWhen(d.lastSendAt)}`);
+            if (d.lastSendAt) {
+                const by = Array.isArray(d.lastSendDelivered) && d.lastSendDelivered.length ? d.lastSendDelivered.map(String).join(' + ') : d.lastSendChannel;
+                parts.push(`last alert ${d.lastSendResult === 'sent' ? `sent by ${by}` : 'not sent'} ${formatWhen(d.lastSendAt)}`);
+            }
             break;
         }
         case 'settings': {

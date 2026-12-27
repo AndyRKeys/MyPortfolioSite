@@ -1,10 +1,63 @@
 # Release Notes
 
+## Release 2026-12-27
+
+**Released:** 2026-12-27  
+**Branch:** release/2026-12-27  
+**PR:** #744  
+**Closes:** #549, #695, #702, #703, #714, #717, #719, #722, #723, #725, #727, #729, #738, #739, #742
+
+### Summary
+
+The site is now an **installable app** with offline pages and **push notifications**: login alerts, task reminders, a morning summary and deploy results. There is a **privacy notice** at `/privacy/`, server logs are kept for 30 days at most, and contact is through the form only. The **AI Lab** shows the right conversation titles, names and primes new sessions, and lists Dependabot alerts. **Deploys** keep `.env` settings an older branch doesn't list, reappear after a page refresh, and can skip slow tests on dev.
+
+### Features
+
+- feat(#549): **Installable app and offline pages** (#704), **push notifications** with device management and login alerts by push (#711), and **task reminders, morning summary and deploy results** by push (#720); migrations `009` and `010`
+- feat(#717): **Privacy notice** at `/privacy/`, linked from every footer and the login page (#721)
+- feat(#719): the homepage links to the contact form; no email address on the site (#721)
+- feat(#714): the header logo and name link to the homepage (#715)
+- feat(#695): **Security alerts (Dependabot)** card on the AI Lab page (#710)
+- feat(#723, #725): AI Lab sessions are named with the date and a number, and the auto-started session is primed and named (#724)
+- feat(#738): a deploy in progress is shown again after a page refresh (#741)
+- feat(#742): **skip backend or browser tests** on a dev deploy (#743)
+
+### Security and privacy
+
+- Server logs are kept for at most 30 days: a nightly check recreates containers older than 28 days, with about 30 seconds of downtime, only after 28 days without a deploy (#717, #721)
+- A blocked login link request's audit row keeps the full submitted address for review; alerts and logs still mask it (#549, #711)
+- deps(#702): Vitest 4.1.12, which clears two Dependabot alerts (#705)
+
+### Bug Fixes
+
+- fix(#739): deploying an older branch no longer drops settings from `.env` (#740)
+- fix(#703): Generate with AI runs as a polled job, so slow drafts no longer time out (#706)
+- fix(#722, #727): AI Lab shows the right conversation titles, and a conversation that just ended can be resumed straight away (#724)
+- Stop Claude says to wait before Wake (interim for #728, which stays open) (#724)
+
+### Ops / Infra
+
+- deps(#707, stays open): Vitest 5.1.2 (#708), marked 18.4.4 (#713), pino 10 and pino-http 11 (#718)
+- docs(#729): feature PRs use `Refs`; issues close at release (#730)
+- Security work that doesn't overlap may run in parallel (#709)
+
+### Breaking Changes / Deployment Notes
+
+Two migrations (`009_push_subscriptions.sql`, `010_push_reminders.sql`), applied automatically at boot. The image is rebuilt as usual.
+
+1. **Push needs prod's own keys.** Before deploying, run `bash ~/MyPortfolioSite-dev/scripts/setup/vapid-keys.sh ~/MyPortfolioSite/.env` (RUNBOOK §15). Without them the release works, with push off.
+2. **After deploying**, install the app and press **Enable notifications** on each device; dev's devices don't carry over. Login alerts by push are on by default in prod.
+3. **Deploy with the checks on.** Prod refuses the new skip options. `--skip-regression` still works from the script, but no longer updates the rollback target.
+4. **Deploy daemon:** if the deploy log shows `daemon-install … restart=needed`, run `sudo systemctl restart deploy-daemon`.
+5. **Rolling back** to release 2026-12-26 works as usual, as the migrations only add to the schema. Its older deploy script can drop the push keys from `.env`; if so, copy them back from the newest `.env.bak-*` (RUNBOOK §0).
+
+---
+
 ## Release 2026-12-26
 
 **Released:** 2026-12-26  
 **Branch:** release/2026-12-26  
-**PR:** #TBD  
+**PR:** #700  
 **Closes:** #552, #648, #681, #682, #683, #684, #689, #690, #696, #697
 
 ### Summary

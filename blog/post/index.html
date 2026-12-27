@@ -7,7 +7,11 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Post | AK Portfolio</title>
-    <link rel="shortcut icon" href="/resources/img/AK.jpg" type="image/x-icon">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <meta name="theme-color" content="#1a1a1a">
+    <link rel="icon" type="image/png" sizes="32x32" href="/resources/img/icons/favicon-32.png">
+    <link rel="apple-touch-icon" href="/resources/img/icons/apple-touch-icon.png">
+    <script type="module" src="/resources/js/pwa.js"></script>
     <link rel="stylesheet" href="/resources/css/reset.css" />
     <link rel="stylesheet" href="/resources/css/styles.css" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -16,8 +20,8 @@
 </head>
 <body>
     <header id="home">
-        <h1>A|K</h1>
-        <h2>Andy | Keys</h2>
+        <h1><a href="/" class="header-home">A|K</a></h1>
+        <h2><a href="/" class="header-home" tabindex="-1" aria-hidden="true">Andy | Keys</a></h2>
         <h2 id="post-header-title">Loading…</h2>
     </header>
     <nav>
@@ -67,6 +71,7 @@
         <section class="sec-cont" id="contact">
             <div class="footer-bottom">
                 <p>&copy; 2026 Andrew Keys. All Rights Reserved.</p>
+                <p class="footer-privacy"><a href="/privacy/">Privacy</a></p>
             </div>
         </section>
     </footer>
@@ -74,8 +79,6 @@
     <script type="module" src="/resources/js/dev-env.js"></script>
     <script src="/resources/js/darkmode.js"></script>
     <script src="/resources/js/nav.js"></script>
-    <!-- Self-hosted (#564). marked pinned to v9 for the synchronous marked.parse() API. -->
-    <script src="/resources/vendor/marked@9.1.6/marked.min.js"></script>
     <script type="module" src="/resources/js/blog-post.js"></script>
 </body>
 </html>

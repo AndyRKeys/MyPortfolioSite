@@ -110,10 +110,16 @@ Files moved to scripts/config/ in #130 but compose file wasn't updated.
 
 Co-Authored-By: <actual model name> <noreply@anthropic.com>"
 
-# One branch at a time for SECURITY work — do not run multiple
-# security (auth/tokens/secrets/rate-limit) branches in parallel;
-# finish + PR + merge one before starting the next. Ops/infra and
-# other work may parallelise freely.
+# SECURITY work may run in parallel only when it doesn't overlap:
+# each security branch declares its files and behaviour up front;
+# no two share a file (except adding own sections to docs, styles.css,
+# test-admin-e2e.js), and only one at a time may touch the shared
+# security core (routes/auth.js, middleware/authenticate.js,
+# utils/serviceToken.js, JWT/session/passkey handling, rate limiters,
+# nginx-security-headers.conf, .env/secret handling). Dev deploys and
+# merges of security PRs stay one at a time: each later one is updated
+# from the new dev and re-tested before it merges. Full rule: docs/AI.md.
+# Ops/infra and other work may parallelise freely.
 
 # Push and create PR
 # PR creation is the DEFAULT: once the branch is pushed and the work is
@@ -121,7 +127,12 @@ Co-Authored-By: <actual model name> <noreply@anthropic.com>"
 # never merge it (owner reviews + merges). Skip only if explicitly told to,
 # or the work is incomplete/experimental (and say so).
 git push -u origin fix/issue-N-short-description
-gh pr create --base dev --title "Title" --body "Description. Closes #N"
+gh pr create --base dev --title "Title" --body "Description. Refs #N"
+# Use Refs, never Closes/Fixes/Resolves (PR body or squash message): dev is
+# the default branch, so a closing keyword closes the issue on merge, before
+# the release. Only the release commit, the release PR's squash message and
+# the post-release main → dev sync PR carry Closes lines, so issues close
+# when the release reaches dev (#729; docs/AI.md → Release to Production).
 
 # After opening the PR, also recommend a ready-to-copy squash commit
 # message (fenced code block: imperative ≤50-char summary, blank line,
@@ -140,7 +151,7 @@ gh pr create --base dev --title "Title" --body "Description. Closes #N"
   - When starting work on an issue: apply the `in progress` label.
   - When opening a PR to `dev` for that issue: switch the label to `awaiting review`.
   - After the PR is merged to `dev` but before it is released to `main`: switch the label to `awaiting release`.
-  - After the change is deployed to production (release PR merged to `main`): switch the label to `released`.
+  - After the change is deployed to production (release PR merged to `main`): switch the label to `released`. The post-release sync PR's `Closes` lines close it; close it by hand if it is still open.
 - **Type labels** (add all that apply)
   - `bug` / `feature` — based on the issue template or description.
   - `security`, `auth` — auth, WebAuthn, JWT, token, crypto, or sensitive data handling changes.
@@ -173,8 +184,9 @@ No build step. HTML pages load ES modules directly via `<script type="module">`.
 - `resources/js/blog.js` — blog listing page
 - `resources/js/travel.js` — travel listing page (map, cards, timeline, lightbox)
 - `resources/js/admin.js` — entry point for the admin dashboard (`admin/index.html`); each other admin page has its own `resources/js/admin-<page>-page.js`
-- `resources/js/admin/` — feature modules used by those entry points: `posts.js`, `travel.js`, `ai-blog.js`, `ai-drafts.js` (nightly AI drafts card and Draft now button, #605, #696), `deploy.js`, `ai-lab.js`, `cv.js`, `activity.js`, `auth.js`, `passkeys.js`, `stats.js`; Workspace modules in `admin/workspace/`
+- `resources/js/admin/` — feature modules used by those entry points: `posts.js`, `travel.js`, `ai-blog.js`, `ai-drafts.js` (nightly AI drafts card and Draft now button, #605, #696), `deploy.js`, `ai-lab.js`, `cv.js`, `activity.js`, `auth.js`, `passkeys.js`, `push.js` (push notifications on Settings, #549), `stats.js`; Workspace modules in `admin/workspace/`
 - `resources/js/utils/` — shared utilities (escapeHtml, formatVisitDate, buildTimelineItem, etc.)
+- `resources/js/pwa.js` — on every page: registers the service worker, owns the install prompt (#549); `sw.js` (root) is the worker, `resources/js/sw-rules.js` decides what it may cache (never admin or authenticated responses), `resources/js/sw-push.js` shows pushes and opens their page on a tap (#549), `resources/js/safe-path.js` is the one same-site check for taps and the login page's `?next=`, `offline.html` + `resources/js/offline.js` the offline page
 
 **Key pattern:** vanilla DOM APIs and fetch throughout — jQuery was fully removed in #389.
 
@@ -191,10 +203,13 @@ No build step. HTML pages load ES modules directly via `<script type="module">`.
 - `backend/routes/travel.js` — travel CRUD, bulk photo upload, import
 - `backend/routes/deploy.js` — deployment triggers (gated by auth), rollback, status
 - `backend/routes/upload.js` — photo/video upload; `backend/routes/cv.js` — CV upload and versions
+- `backend/routes/push.js` — push notifications (#549): VAPID public key, subscribe/unsubscribe, devices, test, the Login alerts switch (admin JWT, rate limited, `no-store`, audited with label and host only; the sender and endpoint allow-list are `utils/push.js`)
 - `backend/routes/ai-lab.js` — admin AI Lab (#642): wake/new/resume/close/kill the host's Claude session through the `~/ai-lab-queue` folder (admin JWT, rate limited, audited; titles never logged)
-- `backend/routes/ai-blog.js` — AI dev blog CRUD, Generate with AI, `GET`/`PUT /schedule` for the nightly drafts switch and time (#605) and `POST /schedule/run-now` for the Draft now button (#696; the job itself is `backend/scheduler.js`, settings in `app_settings` via `utils/aiDraftsSettings.js`, commits and real dev-day numbers from `origin/dev` via `utils/aiDraftsCommits.js`)
+- `backend/routes/ai-blog.js` — AI dev blog CRUD, Generate with AI (`POST /generate` answers 202 `{ jobId }` and the page polls `GET /generate/:jobId`, jobs in memory via `utils/aiGenerateJobs.js`, #703), `GET`/`PUT /schedule` for the nightly drafts switch and time (#605) and `POST /schedule/run-now` for the Draft now button (#696; the job itself is `backend/scheduler.js`, settings in `app_settings` via `utils/aiDraftsSettings.js`, commits and real dev-day numbers from `origin/dev` via `utils/aiDraftsCommits.js`)
 - `search.js`, `github.js`, `stats.js`, `audit.js`, `debug.js` — search, GitHub activity, stats, audit log, client error reports
 - `backend/routes/workspace/` — admin Workspace (#548): `tasks.js`, `notes.js` (#550, Markdown notes; never in `/api/search`), `snippets.js` and `bookmarks.js` (#551; bookmark links http/https only, never fetched by the server), `routines.js` (#552; recurring chores that make tasks, plus `run-now`; the daily job is `utils/routinesJob.js`, registered via `scheduler.js`), `tags.js` (tags shared by every Workspace app), counts in `index.js`
+- Push reminders (#549 part 3): `utils/reminders.js` (task reminders at their time on the due date, the morning summary and held routine/overdue events) run by the every-minute `utils/remindersJob.js` (registered via `scheduler.js`); each send is claimed once in `notification_sends` (`utils/notificationSends.js`); switches in `utils/pushSettings.js`
+- Deploy push (#549 part 3): `backend/scripts/send-deploy-push.js` (logic in `utils/deployReportPush.js`) is run by `send_deploy_report_push` in `scripts/deploy/deploy-lib-report.sh` right after the deploy email, report on stdin
 - `backend/routes/contact.js` — contact form with nodemailer
 
 **Middleware:**
@@ -206,7 +221,7 @@ No build step. HTML pages load ES modules directly via `<script type="module">`.
 **Database:**
 
 - `schema.sql` is the canonical schema reference: it initialises a new DB and is re-applied by every deploy. The backend itself applies only `db/migrations/`, so put each change in **both**
-- Tables: users, passkeys, email_tokens, webauthn_challenges, posts (blog, travel and AI blog), post_media, cvs, page_visits, rate_limits, client_errors, app_settings, audit_log, workspace_tasks, workspace_notes, workspace_snippets, workspace_bookmarks, workspace_routines, workspace_tags, workspace_item_tags, schema_migrations
+- Tables: users, passkeys, email_tokens, webauthn_challenges, posts (blog, travel and AI blog), post_media, cvs, page_visits, rate_limits, client_errors, app_settings, audit_log, push_subscriptions, notification_sends, workspace_tasks, workspace_notes, workspace_snippets, workspace_bookmarks, workspace_routines, workspace_tags, workspace_item_tags, schema_migrations
 - Migration runner: `db/migrate.js` applies numbered SQL files from `db/migrations/` on every boot; tracks applied files in `schema_migrations`; new DB changes go in a new numbered file
 
 ### Request Flow
@@ -465,7 +480,7 @@ source ~/.bashrc
 4. Make changes, test: `. scripts\dev\dev-local.ps1 test`
 5. Commit: `git commit -m "imperative summary" && git add Co-Authored-By line`
 6. Push and PR: `git push -u origin fix/issue-N-...` then `gh pr create --base dev`
-   - Add `Closes #N` in PR body
+   - Add `Refs #N` in PR body (never `Closes`: it would close the issue before release)
    - Apply `awaiting review` tag to the issue
    - After merge to dev: apply `awaiting release` tag to the issue
 

@@ -5,7 +5,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Deploy | Admin | AK Portfolio</title>
-    <link rel="shortcut icon" href="/resources/img/AK.jpg" type="image/x-icon">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <meta name="theme-color" content="#1a1a1a">
+    <link rel="icon" type="image/png" sizes="32x32" href="/resources/img/icons/favicon-32.png">
+    <link rel="apple-touch-icon" href="/resources/img/icons/apple-touch-icon.png">
+    <script type="module" src="/resources/js/pwa.js"></script>
     <link rel="stylesheet" href="/resources/css/reset.css" />
     <link rel="stylesheet" href="/resources/css/styles.css" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -14,8 +18,8 @@
 </head>
 <body>
     <header>
-        <h1>A|K</h1>
-        <h2>Andy | Keys</h2>
+        <h1><a href="/" class="header-home">A|K</a></h1>
+        <h2><a href="/" class="header-home" tabindex="-1" aria-hidden="true">Andy | Keys</a></h2>
         <h2>Admin</h2>
     </header>
     <nav>
@@ -60,6 +64,14 @@
                     <label class="deploy-option hidden" data-option="skip_regression">
                         <input type="checkbox" id="deploy-opt-skip-regression" name="skip_regression">
                         <span>Skip regression tests</span>
+                    </label>
+                    <label class="deploy-option hidden" data-option="skip_vitest">
+                        <input type="checkbox" id="deploy-opt-skip-vitest" name="skip_vitest">
+                        <span>Skip backend tests</span>
+                    </label>
+                    <label class="deploy-option hidden" data-option="skip_browser">
+                        <input type="checkbox" id="deploy-opt-skip-browser" name="skip_browser">
+                        <span>Skip browser tests (saves the most time)</span>
                     </label>
                     <label class="deploy-option hidden" data-option="install_host_scripts">
                         <input type="checkbox" id="deploy-opt-install-host-scripts" name="install_host_scripts">

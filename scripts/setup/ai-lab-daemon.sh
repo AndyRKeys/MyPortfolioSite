@@ -20,8 +20,9 @@
 #           is already open (open:true) is refused. open means: an r-<id8> tmux window,
 #           a process running --resume <id>, a live Claude process whose
 #           ~/.claude/sessions/<pid>.json names the conversation (pid alive, same start time,
-#           so a recycled pid doesn't count; covers sessions started in a plain terminal),
-#           or a transcript written in the last AI_LAB_OPEN_WINDOW_SECONDS.
+#           so a recycled pid doesn't count; covers sessions started in a plain terminal and
+#           those the main window's Remote Control server starts). A recent transcript write
+#           alone never counts: a conversation that just ended writes its transcript too.
 #   close   claude-session-launch.sh --close-window @<n>. The id must be a window of the session
 #           in this daemon's own live tmux list at the time it runs; the name is never used to
 #           find it (two windows can share a name). Other windows keep running.
@@ -34,7 +35,7 @@
 # validation. Titles are written to status.json (admin page only) and never logged.
 #
 # Config/test seams: AI_LAB_QUEUE_DIR (~/ai-lab-queue), AI_LAB_POLL_SECONDS (2),
-# AI_LAB_STATUS_SECONDS (15), AI_LAB_TRIGGER_MAX_AGE_SECONDS (600), AI_LAB_OPEN_WINDOW_SECONDS (120), AI_LAB_LAUNCHER
+# AI_LAB_STATUS_SECONDS (15), AI_LAB_TRIGGER_MAX_AGE_SECONDS (600), AI_LAB_LAUNCHER
 # (claude-session-launch.sh beside this script), AI_LAB_CLAUDE_PROJECTS
 # (~/.claude/projects), AI_LAB_CLAUDE_SESSIONS (~/.claude/sessions; only <pid>.json is
 # read, never the .key files beside them), CLAUDE_SESSION_CONFIG (the launcher's KEY=VALUE file: SESSION,
@@ -51,7 +52,6 @@ QUEUE_DIR="${AI_LAB_QUEUE_DIR:-$HOME/ai-lab-queue}"
 POLL_SECONDS="${AI_LAB_POLL_SECONDS:-2}"
 STATUS_SECONDS="${AI_LAB_STATUS_SECONDS:-15}"
 TRIGGER_MAX_AGE_SECONDS="${AI_LAB_TRIGGER_MAX_AGE_SECONDS:-600}"
-OPEN_WINDOW_SECONDS="${AI_LAB_OPEN_WINDOW_SECONDS:-120}"
 DAEMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 LAUNCHER="${AI_LAB_LAUNCHER:-$DAEMON_DIR/claude-session-launch.sh}"
 CLAUDE_PROJECTS="${AI_LAB_CLAUDE_PROJECTS:-$HOME/.claude/projects}"
@@ -133,13 +133,13 @@ clean_text() {
   printf '%s' "$1" | tr -d '[:cntrl:]' | jq -Rjs --argjson n "$2" '.[0:$n]'
 }
 
-# Session ids of running Claude processes, one per line. Claude Code writes
+# pid<TAB>session id of running Claude processes, one per line. Claude Code writes
 # <sessions>/<pid>.json ({pid, sessionId, procStart, ...}) for each live interactive
 # process. A file counts only if its pid is alive and, when procStart is given, the
 # process started at that time (field 22 of /proc/<pid>/stat), so a stale file whose pid
 # was reused never marks a conversation open. The .key files beside them hold a token
 # and are never opened.
-live_session_ids() {
+live_sessions() {
   local f base pid sid start actual
   for f in "$CLAUDE_SESSIONS"/*.json; do
     [ -f "$f" ] || continue
@@ -153,8 +153,21 @@ live_session_ids() {
       actual="$(awk '{sub(/.*\) /, ""); print $20}' "/proc/$pid/stat" 2>/dev/null || true)"
       [ "$actual" = "$start" ] || continue
     fi
-    printf '%s\n' "$sid"
+    printf '%s\t%s\n' "$pid" "$sid"
   done
+}
+
+# window id<TAB>session id for each window whose own shell started a live Claude (#723): new and
+# resumed windows. The main window's conversations belong to its Remote Control process instead
+window_sessions() {
+  local pid sid ppid panes
+  panes="$(tmux list-windows -t "=$SESSION" -F '#{window_id}'$'\t''#{pane_pid}' 2>/dev/null || true)"
+  while IFS=$'\t' read -r pid sid; do
+    [ -n "$pid" ] || continue
+    ppid="$(awk '{sub(/.*\) /, ""); print $2}' "/proc/$pid/stat" 2>/dev/null || true)"
+    [ -n "$ppid" ] || continue
+    awk -F'\t' -v p="$ppid" -v s="$sid" '$2 == p { print $1 "\t" s; exit }' <<<"$panes"
+  done < <(live_sessions)
 }
 
 # id<TAB>name per window of the session, nothing if it isn't running
@@ -166,15 +179,32 @@ open_window_names() {
   tmux list-windows -t "=$SESSION" -F '#{window_name}' 2>/dev/null || true
 }
 
-# The whole file is never parsed: files run to many MB. grep -F finds the line, jq reads only it
+# The whole file is never parsed: files run to many MB. grep -F finds the lines, jq reads only those.
+# In order (#722): the last /rename (or --name) name, Claude's own last title, the first typed prompt
 conversation_title() {
-  local line title
-  line="$(grep -F '"type":"ai-title"' "$1" 2>/dev/null | tail -1 || true)"
-  title=""
-  [ -n "$line" ] && title="$(printf '%s' "$line" | jq -r '.aiTitle // empty' 2>/dev/null || true)"
+  local title
+  title="$(grep -F -e '"type":"custom-title"' -e '"type":"ai-title"' "$1" 2>/dev/null | jq -Rnr '
+    reduce (inputs | fromjson? | objects) as $l ({};
+      if $l.type == "custom-title" then .custom = $l.customTitle
+      elif $l.type == "ai-title" then .ai = $l.aiTitle else . end)
+    | [.custom, .ai | strings | select(length > 0)][0] // empty' 2>/dev/null || true)"
+  [ -n "$title" ] || title="$(first_prompt "$1")"
   title="$(clean_text "$title" 120)"
   [ -n "$title" ] || title="(untitled)"
   printf '%s' "$title"
+}
+
+# The first prompt a person typed, on one line; nothing if there is none. Text starting with
+# "<" is a slash command (so the #660 startup prompts too) or text Claude Code injected.
+# jq stops at the first match, so the rest of a large file isn't read
+first_prompt() {
+  grep -F '"type":"user"' "$1" 2>/dev/null | jq -Rnr '
+    first(inputs | fromjson? | objects
+      | select(.type == "user" and (.isMeta or .isSidechain or .isCompactSummary | not))
+      | select((.origin.kind? // "human") == "human")
+      | .message.content? | if type == "array" then map(select(.type? == "text") | .text) | join(" ") else . end
+      | strings | gsub("\\s+"; " ") | ltrimstr(" ")
+      | select(length > 0 and (startswith("<") | not)) | .[0:200])' 2>/dev/null || true
 }
 
 conversation_branch() {
@@ -188,8 +218,7 @@ conversation_branch() {
 # JSON array, newest first, at most MAX_RECENT, per the status.json shape
 list_recent() {
   local folder pdir f base mtime windows id id8 open title branch
-  local rows=() now_s
-  now_s="$(date +%s)"
+  local rows=()
   while IFS= read -r folder; do
     pdir="$(project_dir_for "$folder")"
     [ -d "$pdir" ] || continue
@@ -202,7 +231,7 @@ list_recent() {
 
   windows="$(open_window_names)"
   local live
-  live="$(live_session_ids)"
+  live="$(live_sessions | cut -f2)"
   local out="[]" n=0 entry
   if [ "${#rows[@]}" -gt 0 ]; then
     while IFS=$'\t' read -r mtime folder f; do
@@ -215,9 +244,7 @@ list_recent() {
       elif pgrep -u "$(id -u)" -f -- "--resume $id" >/dev/null 2>&1; then
         open=true
       elif grep -qxF "$id" <<<"$live"; then
-        open=true # a live Claude process names this conversation (any window or terminal)
-      elif [ $((now_s - ${mtime%.*})) -lt "$OPEN_WINDOW_SECONDS" ]; then
-        open=true # written moments ago: a live conversation in another window
+        open=true # a live Claude process names this conversation (any window, terminal or Remote Control)
       fi
       title="$(conversation_title "$f")"
       branch="$(conversation_branch "$f")"
@@ -237,7 +264,10 @@ write_status() {
   if tmux has-session -t "=$SESSION" 2>/dev/null; then
     running=true
     windows_json="$(open_window_names | jq -R . | jq -s -c .)"
-    window_list="$(window_rows | jq -R -c 'split("\t") | select(length == 2) | {id: .[0], name: .[1]}' | jq -s -c .)"
+    window_list="$(window_rows | jq -R -c 'split("\t") | select(length == 2) | {id: .[0], name: .[1]}' \
+      | jq -s -c --arg held "$(window_sessions)" '
+        ($held | split("\n") | map(split("\t") | select(length == 2) | {(.[0]): .[1]}) | add // {}) as $sid
+        | map(if $sid[.id] then . + {session_id: $sid[.id]} else . end)')"
   fi
   pgrep -u "$(id -u)" -f -- 'remote-control' >/dev/null 2>&1 && rc=true
   if ! recent="$(list_recent)"; then
