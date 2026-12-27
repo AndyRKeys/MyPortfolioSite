@@ -613,6 +613,8 @@ Any `securitypolicyviolation` event during these interactions fails the check. T
 
 Interaction 4 creates a throwaway trip named **E2E trip CSP**, dated 2099, with one placed booking, through the real API, and deletes it in `finally`. Like the Workspace E2E items, this happens on **every deploy, prod included**; if a run dies before `finally`, the next admin CRUD E2E run's clean-up removes it (it deletes every trip named `E2E trip …`). Being in 2099, it can never cause a reminder.
 
+Unlike Interactions 2 and 3 (which reach Nominatim and may skip when it can't be reached), Interaction 4 uses only the site's own pages and API, so if it can't run (the trip or booking can't be created, or a page doesn't load) the scan **fails** and names the reason: `[admin-e2e-csp] status=FAIL interactions=3 violations=0 skipped=trips reason="…"`. Before this it only warned, and a deploy could report `interactions=3` as a pass.
+
 Machine-parseable summary:
 
 ```text
