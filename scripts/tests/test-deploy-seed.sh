@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # test-deploy-seed.sh — seeding dev from the deploy (--seed), and seeding without duplicates;
-# also the public pages check's status line (#672, #726), the other deploy-lib-tests.sh step that needs only bash
+# also the status lines of the browser steps that need only bash: public pages (#672, #726),
+# error-logger contracts and the CSP scan (#535)
 #
-# Runs the real deploy.sh argument checks, run_dev_seed, seed-dev-data.sh and
-# check_public_page_js. `docker compose` is a stub: nothing is deployed and no
-# server is contacted.
+# Runs the real deploy.sh argument checks, run_dev_seed, seed-dev-data.sh,
+# check_public_page_js, test_error_logger_contracts and check_csp_violations.
+# `docker compose` is a stub: nothing is deployed and no server is contacted.
 #
 # Usage:  bash scripts/tests/test-deploy-seed.sh   (needs bash, sed, grep)
 
@@ -131,6 +132,18 @@ assert "a failed contract is status=failed with failed=1 and only warns" '[[ "$O
 
 PW_OUT='Error: Cannot find module @playwright/test' PW_RC=1 contracts
 assert "no summary line: failed with zero counts" '[[ "$OUT" == *"STATUS error-logger-contracts suite=frontend engine=playwright status=failed tests=0 passed=0 failed=0 skipped=0"* ]]'
+
+echo "── check_csp_violations: pages and violations from the summary reporter's line (#535)"
+csp() { OUT=$(bash -c 'set -euo pipefail; source "$1"; check_csp_violations' _ "$ROOT/scripts/deploy/deploy-lib-tests.sh" 2>&1); }
+
+PW_OUT='  10 passed (18.0s)\n[csp-violations] status=OK tests=10 passed=10 failed=0 skipped=0 browsers=chromium pages=9 violations=0' PW_RC=0 csp
+assert "a clean scan reports ok, Playwright engine, pages, violations and browsers" '[[ "$OUT" == *"STATUS csp-violations suite=frontend engine=playwright status=ok pages=9 violations=0 browsers=chromium"* ]] && [[ "$OUT" != *WARN* ]]'
+
+PW_OUT='  1 failed\n  9 passed (14.3s)\n[csp-violations] status=FAIL tests=10 passed=9 failed=1 skipped=0 browsers=chromium,firefox pages=18 violations=1' PW_RC=1 csp
+assert "a violation is status=failed with its count and only warns" '[[ "$OUT" == *"status=failed pages=18 violations=1 browsers=chromium,firefox"* ]] && [[ "$OUT" == *"WARN CSP violations detected"* ]]'
+
+PW_OUT='  10 passed (39s)\n[csp-violations] status=OK tests=10 passed=10 failed=0 skipped=0 browsers=firefox pages=9 violations=0 navigation_errors=1' PW_RC=0 csp
+assert "a page that never went idle is still ok, and its navigation error is on the line" '[[ "$OUT" == *"status=ok pages=9 violations=0 browsers=firefox navigation_errors=1"* ]]'
 
 echo
 test_summary

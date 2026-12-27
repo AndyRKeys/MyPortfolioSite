@@ -15,6 +15,7 @@ export default defineConfig({
     ['./tests/e2e/summary-reporter.js', {
       suites: {
         'error-logger-contracts.spec.js': 'error-logger-browser',
+        'csp-violations.spec.js': 'csp-violations',
       },
     }],
   ],

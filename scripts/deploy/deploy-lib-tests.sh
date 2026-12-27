@@ -256,17 +256,21 @@ check_public_page_js() {
 
 # Load every served page in a real browser and listen for securitypolicyviolation
 # events. Filters known ISP-injected noise and flags any blocked resource that
-# indicates a missing or stale CSP allowlist entry. Runs inside the backend
-# container (Chromium available) using NGINX_URL (docker-internal address) so
-# Puppeteer can reach nginx directly.
+# indicates a missing or stale CSP allowlist entry. Playwright spec
+# (tests/e2e/csp-violations.spec.js, #535), one test per page, run inside the
+# backend container using NGINX_URL (docker-internal address) so the browser
+# can reach nginx directly. Browsers come from E2E_BROWSERS (default chromium,
+# via run-e2e.js); pages= and violations= are summed over every browser that
+# ran. navigation_errors= appears only when a page didn't load (a warning, as
+# before).
 # Warn-only — violations are surfaced loudly but do not roll back the deploy.
 check_csp_violations() {
-  dsection "Frontend scans — CSP violations across pages (#341) (Puppeteer)"
+  dsection "Frontend scans — CSP violations across pages (#341) (Playwright)"
 
   local base_url="${NGINX_URL:-}"
   if [ -z "$base_url" ]; then
     dwarn "NGINX_URL not set — skipping CSP violation scan"
-    dstatus csp-violations suite=frontend engine=puppeteer status=skipped reason=no-nginx-url
+    dstatus csp-violations suite=frontend engine=playwright status=skipped reason=no-nginx-url
     return
   fi
 
@@ -274,14 +278,18 @@ check_csp_violations() {
 
   # Scan metric is pages/violations (a violation isn't a 1:1 test), so report
   # those native counts rather than forcing pass/fail semantics.
-  local pages violations
+  local pages violations browsers nav_errors
   _run_browser_test "test:csp-violations" "csp-violations" || true
   pages=$(_kv_num "$BROWSER_TEST_SLINE" pages); violations=$(_kv_num "$BROWSER_TEST_SLINE" violations)
+  browsers=$(_kv_str "$BROWSER_TEST_SLINE" browsers); nav_errors=$(_kv_num "$BROWSER_TEST_SLINE" navigation_errors)
+  local counts=("pages=${pages:-0}" "violations=${violations:-0}")
+  if [ -n "$browsers" ]; then counts+=("browsers=$browsers"); fi
+  if [ -n "$nav_errors" ]; then counts+=("navigation_errors=$nav_errors"); fi
   if [ "$BROWSER_TEST_RC" -eq 0 ]; then
-    dstatus csp-violations suite=frontend engine=puppeteer status=ok pages="${pages:-0}" violations="${violations:-0}"
+    dstatus csp-violations suite=frontend engine=playwright status=ok "${counts[@]}"
     dok "CSP scan passed — ${pages:-0} pages, no first-party violations ✓"
   else
-    dstatus csp-violations suite=frontend engine=puppeteer status=failed pages="${pages:-0}" violations="${violations:-0}"
+    dstatus csp-violations suite=frontend engine=playwright status=failed "${counts[@]}"
     dwarn "CSP violations detected — update nginx-security-headers.conf and re-deploy"
   fi
 }
