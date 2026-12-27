@@ -12,6 +12,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 ### Changed
 
+- **#348:** the Home Assistant half of the server health monitoring docs (Glances integration steps, the Server Health dashboard spec and the example offline and reboot alerts) moved out of `docs/INFRASTRUCTURE.md` to the owner's private Home Assistant repo, with the remaining dashboard and alerts work. `INFRASTRUCTURE.md` keeps the server side: the Glances service, `setup-glances-monitoring.sh` and troubleshooting.
 - **#707 (batch 3):** **dotenv 16.6.1 → 18.0.10.** dotenv 17+ prints `injected env (N) from .env` on every `config()` call, and 18 does so to stderr even when there is no `.env` file (the containers have none), so `db/pool.js` now calls `dotenv.config({ quiet: true })`; without it, the backend and every script importing the pool (`send-deploy-push.js` in the deploy, `seed-dev.js`, …) would print a stray line. `import 'dotenv/config'` in `server.js` is quiet by default in 18. A new characterisation test, `backend/tests/utils/dotenvLoad.test.js` (7 cases, written and passing on 16.6.1 first), pins the parse of every value shape our `.env` templates use, that set variables win over the file, that a missing file doesn't throw, and that loading prints nothing; on 18 without the fix its two `db/pool.js` cases failed with exactly that line. A booted backend's log lines are the same before and after.
 
 ---
