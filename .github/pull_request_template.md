@@ -2,7 +2,8 @@
 
 <!-- One or two sentences describing what this PR does and why -->
 
-Closes #<!-- issue number -->
+<!-- Use Refs, never Closes/Fixes/Resolves: dev is the default branch, so a closing keyword closes the issue on merge, before the release. Issues are closed at release. -->
+Refs #<!-- issue number -->
 
 ## Changes
 

@@ -175,7 +175,7 @@ git commit -m "Description of change"
 
 # When ready — push and open a PR to dev
 git push -u origin feature/issue-N-short-description
-gh pr create --base dev --title "..." --body "Closes #N"
+gh pr create --base dev --title "..." --body "Refs #N"   # never Closes: issues close at release
 
 # After testing on dev — cut a release branch and PR it to main to deploy.
 # release/* takes one push, so commit the release notes and changelog first.

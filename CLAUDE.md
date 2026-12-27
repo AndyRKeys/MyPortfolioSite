@@ -127,7 +127,10 @@ Co-Authored-By: <actual model name> <noreply@anthropic.com>"
 # never merge it (owner reviews + merges). Skip only if explicitly told to,
 # or the work is incomplete/experimental (and say so).
 git push -u origin fix/issue-N-short-description
-gh pr create --base dev --title "Title" --body "Description. Closes #N"
+gh pr create --base dev --title "Title" --body "Description. Refs #N"
+# Use Refs, never Closes/Fixes/Resolves (PR body or squash message): dev is
+# the default branch, so a closing keyword closes the issue on merge, before
+# the release. Issues are closed by hand at release (#729).
 
 # After opening the PR, also recommend a ready-to-copy squash commit
 # message (fenced code block: imperative ≤50-char summary, blank line,
@@ -146,7 +149,7 @@ gh pr create --base dev --title "Title" --body "Description. Closes #N"
   - When starting work on an issue: apply the `in progress` label.
   - When opening a PR to `dev` for that issue: switch the label to `awaiting review`.
   - After the PR is merged to `dev` but before it is released to `main`: switch the label to `awaiting release`.
-  - After the change is deployed to production (release PR merged to `main`): switch the label to `released`.
+  - After the change is deployed to production (release PR merged to `main`): switch the label to `released` and close the issue.
 - **Type labels** (add all that apply)
   - `bug` / `feature` — based on the issue template or description.
   - `security`, `auth` — auth, WebAuthn, JWT, token, crypto, or sensitive data handling changes.
@@ -473,7 +476,7 @@ source ~/.bashrc
 4. Make changes, test: `. scripts\dev\dev-local.ps1 test`
 5. Commit: `git commit -m "imperative summary" && git add Co-Authored-By line`
 6. Push and PR: `git push -u origin fix/issue-N-...` then `gh pr create --base dev`
-   - Add `Closes #N` in PR body
+   - Add `Refs #N` in PR body (never `Closes`: it would close the issue before release)
    - Apply `awaiting review` tag to the issue
    - After merge to dev: apply `awaiting release` tag to the issue
 

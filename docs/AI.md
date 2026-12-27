@@ -132,7 +132,7 @@ Always apply both a **state label** and any relevant **type labels**:
   - When starting work on an issue: apply `in progress`.
   - When opening a PR to `dev` for that issue: switch to `awaiting review`.
   - After the PR is merged to `dev` but before it is released to `main`: switch to `awaiting release`.
-  - After the change is deployed to production (release PR merged to `main`): switch to `released`.
+  - After the change is deployed to production (release PR merged to `main`): switch to `released` and close the issue.
 
 - **Type labels** (add all that apply)
   - `bug` / `feature` — based on the issue template or description.
@@ -170,7 +170,7 @@ Before writing code:
 Once implementation is complete:
 
 1. Raise a PR from the branch → `dev`
-2. Link the issue number (`Closes #N`)
+2. Link the issue number with `Refs #N`. Never use a closing keyword (`Closes`, `Fixes`, `Resolves`) in the PR or its squash commit message: `dev` is the repo's default branch, so GitHub would close the issue on merge to `dev`, before the release. Issues are closed by hand once the release is live (#729)
 3. Include a clear summary of what changed and why
 4. Fill in the PR template at `.github/pull_request_template.md` in full — summary, changes, test plan, smoke test checkbox, and documentation checklist
 5. Update the linked issue's state label to `awaiting review` (if not already set)
@@ -184,7 +184,7 @@ Once implementation is complete:
 
 The AI does not merge PRs — you will review, test locally, and merge when ready.
 
-**Recommend a squash commit message with every PR.** After opening the PR, post (in the PR description or as a chat reply) a ready-to-copy squash commit message for the owner to paste when squash-merging on test completion. The repo merges via squash, so the PR's individual commits are discarded — this message becomes the permanent history entry. Format it the same as a normal commit: imperative summary ≤50 chars, blank line, a short body covering what changed and why, and the `Co-Authored-By: <actual model name> <noreply@anthropic.com>` footer. Present it in a fenced code block so it can be copied verbatim.
+**Recommend a squash commit message with every PR.** After opening the PR, post (in the PR description or as a chat reply) a ready-to-copy squash commit message for the owner to paste when squash-merging on test completion. The repo merges via squash, so the PR's individual commits are discarded — this message becomes the permanent history entry. Format it the same as a normal commit: imperative summary ≤50 chars, blank line, a short body covering what changed and why, a `Refs #N` line (never a closing keyword), and the `Co-Authored-By: <actual model name> <noreply@anthropic.com>` footer. Present it in a fenced code block so it can be copied verbatim.
 
 **PR test plans must include:**
 
@@ -218,7 +218,7 @@ The AI will:
 > **Release branches take one push.** `release/*` is protected: the first push creates the branch, and after that every change must go through a pull request. So everything in steps 1–4 is committed locally before anything is pushed.
 
 1. Create a `release/YYYY-MM-DD` branch from `dev` locally (or `release/YYYY-MM-DD-2`, etc. if already released today). Don't push it yet
-2. List the PRs merged to `dev` since the last release, and the issues they close
+2. List the PRs merged to `dev` since the last release, and the issues they reference
 3. Work out the release PR's number: the newest issue or PR number plus one (`gh api "repos/AndyRKeys/MyPortfolioSite/issues?state=all&per_page=1" -q '.[0].number'`)
 4. Commit, all on the release branch:
    - The entry in `docs/RELEASE_NOTES.md`, with that PR number (see [Doc Lifecycle](#doc-lifecycle) below)
@@ -230,7 +230,7 @@ The AI will:
    - Any breaking changes or deployment notes
    - Links to all related PRs merged since last release
 6. Check the PR got the predicted number. If it didn't, say so in the PR and fix the number in the post-release back-merge to `dev`; it can't be pushed to the release branch
-7. After the release is deployed to prod (not when the PR opens), move the linked issues from `awaiting release` to `released`, as `CLAUDE.md` says
+7. After the release is deployed to prod (not when the PR opens), move the linked issues from `awaiting release` to `released` and close them, as `CLAUDE.md` says. Nothing closes them automatically (#729)
 
 You will:
 
@@ -249,7 +249,7 @@ If a critical bug is discovered on production:
 4. After merging to `main`, instruct: `Merge hotfix into dev to keep branches in sync`
 5. The AI will merge `main` back to `dev`
 6. A hotfix entry is appended to `docs/RELEASE_NOTES.md`
-7. Update the linked issue's state label to `released` once the hotfix is live on `main`.
+7. Update the linked issue's state label to `released` and close it once the hotfix is live on `main`.
 
 ### Branching diagram
 
@@ -504,7 +504,7 @@ For urgent production bugs that can't wait for the normal release cycle:
 2. Fix, commit, and raise a PR → `main` with a hotfix summary
 3. After merging to `main`, merge back to `dev` to keep branches in sync
 4. Append a hotfix entry to `docs/RELEASE_NOTES.md`
-5. Update the linked issue's state label to `released` once the hotfix is live on `main`.
+5. Update the linked issue's state label to `released` and close it once the hotfix is live on `main`.
 
 Pattern: `hotfix/issue-N-* → main` (you approve), then `main → dev`
 
