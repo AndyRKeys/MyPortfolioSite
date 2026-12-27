@@ -153,23 +153,25 @@ test('the login page links to /privacy/', () => {
   assert.match(html, /<p class="login-privacy"><a href="\/privacy\/">Privacy<\/a>/);
 });
 
-// ── The notice holds what UK GDPR Article 13 asks for, and no more (#717)
+// ── The notice holds what Guernsey's data protection law asks for, and no more (#717)
 const notice = () => readFileSync(join(ROOT, 'privacy', 'index.html'), 'utf8').replace(/\s+/g, ' ');
 
 test('/privacy/ states the required items', () => {
   const html = notice();
   for (const phrase of [
+    'Data Protection (Bailiwick of Guernsey) Law, 2017', // the owner is in Guernsey
     'legitimate interests',                 // lawful basis
     'the page you came from',               // referer in nginx and pino-http lines
     'any email address you enter',          // blocked login-link requests keep it
     'GitHub',                               // homepage fetches api.github.com from the browser
     'email and notification providers',     // recipients, by category
-    'outside the UK',                       // transfers
+    'outside Guernsey',                     // transfers
     'copies of pages you visited',          // service worker cache (device storage)
-    'corrected', 'deleted', 'restrict', 'object', // rights
+    'portable', 'corrected', 'deleted', 'restrict', 'object', // rights
     'complain to me',                       // complaint to the controller
-    'Information Commission',               // complaint to the regulator
+    'https://www.odpa.gg/individuals/make-complaint', // complaint to the regulator
   ]) assert.ok(html.includes(phrase), `missing: ${phrase}`);
+  assert.doesNotMatch(html, /UK GDPR|ico\.org\.uk|Information Commission/);
 });
 
 test('/privacy/ does not describe how login attempts are handled', () => {

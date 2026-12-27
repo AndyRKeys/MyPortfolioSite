@@ -8,7 +8,7 @@
     the target, checks:
       1. /privacy/ answers 200 with the site's CSP and no inline <script> body
       2. the notice states each limit: 30 days, 90 days, 8 days,
-         and points to the contact form and the ICO
+         and points to the contact form and Guernsey's regulator (ODPA)
       3. every page with a footer links to /privacy/
       4. the homepage has no mailto: link and "Send me a message" goes to
          #contact-form-section, which exists
@@ -63,7 +63,7 @@ $checks = [ordered]@{
     'Login attempts: 90 days'     = 'Kept for 90 days'
     'Backups: up to 8 days'       = 'up to 8 days'
     'Contact form link'           = 'href="/#contact-form-section"'
-    'ICO complaint link'          = 'href="https://ico.org.uk/'
+    'ODPA complaint link'         = 'href="https://www.odpa.gg/'
     'Last updated date'           = 'Last updated: \d{1,2} \w+ 20\d\d'
 }
 foreach ($k in $checks.Keys) {

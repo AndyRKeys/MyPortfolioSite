@@ -62,7 +62,7 @@ This applies to:
 
 The rule: **if the repo structure changes, the docs that describe that structure change in the same commit.**
 
-**Privacy notice (#717):** any change to what the site records about visitors (a new log field, table column, cookie, `localStorage` key, third-party request, alert content) or how long it keeps it updates the table in `docs/SECURITY.md` → "Personal data recorded" in the same PR. Update `/privacy/` (`privacy/index.html`, with its "Last updated" date) too when the change makes the notice untrue or incomplete. **The notice says only what UK GDPR Article 13 requires,** in plain words: who, purposes, lawful basis, recipients by category, transfers, how long, rights. It never describes how security works (alerts, how login attempts are handled, rate limits, log handling).
+**Privacy notice (#717):** any change to what the site records about visitors (a new log field, table column, cookie, `localStorage` key, third-party request, alert content) or how long it keeps it updates the table in `docs/SECURITY.md` → "Personal data recorded" in the same PR. Update `/privacy/` (`privacy/index.html`, with its "Last updated" date) too when the change makes the notice untrue or incomplete. **The notice says only what Guernsey's data protection law requires,** in plain words: who, purposes, lawful basis, recipients by category, transfers, how long, rights (the ODPA's "Information to be Given" checklist on odpa.gg). It never describes how security works (alerts, how login attempts are handled, rate limits, log handling).
 
 ---
 

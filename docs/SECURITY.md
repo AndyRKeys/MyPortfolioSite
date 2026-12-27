@@ -185,7 +185,7 @@ Every other protected route refuses both scopes with 403: deploys (for `test-run
 
 ## Personal data recorded (#717)
 
-The public notice is [`/privacy/`](../privacy/index.html). It says only what UK GDPR Article 13 requires and leaves out how security works. This table is the full record: what the site records about visitors, and how each limit is kept.
+The public notice is [`/privacy/`](../privacy/index.html). It says only what the Data Protection (Bailiwick of Guernsey) Law, 2017 requires (the owner is in Guernsey; the regulator is the ODPA, whose "Information to be Given" guide has the checklist) and leaves out how security works. This table is the full record: what the site records about visitors, and how each limit is kept.
 
 | What | Where | Kept | Kept by |
 |---|---|---|---|

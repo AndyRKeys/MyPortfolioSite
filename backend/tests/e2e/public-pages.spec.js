@@ -327,7 +327,7 @@ test('/privacy/ loads with no console errors or CSP violations (#717)', async ({
   await expect(page.locator('#privacy-backups')).toContainText('up to 8 days');
   await expect(page.locator('#privacy-contact')).toContainText('does not store');
   await expect(page.locator('main a[href="/#contact-form-section"]').first()).toBeVisible();
-  await expect(page.locator('main a[href^="https://ico.org.uk/"]')).toBeVisible();
+  await expect(page.locator('main a[href^="https://www.odpa.gg/"]')).toBeVisible();
   await expect(page.locator('#privacy-basis')).toContainText('legitimate interests');
   await expect(page.locator('#privacy-other')).toContainText('GitHub');
   // No email address anywhere on the page
