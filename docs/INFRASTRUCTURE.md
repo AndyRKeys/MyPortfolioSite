@@ -284,9 +284,9 @@ Full steps, including uploads: [BACKUP.md](./BACKUP.md).
 
 ## Server health monitoring with Home Assistant
 
-> **Status:** Glances is installed on `ak-home-server` and the Home Assistant Glances integration is connected. From 2026-12-20 to 2026-12-25 the service crash-looped after the upgrade to Glances 4.x (#668), so there are no metrics for that period. The dashboard and automation alerts below are **not yet configured** — see #370 to track completion.
+> **Status:** Glances is installed on `ak-home-server` and the Home Assistant Glances integration is connected. From 2026-12-20 to 2026-12-25 the service crash-looped after the upgrade to Glances 4.x (#668), so there are no metrics for that period. The dashboard and alerts are not yet configured; they are tracked in the owner's private Home Assistant repo (see [Home Assistant side](#home-assistant-side)).
 
-A separate Raspberry Pi running Home Assistant OS (HAOS) monitors `ak-home-server` using the **Glances** integration. When fully configured this will provide a lightweight health dashboard (CPU, memory, disk, uptime, Docker load) and basic alerts when the host goes offline or reboots unexpectedly.
+A separate Raspberry Pi running Home Assistant OS (HAOS) monitors `ak-home-server` using the **Glances** integration. It provides a lightweight health dashboard (CPU, memory, disk, uptime, Docker load) and alerts when the host goes offline or reboots unexpectedly, once configured.
 
 There is no cron health monitor on the server. The old `scripts/monitoring/monitor.sh` targeted PM2 and host `postgresql`/`nginx` units, was never installed here, and was removed in #671. On-site, the admin **Stats** page shows server CPU, memory, swap, disk and storage, and whether the containers and scheduled jobs last ran and worked (#534, #606). Docker's restart policy restarts a crashed container, and the deploy and `server-update.ps1` container checks catch one that stays down (#651).
 
@@ -312,60 +312,9 @@ This script:
 
 Once this is done, the Glances API should be reachable on `http://<ak-home-server-ip>:61208/api/4/` from the HAOS Pi. There is no web page at `/`.
 
-### Home Assistant integration
+### Home Assistant side
 
-On the HAOS Raspberry Pi:
-
-1. Add the Glances integration (Settings → Devices & services → Add integration → **Glances**).
-2. Point it at the Ubuntu server LAN IP and Glances port (e.g. `http://ak-home-server:61208`).
-3. Confirm that sensors for CPU, memory, disk usage, and uptime appear (for example: `sensor.ak_home_server_cpu_use_percent`, `sensor.ak_home_server_memory_use_percent`, `sensor.ak_home_server_uptime`).
-
-**Not yet done (#370):** Create a dedicated **Server Health** dashboard in Home Assistant with:
-
-- An entities card for key metrics (CPU, memory, disk, uptime, Docker container count where available).
-- A history-graph card for CPU and memory over 24 hours.
-- Optional gauge(s) for temperature if exposed by Glances.
-
-### Example Home Assistant automations
-
-> **Not yet configured (#370).** These examples live in Home Assistant’s `automations.yaml`, not in this repo, and serve as the spec for what needs to be set up.
-
-**Alert if ak-home-server is offline for 5+ minutes:**
-
-```yaml
-alias: "ak-home-server offline alert"
-mode: single
-trigger:
-  - platform: state
-    entity_id: sensor.ak_home_server_uptime
-    to: "unavailable"
-    for: "00:05:00"  # offline for 5 minutes
-condition: []
-action:
-  - service: notify.mobile_app_your_phone  # replace with your notifier
-    data:
-      title: "ak-home-server offline"
-      message: "Glances sensors are unavailable. The server might be down or unreachable."
-```
-
-**Alert on unexpected reboot (uptime reset):**
-
-```yaml
-alias: "ak-home-server rebooted"
-mode: single
-trigger:
-  - platform: numeric_state
-    entity_id: sensor.ak_home_server_uptime
-    below: 600  # uptime less than 10 minutes
-condition: []
-action:
-  - service: notify.mobile_app_your_phone
-    data:
-      title: "ak-home-server rebooted"
-      message: "ak-home-server uptime just reset. Check PSU and Docker stack if this was not planned."
-```
-
-These automations are a complement to (not a replacement for) investigating the suspected PSU issue in #323.
+The Home Assistant side (the Glances integration, the **Server Health** dashboard and the offline and reboot alerts) is configured and tracked outside this repo, in the owner's private Home Assistant repo, which keeps addresses, entity names and device details out of this public repo. This repo keeps only the server side above.
 
 ---
 
