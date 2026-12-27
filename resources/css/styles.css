@@ -573,7 +573,8 @@ ul.nav {
 .push-setting .hint { grid-column: 1; align-self: start; margin: 0.15rem 0 0; line-height: 1.4; color: var(--color-text-secondary); }
 .push-setting input { grid-column: 2; grid-row: 1 / span 2; margin: 0; }
 .push-setting input.push-time { width: auto; padding: 0.4rem 0.6rem; }
-[data-theme="dark"] .push-time { color-scheme: dark; }
+.push-setting input.push-number { width: 6.5rem; padding: 0.4rem 0.6rem; }
+[data-theme="dark"] .push-time, [data-theme="dark"] .push-number { color-scheme: dark; }
 #notifications-message { margin: 0.25rem 0 0; }
 #notifications-message + .saved-list-title { margin-top: 0.25rem; }
 /* A checkbox drawn as a switch */

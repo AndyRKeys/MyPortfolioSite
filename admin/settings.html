@@ -101,6 +101,53 @@
                     <p class="hint" id="push-overdue-events-hint">When a task passes its due date.</p>
                     <input type="checkbox" role="switch" class="push-switch" id="push-overdue-events" data-push-setting="overdueEvents" aria-describedby="push-overdue-events-hint">
                 </div>
+                <h3 class="push-group" id="push-trips-group">Trips</h3>
+                <!-- Lead times are shown in hours or days (data-push-scale stored units each) but saved as minutes, or days (#731) -->
+                <div class="push-setting">
+                    <label for="push-trip-bookings">Booking reminders</label>
+                    <p class="hint" id="push-trip-bookings-hint">Before each confirmed booking starts.</p>
+                    <input type="checkbox" role="switch" class="push-switch" id="push-trip-bookings" data-push-setting="tripBookings" aria-describedby="push-trip-bookings-hint">
+                </div>
+                <div class="push-setting">
+                    <label for="push-trip-flight-lead">Flight reminder (hours before)</label>
+                    <p class="hint" id="push-trip-flight-lead-hint">Up to 168 hours.</p>
+                    <input type="number" class="push-number" id="push-trip-flight-lead" data-push-setting="tripFlightLeadMin" data-push-scale="60" min="0.25" max="168" step="0.25" inputmode="decimal" aria-describedby="push-trip-flight-lead-hint">
+                </div>
+                <div class="push-setting">
+                    <label for="push-trip-other-lead">Other bookings reminder (minutes before)</label>
+                    <p class="hint" id="push-trip-other-lead-hint">Stays, trains, cars and the rest. 5 to 10080 minutes.</p>
+                    <input type="number" class="push-number" id="push-trip-other-lead" data-push-setting="tripOtherLeadMin" data-push-scale="1" min="5" max="10080" step="5" inputmode="numeric" aria-describedby="push-trip-other-lead-hint">
+                </div>
+                <div class="push-setting">
+                    <label for="push-trip-checkin">Check-in opens</label>
+                    <p class="hint" id="push-trip-checkin-hint">For each confirmed flight, unless the flight has its own check-in time.</p>
+                    <input type="checkbox" role="switch" class="push-switch" id="push-trip-checkin" data-push-setting="tripCheckin" aria-describedby="push-trip-checkin-hint">
+                </div>
+                <div class="push-setting">
+                    <label for="push-trip-checkin-lead">Check-in reminder (hours before the flight)</label>
+                    <p class="hint" id="push-trip-checkin-lead-hint">Up to 168 hours.</p>
+                    <input type="number" class="push-number" id="push-trip-checkin-lead" data-push-setting="tripCheckinLeadMin" data-push-scale="60" min="0.25" max="168" step="0.25" inputmode="decimal" aria-describedby="push-trip-checkin-lead-hint">
+                </div>
+                <div class="push-setting">
+                    <label for="push-trip-upcoming">Trip coming up</label>
+                    <p class="hint" id="push-trip-upcoming-hint">At the summary time, a few days before a trip starts.</p>
+                    <input type="checkbox" role="switch" class="push-switch" id="push-trip-upcoming" data-push-setting="tripUpcoming" aria-describedby="push-trip-upcoming-hint">
+                </div>
+                <div class="push-setting">
+                    <label for="push-trip-upcoming-days">Trip coming up (days before)</label>
+                    <p class="hint" id="push-trip-upcoming-days-hint">1 to 30 days.</p>
+                    <input type="number" class="push-number" id="push-trip-upcoming-days" data-push-setting="tripUpcomingDays" data-push-scale="1" min="1" max="30" step="1" inputmode="numeric" aria-describedby="push-trip-upcoming-days-hint">
+                </div>
+                <div class="push-setting">
+                    <label for="push-trip-mail">Booking emails</label>
+                    <p class="hint" id="push-trip-mail-hint">When a forwarded email becomes a draft to check, or is rejected.</p>
+                    <input type="checkbox" role="switch" class="push-switch" id="push-trip-mail" data-push-setting="tripMail" aria-describedby="push-trip-mail-hint">
+                </div>
+                <div class="push-setting">
+                    <label for="push-trip-summary">Trips in the morning summary</label>
+                    <p class="hint" id="push-trip-summary-hint">Bookings starting in the next 24 hours.</p>
+                    <input type="checkbox" role="switch" class="push-switch" id="push-trip-summary" data-push-setting="tripSummary" aria-describedby="push-trip-summary-hint">
+                </div>
                 <h3 class="push-group">Site</h3>
                 <div class="push-setting">
                     <label for="push-login-alerts">Login alerts</label>

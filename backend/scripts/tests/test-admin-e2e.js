@@ -14,7 +14,8 @@
  *                 Workspace routine, run it now, tick its task (the routine
  *                 moves on), pause, resume and delete it; add a trip with a
  *                 flight across zones and a stay, edit a booking, check the
- *                 timeline and map, and delete the trip (I20).
+ *                 timeline and map, and delete the trip; Settings shows
+ *                 the trip push settings and saves a lead time (I20).
  *
  * Auth: mints a short-lived admin JWT from JWT_SECRET and injects it into
  * localStorage.adminToken — no passkey ceremony needed. This is a listed
@@ -3106,6 +3107,8 @@ try {
   // or sends anything to OpenStreetMap. The trip is in 2099 and the site's trip
   // reminders only ever go to confirmed bookings near now, so nothing is pushed.
   // Its trip is named "E2E trip I20"; `finally` and the suite's cleanup delete it.
+  // (h) saves one real setting, the flight lead time, on dev only, and puts it
+  // back in `finally`; on prod that save is answered here, as I18 (e) does.
   console.log('\n🧳 I20 — Trips');
   {
     const tripPage = await browser.newPage();
@@ -3113,6 +3116,10 @@ try {
     const dialogs = [];
     const placeQueries = [];
     const bookingPatches = [];
+    const settingsPuts = [];   // (h): settings PUTs from the page
+    let siteEnv = null;
+    let realFlightLead = null;
+    let changedLead = false;
     let tripId = null;
     // A 1×1 transparent PNG
     const BLANK_TILE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
@@ -3178,6 +3185,11 @@ try {
           return req.respond({ status: 200, contentType: 'application/json', headers: CORS, body: JSON.stringify(PLACES[q] ? [PLACES[q]] : []) });
         }
         if (req.method() === 'PATCH' && url.pathname.startsWith('/api/trips/bookings/')) bookingPatches.push(req.postData() || '');
+        if (req.method() === 'PUT' && url.pathname === '/api/push/settings') {
+          const body = req.postData() || '{}';
+          settingsPuts.push(body);
+          if (siteEnv === 'prod') return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...JSON.parse(body), source: 'db' }) });
+        }
         req.continue();
       });
       tripPage.on('console', (msg) => { if (msg.type() === 'error') tripErrors.push(msg.text()); });
@@ -3311,12 +3323,66 @@ try {
         JSON.stringify({ url: tripPage.url(), status: gone.status, listed }));
       if (gone.status === 404) tripId = null;
 
-      // (h) No console errors on these pages
+      // (h) Settings → Notifications: the Trips group shows the saved values, and
+      // a lead time shown in hours saves minutes
+      siteEnv = (await api('GET', '/api/deploy/status')).json?.env ?? null;
+      const realPush = await api('GET', '/api/push/settings');
+      realFlightLead = realPush.json?.tripFlightLeadMin;
+      await tripPage.goto(`${baseUrl}/admin/settings.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await tripPage.waitForFunction(() => document.getElementById('push-trip-flight-lead')?.value !== '', { timeout: 8000 }).catch(() => {});
+      const tripControls = await tripPage.evaluate(() => ({
+        group: document.getElementById('push-trips-group')?.textContent ?? null,
+        values: Object.fromEntries([...document.querySelectorAll('[data-push-setting^="trip"]')]
+          .map((el) => [el.dataset.pushSetting, el.type === 'checkbox' ? el.checked : el.value])),
+      }));
+      const inUnit = (v, scale) => String(Math.round((v / scale) * 1000) / 1000);
+      const r = realPush.json || {};
+      const expected = {
+        tripBookings: r.tripBookings, tripCheckin: r.tripCheckin, tripUpcoming: r.tripUpcoming, tripMail: r.tripMail, tripSummary: r.tripSummary,
+        tripFlightLeadMin: inUnit(r.tripFlightLeadMin, 60), tripOtherLeadMin: inUnit(r.tripOtherLeadMin, 1),
+        tripCheckinLeadMin: inUnit(r.tripCheckinLeadMin, 60), tripUpcomingDays: inUnit(r.tripUpcomingDays, 1),
+      };
+      interact('Trips I20 (h) — Settings shows the Trips group with every saved trip setting (lead times in hours or days)',
+        realPush.status === 200 && tripControls.group === 'Trips' && JSON.stringify(tripControls.values) === JSON.stringify(expected),
+        JSON.stringify({ shown: tripControls, expected }));
+
+      // Flight lead to 2 hours (4 if it is already 2, so there is a change): one save, in minutes
+      const [hours, minutes] = realFlightLead === 120 ? ['4', 240] : ['2', 120];
+      const putsBefore = settingsPuts.length;
+      const leadSave = tripPage.waitForResponse((res) => res.request().method() === 'PUT' && res.url().includes('/api/push/settings'), { timeout: 10000 });
+      await tripPage.evaluate((v) => {
+        const box = document.getElementById('push-trip-flight-lead');
+        box.focus();
+        box.value = v;
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+        box.dispatchEvent(new Event('change', { bubbles: true }));
+        box.blur();   // leaving the box saves at once
+      }, hours);
+      const leadRes = await leadSave;
+      changedLead = siteEnv !== 'prod';
+      const leadBody = await leadRes.json().catch(() => null);
+      await tripPage.waitForFunction(() => !document.getElementById('push-trip-flight-lead').disabled, { timeout: 8000 }).catch(() => {});
+      const leadShown = await tripPage.$eval('#push-trip-flight-lead', (el) => el.value);
+      const stored = siteEnv === 'prod' ? null : (await api('GET', '/api/push/settings')).json?.tripFlightLeadMin;
+      interact(`Trips I20 (h) — the flight lead set to ${hours} hours sends exactly { tripFlightLeadMin: ${minutes} }`,
+        settingsPuts.length === putsBefore + 1 && settingsPuts[putsBefore] === JSON.stringify({ tripFlightLeadMin: minutes })
+          && leadRes.status() === 200 && leadBody?.tripFlightLeadMin === minutes && leadShown === hours
+          && (siteEnv === 'prod' || stored === minutes),
+        JSON.stringify({ sent: settingsPuts.slice(putsBefore), status: leadRes.status(), answer: leadBody?.tripFlightLeadMin, leadShown, stored, siteEnv }));
+
+      // (i) No console errors on these pages
       const realTripErrors = tripErrors.filter((e) => !e.includes('zlib'));
-      interact('Trips I20 (h) — no console errors on these pages', realTripErrors.length === 0, realTripErrors.join('; '));
+      interact('Trips I20 (i) — no console errors on these pages', realTripErrors.length === 0, realTripErrors.join('; '));
     } catch (e) {
       interact('Trips (I20)', false, e.message);
     } finally {
+      try {
+        if (changedLead && Number.isInteger(realFlightLead)) {
+          const restored = await api('PUT', '/api/push/settings', { tripFlightLeadMin: realFlightLead });
+          interact('Trips I20 (h) — the real flight lead time is put back', restored.status === 200 && restored.json?.tripFlightLeadMin === realFlightLead,
+            JSON.stringify(restored));
+        }
+      } catch {}
       try {
         if (tripId) await api('DELETE', `/api/trips/${tripId}`);
       } catch {}

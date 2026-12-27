@@ -450,4 +450,13 @@ export const PushSettingsSchema = z.object({
   routineEvents:  z.boolean().optional(),
   overdueEvents:  z.boolean().optional(),
   deployResults:  z.boolean().optional(),
+  tripBookings:       z.boolean().optional(),
+  tripCheckin:        z.boolean().optional(),
+  tripUpcoming:       z.boolean().optional(),
+  tripMail:           z.boolean().optional(),
+  tripSummary:        z.boolean().optional(),
+  tripFlightLeadMin:  z.number().int().min(5).max(10080).optional(),
+  tripOtherLeadMin:   z.number().int().min(5).max(10080).optional(),
+  tripCheckinLeadMin: z.number().int().min(5).max(10080).optional(),
+  tripUpcomingDays:   z.number().int().min(1).max(30).optional(),
 }).strict().refine(changes => Object.keys(changes).length > 0, 'Nothing to change');

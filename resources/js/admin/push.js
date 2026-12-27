@@ -1,7 +1,8 @@
 // Push notifications on the admin (#549): Settings → This device (enable or
-// disable on this browser) and the Notifications card (devices, test, the Login
-// alerts switch). resyncPushSubscription() runs on the dashboard to re-register
-// a subscription the browser rotated on its own.
+// disable on this browser) and the Notifications card (devices, test, the
+// switches, the summary time and the trip lead times). resyncPushSubscription()
+// runs on the dashboard to re-register a subscription the browser rotated on
+// its own.
 //
 // Every server string goes through escapeHtml or textContent. Push is never
 // turned off on logout: only Disable or Remove does that.
@@ -9,7 +10,7 @@ import { authFetch } from './auth.js';
 import { escapeHtml } from '../utils/html.js';
 import { createMessenger } from '../utils/messenger.js';
 import { formatRelativeDate } from '../utils/date.js';
-import { urlBase64ToUint8Array, sameKey, endpointHash, decideResync } from '../utils/push.js';
+import { urlBase64ToUint8Array, sameKey, endpointHash, decideResync, toStoredUnit, fromStoredUnit } from '../utils/push.js';
 
 const STORED_HASH = 'pushEndpointHash';
 const setMessage = createMessenger('notifications-message');
@@ -271,11 +272,35 @@ async function sendTest() {
     }
 }
 
-// Each [data-push-setting] control (a switch, or the summary time) saves just
-// its own field on change (#549 part 3). The reply's value for that field is
-// shown, so a reply with only that field (I15's stub) is fine.
-const read = (el) => (el.type === 'checkbox' ? el.checked : el.value.slice(0, 5));
-const show = (el, value) => { if (el.type === 'checkbox') el.checked = Boolean(value); else el.value = value || ''; };
+// Each [data-push-setting] control (a switch, the summary time or a trip lead
+// time) saves just its own field on change (#549 part 3, #731). The reply's
+// value for that field is shown, so a reply with only that field (I15's stub)
+// is fine. A lead time box shows hours or days (data-push-scale stored units
+// each) but always saves the stored unit, within the server's range
+// (backend/utils/pushSettings.js NUMBER_FIELDS).
+const NUMBER_RANGES = {
+    tripFlightLeadMin:  [5, 10080],
+    tripOtherLeadMin:   [5, 10080],
+    tripCheckinLeadMin: [5, 10080],
+    tripUpcomingDays:   [1, 30],
+};
+const scaleOf = (el) => Number(el.dataset.pushScale) || 1;
+const read = (el) => {
+    if (el.type === 'checkbox') return el.checked;
+    if (el.type === 'number') return toStoredUnit(el.value, scaleOf(el), NUMBER_RANGES[el.dataset.pushSetting]);
+    return el.value.slice(0, 5);
+};
+const show = (el, value) => {
+    if (el.type === 'checkbox') el.checked = Boolean(value);
+    else if (el.type === 'number') el.value = fromStoredUnit(value, scaleOf(el));
+    else el.value = value || '';
+};
+
+// The message when a box holds no usable value once it is left
+function invalidText(el) {
+    if (el.type === 'time') return 'Choose a time for the morning summary.';
+    return `Enter a number from ${el.min} to ${el.max}.`;
+}
 
 function savedText(field, value) {
     if (field === 'loginAlerts') return value ? 'Login alerts will be pushed.' : 'Login alerts will not be pushed.';
@@ -283,9 +308,10 @@ function savedText(field, value) {
 }
 
 // Desktop Chrome and Edge fire `change` on a time box each time one part of
-// the time is typed (07:00 → 01:00 → 12:00), so while the box has focus a
-// change only (re)starts a short wait; leaving the box saves at once. One
-// save, of the finished value, and the box is never disabled while focused.
+// the time is typed (07:00 → 01:00 → 12:00), and a number box fires it on each
+// arrow step, so while the box has focus a change only (re)starts a short wait;
+// leaving the box saves at once. One save, of the finished value, and the box
+// is never disabled while focused.
 // A switch has no half-typed value, so it is always locked while its save is in
 // flight: otherwise a quick second flip is lost and the page shows the opposite
 // of what was saved.
@@ -303,10 +329,12 @@ async function initSwitches() {
             clearTimeout(timer);
             timer = null;
             const wanted = read(el);
-            if (field === 'summaryTime' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(wanted)) {
+            const invalid = el.type === 'number' ? wanted === null
+                : field === 'summaryTime' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(wanted);
+            if (invalid) {
                 if (document.activeElement === el) return;   // still being typed
                 show(el, saved);
-                setMessage('Choose a time for the morning summary.', true);
+                setMessage(invalidText(el), true);
                 return;
             }
             if (wanted === saved) return;
@@ -329,7 +357,7 @@ async function initSwitches() {
                 if (isSwitch && focused && document.activeElement === document.body) el.focus({ preventScroll: true });
             }
         };
-        if (el.type === 'time') {
+        if (el.type === 'time' || el.type === 'number') {
             el.addEventListener('change', () => {
                 clearTimeout(timer);
                 if (document.activeElement === el) timer = setTimeout(save, TIME_SAVE_WAIT_MS);

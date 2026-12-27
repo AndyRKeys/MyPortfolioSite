@@ -86,6 +86,8 @@ describe('push settings', () => {
   const PROD_DEFAULTS = {
     loginAlerts: true, morningSummary: true, summaryTime: '07:30', taskReminders: true,
     routineEvents: false, overdueEvents: false, deployResults: true,
+    tripBookings: true, tripCheckin: true, tripUpcoming: true, tripMail: true, tripSummary: true,
+    tripFlightLeadMin: 180, tripOtherLeadMin: 60, tripCheckinLeadMin: 1440, tripUpcomingDays: 3,
   };
 
   it('prod defaults', async () => {
@@ -97,8 +99,44 @@ describe('push settings', () => {
     expect(DEPLOY_RESULTS_ON_DEV).toBe(true);   // owner decision 2026-12-26
     expect(await readPushSettings({ env: { DEPLOY_ENV: 'dev' } })).toEqual({
       loginAlerts: false, morningSummary: false, summaryTime: '07:30', taskReminders: false,
-      routineEvents: false, overdueEvents: false, deployResults: DEPLOY_RESULTS_ON_DEV, source: 'default',
+      routineEvents: false, overdueEvents: false, deployResults: DEPLOY_RESULTS_ON_DEV,
+      tripBookings: false, tripCheckin: false, tripUpcoming: false, tripMail: false, tripSummary: false,
+      tripFlightLeadMin: 180, tripOtherLeadMin: 60, tripCheckinLeadMin: 1440, tripUpcomingDays: 3,
+      source: 'default',
     });
+  });
+
+  it('trip lead times save as whole numbers and read back as numbers', async () => {
+    await savePushSettings({ tripFlightLeadMin: 120, tripUpcomingDays: 7, tripMail: false });
+    const { rows } = await pool.query('SELECT key, value FROM app_settings WHERE key = ANY($1) ORDER BY key', [Object.values(PUSH_SETTINGS_KEYS)]);
+    expect(rows).toEqual([
+      { key: 'push_trip_flight_lead_min', value: '120' },
+      { key: 'push_trip_mail', value: 'false' },
+      { key: 'push_trip_upcoming_days', value: '7' },
+    ]);
+    expect(await readPushSettings({ env: { DEPLOY_ENV: 'prod' } }))
+      .toEqual({ ...PROD_DEFAULTS, tripFlightLeadMin: 120, tripUpcomingDays: 7, tripMail: false, source: 'db' });
+  });
+
+  it('a junk, out-of-range or fractional saved lead time falls back to its default', async () => {
+    for (const junk of ['abc', '4', '10081', '2.5', '', ' 60', '1e3', '-60']) {
+      await pool.query('DELETE FROM app_settings WHERE key = ANY($1)', [Object.values(PUSH_SETTINGS_KEYS)]);
+      await pool.query('INSERT INTO app_settings (key, value) VALUES ($1, $2)', [PUSH_SETTINGS_KEYS.tripFlightLeadMin, junk]);
+      expect(await readPushSettings({ env: { DEPLOY_ENV: 'prod' } }), JSON.stringify(junk))
+        .toMatchObject({ tripFlightLeadMin: 180, source: 'default' });
+    }
+    for (const junk of ['0', '31', '3.5']) {
+      await pool.query('DELETE FROM app_settings WHERE key = ANY($1)', [Object.values(PUSH_SETTINGS_KEYS)]);
+      await pool.query('INSERT INTO app_settings (key, value) VALUES ($1, $2)', [PUSH_SETTINGS_KEYS.tripUpcomingDays, junk]);
+      expect(await readPushSettings({ env: { DEPLOY_ENV: 'prod' } }), JSON.stringify(junk))
+        .toMatchObject({ tripUpcomingDays: 3, source: 'default' });
+    }
+  });
+
+  it('the range ends are allowed', async () => {
+    await savePushSettings({ tripFlightLeadMin: 5, tripOtherLeadMin: 10080, tripUpcomingDays: 30, tripCheckinLeadMin: 5 });
+    expect(await readPushSettings({ env: { DEPLOY_ENV: 'dev' } }))
+      .toMatchObject({ tripFlightLeadMin: 5, tripOtherLeadMin: 10080, tripUpcomingDays: 30, tripCheckinLeadMin: 5, source: 'db' });
   });
 
   it('saved settings win', async () => {
@@ -372,8 +410,20 @@ describe('/push routes', () => {
     const res = await userApi('put', '/push/settings').send({ deployResults: false, summaryTime: '06:15' });
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ deployResults: false, summaryTime: '06:15', source: 'db' });
-    expect(Object.keys(res.body).sort()).toEqual(['deployResults', 'loginAlerts', 'morningSummary', 'overdueEvents', 'routineEvents', 'source', 'summaryTime', 'taskReminders']);
+    expect(Object.keys(res.body).sort()).toEqual([
+      'deployResults', 'loginAlerts', 'morningSummary', 'overdueEvents', 'routineEvents', 'source', 'summaryTime', 'taskReminders',
+      'tripBookings', 'tripCheckin', 'tripCheckinLeadMin', 'tripFlightLeadMin', 'tripMail', 'tripOtherLeadMin', 'tripSummary',
+      'tripUpcoming', 'tripUpcomingDays',
+    ]);
     const { rows } = await pool.query(`SELECT detail FROM audit_log WHERE action = 'push.settings_updated'`);
     expect(rows[0].detail).toEqual({ deployResults: false, summaryTime: '06:15' });
+  });
+
+  it('PUT saves a trip lead time and answers with it', async () => {
+    const res = await userApi('put', '/push/settings').send({ tripUpcomingDays: 7 });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ tripUpcomingDays: 7, source: 'db' });
+    expect((await userApi('get', '/push/settings')).body).toMatchObject({ tripUpcomingDays: 7 });
+    expect((await userApi('put', '/push/settings').send({ tripFlightLeadMin: 4 })).status).toBe(400);
   });
 });

@@ -9,7 +9,11 @@
  *   DELETE /push/devices/:id   remove a device from the list
  *   POST   /push/test          a test notification to every device
  *   GET    /push/settings      { loginAlerts, morningSummary, summaryTime, taskReminders,
- *                                routineEvents, overdueEvents, deployResults, source }
+ *                                routineEvents, overdueEvents, deployResults, the trip switches
+ *                                tripBookings, tripCheckin, tripUpcoming, tripMail, tripSummary,
+ *                                the trip lead times tripFlightLeadMin, tripOtherLeadMin,
+ *                                tripCheckinLeadMin (minutes, 5-10080), tripUpcomingDays (1-30),
+ *                                source }
  *   PUT    /push/settings      any non-empty subset of those (not source); answers with all
  *
  * Endpoints and subscription keys go in no log, response or audit detail: only

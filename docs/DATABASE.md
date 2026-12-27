@@ -313,6 +313,15 @@ Keys in use:
 | `push_event_routine_task` | `true` / `false`: "routine added a task", held until the summary time. Unsaved: off | `PUT /api/push/settings` |
 | `push_event_task_overdue` | `true` / `false`: "task now overdue", held until the summary time. Unsaved: off | `PUT /api/push/settings` |
 | `push_deploy_results` | `true` / `false`: one push per deploy (complete, failed or rolled back). Unsaved: on in prod **and on dev** (owner decision; `DEPLOY_RESULTS_ON_DEV` in `utils/pushSettings.js`) | `PUT /api/push/settings` |
+| `push_trip_bookings` | `true` / `false`: a push before each confirmed booking starts (#731). Unsaved: on in prod, off on dev | `PUT /api/push/settings` |
+| `push_trip_checkin` | `true` / `false`: "check-in open" for each confirmed flight. Unsaved: on in prod, off on dev | `PUT /api/push/settings` |
+| `push_trip_upcoming` | `true` / `false`: "trip in N days", at the summary time. Unsaved: on in prod, off on dev | `PUT /api/push/settings` |
+| `push_trip_mail` | `true` / `false`: a booking email became a draft, or was rejected. Unsaved: on in prod, off on dev | `PUT /api/push/settings` |
+| `push_trip_summary` | `true` / `false`: trip lines in the morning summary. Unsaved: on in prod, off on dev | `PUT /api/push/settings` |
+| `push_trip_flight_lead_min` | Whole minutes, 5–10080: the booking reminder before a flight. Unsaved or invalid: `180` (Settings shows hours) | `PUT /api/push/settings` |
+| `push_trip_other_lead_min` | Whole minutes, 5–10080: the booking reminder before any other booking. Unsaved or invalid: `60` | `PUT /api/push/settings` |
+| `push_trip_checkin_lead_min` | Whole minutes, 5–10080: check-in reminder before a flight with no check-in time of its own. Unsaved or invalid: `1440` (Settings shows hours) | `PUT /api/push/settings` |
+| `push_trip_upcoming_days` | Whole days, 1–30: how long before a trip "trip in N days" goes. Unsaved or invalid: `3` | `PUT /api/push/settings` |
 
 Until `ai_blog_schedule_enabled` / `ai_blog_schedule_time` are saved, the nightly drafts follow `AI_BLOG_SCHEDULE` from `.env`.
 
