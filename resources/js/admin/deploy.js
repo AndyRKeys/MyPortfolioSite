@@ -59,7 +59,10 @@ export function initDeploy() {
     // #606: the backend refuses deploys (503) while the deploy daemon is down
     let daemonDown = false;
 
-    function setBusy(busy) {
+    // Kept, so buttons drawn during a run (status, commit list) start disabled too
+    let busy = false;
+    function setBusy(value) {
+        busy = value;
         fetchBtn.disabled  = busy;
         deployBtn.disabled = busy || daemonDown;
         commitList.querySelectorAll('.rollback-btn').forEach(btn => { btn.disabled = busy; });
@@ -177,8 +180,8 @@ export function initDeploy() {
             `<strong>${escapeHtml(s.head.sha)}</strong> — ${escapeHtml(s.head.message)}&nbsp;&nbsp;${badge}`;
         renderDaemon(s.daemon);
         if (s.can_deploy) {
-            fetchBtn.disabled  = false;
-            deployBtn.disabled = daemonDown;
+            fetchBtn.disabled  = busy;
+            deployBtn.disabled = busy || daemonDown;
         } else {
             setMessage('Deploy script not found — status is read-only in local dev.', true);
         }
@@ -211,7 +214,7 @@ export function initDeploy() {
                 ${canRollback ? `<button type="button" class="btn-small btn-danger rollback-btn"
                     data-sha="${escapeHtml(c.sha)}"
                     data-msg="${escapeHtml(c.message)}"
-                    ${isCurrent ? 'disabled' : ''}>Roll back</button>` : ''}
+                    ${isCurrent || busy ? 'disabled' : ''}>Roll back</button>` : ''}
             </li>`;
         }).join('');
 
@@ -341,16 +344,20 @@ export function initDeploy() {
         return st;
     }
 
-    // Runs a Fetch, deploy or rollback stream. Throws on a refused request or a
-    // server error; otherwise returns { status }: ok | failed | rolled_back
-    // from the run's end banner, or pending if the run may still be going.
-    async function runStream(method, path, body) {
+    function openOutput() {
         output.textContent       = '';
         autoscrollToggle.checked = true;
         copyOutputBtn.disabled   = true;
         outputControls.classList.remove('hidden');
         output.classList.remove('hidden');
         setBusy(true);
+    }
+
+    // Runs a Fetch, deploy or rollback stream. Throws on a refused request or a
+    // server error; otherwise returns { status }: ok | failed | rolled_back
+    // from the run's end banner, or pending if the run may still be going.
+    async function runStream(method, path, body) {
+        openOutput();
 
         const res = await authFetch(path, {
             method,
@@ -364,7 +371,12 @@ export function initDeploy() {
             throw new Error(err.error || res.statusText);
         }
 
-        const st = await readEventStream(res);
+        return settleStream(await readEventStream(res));
+    }
+
+    // Turns a stream that has ended into { status }, following the run again
+    // if the stream was cut off by the backend restarting.
+    async function settleStream(st) {
         try {
             // Fetch (no 'started'): any error is a failure.
             if (st.error && !st.sawStarted) throw new Error(st.error);
@@ -403,21 +415,44 @@ export function initDeploy() {
         return st.finished ? { status: st.status } : { status: 'pending' };
     }
 
-    // Polls /deploy/status until the backend answers. Returns false (not an
-    // error) if it isn't back within RECOVERY_WAIT_MS (#633).
+    // #738: a deploy or rollback was already running or queued when the page
+    // opened (a refresh, or started on another device). Show it as if it had
+    // been started here: output, disabled buttons, then the outcome.
+    async function followActiveRun(run) {
+        const what = run.kind === 'rollback' ? 'Rollback' : `Deploy${run.branch ? ` of ${run.branch}` : ''}`;
+        openOutput();
+        setMessage(run.state === 'queued' ? `${what} is waiting to start.` : `${what} in progress.`, false, true);
+        try {
+            const res = await authFetch(`/deploy/stream?runId=${encodeURIComponent(run.run_id)}`).catch(() => null);
+            // No reply at all is most likely the backend restarting: same recovery
+            const st = res?.ok ? await readEventStream(res) : { linesSeen: 0 };
+            const { status } = await settleStream({ ...st, sawStarted: true, fromByte: 0, runId: run.run_id });
+            const m = outcomeMessage(run.kind, status);
+            setMessage(m.text, m.isError, m.isHint);
+        } catch (e) {
+            setMessage(e.message, true);
+        }
+        setBusy(false);
+        await loadStatus();
+        await loadHistory(deployEnv === 'prod' ? undefined : selectedBranch());
+    }
+
+    // Polls /deploy/status until the backend answers, and returns the status.
+    // Returns null (not an error) if it isn't back within RECOVERY_WAIT_MS (#633).
     async function pollUntilBack() {
         const deadline = Date.now() + RECOVERY_WAIT_MS;
         while (Date.now() < deadline) {
             try {
                 const r = await authFetch('/deploy/status');
                 if (r.ok) {
-                    renderStatus(await r.json());
-                    return true;
+                    const status = await r.json();
+                    renderStatus(status);
+                    return status;
                 }
             } catch { /* still restarting */ }
             await new Promise(r => setTimeout(r, POLL_INTERVAL_MS));
         }
-        return false;
+        return null;
     }
 
     // ── Branch selector ────────────────────────────────────────────────────────
@@ -477,14 +512,21 @@ export function initDeploy() {
 
     // ── Data loaders ───────────────────────────────────────────────────────────
 
+    // Returns { status, down }: down if the backend gave no answer of its own
+    // (nginx's 502-504, or no connection), as while a deploy restarts it.
     async function loadStatus() {
+        let down = true;
         try {
             const r = await authFetch('/deploy/status');
-            if (!r.ok) throw new Error(await r.text());
-            renderStatus(await r.json());
+            down = [502, 503, 504].includes(r.status);
+            if (!r.ok) throw new Error(down ? `the backend is not answering (HTTP ${r.status})` : await r.text());
+            const status = await r.json();
+            renderStatus(status);
+            return { status, down };
         } catch (e) {
             statusRow.innerHTML =
                 `<span style="color:var(--color-error)">Status unavailable: ${escapeHtml(e.message)}</span>`;
+            return { status: null, down };
         }
     }
 
@@ -566,7 +608,14 @@ export function initDeploy() {
 
     // Resolves to the env the backend reported ('prod' if it couldn't say),
     // so the page entry can start the dev-only Sample data section (#616).
-    return loadStatus().then(() => {
+    return loadStatus().then(async ({ status, down }) => {
+        if (down) {
+            // Opened while a deploy restarts the backend (#738)
+            setMessage('The backend is not answering — it may be restarting for a deploy. Trying again…', false, true);
+            status = await pollUntilBack();
+            setMessage(status ? '' : 'The backend is still not answering — check it on the server.', !status);
+        }
+        if (status?.active_run) followActiveRun(status.active_run);   // runs on; the rest of the page loads meanwhile
         if (deployEnv === 'prod') {
             branchGroup.classList.add('hidden');
             loadHistory();

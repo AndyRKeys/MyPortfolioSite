@@ -10,8 +10,8 @@ import { logger } from './logger.js';
 // Phase 2 "Deployment details" that happens to contain "DEPLOY COMPLETE" —
 // can never falsely end the stream early.
 // DRY RUN (#616): a dry run from the dashboard ends on that banner, not COMPLETE.
-const SENTINEL_RE = /║\s+.*DEPLOY (COMPLETE|FAILED|ROLLED BACK|DRY RUN) —/;
-const ANSI_RE     = /\x1b\[[0-9;]*m/g;
+export const SENTINEL_RE = /║\s+.*DEPLOY (COMPLETE|FAILED|ROLLED BACK|DRY RUN) —/;
+export const ANSI_RE     = /\x1b\[[0-9;]*m/g;
 const POLL_MS = 150;
 export const MAX_WAIT_MS = 15 * 60 * 1000; // 15 minutes per run, from its marker
 

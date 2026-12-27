@@ -256,6 +256,11 @@ try {
   // ALWAYS answered here, never sent: a real Remove would delete sample data
   // someone added to the dev site on purpose.
   let statusReply = null;
+  // I5r (#738): GET /api/deploy/stream is answered with this when set
+  let streamReply = null;
+  const streamRequests = [];
+  // I5r: answer this many GET /api/deploy/status with a 502, as nginx does during a restart
+  let statusDownFor = 0;
   let seedStatusReply = null;
   let olderListReply = null;
   const seedRequests = [];
@@ -393,8 +398,19 @@ try {
       req.respond(branchesReply);
       return;
     }
+    if (statusDownFor > 0 && req.method() === 'GET' && reqPath === '/api/deploy/status') {
+      statusDownFor--;
+      req.respond({ status: 502, contentType: 'text/html', body: '<h1>502 Bad Gateway</h1>' });
+      return;
+    }
     if (statusReply && req.method() === 'GET' && reqPath === '/api/deploy/status') {
       req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(statusReply) });
+      return;
+    }
+    if (streamReply && req.method() === 'GET' && reqPath === '/api/deploy/stream') {
+      streamRequests.push(req.url());
+      // A promise holds the reply back, so I5r can look at the page mid-run
+      Promise.resolve(streamReply).then((reply) => req.respond(reply)).catch(() => {});
       return;
     }
     if (reqPath === '/api/dev/seed' || reqPath === '/api/dev/seed/older-copies') {
@@ -421,6 +437,21 @@ try {
     }
     req.continue();
   });
+
+  // This suite runs during a deploy, so the real status names that deploy as the
+  // active run (#738): the Deploy page would follow it and keep Deploy disabled.
+  // Hide every active run except I5r's own.
+  const ACTIVE_RUN_ID = '00000000-0000-4000-8000-000000000738';
+  await page.evaluateOnNewDocument((testRunId) => {
+    const realFetch = window.fetch;
+    window.fetch = async (...args) => {
+      const res = await realFetch(...args);
+      if (!res.ok || !String(args[0]).endsWith('/deploy/status')) return res;
+      const body = await res.json();
+      if (body.active_run?.run_id !== testRunId) body.active_run = null;
+      return new Response(JSON.stringify(body), { status: res.status, headers: { 'Content-Type': 'application/json' } });
+    };
+  }, ACTIVE_RUN_ID);
 
   // Collect console errors and unhandled JS exceptions for smoke checks (#397).
   const consoleErrors = [];
@@ -804,6 +835,67 @@ try {
     }
   } catch (e) {
     interact('Rollback buttons follow the deploy branch', false, e.message);
+  }
+
+  // ── I5r: a deploy in progress comes back after a refresh (#738) ──────────
+  console.log('\n🔄 I5r — a deploy in progress is shown again (status and stream intercepted)');
+  try {
+    const live = await page.evaluate(async (token) => {
+      const r = await fetch('/api/deploy/status', { headers: { Authorization: `Bearer ${token}` } });
+      return r.json();
+    }, testToken);
+    const run = { run_id: ACTIVE_RUN_ID, state: 'running', kind: 'deploy', branch: 'feature/x', started_at: '2026-12-27 14:01:25' };
+    const openWith = async (active_run, stream) => {
+      statusReply = { ...live, can_deploy: true, daemon: { running: true, heartbeat_age_seconds: 3, reason: 'ok' }, active_run };
+      streamReply = stream;
+      streamRequests.length = 0;
+      await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await page.waitForSelector('#commit-list .commit-row', { timeout: 8000 });
+    };
+    const view = () => page.evaluate(() => ({
+      message:  document.getElementById('deploy-message').textContent,
+      output:   document.getElementById('deploy-output').textContent,
+      shown:    !document.getElementById('deploy-output').classList.contains('hidden'),
+      disabled: document.getElementById('deploy-btn').disabled,
+    }));
+
+    await openWith(run, sse({ type: 'line', text: 'building the image' }, { type: 'done', status: 'rolled_back' }));
+    await page.waitForFunction(() => /rolled back/.test(document.getElementById('deploy-message').textContent), { timeout: 8000 });
+    let v = await view();
+    interact('Active run — its output and outcome are shown after a refresh',
+      v.shown && v.output.includes('building the image') && !v.disabled && streamRequests.length === 1 && streamRequests[0].endsWith(`runId=${ACTIVE_RUN_ID}`),
+      JSON.stringify({ ...v, streamRequests }));
+
+    // Still going: the stream request is left unanswered while the page is checked
+    let answer;
+    const held = new Promise((resolve) => { answer = resolve; });
+    statusReply = { ...statusReply, active_run: { ...run, state: 'queued' } };
+    streamReply = held;
+    await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+    await page.waitForFunction(() => /waiting to start/.test(document.getElementById('deploy-message').textContent), { timeout: 8000 });
+    await page.waitForSelector('#commit-list .commit-row .commit-sha', { timeout: 8000 });
+    v = await view();
+    const rollbackOpen = await page.$$eval('#commit-list .rollback-btn:not([disabled])', (els) => els.length);
+    interact('Active run — while it waits or runs, Deploy and Roll back are disabled',
+      v.disabled && rollbackOpen === 0 && v.message.includes('feature/x'), JSON.stringify({ ...v, rollbackOpen }));
+    answer(sse({ type: 'done', status: 'ok' }));
+    await page.waitForFunction(() => /Deploy complete/.test(document.getElementById('deploy-message').textContent), { timeout: 8000 });
+    await page.waitForSelector('#deploy-btn:not([disabled])', { timeout: 8000 });
+
+    statusDownFor = 2;
+    await openWith(run, sse({ type: 'done', status: 'ok' }));
+    await page.waitForFunction(() => /Deploy complete/.test(document.getElementById('deploy-message').textContent), { timeout: 10000 });
+    interact('Active run — a page opened while the backend restarts waits, then follows the run', statusDownFor === 0 && streamRequests.length === 1, JSON.stringify(streamRequests));
+
+    await openWith(null, sse({ type: 'done', status: 'ok' }));
+    v = await view();
+    interact('No active run — the page opens as usual, nothing is followed', !v.shown && !v.disabled && v.message === '' && streamRequests.length === 0, JSON.stringify({ ...v, streamRequests }));
+  } catch (e) {
+    interact('Active run — a deploy in progress is shown after a refresh', false, e.message);
+  } finally {
+    statusReply = null;
+    streamReply = null;
+    statusDownFor = 0;
   }
 
   // ── I5d: no branch list still loads the commit browser (#629 review) ─────
