@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # test-deploy-seed.sh — seeding dev from the deploy (--seed), and seeding without duplicates;
-# also the public pages check's status line (#672), the other deploy-lib-tests.sh step that needs only bash
+# also the public pages check's status line (#672, #726), the other deploy-lib-tests.sh step that needs only bash
 #
 # Runs the real deploy.sh argument checks, run_dev_seed, seed-dev-data.sh and
 # check_public_page_js. `docker compose` is a stub: nothing is deployed and no
@@ -77,26 +77,46 @@ DOCKER_RC=0; export DOCKER_RC
 assert "run_dev_seed reads the real script's counts" '[[ "$OUT" == *"STATUS seed status=ok added=1 skipped=45 workspace=ok"* ]]'
 unset DOCKER_RC
 
-echo "── check_public_page_js: a timeout is not a JS error (#672)"
-# dc is a stub that prints what Playwright would print and exits with PW_RC
+echo "── check_public_page_js: a timeout is not a JS error (#672); counts cover every spec file (#726)"
+# dc is a stub that prints what Playwright would print and exits with PW_RC.
+# The [public-pages] line counts page checks (pages=, pages_failed=); tests,
+# passed, failed and skipped come from Playwright's own end-of-run summary.
 eval "$(grep -E '^_kv_num\(\)' "$ROOT/scripts/deploy/deploy-lib.sh")"
 dc() { printf '%b\n' "$PW_OUT"; return "${PW_RC:-0}"; }
 export -f dc _kv_num
 export NGINX_URL=http://nginx BACKEND_SERVICE=backend
 pages() { OUT=$(bash -c 'set -euo pipefail; source "$1"; check_public_page_js' _ "$ROOT/scripts/deploy/deploy-lib-tests.sh" 2>&1); }
 
-PW_OUT='  [public-pages] PASS /\n[public-pages] status=OK passed=18 failed=0 total=18' PW_RC=0 pages
-assert "a clean run reports ok" '[[ "$OUT" == *"STATUS public-pages suite=frontend engine=playwright status=ok tests=18 passed=18 failed=0"* ]] && [[ "$OUT" != *WARN* ]]'
+PW_OUT='  [public-pages] PASS /\n[public-pages] status=OK passed=18 failed=0 total=18\n\n  4 skipped\n  60 passed (1.5m)' PW_RC=0 pages
+assert "a clean run reports ok with Playwright's counts and the page checks" '[[ "$OUT" == *"STATUS public-pages suite=frontend engine=playwright status=ok tests=64 passed=60 failed=0 skipped=4 pages=18 pages_failed=0"* ]] && [[ "$OUT" != *WARN* ]]'
 
-PW_OUT='  [public-pages] PASS /\n  1) [firefox] › public-pages.spec.js:80:1 › all public pages load\n    Test timeout of 30000ms exceeded.\n[public-pages] status=OK passed=18 failed=0 total=18' PW_RC=1 pages
-assert "a timeout with no failed page reports status=timeout, not failed" '[[ "$OUT" == *"STATUS public-pages suite=frontend engine=playwright status=timeout tests=18 passed=18 failed=0"* ]]'
+PW_OUT='\e[32m  [public-pages] PASS /\e[39m\n[public-pages] status=OK passed=18 failed=0 total=18\n\n\e[33m  4 skipped\e[39m\n\e[32m  60 passed\e[39m\e[2m (1.5m)\e[22m' PW_RC=0 pages
+assert "colour codes around the summary don't change the counts" '[[ "$OUT" == *"status=ok tests=64 passed=60 failed=0 skipped=4 pages=18 pages_failed=0"* ]]'
+
+PW_OUT='  [public-pages] PASS /\n  1) [firefox] › public-pages.spec.js:80:1 › all public pages load\n    Test timeout of 30000ms exceeded.\n[public-pages] status=OK passed=18 failed=0 total=18\n\n  1 failed\n    [firefox] › public-pages.spec.js:80:1 › all public pages load\n  4 skipped\n  59 passed (2.1m)' PW_RC=1 pages
+assert "a timeout with no failed page reports status=timeout, and counts the timed-out test" '[[ "$OUT" == *"STATUS public-pages suite=frontend engine=playwright status=timeout tests=64 passed=59 failed=1 skipped=4 pages=18 pages_failed=0"* ]]'
 assert "a timeout warns that it timed out, not that pages threw" '[[ "$OUT" == *"WARN Public pages check timed out"* ]] && [[ "$OUT" != *"JS runtime errors detected"* ]]'
 
-PW_OUT='  [public-pages] FAIL /blog/ — 1 unhandled JS error(s):\n     • x is null\n[public-pages] status=FAIL passed=17 failed=1 total=18' PW_RC=1 pages
-assert "a page that throws still reports failed with the JS error warning" '[[ "$OUT" == *"status=failed tests=18 passed=17 failed=1"* ]] && [[ "$OUT" == *"WARN JS runtime errors detected on public pages"* ]]'
+PW_OUT='  [public-pages] FAIL /blog/ — 1 unhandled JS error(s):\n     • x is null\n[public-pages] status=FAIL passed=17 failed=1 total=18\n  1) [chromium] › public-pages.spec.js:80:1 › all public pages load\n    Error: 1 page(s) threw\n\n  1 failed\n    [chromium] › public-pages.spec.js:80:1 › all public pages load\n  63 passed (1.5m)' PW_RC=1 pages
+assert "a page that throws still reports failed with the JS error warning" '[[ "$OUT" == *"status=failed tests=64 passed=63 failed=1 skipped=0 pages=18 pages_failed=1"* ]] && [[ "$OUT" == *"WARN JS runtime errors detected on public pages"* ]]'
 
-PW_OUT='  [public-pages] FAIL /blog/ — 1 unhandled JS error(s):\n    Test timeout of 30000ms exceeded.\n[public-pages] status=FAIL passed=16 failed=1 total=17' PW_RC=1 pages
-assert "a timeout after a page threw still reports failed (real errors win)" '[[ "$OUT" == *"status=failed tests=17 passed=16 failed=1"* ]] && [[ "$OUT" == *"JS runtime errors detected"* ]]'
+PW_OUT='  [public-pages] FAIL /blog/ — 1 unhandled JS error(s):\n    Test timeout of 30000ms exceeded.\n[public-pages] status=FAIL passed=16 failed=1 total=17\n\n  1 failed\n    [chromium] › public-pages.spec.js:80:1 › all public pages load\n  63 passed (1.5m)' PW_RC=1 pages
+assert "a timeout after a page threw still reports failed (real errors win)" '[[ "$OUT" == *"status=failed tests=64 passed=63 failed=1 skipped=0 pages=17 pages_failed=1"* ]] && [[ "$OUT" == *"JS runtime errors detected"* ]]'
+
+# The #726 case: every page passed, but a test in another spec file of the set failed
+PW_OUT='  [public-pages] PASS /\n[public-pages] status=OK passed=34 failed=0 total=34\n  1) [chromium] › tests/e2e/pwa.spec.js:166:1 › a cached upload image still loads offline; Range requests are not cached\n\n    Error: page.evaluate: TypeError: Failed to fetch\n\n  1 failed\n    [chromium] › tests/e2e/pwa.spec.js:166:1 › a cached upload image still loads offline; Range requests are not cached\n  9 skipped\n  70 passed (2.4m)' PW_RC=1 pages
+assert "a failure in another spec file reports failed=1 with the run's totals (#726)" '[[ "$OUT" == *"STATUS public-pages suite=frontend engine=playwright status=failed tests=80 passed=70 failed=1 skipped=9 pages=34 pages_failed=0"* ]]'
+assert "it says a test failed, not that pages threw JS errors" '[[ "$OUT" == *"WARN Public pages set failed — 1 test(s) failed, 0 error(s) outside tests, no page threw a JS error"* ]] && [[ "$OUT" != *"JS runtime errors detected"* ]]'
+
+# A timeout elsewhere doesn't hide a real failure: one timed out, one failed outright
+PW_OUT='[public-pages] status=OK passed=34 failed=0 total=34\n  1) [chromium] › tests/e2e/pwa.spec.js:166:1 › a cached upload image\n    Error: page.evaluate: TypeError: Failed to fetch\n  2) [firefox] › tests/e2e/christmas-theme.spec.js:20:1 › snow\n    Test timeout of 30000ms exceeded.\n\n  2 failed\n    [chromium] › tests/e2e/pwa.spec.js:166:1 › a cached upload image\n    [firefox] › tests/e2e/christmas-theme.spec.js:20:1 › snow\n  78 passed (2.4m)' PW_RC=1 pages
+assert "a timeout plus a real failure reports failed, not timeout" '[[ "$OUT" == *"status=failed tests=80 passed=78 failed=2 skipped=0 pages=34 pages_failed=0"* ]]'
+
+PW_OUT='[public-pages] status=OK passed=34 failed=0 total=34\n\n  1 error was not a part of any test, see above for details\n  80 passed (2.4m)' PW_RC=1 pages
+assert "an error outside any test is counted, so a failed step never shows only zeros" '[[ "$OUT" == *"status=failed tests=80 passed=80 failed=0 skipped=0 pages=34 pages_failed=0 errors=1"* ]] && [[ "$OUT" == *"1 error(s) outside tests"* ]]'
+
+PW_OUT='Error: Cannot find module @playwright/test' PW_RC=1 pages
+assert "no Playwright summary: failed, with the counts marked unknown" '[[ "$OUT" == *"status=failed tests=0 passed=0 failed=0 skipped=0 pages=0 pages_failed=0 reason=no-playwright-summary"* ]]'
 
 echo
 test_summary
