@@ -6,6 +6,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
+import { loggedText } from '../helpers/loggedText.js';
 import jwt from 'jsonwebtoken';
 
 const SECRET = 'test-admin-secret-32-chars-minimum!';
@@ -168,7 +169,7 @@ describe('GET /ai-lab/dependabot', () => {
       expect.objectContaining({ githubStatus: 500, rateLimited: false, err: 'GitHub alerts request failed (500) for /dependabot/alerts' }),
       '[ai-lab/dependabot] GitHub unavailable',
     );
-    expect(JSON.stringify([info.mock.calls, warn.mock.calls])).not.toContain('SECRET');
+    expect(loggedText(info, warn)).not.toContain('SECRET');
   });
 
   // aiLabReadLimit runs before authenticate, so requests without a login count

@@ -54,7 +54,12 @@ function cleanStatus(raw) {
       window_list: Array.isArray(session.window_list)
         ? session.window_list
           .filter((w) => w && typeof w === 'object' && typeof w.id === 'string' && WINDOW_ID_RE.test(w.id))
-          .map((w) => ({ id: w.id, name: typeof w.name === 'string' ? w.name : '' }))
+          .map((w) => ({
+            id:   w.id,
+            name: typeof w.name === 'string' ? w.name : '',
+            // The conversation the window holds (#723); absent when the daemon can't tell
+            ...(typeof w.session_id === 'string' && SESSION_ID_RE.test(w.session_id) ? { session_id: w.session_id } : {}),
+          }))
         : [],
     },
     remote_control: raw.remote_control === true,

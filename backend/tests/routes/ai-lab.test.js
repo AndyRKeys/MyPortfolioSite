@@ -4,6 +4,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
+import { loggedText } from '../helpers/loggedText.js';
 import jwt from 'jsonwebtoken';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, utimesSync } from 'fs';
 import { tmpdir } from 'os';
@@ -399,7 +400,7 @@ describe('POST /ai-lab/resume', () => {
     await post('/ai-lab/resume', { session_id: ID_A });
     await post('/ai-lab/resume', { session_id: ID_OPEN });
     await get('/ai-lab/status');
-    const logged = JSON.stringify(spies.flatMap((s) => s.mock.calls));
+    const logged = loggedText(spies);
     expect(logged).not.toContain(SECRET_TITLE);
     expect(logged).not.toContain('Open one');
   });
