@@ -35,6 +35,7 @@ const STATIC_PAGES = [
     '/admin/media.html', '/admin/stats.html', '/admin/settings.html',
     '/admin/workspace/', '/admin/workspace/tasks.html', '/admin/workspace/notes.html',
     '/admin/workspace/snippets.html', '/admin/workspace/bookmarks.html', '/admin/workspace/routines.html',
+    '/admin/trips.html', '/admin/trip.html',
 ];
 
 // ── Dynamic slug discovery ────────────────────────────────────────────────────

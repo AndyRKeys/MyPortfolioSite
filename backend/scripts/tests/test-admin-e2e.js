@@ -12,7 +12,9 @@
  *                 copy, search, filter and delete a Workspace snippet; add,
  *                 open, search and delete a Workspace bookmark; add a
  *                 Workspace routine, run it now, tick its task (the routine
- *                 moves on), pause, resume and delete it.
+ *                 moves on), pause, resume and delete it; add a trip with a
+ *                 flight across zones and a stay, edit a booking, check the
+ *                 timeline and map, and delete the trip (I20).
  *
  * Auth: mints a short-lived admin JWT from JWT_SECRET and injects it into
  * localStorage.adminToken — no passkey ceremony needed. This is a listed
@@ -73,6 +75,12 @@ const TEST_BOOKMARK_URL = 'https://example.com/e2e-bookmark';
 const TEST_ROUTINE = `${TEST_PREFIX} Workspace routine`;
 const TEST_REMINDER_TASK = `${TEST_PREFIX} Reminder task`;
 const TEST_REMINDER_ROUTINE = `${TEST_PREFIX} Reminder routine`;
+
+// Trips (#731): every trip this suite (or test-admin-e2e-csp.js) makes is named
+// "E2E trip …", and only those are ever cleaned up, never the owner's trips
+const TEST_TRIP_PREFIX = 'E2E trip ';
+const TEST_TRIP = `${TEST_TRIP_PREFIX}I20`;
+const TEST_TRIP_HOSTILE = '<img src=x onerror=window.__i20=1>';
 
 // No userId: audit_log.user_id must match a real user, so audit rows record
 // `sub` as the actor instead, and the Activity page names it (#683)
@@ -187,15 +195,16 @@ async function deleteTestData(browser) {
   const authHeaders = { Authorization: `Bearer ${testToken}`, 'Content-Type': 'application/json' };
 
   const isTestItem = label => label?.startsWith(TEST_PREFIX);
-  const checkAndDelete = async (listUrl, deleteBase, matches = isTestItem) => {
+  // pick: the array of items in the list's answer, for lists that answer an object
+  const checkAndDelete = async (listUrl, deleteBase, matches = isTestItem, pick = data => data) => {
     try {
-      const items = await cleanupPage.evaluate(async (url, headers) => {
+      const items = pick(await cleanupPage.evaluate(async (url, headers) => {
         try {
           const r = await fetch(url, { headers });
           return r.ok ? r.json() : [];
         } catch { return []; }
-      }, listUrl, authHeaders);
-      for (const item of (items || [])) {
+      }, listUrl, authHeaders));
+      for (const item of (Array.isArray(items) ? items : [])) {
         const label = item.title ?? item.name;
         if (matches(label)) {
           await cleanupPage.evaluate(async (url, headers) => {
@@ -215,6 +224,9 @@ async function deleteTestData(browser) {
   await checkAndDelete(`${baseUrl}/api/workspace/bookmarks`, `${baseUrl}/api/workspace/bookmarks`);
   await checkAndDelete(`${baseUrl}/api/workspace/routines`, `${baseUrl}/api/workspace/routines`);
   await checkAndDelete(`${baseUrl}/api/workspace/tags`, `${baseUrl}/api/workspace/tags`);
+  // GET /api/trips answers { trips, drafts }; a trip's bookings go with it
+  await checkAndDelete(`${baseUrl}/api/trips`, `${baseUrl}/api/trips`,
+    label => label?.startsWith(TEST_TRIP_PREFIX), data => data?.trips);
   await cleanupPage.close();
 }
 
@@ -496,12 +508,12 @@ try {
   smoke('No unhandled JS exceptions on page load', pageErrors.length === 0, pageErrors.join('; '));
   const pageErrorsAtLoad = pageErrors.length; // snapshot — S-final only reports new errors from interactions
 
-  // S3: admin sub-nav present, correct item count, and Dashboard is active (#378, +Activity #155, +AI Blog)
+  // S3: admin sub-nav present, correct item count, and Dashboard is active (#378, +Activity #155, +AI Blog, +Trips #731)
   const subnavExists = await page.$('.admin-subnav') !== null;
   smoke('Admin sub-nav present', subnavExists, '.admin-subnav not found');
   if (subnavExists) {
     const subnavCount = await page.$$eval('.admin-subnav-item', els => els.length);
-    smoke('Admin sub-nav has 11 items', subnavCount === 11, `found ${subnavCount}`);
+    smoke('Admin sub-nav has 12 items', subnavCount === 12, `found ${subnavCount}`);
     const subnavLabels = await page.$$eval('.admin-subnav-item .admin-subnav-label', els => els.map(e => e.textContent.trim()));
     smoke('Admin sub-nav includes Activity', subnavLabels.includes('Activity'), `labels: ${subnavLabels.join(', ')}`);
     smoke('Admin sub-nav includes AI Lab', subnavLabels.includes('AI Lab'), `labels: ${subnavLabels.join(', ')}`);
@@ -510,12 +522,12 @@ try {
     smoke('Dashboard active in sub-nav', activeLabel.includes('Dashboard'), `active item: "${activeLabel}"`);
   }
 
-  // S4: all 10 dashboard navigation cards present (#378, +Activity #155, +AI Dev Blog #106, +Workspace #548)
+  // S4: all 11 dashboard navigation cards present (#378, +Activity #155, +AI Dev Blog #106, +Workspace #548, +Trips #731)
   const cardCount = await page.$$eval('.admin-dashboard-card', els => els.length).catch(() => 0);
-  smoke('Dashboard has 10 navigation cards', cardCount === 10, `found ${cardCount}`);
+  smoke('Dashboard has 11 navigation cards', cardCount === 11, `found ${cardCount}`);
 
   // S4a: a short last row of cards is centred, not left-aligned (#680). At this
-  // 800px viewport the 10 cards sit three per row, so the 10th is alone.
+  // 800px viewport the 11 cards sit three per row, so the last row has two.
   const lastRow = await page.$eval('.admin-dashboard-grid', (grid) => {
     const g = grid.getBoundingClientRect();
     const cards = [...grid.querySelectorAll('.admin-dashboard-card')].map((c) => c.getBoundingClientRect());
@@ -543,7 +555,7 @@ try {
   const subnavHiddenOnMobile = await page.$eval('.admin-subnav', el => getComputedStyle(el).display === 'none');
   smoke('Admin page — section bar hidden on mobile', subnavHiddenOnMobile, '.admin-subnav is still visible at a mobile viewport');
   const mobileMenuLabels = await page.$$eval('ul.nav li', els => els.map(el => el.textContent.trim()));
-  const hasAllSections = ['Dashboard', 'Workspace', 'Posts', 'AI Blog', 'Deploy', 'Media', 'Activity', 'Stats', 'Settings']
+  const hasAllSections = ['Dashboard', 'Workspace', 'Trips', 'Posts', 'AI Blog', 'Deploy', 'Media', 'Activity', 'Stats', 'Settings']
     .every(label => mobileMenuLabels.some(text => text.includes(label)));
   smoke('Admin page — mobile menu includes every admin section', hasAllSections, `menu items: ${mobileMenuLabels.join(', ')}`);
   await page.setViewport({ width: 800, height: 600 });
@@ -589,7 +601,7 @@ try {
   const mediaPageErrors = consoleErrors.filter(e => !e.includes('zlib'));
   smoke('CV history — no JS console errors on media page', mediaPageErrors.length === 0, mediaPageErrors.join('; '));
 
-  // S10: Workspace pages load without errors (#548)
+  // S10: Workspace and Trips pages load without errors (#548, #731)
   for (const [name, path, selector] of [
     ['Workspace page', '/admin/workspace/', '#tag-list'],
     ['Tasks page', '/admin/workspace/tasks.html', '#new-task-title'],
@@ -597,6 +609,9 @@ try {
     ['Snippets page', '/admin/workspace/snippets.html', '#snippet-search'],
     ['Bookmarks page', '/admin/workspace/bookmarks.html', '#bookmark-search'],
     ['Routines page', '/admin/workspace/routines.html', '#routine-search'],
+    // Trips (#731): a trip with no ?id says so instead of loading one
+    ['Trips page', '/admin/trips.html', '#new-trip'],
+    ['Trip page', '/admin/trip.html', '#trip-timeline'],
   ]) {
     consoleErrors.length = 0;
     await page.goto(`${baseUrl}${path}`, { waitUntil: 'networkidle0', timeout: 20000 });
@@ -3082,6 +3097,230 @@ try {
         if (ids.routine) await api('DELETE', `/api/workspace/routines/${ids.routine}`);
       } catch {}
       await remPage.close().catch(() => {});
+    }
+  }
+
+  // ── I20 (#731): a trip, bookings across zones, the map, and delete ────────
+  // Its own page in the logged-in default context. Map tiles and Nominatim are
+  // answered here (a blank tile, fixed places), so the block never depends on
+  // or sends anything to OpenStreetMap. The trip is in 2099 and the site's trip
+  // reminders only ever go to confirmed bookings near now, so nothing is pushed.
+  // Its trip is named "E2E trip I20"; `finally` and the suite's cleanup delete it.
+  console.log('\n🧳 I20 — Trips');
+  {
+    const tripPage = await browser.newPage();
+    const tripErrors = [];
+    const dialogs = [];
+    const placeQueries = [];
+    const bookingPatches = [];
+    let tripId = null;
+    // A 1×1 transparent PNG
+    const BLANK_TILE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
+    const PLACES = {
+      'Heathrow Airport, London': { display_name: 'Heathrow Airport, London, England', lat: '51.4700', lon: '-0.4543' },
+      'JFK Airport, New York': { display_name: 'John F. Kennedy International Airport, New York, United States', lat: '40.6413', lon: '-73.7781' },
+      'E2E Hotel, London': { display_name: 'E2E Hotel, Bath Road, London, England', lat: '51.4810', lon: '-0.4460' },
+    };
+    const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' };
+    const STAY = 'Stay before the flight';
+    const FLIGHT = 'Flight to New York';
+    const api = (method, path, body) => tripPage.evaluate(async ({ method, path, body, token }) => {
+      const res = await fetch(path, {
+        method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      let json = null;
+      try { json = await res.json(); } catch {}
+      return { status: res.status, json };
+    }, { method, path, body, token: testToken });
+    // Sets a form control the way typing would, so the form's listeners run
+    const setField = (scope, name, value) => tripPage.$eval(`${scope} [name="${name}"]`, (input, v) => {
+      input.value = v;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }, value);
+    // Looks the place up through the (answered) Nominatim search and picks the first match
+    const findPlace = async (scope, which, address) => {
+      await setField(scope, `${which}_address`, address);
+      await tripPage.click(`${scope} [data-place="${which}"] .trip-place-find`);
+      await tripPage.waitForSelector(`${scope} [data-place="${which}"] .trip-place-result`, { timeout: 8000 });
+      await tripPage.click(`${scope} [data-place="${which}"] .trip-place-result`);
+      await tripPage.waitForFunction((sel) => document.querySelector(sel)?.textContent.startsWith('On the map at'),
+        { timeout: 5000 }, `${scope} [data-place="${which}"] .trip-point`);
+    };
+    const timelineHas = (title, present = true) => tripPage.waitForFunction(
+      (t, want) => [...document.querySelectorAll('#trip-timeline .trip-booking-title')].some(el => el.textContent === t) === want,
+      { timeout: 10000 }, title, present,
+    );
+    // Opens Add booking, fills it with fill(scope) and saves; returns the saved booking
+    const addBooking = async (fill) => {
+      await tripPage.click('#add-booking');
+      await tripPage.waitForSelector('#new-booking-area .trip-editor form', { timeout: 5000 });
+      await fill('#new-booking-area');
+      const created = tripPage.waitForResponse((r) => r.request().method() === 'POST' && /\/api\/trips\/[^/]+\/bookings$/.test(new URL(r.url()).pathname), { timeout: 10000 });
+      await tripPage.click('#new-booking-area button[type=submit]');
+      const res = await created;
+      if (res.status() !== 201) throw new Error(`add booking failed: HTTP ${res.status()} ${await res.text()}`);
+      const booking = await res.json();
+      await timelineHas(booking.title);
+      return booking;
+    };
+    try {
+      await tripPage.setRequestInterception(true);
+      tripPage.on('request', (req) => {
+        const url = new URL(req.url());
+        if (url.pathname === '/api/debug/errors') return req.respond({ status: 204, body: '' });
+        if (url.hostname.endsWith('.tile.openstreetmap.org')) return req.respond({ status: 200, contentType: 'image/png', body: BLANK_TILE });
+        if (url.hostname === 'nominatim.openstreetmap.org') {
+          if (req.method() === 'OPTIONS') return req.respond({ status: 204, headers: CORS, body: '' });
+          const q = url.searchParams.get('q') || '';
+          placeQueries.push(q);
+          return req.respond({ status: 200, contentType: 'application/json', headers: CORS, body: JSON.stringify(PLACES[q] ? [PLACES[q]] : []) });
+        }
+        if (req.method() === 'PATCH' && url.pathname.startsWith('/api/trips/bookings/')) bookingPatches.push(req.postData() || '');
+        req.continue();
+      });
+      tripPage.on('console', (msg) => { if (msg.type() === 'error') tripErrors.push(msg.text()); });
+      tripPage.on('pageerror', (err) => tripErrors.push(err.message));
+      tripPage.on('dialog', async (d) => { dialogs.push(d.message()); await d.accept(); });
+
+      // (a) A new trip from the Trips page opens its own page
+      await tripPage.goto(`${baseUrl}/admin/trips.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await tripPage.evaluate(() => { document.getElementById('new-trip-more').open = true; });
+      await tripPage.type('#new-trip-fields input[type=text]', TEST_TRIP);
+      await tripPage.evaluate(() => {
+        const [start, end] = document.querySelectorAll('#new-trip-fields input[type=date]');
+        start.value = '2099-03-13';
+        end.value = '2099-03-20';
+      });
+      await Promise.all([
+        tripPage.waitForNavigation({ waitUntil: 'networkidle0', timeout: 20000 }),
+        tripPage.click('#new-trip button[type=submit]'),
+      ]);
+      tripId = new URL(tripPage.url()).searchParams.get('id');
+      await waitForText(tripPage, '#trip-name', TEST_TRIP);
+      const dates = await tripPage.$eval('#trip-dates', el => el.textContent);
+      interact('Trips I20 (a) — a new trip opens its own page with its dates',
+        new URL(tripPage.url()).pathname === '/admin/trip.html' && Boolean(tripId) && dates === '13–20 Mar 2099',
+        `url ${tripPage.url()}, dates "${dates}"`);
+
+      // (b) A flight LHR 22:00 London → JFK 01:10 New York the next day, then a stay the day before
+      const flight = await addBooking(async (scope) => {
+        await setField(scope, 'type', 'flight');
+        await setField(scope, 'title', FLIGHT);
+        await setField(scope, 'start_local', '2099-03-14T22:00');
+        await setField(scope, 'start_tz', 'Europe/London');
+        await setField(scope, 'end_local', '2099-03-15T01:10');
+        await setField(scope, 'end_tz', 'America/New_York');
+        await setField(scope, 'detail_flight_number', 'E2E117');
+        await setField(scope, 'detail_seat', '12A');
+        await findPlace(scope, 'start', 'Heathrow Airport, London');
+        await findPlace(scope, 'end', 'JFK Airport, New York');
+      });
+      await addBooking(async (scope) => {
+        await setField(scope, 'type', 'stay');
+        await setField(scope, 'title', STAY);
+        await setField(scope, 'start_local', '2099-03-13T15:00');
+        await setField(scope, 'start_tz', 'Europe/London');
+        await setField(scope, 'end_local', '2099-03-14T11:00');
+        await setField(scope, 'end_tz', 'Europe/London');
+        await findPlace(scope, 'start', 'E2E Hotel, London');
+      });
+      interact('Trips I20 (b) — place search went through Nominatim search (answered here)',
+        placeQueries.length === 3 && placeQueries.includes('JFK Airport, New York'), JSON.stringify(placeQueries));
+      interact('Trips I20 (b) — the flight was saved in two zones, with both map points',
+        flight.start_tz === 'Europe/London' && flight.end_tz === 'America/New_York' && flight.end_local === '2099-03-15T01:10'
+          && Number(flight.start_lat) === 51.47 && Number(flight.end_lng) === -73.7781 && flight.status === 'confirmed',
+        JSON.stringify({ start_tz: flight.start_tz, end_tz: flight.end_tz, end_local: flight.end_local, start_lat: flight.start_lat, end_lng: flight.end_lng, status: flight.status }));
+
+      // (c) The timeline: the stay first, then the flight under its own day heading,
+      // 22:00 and arrival 01:10 with the arrival's zone named
+      const days = await tripPage.$$eval('#trip-timeline .trip-day-heading', hs => hs.map(h => {
+        const list = h.nextElementSibling;
+        const pick = sel => [...list.querySelectorAll(sel)].map(el => el.textContent);
+        return { heading: h.textContent, titles: pick('.trip-booking-title'), starts: pick('.trip-start-time'),
+          ends: pick('.trip-end-time'), endZones: pick('.trip-booking-when .trip-zone') };
+      }));
+      const [first, second] = days;
+      interact('Trips I20 (c) — the stay is first, the flight under its own day heading',
+        days.length === 2 && first.heading === 'Fri 13 Mar 2099' && first.titles.join() === STAY
+          && second.heading === 'Sat 14 Mar 2099' && second.titles.join() === FLIGHT, JSON.stringify(days));
+      interact('Trips I20 (c) — the flight shows 22:00 and arrives 01:10 with a zone label',
+        second?.starts[0] === '22:00' && second?.ends[0] === '01:10' && /New York/.test(second?.endZones[0] || ''),
+        JSON.stringify(second));
+      const links = await tripPage.$$eval('#trip-timeline .trip-place-links a', as => as.map(a => a.getAttribute('href')));
+      interact('Trips I20 (c) — each placed address has geo: and OpenStreetMap directions, never Google',
+        links.includes('geo:51.47,-0.4543?q=51.47,-0.4543')
+          && links.includes('https://www.openstreetmap.org/directions?route=%3B40.6413%2C-73.7781')
+          && !links.some(h => /google/i.test(h)), JSON.stringify(links));
+
+      // (d) Editing the flight's seat sends only what changed
+      await tripPage.click(`#trip-timeline button[aria-label="Edit ${FLIGHT}"]`);
+      await tripPage.waitForSelector('#trip-timeline .trip-editor [name="detail_seat"]', { timeout: 5000 });
+      await setField('#trip-timeline .trip-editor', 'detail_seat', '14C');
+      const patched = tripPage.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes(`/api/trips/bookings/${flight.id}`), { timeout: 10000 });
+      await tripPage.click('#trip-timeline .trip-editor button[type=submit]');
+      const patchRes = await patched;
+      const saved = await patchRes.json();
+      await tripPage.waitForFunction(() => !document.querySelector('#trip-timeline .trip-editor')
+        && [...document.querySelectorAll('#trip-timeline .trip-booking-meta')].some(m => m.textContent.includes('Seat 14C')), { timeout: 10000 });
+      interact('Trips I20 (d) — the seat is edited, and only details are sent',
+        patchRes.ok() && saved.details?.seat === '14C' && saved.details?.flight_number === 'E2E117'
+          && JSON.stringify(Object.keys(JSON.parse(bookingPatches.at(-1) || '{}'))) === '["details"]',
+        JSON.stringify({ status: patchRes.status(), details: saved.details, sent: bookingPatches.at(-1) }));
+
+      // (e) A title that is markup shows as text and never runs
+      await addBooking(async (scope) => {
+        await setField(scope, 'type', 'other');
+        await setField(scope, 'title', TEST_TRIP_HOSTILE);
+        await setField(scope, 'start_local', '2099-03-15T10:00');
+        await setField(scope, 'start_tz', 'America/New_York');
+      });
+      await new Promise(r => setTimeout(r, 500));   // time for a broken image's onerror to fire, were it markup
+      const hostile = await tripPage.evaluate((t) => ({
+        asText: [...document.querySelectorAll('#trip-timeline .trip-booking-title')].some(el => el.textContent === t),
+        img: document.querySelector('#trip-timeline img, #trip-map .leaflet-popup img') !== null,
+        ran: window.__i20,
+      }), TEST_TRIP_HOSTILE);
+      interact('Trips I20 (e) — a markup title shows as text and window.__i20 stays undefined',
+        hostile.asText && !hostile.img && hostile.ran === undefined, JSON.stringify(hostile));
+
+      // (f) One marker per booking with a place: the stay and the flight, not the third booking
+      const markers = await tripPage.evaluate(() => ({
+        hidden: document.getElementById('trip-map').hidden,
+        count: document.querySelectorAll('#trip-map .leaflet-marker-icon').length,
+        titles: [...document.querySelectorAll('#trip-map .leaflet-marker-icon')].map(m => m.title).sort(),
+      }));
+      interact('Trips I20 (f) — the map has one marker per placed booking',
+        !markers.hidden && markers.count === 2 && markers.titles.join('|') === [FLIGHT, STAY].sort().join('|'), JSON.stringify(markers));
+
+      // (g) Deleting the trip asks first, naming how many bookings go with it
+      await tripPage.click('#trip-edit');
+      await tripPage.waitForSelector('.trip-edit-form .btn-delete', { timeout: 5000 });
+      dialogs.length = 0;
+      await Promise.all([
+        tripPage.waitForNavigation({ waitUntil: 'networkidle0', timeout: 20000 }),
+        tripPage.click('.trip-edit-form .btn-delete'),   // the confirm() is accepted above
+      ]);
+      const gone = await api('GET', `/api/trips/${tripId}`);
+      const listed = await tripPage.$$eval('#trip-list .trip-row-name', as => as.map(a => a.textContent));
+      interact('Trips I20 (g) — the delete question names the trip and its 3 bookings',
+        dialogs.length === 1 && dialogs[0].includes(`"${TEST_TRIP}"`) && dialogs[0].includes('3 bookings'), JSON.stringify(dialogs));
+      interact('Trips I20 (g) — the trip is deleted and gone from the Trips page',
+        new URL(tripPage.url()).pathname === '/admin/trips.html' && gone.status === 404 && !listed.includes(TEST_TRIP),
+        JSON.stringify({ url: tripPage.url(), status: gone.status, listed }));
+      if (gone.status === 404) tripId = null;
+
+      // (h) No console errors on these pages
+      const realTripErrors = tripErrors.filter((e) => !e.includes('zlib'));
+      interact('Trips I20 (h) — no console errors on these pages', realTripErrors.length === 0, realTripErrors.join('; '));
+    } catch (e) {
+      interact('Trips (I20)', false, e.message);
+    } finally {
+      try {
+        if (tripId) await api('DELETE', `/api/trips/${tripId}`);
+      } catch {}
+      await tripPage.close().catch(() => {});
     }
   }
 

@@ -4,6 +4,7 @@
     var NAV_ITEMS = [
         { href: '/admin/',              label: 'Dashboard', icon: '⊞' },
         { href: '/admin/workspace/',    label: 'Workspace', icon: '🗂' },
+        { href: '/admin/trips.html',    label: 'Trips',     icon: '🧳' },
         { href: '/admin/posts.html',    label: 'Posts',     icon: '✏' },
         { href: '/admin/travel.html',   label: 'Travel',    icon: '✈' },
         { href: '/admin/ai-blog.html',  label: 'AI Blog',   icon: '🤖' },
@@ -17,11 +18,13 @@
 
     var pathname = window.location.pathname;
 
-    // Workspace covers every page below it; the others match one page.
+    // Workspace covers every page below it, Trips the list and one trip; the
+    // others match one page.
     function isActive(item) {
         var active = pathname === item.href;
         if (item.href === '/admin/') active = active || pathname === '/admin/index.html';
         if (item.href === '/admin/workspace/') active = pathname.indexOf(item.href) === 0;
+        if (item.href === '/admin/trips.html') active = active || pathname === '/admin/trip.html';
         return active;
     }
 
