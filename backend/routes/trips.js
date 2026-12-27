@@ -19,8 +19,8 @@ import { logAudit } from '../utils/audit.js';
 import { logger } from '../utils/logger.js';
 import { requireUuid } from '../utils/uuid.js';
 import {
-  TripRequestError, listTrips, getTrip, getTripRow, listDrafts, getBooking, insertBooking, lockBooking, updateBooking,
-  bookingColumns,
+  TripRequestError, listTrips, getTrip, getTripRow, listDrafts, getBooking, insertTrip, insertBooking, lockBooking,
+  updateBooking, bookingColumns,
 } from '../utils/trips.js';
 import { TRIPS_RATE_WINDOW_MS, TRIPS_RATE_LIMIT } from '../utils/constants.js';
 
@@ -69,14 +69,7 @@ router.get('/', tripsRateLimit, resolveUser, authenticate, noStore, async (req, 
 
 router.post('/', tripsRateLimit, resolveUser, authenticate, validate(CreateTripSchema), async (req, res, next) => {
   try {
-    const { name, start_date, end_date, note } = req.body;
-    const trip = await withTransaction(async (client) => {
-      const { rows } = await client.query(
-        'INSERT INTO trips (name, start_date, end_date, note) VALUES ($1, $2, $3, $4) RETURNING id',
-        [name, start_date, end_date, note || null],
-      );
-      return getTripRow(rows[0].id, client);
-    });
+    const trip = await withTransaction(async (client) => getTripRow(await insertTrip(client, req.body), client));
     logger.info({ tripId: trip.id }, `[trips] created — trip=${trip.id}`);
     await logAudit(req, 'trips.trip.create', 'trip', trip.id, null);
     res.status(201).json(trip);

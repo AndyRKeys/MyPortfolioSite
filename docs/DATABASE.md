@@ -36,6 +36,7 @@ Schema changes are managed by a lightweight migration runner (`backend/db/migrat
 - `backend/db/migrations/009_push_subscriptions.sql` — `push_subscriptions`, one row per device with push notifications on (#549).
 - `backend/db/migrations/010_push_reminders.sql` — `notification_sends`, and `reminder_time` on `workspace_tasks` and `workspace_routines` (#549 part 3).
 - `backend/db/migrations/011_trips.sql` — trip tracking tables `trips`, `trip_bookings` and `trip_mail_log`, and the five trip kinds on `notification_sends.kind` (#731).
+- `backend/db/migrations/012_trips_sample.sql` — `trips.is_sample`, so trips join the dev sample data (#616, #731).
 - `backend/db/migrate.js` — migration runner; call `runMigrations(pool)` on startup.
 - `backend/tests/utils/migrate.test.js` — Vitest suite for the runner.
 
@@ -467,6 +468,7 @@ A trip in the admin Trips area (#731, migration `011`). Admin only: never in `/a
 | `start_date` / `end_date` | `DATE NOT NULL` | CHECK `end_date >= start_date` (a one-day trip has both the same) |
 | `note` | `TEXT` | |
 | `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+| `is_sample` | `BOOLEAN NOT NULL DEFAULT false` | Dev sample data (#616, migration `012`); a sample trip's bookings go with it (`ON DELETE CASCADE`), so bookings have no flag |
 
 ---
 
@@ -530,7 +532,7 @@ Tags shared by every Workspace app. A unique index on `lower(name)` makes "Serve
 
 ### Sample data flag (`is_sample`)
 
-Marks the dev sample data (#616), so **Remove sample data** on the dev Deploy page deletes exactly what seeding added. On `posts` (blog, travel and AI blog), `workspace_tasks`, `workspace_notes`, `workspace_snippets`, `workspace_bookmarks`, `workspace_routines` and `workspace_tags`.
+Marks the dev sample data (#616), so **Remove sample data** on the dev Deploy page deletes exactly what seeding added. On `posts` (blog, travel and AI blog), `workspace_tasks`, `workspace_notes`, `workspace_snippets`, `workspace_bookmarks`, `workspace_routines`, `workspace_tags` and `trips` (migration `012`; a trip's bookings are removed with it).
 
 - **Only the seeding code sets it:** `backend/utils/devSeed.js`, which saves each item from the sample list (`backend/scripts/seed-data.js`) with the route's own insert function and `{ isSample: true }`. No create or update schema in `middleware/validate.js` has the field, so the normal API can't set or clear it.
 - **Remove** deletes `WHERE is_sample` (and those items' tag links), so your own items stay, even one with a sample's title. A sample tag is deleted only once no other item uses it.

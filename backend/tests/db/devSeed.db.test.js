@@ -16,11 +16,12 @@ import {
 } from '../../utils/devSeed.js';
 import {
   BLOG_POSTS, TRAVEL_MEMORIES, WORKSPACE_TASKS, WORKSPACE_NOTES, WORKSPACE_SNIPPETS, WORKSPACE_BOOKMARKS,
-  WORKSPACE_ROUTINES,
+  WORKSPACE_ROUTINES, TRIP_SAMPLES,
 } from '../../scripts/seed-data.js';
 
 const TOTAL = BLOG_POSTS.length + TRAVEL_MEMORIES.length + WORKSPACE_TASKS.length + WORKSPACE_NOTES.length
-  + WORKSPACE_SNIPPETS.length + WORKSPACE_BOOKMARKS.length + WORKSPACE_ROUTINES.length;
+  + WORKSPACE_SNIPPETS.length + WORKSPACE_BOOKMARKS.length + WORKSPACE_ROUTINES.length + TRIP_SAMPLES.length;
+const BOOKINGS = TRIP_SAMPLES.reduce((n, t) => n + t.bookings.length, 0);
 const ROUTINE_SAMPLE = { interval_unit: 'week', interval_count: 1, next_due: '2027-01-01' };
 const one = async (sql, params = []) => (await pool.query(sql, params)).rows[0];
 const count = async (sql, params = []) => (await one(sql, params)).n;
@@ -33,6 +34,15 @@ beforeEach(async () => {
 });
 afterEach(() => { process.env.DEPLOY_ENV = originalEnv; });
 afterAll(() => pool.end());
+
+async function ownTrip(name) {
+  return one(`INSERT INTO trips (name, start_date, end_date) VALUES ($1, '2027-03-01', '2027-03-04') RETURNING id`, [name]);
+}
+
+async function ownBooking(tripId, title = 'My own booking') {
+  return one(`INSERT INTO trip_bookings (trip_id, type, title, start_local, start_tz)
+    VALUES ($1, 'other', $2, '2027-03-01T10:00', 'Europe/London') RETURNING id`, [tripId, title]);
+}
 
 async function ownPost(type, title) {
   return one(`INSERT INTO posts (post_type, title, slug) VALUES ($1, $2, $3) RETURNING id`,
@@ -52,12 +62,25 @@ describe('migration 006', () => {
     const cols = (await pool.query(`SELECT table_name, data_type, is_nullable, column_default
       FROM information_schema.columns WHERE column_name = 'is_sample' ORDER BY table_name`)).rows;
     // The snippet, bookmark (migration 007) and routine (008) tables have it from the start
-    expect(cols).toEqual(['posts', 'workspace_bookmarks', 'workspace_notes', 'workspace_routines', 'workspace_snippets', 'workspace_tags', 'workspace_tasks'].map((table_name) => ({
+    expect(cols).toEqual(['posts', 'trips', 'workspace_bookmarks', 'workspace_notes', 'workspace_routines', 'workspace_snippets', 'workspace_tags', 'workspace_tasks'].map((table_name) => ({
       table_name, data_type: 'boolean', is_nullable: 'NO', column_default: 'false',
     })));
     expect(await count('SELECT count(*)::int AS n FROM posts WHERE is_sample')).toBe(0);
     expect(await count('SELECT count(*)::int AS n FROM workspace_tasks WHERE is_sample')).toBe(0);
     expect(await count('SELECT count(*)::int AS n FROM workspace_tags WHERE is_sample')).toBe(0);
+  });
+});
+
+describe('migration 012', () => {
+  it('applies twice, adds trips.is_sample NOT NULL DEFAULT false, and marks no existing trip', async () => {
+    await ownTrip(TRIP_SAMPLES[0].title);
+    await pool.query('ALTER TABLE trips DROP COLUMN is_sample');
+    const sql = await readFile(new URL('../../db/migrations/012_trips_sample.sql', import.meta.url), 'utf8');
+    await pool.query(sql);
+    await pool.query(sql);
+    expect(await one(`SELECT data_type, is_nullable, column_default FROM information_schema.columns
+      WHERE table_name = 'trips' AND column_name = 'is_sample'`)).toEqual({ data_type: 'boolean', is_nullable: 'NO', column_default: 'false' });
+    expect(await count('SELECT count(*)::int AS n FROM trips WHERE is_sample')).toBe(0);
   });
 });
 
@@ -73,10 +96,12 @@ describe('adding', () => {
       snippet:  { added: WORKSPACE_SNIPPETS.length, skipped: 0, failed: 0 },
       bookmark: { added: WORKSPACE_BOOKMARKS.length, skipped: 0, failed: 0 },
       routine:  { added: WORKSPACE_ROUTINES.length, skipped: 0, failed: 0 },
+      trip:     { added: TRIP_SAMPLES.length, skipped: 0, failed: 0 },
     });
     expect(await count('SELECT count(*)::int AS n FROM posts WHERE NOT is_sample')).toBe(0);
     expect(await countSampleData()).toEqual({
-      blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, snippets: 6, bookmarks: 6, routines: 4, tags: 4, total: TOTAL,
+      blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, snippets: 6, bookmarks: 6, routines: 4, tags: 4,
+      trips: 2, trip_bookings: BOOKINGS, total: TOTAL,
     });
     // Snippet bodies are saved exactly as listed, HTML included
     const html = WORKSPACE_SNIPPETS.find((x) => x.body.includes('<script>'));
@@ -87,11 +112,43 @@ describe('adding', () => {
     expect(await count('SELECT count(*)::int AS n FROM workspace_notes WHERE pinned')).toBe(2);
   });
 
+  it('adds each sample trip once, flagged, with its bookings confirmed and manual (#731)', async () => {
+    await addSampleData();
+    const trips = (await pool.query(`SELECT t.name, t.is_sample, count(b.id)::int AS bookings,
+        bool_and(b.status = 'confirmed' AND b.source = 'manual') AS confirmed_manual
+      FROM trips t LEFT JOIN trip_bookings b ON b.trip_id = t.id GROUP BY t.id ORDER BY t.start_date`)).rows;
+    expect(trips).toEqual(TRIP_SAMPLES.map((t) => ({ name: t.title, is_sample: true, bookings: t.bookings.length, confirmed_manual: true })));
+    // Read back through the app: the flight keeps its zones and check-in time as given
+    const future = await one('SELECT id FROM trips ORDER BY start_date DESC LIMIT 1');
+    const { body } = await api('get', `/trips/${future.id}`);
+    const flight = body.bookings.find((b) => b.type === 'flight');
+    expect(flight).toMatchObject({ start_tz: 'Europe/London', end_tz: 'Asia/Tokyo', details: { checkin_opens: expect.any(String) } });
+    expect(body.bookings.every((b) => b.trip_id === future.id)).toBe(true);
+  });
+
+  it('skips a sample trip whose name is already there, and adds none of its bookings', async () => {
+    const own = await ownTrip(TRIP_SAMPLES[0].title);
+    const r = await addSampleData();
+    expect(r.by_type.trip).toEqual({ added: 1, skipped: 1, failed: 0 });
+    expect(await count('SELECT count(*)::int AS n FROM trip_bookings WHERE trip_id = $1', [own.id])).toBe(0);
+    expect(await count('SELECT count(*)::int AS n FROM trips WHERE name = $1', [TRIP_SAMPLES[0].title])).toBe(1);
+  });
+
+  it('fails the check if a sample trip is there twice', async () => {
+    await ownTrip(TRIP_SAMPLES[1].title);
+    await ownTrip(TRIP_SAMPLES[1].title);
+    const r = await addSampleData();
+    expect(r.check).toBe('failed');
+    expect(r.problems).toContain(`Trip "${TRIP_SAMPLES[1].title}" is there 2 times, expected once`);
+  });
+
   it('adds nothing the second time', async () => {
     await addSampleData();
     const r = await addSampleData();
     expect(r).toMatchObject({ added: 0, skipped: TOTAL, failed: 0, check: 'ok' });
     expect((await countSampleData()).total).toBe(TOTAL);
+    expect(await count('SELECT count(*)::int AS n FROM trips')).toBe(TRIP_SAMPLES.length);
+    expect(await count('SELECT count(*)::int AS n FROM trip_bookings')).toBe(BOOKINGS);
   });
 
   it('skips a title that is already there, flagged or not, and adds only what is missing', async () => {
@@ -156,10 +213,15 @@ describe('removing', () => {
     const ownSnippet  = await createSnippet({ title: WORKSPACE_SNIPPETS[0].title, body: 'mine' });
     const ownBookmark = await createBookmark({ title: WORKSPACE_BOOKMARKS[0].title, url: 'https://mine.example' });
     const ownRoutine  = await createRoutine({ ...ROUTINE_SAMPLE, title: WORKSPACE_ROUTINES[0].title });
+    const ownTripRow  = await ownTrip(TRIP_SAMPLES[0].title);
+    const ownBookingRow = await ownBooking(ownTripRow.id);
 
-    expect(await countSampleData()).toMatchObject({ blog: 18, travel: 8, tasks: 14, notes: 6, snippets: 6, bookmarks: 6, routines: 4, tags: 3, total: TOTAL });
+    expect(await countSampleData()).toMatchObject({ blog: 18, travel: 8, tasks: 14, notes: 6, snippets: 6, bookmarks: 6, routines: 4, tags: 3, trips: 2, trip_bookings: BOOKINGS, total: TOTAL });
     const removed = await removeSampleData();
-    expect(removed).toEqual({ blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, snippets: 6, bookmarks: 6, routines: 4, tags: 3, total: TOTAL });
+    expect(removed).toEqual({ blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, snippets: 6, bookmarks: 6, routines: 4, tags: 3, trips: 2, trip_bookings: BOOKINGS, total: TOTAL });
+    // The sample trips' bookings went with them; the owner's trip of the same name and its booking stay
+    expect((await pool.query('SELECT id FROM trips')).rows).toEqual([{ id: ownTripRow.id }]);
+    expect((await pool.query('SELECT id FROM trip_bookings')).rows).toEqual([{ id: ownBookingRow.id }]);
 
     expect((await pool.query('SELECT id FROM posts ORDER BY post_type')).rows.map((r) => r.id)).toEqual([ownBlog.id, ownTravel.id]);
     expect((await pool.query('SELECT id FROM workspace_tasks')).rows).toEqual([{ id: ownTask.id }]);
@@ -211,12 +273,16 @@ describe('older copies (seeded before #616)', () => {
     const routine = await createRoutine({ ...ROUTINE_SAMPLE, title: WORKSPACE_ROUTINES[0].title, tags: ['home'] });
     const mine = await ownPost('blog', 'My own post');
     const myTrip = await ownPost('travel', 'My Trip');
+    const oldTrip = await ownTrip(TRIP_SAMPLES[1].title);
+    await ownBooking(oldTrip.id);
+    const myOwnTrip = await ownTrip('My own trip');
     await addSampleData();                                                   // flagged ones aren't older copies
     const flagged = await one('SELECT id FROM posts WHERE is_sample LIMIT 1');
 
     const listed = await listOlderCopies();
-    expect(listed.counts).toEqual({ blog: 2, travel: 1, task: 1, note: 1, snippet: 1, bookmark: 1, routine: 1, total: 8 });
-    expect(listed.items.map((i) => i.id).sort()).toEqual([a.id, a2.id, t.id, task.id, note.id, snippet.id, bookmark.id, routine.id].sort());
+    expect(listed.counts).toEqual({ blog: 2, travel: 1, task: 1, note: 1, snippet: 1, bookmark: 1, routine: 1, trip: 1, total: 9 });
+    expect(listed.items.map((i) => i.id).sort()).toEqual([a.id, a2.id, t.id, task.id, note.id, snippet.id, bookmark.id, routine.id, oldTrip.id].sort());
+    expect(listed.items.find((i) => i.id === oldTrip.id)).toEqual({ type: 'trip', id: oldTrip.id, title: TRIP_SAMPLES[1].title, slug: null });
 
     const res = await removeOlderCopies([
       ...listed.items.map(({ type, id }) => ({ type, id })),
@@ -224,8 +290,11 @@ describe('older copies (seeded before #616)', () => {
       { type: 'travel', id: myTrip.id },
       { type: 'blog', id: flagged.id },       // flagged: Remove's job, not this one's
       { type: 'note', id: a.id },             // wrong type for that id
+      { type: 'trip', id: myOwnTrip.id },     // not a sample name
     ]);
-    expect(res).toEqual({ removed: { blog: 2, travel: 1, task: 1, note: 1, snippet: 1, bookmark: 1, routine: 1, total: 8 }, ignored: 4 });
+    expect(res).toEqual({ removed: { blog: 2, travel: 1, task: 1, note: 1, snippet: 1, bookmark: 1, routine: 1, trip: 1, total: 9 }, ignored: 5 });
+    expect((await pool.query('SELECT name FROM trips WHERE NOT is_sample')).rows).toEqual([{ name: 'My own trip' }]);
+    expect(await count('SELECT count(*)::int AS n FROM trip_bookings WHERE trip_id = $1', [oldTrip.id])).toBe(0);
     expect(await count('SELECT count(*)::int AS n FROM posts WHERE id = ANY($1)', [[mine.id, myTrip.id, flagged.id]])).toBe(3);
     expect(await count(`SELECT count(*)::int AS n FROM workspace_item_tags WHERE item_id = ANY($1)`, [[task.id, snippet.id, routine.id]])).toBe(0);
     expect((await listOlderCopies()).counts.total).toBe(0);
@@ -240,7 +309,9 @@ describe('the normal API cannot set or clear is_sample', () => {
     const note   = await api('post', '/workspace/notes').send({ title: 'N', is_sample: true });
     const snippet  = await api('post', '/workspace/snippets').send({ title: 'S', body: 'ls', is_sample: true });
     const bookmark = await api('post', '/workspace/bookmarks').send({ title: 'B', url: 'https://a.example', is_sample: true });
-    expect([blog.status, travel.status, task.status, note.status, snippet.status, bookmark.status]).toEqual([201, 201, 201, 201, 201, 201]);
+    const trip = await api('post', '/trips').send({ name: 'T', start_date: '2027-03-01', end_date: '2027-03-02', is_sample: true });
+    expect([blog.status, travel.status, task.status, note.status, snippet.status, bookmark.status, trip.status]).toEqual([201, 201, 201, 201, 201, 201, 201]);
+    expect(await count('SELECT count(*)::int AS n FROM trips WHERE is_sample')).toBe(0);
     expect(await count('SELECT count(*)::int AS n FROM workspace_snippets WHERE is_sample')).toBe(0);
     expect(await count('SELECT count(*)::int AS n FROM workspace_bookmarks WHERE is_sample')).toBe(0);
     expect(await count('SELECT count(*)::int AS n FROM posts WHERE is_sample')).toBe(0);
@@ -263,6 +334,8 @@ describe('the normal API cannot set or clear is_sample', () => {
     const bookmark = await one('SELECT id FROM workspace_bookmarks WHERE is_sample LIMIT 1');
     expect((await api('patch', `/workspace/snippets/${snippet.id}`).send({ body: 'x', is_sample: false })).status).toBe(200);
     expect((await api('patch', `/workspace/bookmarks/${bookmark.id}`).send({ title: 'x', is_sample: false })).status).toBe(200);
+    const trip = await one('SELECT id FROM trips WHERE is_sample LIMIT 1');
+    expect((await api('patch', `/trips/${trip.id}`).send({ note: 'x', is_sample: false })).status).toBe(200);
     expect((await countSampleData()).total).toBe(TOTAL);
   });
 });
@@ -276,8 +349,11 @@ describe('routes on real PostgreSQL', () => {
     const counts = await api('get', '/dev/seed');
     expect(counts.body).toEqual({
       env: 'dev',
-      sample: { blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, snippets: 6, bookmarks: 6, routines: 4, tags: 4, total: TOTAL },
-      older_copies: { blog: 0, travel: 0, task: 0, note: 0, snippet: 0, bookmark: 0, routine: 0, total: 0 },
+      sample: {
+        blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, snippets: 6, bookmarks: 6, routines: 4, tags: 4,
+        trips: 2, trip_bookings: BOOKINGS, total: TOTAL,
+      },
+      older_copies: { blog: 0, travel: 0, task: 0, note: 0, snippet: 0, bookmark: 0, routine: 0, trip: 0, total: 0 },
     });
     const removed = await api('delete', '/dev/seed');
     expect(removed.body.removed).toMatchObject({ total: TOTAL, tags: 4 });
@@ -291,7 +367,7 @@ describe('routes on real PostgreSQL', () => {
     const listed = await api('get', '/dev/seed/older-copies');
     expect(listed.body.items).toEqual([{ type: 'travel', id: old.id, title: TRAVEL_MEMORIES[1].title, slug: expect.any(String) }]);
     const res = await api('delete', '/dev/seed/older-copies').send({ items: [{ type: 'travel', id: old.id }] });
-    expect(res.body).toEqual({ removed: { blog: 0, travel: 1, task: 0, note: 0, snippet: 0, bookmark: 0, routine: 0, total: 1 }, ignored: 0 });
+    expect(res.body).toEqual({ removed: { blog: 0, travel: 1, task: 0, note: 0, snippet: 0, bookmark: 0, routine: 0, trip: 0, total: 1 }, ignored: 0 });
     expect((await auditRows()).at(-1)).toMatchObject({ action: 'seed.remove', detail: { kind: 'older-copies', ignored: 0 } });
   });
 

@@ -6,9 +6,14 @@
 import { describe, it, expect } from 'vitest';
 import {
   BLOG_POSTS, TRAVEL_MEMORIES, WORKSPACE_TASKS, WORKSPACE_NOTES, WORKSPACE_SNIPPETS, WORKSPACE_BOOKMARKS,
-  WORKSPACE_ROUTINES,
+  WORKSPACE_ROUTINES, TRIP_SAMPLES,
 } from '../../scripts/seed-data.js';
-import { SAMPLE_KINDS, SAMPLE_TYPES } from '../../utils/devSeed.js';
+import { SAMPLE_KINDS, SAMPLE_TYPES, sampleBookingBodies } from '../../utils/devSeed.js';
+import { CreateBookingSchema, BookingDetailsSchemas } from '../../middleware/validate.js';
+import { ukDate } from '../../utils/ukDate.js';
+
+// Whole days from today's UK date to a YYYY-MM-DD date (negative = past)
+const daysFromToday = (date) => Math.round((Date.parse(`${date}T00:00:00Z`) - Date.parse(`${ukDate()}T00:00:00Z`)) / 86_400_000);
 
 describe('sample data list', () => {
   it('has the documented counts', () => {
@@ -34,7 +39,7 @@ describe('sample data list', () => {
   });
 
   it('devSeed covers every type, in order', () => {
-    expect(SAMPLE_TYPES).toEqual(['blog', 'travel', 'task', 'note', 'snippet', 'bookmark', 'routine']);
+    expect(SAMPLE_TYPES).toEqual(['blog', 'travel', 'task', 'note', 'snippet', 'bookmark', 'routine', 'trip']);
   });
 
   it.each(SAMPLE_TYPES)('every %s passes the create schema, as given', (type) => {
@@ -42,7 +47,7 @@ describe('sample data list', () => {
     for (const sample of kind.items) {
       const parsed = kind.schema.safeParse(kind.toBody(sample));
       expect(parsed.success, `${type} "${sample.title}": ${parsed.error?.message}`).toBe(true);
-      expect(parsed.data.title).toBe(sample.title);            // no trimming changes the skip key
+      expect(parsed.data.title ?? parsed.data.name).toBe(sample.title);   // no trimming changes the skip key (a trip's is its name)
     }
   });
 
@@ -62,6 +67,73 @@ describe('sample data list', () => {
   it('no sample carries is_sample: only the seeding code sets it', () => {
     for (const type of SAMPLE_TYPES) {
       for (const sample of SAMPLE_KINDS[type].items) expect(sample).not.toHaveProperty('is_sample');
+    }
+  });
+});
+
+// ── Trips (#731)
+
+describe('sample trips', () => {
+  const trips = TRIP_SAMPLES.map((sample) => ({ sample, body: SAMPLE_KINDS.trip.toBody(sample) }));
+
+  it('are one past and one future trip, each with bookings', () => {
+    expect(TRIP_SAMPLES).toHaveLength(2);
+    expect(trips.filter(({ body }) => daysFromToday(body.end_date) < 0)).toHaveLength(1);
+    expect(trips.filter(({ body }) => daysFromToday(body.start_date) > 0)).toHaveLength(1);
+    for (const { sample } of trips) expect(sample.bookings.length, sample.title).toBeGreaterThanOrEqual(4);
+  });
+
+  it('every booking passes the create schema, with nothing stripped from its details', () => {
+    for (const { sample, body } of trips) {
+      for (const booking of sampleBookingBodies(sample, body.start_date)) {
+        const parsed = CreateBookingSchema.safeParse(booking);
+        expect(parsed.success, `${sample.title} / ${booking.title}: ${parsed.error?.message}`).toBe(true);
+        expect(parsed.data.details).toEqual(booking.details);
+        expect(BookingDetailsSchemas[booking.type].parse(booking.details ?? {})).toEqual(booking.details ?? {});
+      }
+    }
+  });
+
+  it('every booking falls inside its trip\'s dates', () => {
+    for (const { sample, body } of trips) {
+      for (const b of sampleBookingBodies(sample, body.start_date)) {
+        for (const local of [b.start_local, b.end_local].filter(Boolean)) {
+          expect(local.slice(0, 10) >= body.start_date && local.slice(0, 10) <= body.end_date, `${b.title} ${local}`).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('the future trip shows several zones and map markers, and a flight with its number, seat and check-in', () => {
+    const future = trips.find(({ body }) => daysFromToday(body.start_date) > 0);
+    const bookings = sampleBookingBodies(future.sample, future.body.start_date);
+    expect(new Set(bookings.flatMap((b) => [b.start_tz, b.end_tz]).filter(Boolean)).size).toBeGreaterThanOrEqual(2);
+    expect(bookings.filter((b) => b.start_place?.lat != null && b.start_place?.lng != null).length).toBeGreaterThanOrEqual(3);
+    expect(new Set(bookings.map((b) => b.type))).toEqual(new Set(['flight', 'stay', 'transport', 'car', 'activity']));
+    const flight = bookings.find((b) => b.type === 'flight');
+    expect(flight.details).toMatchObject({ flight_number: expect.any(String), seat: expect.any(String), checkin_opens: expect.any(String) });
+  });
+
+  // Nothing may set off a push, a reminder or a zone change on dev by itself:
+  // the longest lead window is 7 days and the upcoming window 30 (#731)
+  it('is safe on dev: no trip covers today or tomorrow, and every time is past or over 30 days ahead', () => {
+    for (const { sample, body } of trips) {
+      const covers = (offset) => daysFromToday(body.start_date) <= offset && daysFromToday(body.end_date) >= offset;
+      expect(covers(0) || covers(1), sample.title).toBe(false);
+      expect(daysFromToday(body.start_date) < 0 || daysFromToday(body.start_date) > 31, sample.title).toBe(true);
+      for (const b of sampleBookingBodies(sample, body.start_date)) {
+        for (const local of [b.start_local, b.details?.checkin_opens].filter(Boolean)) {
+          const d = daysFromToday(local.slice(0, 10));
+          // a local date a day either side covers any zone offset
+          expect(d < -1 || d > 31, `${b.title} ${local}`).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('bookings use obviously fake references', () => {
+    for (const { sample } of trips) {
+      for (const b of sample.bookings) if (b.reference) expect(b.reference, b.title).toMatch(/^SAMPLE\d+$/);
     }
   });
 });

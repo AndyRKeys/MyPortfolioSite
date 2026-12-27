@@ -402,7 +402,7 @@ export const UpdateBookingSchema = bookingFields.partial()
 // DELETE /dev/seed/older-copies: the older copies the owner was shown and confirmed
 export const OlderCopiesDeleteSchema = z.object({
   items: z.array(z.object({
-    type: z.enum(['blog', 'travel', 'task', 'note', 'snippet', 'bookmark', 'routine']),
+    type: z.enum(['blog', 'travel', 'task', 'note', 'snippet', 'bookmark', 'routine', 'trip']),
     id:   z.guid('Must be an item id'),
   }).strict()).min(1, 'Nothing to remove').max(2000, 'Too many items'),
 }).strict();

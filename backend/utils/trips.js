@@ -57,6 +57,17 @@ export async function getTrip(id, db = pool) {
   return { trip, bookings: rows };
 }
 
+// Inserts one trip inside the caller's transaction; returns its id. body is
+// CreateTripSchema's output. isSample is set only by the dev seed (#616),
+// never from a request.
+export async function insertTrip(client, { name, start_date, end_date, note }, { isSample = false } = {}) {
+  const { rows } = await client.query(
+    'INSERT INTO trips (name, start_date, end_date, note, is_sample) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+    [name, start_date, end_date, note || null, isSample],
+  );
+  return rows[0].id;
+}
+
 // The trip whose dates cover the booking's local start date; if several, the
 // shortest, then the earliest created. The local date is the date in the
 // booking's own zone, so startTz isn't needed to find it; it is part of the

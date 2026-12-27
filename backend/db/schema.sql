@@ -442,6 +442,9 @@ CREATE TABLE IF NOT EXISTS trips (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   CHECK (end_date >= start_date)
 );
+-- Dev sample data flag (#616, migration 012): set only by the dev seeding
+-- code. A sample trip's bookings are removed with it (ON DELETE CASCADE).
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS is_sample BOOLEAN NOT NULL DEFAULT false;
 
 CREATE TABLE IF NOT EXISTS trip_bookings (
   id                UUID             PRIMARY KEY DEFAULT gen_random_uuid(),

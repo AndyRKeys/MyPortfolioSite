@@ -257,7 +257,7 @@ scripts/
 ├── dev/
 │   ├── dev-local.ps1           Windows wrapper for all local dev commands
 │   ├── dev-local.sh            Bash equivalent (Linux/Mac/WSL)
-│   └── seed-dev-data.sh        Seed sample posts, travel, tasks and notes via backend/scripts/seed-dev.js (Seed-DevData.ps1 on Windows; also the dev Deploy page, #616)
+│   └── seed-dev-data.sh        Seed sample posts, travel, Workspace items and trips via backend/scripts/seed-dev.js (Seed-DevData.ps1 on Windows; also the dev Deploy page, #616)
 ├── deploy/
 │   ├── deploy.sh               Unified deploy script — env-aware via --env dev|prod
 │   ├── deploy-lib.sh           Shared helpers; loads the deploy-lib-*.sh sub-libraries

@@ -1090,13 +1090,13 @@ try {
 
       seedStatusReply = {
         env: 'dev',
-        sample: { blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, tags: 4, total: 46 },
+        sample: { blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, tags: 4, trips: 2, trip_bookings: 11, total: 48 },
         older_copies: { blog: 2, travel: 0, task: 0, note: 0, total: 2 },
       };
       await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
       await page.waitForSelector('#sample-data-section:not(.hidden)', { timeout: 8000 });
       const counts = await page.$eval('#sample-data-counts', el => el.textContent);
-      interact('Sample data — shows what is there now', counts.includes('18 posts, 8 travel memories, 14 tasks and 6 notes'), counts);
+      interact('Sample data — shows what is there now', counts.includes('18 posts, 8 travel memories, 14 tasks, 6 notes and 2 trips with 11 bookings'), counts);
 
       const readMessage = async () => {
         await page.waitForFunction(() => /^(Added|Removed|Could not)/.test(document.getElementById('sample-data-message')?.textContent || ''), { timeout: 8000 });
@@ -1110,10 +1110,10 @@ try {
 
       await page.$eval('#sample-data-message', el => { el.textContent = ''; });
       seedRequests.length = 0;
-      seedReply = { status: 200, contentType: 'application/json', body: JSON.stringify({ removed: { blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, tags: 4, total: 46 } }) };
+      seedReply = { status: 200, contentType: 'application/json', body: JSON.stringify({ removed: { blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, tags: 4, trips: 2, trip_bookings: 11, total: 48 } }) };
       await page.click('#sample-remove-btn');
       msg = await readMessage();
-      interact('Sample data — Remove confirms with the counts first', lastDialog.startsWith('Remove 18 posts, 8 travel memories, 14 tasks and 6 notes?'), lastDialog);
+      interact('Sample data — Remove confirms with the counts first', lastDialog.startsWith('Remove 18 posts, 8 travel memories, 14 tasks, 6 notes and 2 trips with 11 bookings?'), lastDialog);
       interact('Sample data — Remove sends DELETE and says what went', seedRequests[0]?.method === 'DELETE' && seedRequests[0]?.path === '/api/dev/seed' && msg.startsWith('Removed 18 posts') && msg.includes('4 unused sample tags'), JSON.stringify({ msg, seedRequests }));
 
       const ID1 = '11111111-2222-4333-8444-555555555555';
