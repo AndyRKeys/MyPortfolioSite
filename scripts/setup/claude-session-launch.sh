@@ -9,6 +9,7 @@
 # Usage: claude-session-launch.sh [--session NAME] [--dir DIR] [--mode remote|terminal]
 #                                 [--permission-mode MODE] [--spawn MODE] [--resume ID] [--new] [--kill] [--close-window ID]
 #                                 [--startup-prompts on|off] [--validate-only]
+#   (--main-refused is internal: only the main window's own command runs it, #728, below)
 #   --validate-only  check the settings and exit; starts nothing (used by the installer)
 #   --resume ID      open conversation ID (a session UUID) in its own tmux window 'r-<first 8
 #                    chars of ID>' of the session, creating the session if it is not running.
@@ -57,6 +58,24 @@
 # The text lives only here: the config, environment, flags and the AI Lab daemon can turn
 # it on or off, never change it. Logs say startup-prompts=2 (or off), never the text.
 #
+# Remote Control refused after a stop (#728): a Remote Control server that hosted a
+# conversation doesn't deregister when it stops (SIGHUP from tmux, or SIGINT alike): Claude Code
+# keeps its environment so the conversation can be resumed, and for about 3 minutes (150-180 s measured)
+# Anthropic's side refuses any new server in the folder that doesn't ask to reuse it: "This
+# folder is already served by a terminal `claude remote-control` on this device. Stop it
+# first.", exit 69. `--no-create-session-in-dir` never asks to reuse it; without that flag the
+# server reads ~/.claude/projects/<folder>/bridge-pointer.json and does. So when the main
+# window's server exits with 69, the window runs this script with --main-refused, which:
+#   1. at once runs the server again without --no-create-session-in-dir (it reuses the kept
+#      environment and picks up the conversation it held), if the first run had that flag;
+#   2. then, while it still gets 69, retries the first command after each delay in
+#      CLAUDE_SESSION_RC69_DELAYS (seconds, default "90 120": past the ~3 minutes), then gives up.
+# Each step is logged ("main window: Remote Control refused (rc=69) ... attempt N/M").
+# After opening the main window, the launcher waits CLAUDE_SESSION_WAKE_CHECK_SECONDS (default
+# 8; 0 skips it) and reads ~/.local/state/claude-session/main-<session>.state, which the window
+# writes: if Remote Control exited, or is waiting to retry, it says so and exits 5, so Wake
+# reports the truth instead of success.
+#
 # Names (#723): a --new conversation is named with today's UK date and a number that starts
 # at 1 each day, e.g. "2026-12-27 #1" (claude --name; /rename still replaces it). The last
 # number used is kept in ~/.local/state/claude-session/new-count. If that can't be saved, the
@@ -73,6 +92,9 @@
 #             setting (including a bad --resume id, or --kill/--new combined with another
 #             action), or tmux/claude
 #             missing · 3 DIR missing · 4 tmux could not start or stop the session/window
+#             5 the main window opened but its Remote Control exited at once, or is waiting
+#               to retry after rc=69 (#728)
+#             --main-refused exits with the last claude exit code
 #
 # Logs: "[claude-session] ..." on stderr and in the journal (journalctl -t claude-session)
 
@@ -83,7 +105,7 @@ CONFIG_FILE="${CLAUDE_SESSION_CONFIG:-$HOME/.config/claude-session/config}"
 log() {
     echo "[claude-session] $*" >&2
     # Under systemd stderr already reaches the journal (SyslogIdentifier=claude-session)
-    if [ -z "${INVOCATION_ID:-}" ] && command -v logger >/dev/null 2>&1; then
+    if { [ -z "${INVOCATION_ID:-}" ] || [ "${FORCE_JOURNAL:-0}" -eq 1 ]; } && command -v logger >/dev/null 2>&1; then
         logger -t claude-session -- "$*" 2>/dev/null || true
     fi
 }
@@ -102,6 +124,11 @@ NEW=0
 CLOSE_WINDOW=
 CLOSE_SET=0
 STARTUP_PROMPTS=on
+MAIN_REFUSED=0
+RC69_DELAYS="${CLAUDE_SESSION_RC69_DELAYS-90 120}"
+WAKE_CHECK_SECONDS="${CLAUDE_SESSION_WAKE_CHECK_SECONDS:-8}"
+# Inside the main window (--main-refused) stderr is the tmux pane, so log to the journal too
+FORCE_JOURNAL=0
 
 # ── Startup prompts (#660): fixed text, in order. Never read from anywhere else, and no
 # single quotes: the joined text is single-quoted into the tmux command line below.
@@ -153,6 +180,7 @@ while [ $# -gt 0 ]; do
         --validate-only) VALIDATE_ONLY=1; shift ;;
         --kill) KILL=1; shift ;;
         --new) NEW=1; shift ;;
+        --main-refused) MAIN_REFUSED=1; FORCE_JOURNAL=1; shift ;;
         -h|--help) sed -n '2,/^$/{s/^# \{0,1\}//;p}' "$0"; exit 0 ;;
         *) log "ERROR: unknown argument '$1' (see --help)"; exit 2 ;;
     esac
@@ -206,6 +234,26 @@ if [ "$NEW" -eq 1 ] && { [ "$RESUME_SET" -eq 1 ] || [ "$KILL" -eq 1 ]; }; then
     exit 2
 fi
 
+if [ "$MAIN_REFUSED" -eq 1 ]; then
+    if [ "$NEW" -eq 1 ] || [ "$RESUME_SET" -eq 1 ] || [ "$KILL" -eq 1 ] || [ "$CLOSE_SET" -eq 1 ]; then
+        log "ERROR: --main-refused cannot be combined with --new, --resume, --kill or --close-window"
+        exit 2
+    fi
+    if [ "$MODE" != remote ]; then
+        log "ERROR: --main-refused is only for the main window in remote mode"
+        exit 2
+    fi
+fi
+
+if ! [[ "$RC69_DELAYS" =~ ^[[:space:]]*([0-9]{1,4}[[:space:]]*){0,6}$ ]]; then
+    log "ERROR: CLAUDE_SESSION_RC69_DELAYS '$RC69_DELAYS' must be up to 6 whole numbers of seconds, e.g. \"90 120\""
+    exit 2
+fi
+if ! [[ "$WAKE_CHECK_SECONDS" =~ ^[0-9]{1,3}$ ]]; then
+    log "ERROR: CLAUDE_SESSION_WAKE_CHECK_SECONDS '$WAKE_CHECK_SECONDS' must be a whole number of seconds (0 skips the check)"
+    exit 2
+fi
+
 if [ "$CLOSE_SET" -eq 1 ]; then
     if [ "$NEW" -eq 1 ] || [ "$RESUME_SET" -eq 1 ] || [ "$KILL" -eq 1 ]; then
         log "ERROR: --close-window cannot be combined with --new, --resume or --kill"
@@ -235,7 +283,7 @@ if [ "$KILL" -eq 1 ]; then
         exit 0
     fi
     if tmux kill-session -t "=$SESSION" 2>/dev/null; then
-        log "stopped session '$SESSION' — nothing restarts it; wait a couple of minutes before Wake, or Remote Control may not start (#728)"
+        log "stopped session '$SESSION' — nothing restarts it; a Wake soon after reconnects to the Remote Control environment it kept, or says why it can't (#728)"
         exit 0
     fi
     log "ERROR: tmux could not stop session '$SESSION'"
@@ -262,7 +310,7 @@ if [ "$CLOSE_SET" -eq 1 ]; then
     win_count=$(grep -c . <<<"$win_list" || true)
     if tmux kill-window -t "$CLOSE_WINDOW" 2>/dev/null; then
         if [ "$win_count" -le 1 ]; then
-            log "closed window $CLOSE_WINDOW ('$win_name'), the last one — session '$SESSION' has ended; wait a couple of minutes before Wake, or Remote Control may not start (#728)"
+            log "closed window $CLOSE_WINDOW ('$win_name'), the last one — session '$SESSION' has ended; a Wake soon after reconnects to the Remote Control environment it kept, or says why it can't (#728)"
         else
             log "closed window $CLOSE_WINDOW ('$win_name') in session '$SESSION' — $((win_count - 1)) still open"
         fi
@@ -281,6 +329,50 @@ DIR="$(cd "$DIR" && pwd -P)"
 if [ "$VALIDATE_ONLY" -eq 1 ]; then
     echo "[claude-session] settings ok: session=$SESSION dir=$DIR mode=$MODE permission-mode=$PERMISSION_MODE spawn=$SPAWN startup-prompts=$STARTUP_PROMPTS" >&2
     exit 0
+fi
+
+# ── Main window state (#728): one line the main window writes and the launcher reads
+#   started <attempt>          a claude remote-control is starting or running
+#   retrying <attempt> <delay> refused with rc=69; the next attempt starts after <delay> s
+#   exited <rc>                claude has exited for good; the window is a plain shell
+# The window passes its path on: inside tmux, HOME is whatever the tmux server started with
+MAIN_STATE_FILE="${CLAUDE_SESSION_MAIN_STATE:-$HOME/.local/state/claude-session/main-$SESSION.state}"
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
+RC_BASE_CMD=(claude remote-control --permission-mode "$PERMISSION_MODE" --spawn "$SPAWN")
+RC_MAIN_CMD=("${RC_BASE_CMD[@]}")
+if [ "$STARTUP_PROMPTS" = on ]; then RC_MAIN_CMD+=(--no-create-session-in-dir); fi
+# Delays as a list; the first retry has none when it can reuse the kept environment
+read -r -a RC69_DELAY_LIST <<<"$RC69_DELAYS"
+
+write_main_state() { echo "$*" > "$MAIN_STATE_FILE" 2>/dev/null || true; }
+
+# ── Main window refused (#728): run inside the main window after its claude exited with 69
+if [ "$MAIN_REFUSED" -eq 1 ]; then
+    plan_delays=() plan_reuse=()
+    if [ "$STARTUP_PROMPTS" = on ]; then plan_delays+=(0); plan_reuse+=(1); fi
+    for d in ${RC69_DELAY_LIST[@]+"${RC69_DELAY_LIST[@]}"}; do plan_delays+=("$((10#$d))"); plan_reuse+=(0); done
+    total=$(( ${#plan_delays[@]} + 1 ))
+    rc=69
+    for i in "${!plan_delays[@]}"; do
+        attempt=$((i + 2)); delay="${plan_delays[$i]}"
+        if [ "${plan_reuse[$i]}" -eq 1 ]; then
+            cmd=("${RC_BASE_CMD[@]}")
+            log "main window: Remote Control refused (rc=69) in session '$SESSION' — Claude Code still holds $DIR for the stopped server's kept environment (#728); retrying at once without --no-create-session-in-dir to reuse it (attempt $attempt/$total, delay 0s)"
+        else
+            cmd=("${RC_MAIN_CMD[@]}")
+            write_main_state "retrying $attempt $delay"
+            log "main window: Remote Control refused (rc=69) in session '$SESSION' — retrying in ${delay}s (attempt $attempt/$total, delay ${delay}s)"
+            sleep "$delay"
+        fi
+        write_main_state "started $attempt"
+        if "${cmd[@]}"; then rc=0; else rc=$?; fi
+        if [ "$rc" -ne 69 ]; then
+            log "main window: Remote Control attempt $attempt/$total in session '$SESSION' ended (rc=$rc)"
+            exit "$rc"
+        fi
+    done
+    log "ERROR: main window: Remote Control still refused (rc=69) in session '$SESSION' after $total attempts — gave up; the window is a plain shell. Press Stop Claude, then Wake a few minutes later, or rerun: ${RC_MAIN_CMD[*]} (#728)"
+    exit 69
 fi
 
 # The main window is any window that is not a resumed (r-<id8>) or new (n-<MMDD-HHMMSS>)
@@ -351,8 +443,7 @@ elif [ -n "$RESUME" ]; then
     fi
     detail="resume=$id8"
 elif [ "$MODE" = remote ]; then
-    claude_cmd="claude remote-control --permission-mode $PERMISSION_MODE --spawn $SPAWN"
-    if [ "$STARTUP_PROMPTS" = on ]; then claude_cmd="$claude_cmd --no-create-session-in-dir"; fi
+    claude_cmd="${RC_MAIN_CMD[*]}"
     detail="permission-mode=$PERMISSION_MODE spawn=$SPAWN"
 else
     # Claude Code keeps each folder's conversations in ~/.claude/projects/<folder
@@ -367,7 +458,18 @@ fi
 
 # The exit is logged to the journal too, so a Remote Control that dies (signed
 # out, network) shows up in journalctl -t claude-session, not only in tmux
-inner="$claude_cmd; rc=\$?; msg=\"claude exited in session $SESSION (rc=\$rc, mode=$MODE)\"; logger -t claude-session -- \"\$msg\" 2>/dev/null; echo; echo \"[claude-session] \$msg. This window is a plain shell now; rerun: $claude_cmd\"; exec bash -l"
+# The main window in remote mode records its state, and hands an rc=69 to --main-refused (#728).
+# Only checked values reach this line: settings are validated above, paths are %q-quoted.
+main_inner_hook=""
+main_state_init=""
+if [ "$MODE" = remote ] && [ "$NEW" -eq 0 ] && [ -z "$RESUME" ]; then
+    printf -v q_state '%q' "$MAIN_STATE_FILE"
+    printf -v q_self '%q' "$SELF"
+    printf -v q_dir '%q' "$DIR"
+    main_state_init="echo 'started 1' > $q_state 2>/dev/null; "
+    main_inner_hook="if [ \$rc -eq 69 ]; then CLAUDE_SESSION_MAIN_STATE=$q_state bash $q_self --main-refused --session $SESSION --dir $q_dir --mode remote --permission-mode $PERMISSION_MODE --spawn $SPAWN --startup-prompts $STARTUP_PROMPTS; rc=\$?; fi; echo \"exited \$rc\" > $q_state 2>/dev/null; "
+fi
+inner="$main_state_init$claude_cmd; rc=\$?; $main_inner_hook""msg=\"claude exited in session $SESSION (rc=\$rc, mode=$MODE)\"; logger -t claude-session -- \"\$msg\" 2>/dev/null; echo; echo \"[claude-session] \$msg. This window is a plain shell now; rerun: $claude_cmd\"; exec bash -l"
 
 # Output captured first: grep -q exiting early could SIGPIPE tmux and fail the pipeline under pipefail
 window_open() {
@@ -434,16 +536,82 @@ open_primed_conversation() {
     fi
 }
 
+# A fresh state for the main window about to open: none left from an earlier one (#728)
+prepare_main_state() {
+    if [ -z "$main_state_init" ]; then return 0; fi
+    mkdir -p "$(dirname "$MAIN_STATE_FILE")" 2>/dev/null || true
+    rm -f "$MAIN_STATE_FILE" 2>/dev/null || true
+}
+
+# After the main window opens in remote mode: did its Remote Control stay up (#728)? Waits up to
+# WAKE_CHECK_SECONDS for the window's state. Sets main_detail; on failure sets main_error and
+# returns 1. rc=69 shows up within about a second, and the retry with the kept environment
+# about a second after that.
+check_main_window() {
+    main_detail="" main_error=""
+    if [ -z "$main_state_init" ]; then return 0; fi
+    if [ "$WAKE_CHECK_SECONDS" -eq 0 ]; then main_detail="remote-control=unchecked"; return 0; fi
+    local state="" n=0 polls=$((WAKE_CHECK_SECONDS * 2)) attempt delay code
+    while [ "$n" -lt "$polls" ]; do
+        sleep 0.5
+        n=$((n + 1))
+        state="$(head -n1 "$MAIN_STATE_FILE" 2>/dev/null || true)"
+        case "$state" in
+            exited\ *|retrying\ *) break ;;
+        esac
+    done
+    case "$state" in
+        "started 1")
+            main_detail="remote-control=up" ;;
+        started\ [0-9]*)
+            attempt="${state#started }"
+            main_detail="remote-control=up attempt=$attempt (reused the kept environment after rc=69, #728)"
+            log "main window: Remote Control is up in session '$SESSION' on attempt $attempt after rc=69 (#728)" ;;
+        retrying\ [0-9]*\ [0-9]*)
+            read -r _ attempt delay <<<"$state"
+            main_detail="remote-control=retrying attempt=$attempt delay=${delay}s"
+            main_error="Remote Control did not start in the main window yet: Claude Code still holds this folder for the stopped session (rc=69, #728). It retries by itself (attempt $attempt in ${delay}s), or Stop Claude and Wake again in a few minutes"
+            return 1 ;;
+        exited\ 69)
+            main_detail="remote-control=refused"
+            main_error="Remote Control did not start in the main window: still refused (rc=69) after every retry, as Claude Code holds this folder for the stopped session (#728). Stop Claude, then Wake again in a few minutes"
+            return 1 ;;
+        exited\ [0-9]*)
+            code="${state#exited }"
+            main_detail="remote-control=exited rc=$code"
+            main_error="Remote Control in the main window exited straight away (rc=$code) — tmux attach -t $SESSION shows why (signed out? network?)"
+            return 1 ;;
+        *)
+            main_detail="remote-control=unconfirmed"
+            log "WARN: main window in session '$SESSION' wrote no state to $MAIN_STATE_FILE within ${WAKE_CHECK_SECONDS}s — can't confirm Remote Control is up" ;;
+    esac
+    return 0
+}
+
+# Ends the run after the main window opened: the primed conversation opens either way, since it
+# doesn't need the main window; the last line is the outcome the AI Lab page shows
+finish_main_window() { # success message
+    local main_ok=0
+    check_main_window || main_ok=1
+    open_primed_conversation
+    if [ "$main_ok" -ne 0 ]; then
+        log "ERROR: $main_error (session '$SESSION' $main_detail $primed_detail)"
+        exit 5
+    fi
+    log "$1 ${main_detail:+$main_detail }$primed_detail ($claude_cmd)${2:-}"
+    exit 0
+}
+
 if [ "$WAKE_INTO_SESSION" -eq 1 ]; then
+    prepare_main_state
     if ! tmux new-window -d -t "=$SESSION:" -n main -c "$DIR" bash -lc "$inner"; then
         log "ERROR: tmux could not open the main window in session '$SESSION' (dir=$DIR)"
         exit 4
     fi
-    open_primed_conversation
-    log "session '$SESSION' was running without its main window — opened it in $DIR mode=$MODE $detail $primed_detail ($claude_cmd)"
-    exit 0
+    finish_main_window "session '$SESSION' was running without its main window — opened it in $DIR mode=$MODE $detail"
 fi
 
+prepare_main_state
 if ! tmux new-session -d -s "$SESSION" -n main -c "$DIR" bash -lc "$inner"; then
     # Lost a race with another start (boot service vs claude-session.ps1)?
     if tmux has-session -t "=$SESSION" 2>/dev/null; then
@@ -454,5 +622,4 @@ if ! tmux new-session -d -s "$SESSION" -n main -c "$DIR" bash -lc "$inner"; then
     exit 4
 fi
 
-open_primed_conversation
-log "started session '$SESSION' in $DIR mode=$MODE $detail $primed_detail ($claude_cmd) — attach with: tmux attach -t $SESSION"
+finish_main_window "started session '$SESSION' in $DIR mode=$MODE $detail" " — attach with: tmux attach -t $SESSION"

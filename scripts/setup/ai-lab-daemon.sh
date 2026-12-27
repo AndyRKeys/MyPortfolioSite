@@ -384,7 +384,9 @@ process_trigger() {
   fi
 
   log "running run_id=$run_id action=$action"
-  if out="$("$LAUNCHER" ${args[@]+"${args[@]}"} </dev/null 2>&1 9>&-)"; then rc=0; else rc=$?; fi
+  # Without INVOCATION_ID the launcher also sends its lines to journalctl -t claude-session: under
+  # this unit its stderr comes back here, and only the last line would be logged (#728)
+  if out="$(env -u INVOCATION_ID "$LAUNCHER" ${args[@]+"${args[@]}"} </dev/null 2>&1 9>&-)"; then rc=0; else rc=$?; fi
   msg="$(clean_text "$(printf '%s\n' "$out" | tail -1)" 300)"
   if [ "$rc" -eq 0 ]; then
     [ -n "$msg" ] || msg="done"
