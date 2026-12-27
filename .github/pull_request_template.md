@@ -71,12 +71,15 @@ Refs #<!-- issue number -->
 
 <!-- Mandatory — repo squash-merges, so this becomes the permanent history entry.
      Format: short imperative summary (≤50 chars), blank line, short why/what body
-     (focus on WHY, not what — the diff shows what), then Co-Authored-By footer. -->
+     (focus on WHY, not what — the diff shows what), a Refs #N line (never Closes),
+     then Co-Authored-By footer. -->
 
 ```text
 <summary>
 
 <body>
+
+Refs #<!-- issue number -->
 
 Co-Authored-By: <actual model name> <noreply@anthropic.com>
 ```
