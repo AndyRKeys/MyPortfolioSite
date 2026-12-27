@@ -1,6 +1,6 @@
 # Trips pages: design refresh (#759)
 
-**Status:** draft for owner review, 2026-12-27
+**Status:** approved by the owner, 2026-12-27
 **Builds on:** #731 part A (PR #756). Its pages, API and data model are as described in `2026-12-27-trip-tracking-design.md`.
 **Mockups (approved by the owner, "All of these look great"):** the Design canvas "Trips pages design ideas" (owner's private artifact; four artboards: phone trip page, phone trips list, desktop trip page, desktop trips list).
 
