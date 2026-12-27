@@ -220,11 +220,12 @@ assert "bad resume id + --validate-only: exit 2" '[ "$rc" -eq 2 ]'
 echo "── launcher: new conversation"
 
 # #660: one initial prompt argument, the skill command first, then the instruction
+TODAY="$(TZ=Europe/London date +%F)"
 STARTUP_ARG="'/superpowers:using-superpowers Familiarise yourself with the project and its key documents and recap'"
 
 reset
 launch --new; rc=$?
-assert "new, no session: new-session with an n-<MMDD-HHMMSS> window and the remote command, no --resume" '[ "$rc" -eq 0 ] && new_session_line | grep -qE -- "-n n-[0-9]{4}-[0-9]{6} " && new_session_line | grep -qF "claude --remote-control --permission-mode auto $STARTUP_ARG;" && ! new_session_line | grep -q -- "--resume"'
+assert "new, no session: new-session with an n-<MMDD-HHMMSS> window and the remote command, no --resume" '[ "$rc" -eq 0 ] && new_session_line | grep -qE -- "-n n-[0-9]{4}-[0-9]{6} " && new_session_line | grep -qF "claude --remote-control --permission-mode auto --name '\''$TODAY #1'\'' $STARTUP_ARG;" && ! new_session_line | grep -q -- "--resume"'
 assert "new logs the window it opened" 'grep -qE "started new conversation in session .claude. window .n-[0-9]{4}-[0-9]{6}. dir=.*mode=remote" "$WORK/err"'
 assert "new keeps the logging wrapper and shell fallback" 'new_session_line | grep -q "logger -t claude-session" && new_session_line | grep -q "exec bash -l"'
 
@@ -235,7 +236,7 @@ assert "new, session exists: detached new-window in the dir, never new-session o
 
 reset
 launch --new --mode terminal
-assert "terminal-mode new: claude with the startup prompt, no remote control" 'new_session_line | grep -qF "bash -lc claude $STARTUP_ARG;" && ! new_session_line | grep -q "remote-control"'
+assert "terminal-mode new: claude with the startup prompt, no remote control" 'new_session_line | grep -qF "bash -lc claude --name '\''$TODAY #1'\'' $STARTUP_ARG;" && ! new_session_line | grep -q "remote-control"'
 
 reset
 touch "$STATE/sessions/claude"
@@ -251,6 +252,39 @@ reset
 launch --new --validate-only; rc=$?
 assert "new + --validate-only: exit 0, tmux untouched" '[ "$rc" -eq 0 ] && grep -q "settings ok" "$WORK/err" && ! grep -q "^tmux" "$STATE/calls"'
 
+echo "── launcher: session names (#723)"
+
+COUNT_FILE="$WORK/home/.local/state/claude-session/new-count"
+name_arg() { replay_name=$(HOME="$WORK/home" CLAUDE_ARGV_LOG="$WORK/argv" bash -c "$(cat "$STATE/last_cmd")" </dev/null >/dev/null 2>&1; grep -A1 '^ARG<--name>$' "$WORK/argv" | tail -1); echo "$replay_name"; }
+
+reset
+# --kill between them: two windows opened in the same second would clash on their name
+launch --new; first=$(name_arg); launch --kill; launch --new --mode terminal; second=$(name_arg)
+assert "new: named with today's UK date and #1, then #2, each as one argument" '[ "$first" = "ARG<$TODAY #1>" ] && [ "$second" = "ARG<$TODAY #2>" ]'
+assert "new: logs the name it used" 'grep -q "started new conversation .* name=.$TODAY #2. " "$WORK/err"'
+
+reset; mkdir -p "$(dirname "$COUNT_FILE")"; echo "2020-01-01 7" > "$COUNT_FILE"
+launch --new
+assert "a new day starts again at #1" '[ "$(name_arg)" = "ARG<$TODAY #1>" ] && [ "$(cat "$COUNT_FILE")" = "$TODAY 1" ]'
+
+reset; mkdir -p "$(dirname "$COUNT_FILE")"; echo "$TODAY 08" > "$COUNT_FILE"
+launch --new; rc=$?
+assert "a leading zero is read as decimal" '[ "$rc" -eq 0 ] && [ "$(name_arg)" = "ARG<$TODAY #9>" ]'
+
+for bad in "$TODAY 1'; touch pwned; '" "$TODAY x" "$TODAY 99999999999999999999" "garbage" ""; do
+    reset; mkdir -p "$(dirname "$COUNT_FILE")"; printf '%s\n' "$bad" > "$COUNT_FILE"
+    launch --new; rc=$?
+    assert "counter file '$bad': starts at #1, content never reaches the command" '[ "$rc" -eq 0 ] && [ "$(name_arg)" = "ARG<$TODAY #1>" ] && ! grep -q pwned "$STATE/last_cmd"'
+done
+
+reset; mkdir -p "$WORK/home/.local"; echo "not a folder" > "$WORK/home/.local/state"
+launch --new; rc=$?
+assert "counter can't be saved: still starts, named with date and time, warns" '[ "$rc" -eq 0 ] && name_arg | grep -qE "^ARG<$TODAY [0-9]{2}:[0-9]{2}:[0-9]{2}>$" && grep -q "WARN: .*new-count" "$WORK/err"'
+
+reset
+launch; launch --kill; launch --resume "$RID"; launch --new --validate-only
+assert "wake, kill, resume and --validate-only set no name and use no number" '! grep -q -- "--name" "$STATE/calls" && [ ! -e "$COUNT_FILE" ]'
+
 echo "── launcher: startup prompts (#660)"
 
 reset
@@ -261,7 +295,7 @@ assert "new: the started line is the last line (the daemon relays it to the page
 # Replay the exact command tmux was given (bash -lc "<inner>") with the recording claude stub
 replay() { HOME="$WORK/home" CLAUDE_ARGV_LOG="$WORK/argv" bash -c "$(cat "$STATE/last_cmd")" </dev/null >/dev/null 2>&1; }
 rm -f "$WORK/argv"; replay
-assert "replayed: claude gets the prompt as ONE argument, last, skill command then the recap" '[ "$(tail -1 "$WORK/argv")" = "ARG</superpowers:using-superpowers Familiarise yourself with the project and its key documents and recap>" ] && [ "$(head -1 "$WORK/argv")" = "ARG<--remote-control>" ] && [ "$(wc -l < "$WORK/argv")" -eq 4 ]'
+assert "replayed: claude gets the prompt as ONE argument, last, skill command then the recap" '[ "$(tail -1 "$WORK/argv")" = "ARG</superpowers:using-superpowers Familiarise yourself with the project and its key documents and recap>" ] && [ "$(head -1 "$WORK/argv")" = "ARG<--remote-control>" ] && [ "$(wc -l < "$WORK/argv")" -eq 6 ]'
 
 reset
 touch "$STATE/sessions/claude"; echo main > "$STATE/windows"
@@ -283,9 +317,9 @@ reset
 mkdir -p "$WORK/home/.config/claude-session"
 echo "STARTUP_PROMPTS=off" > "$WORK/home/.config/claude-session/config"
 launch --new; rc=$?
-assert "STARTUP_PROMPTS=off in the config: new gets no prompt, logs startup-prompts=off" '[ "$rc" -eq 0 ] && new_session_line | grep -q "claude --remote-control --permission-mode auto;" && ! grep -qE "superpowers|Familiarise" "$STATE/calls" && grep -q "startup-prompts=off" "$WORK/err"'
+assert "STARTUP_PROMPTS=off in the config: new gets no prompt, logs startup-prompts=off" '[ "$rc" -eq 0 ] && new_session_line | grep -qF "claude --remote-control --permission-mode auto --name '\''$TODAY #1'\'';" && ! grep -qE "superpowers|Familiarise" "$STATE/calls" && grep -q "startup-prompts=off" "$WORK/err"'
 rm -f "$WORK/argv"; replay
-assert "  replayed: claude gets no prompt argument" '[ "$(tr "\n" " " < "$WORK/argv")" = "ARG<--remote-control> ARG<--permission-mode> ARG<auto> " ]'
+assert "  replayed: claude gets no prompt argument" '[ "$(tr "\n" " " < "$WORK/argv")" = "ARG<--remote-control> ARG<--permission-mode> ARG<auto> ARG<--name> ARG<$TODAY #1> " ]'
 assert "  STARTUP_PROMPTS is a known key (no unknown-key warning)" '! grep -q "unknown key" "$WORK/err"'
 
 reset

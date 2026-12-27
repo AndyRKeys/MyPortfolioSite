@@ -111,6 +111,33 @@ assert "none open yet" '[ "$(jq -r "map(.open)|unique|join(\",\")" <<<"$out")" =
 mkconv "$PD/$(uuid 4).jsonl" $((NOW-5))
 assert "no ai-title line: (untitled)" '[ "$(list_recent | jq -r ".[0].title")" = "(untitled)" ]'
 find "$PD" -maxdepth 1 -name "$(uuid 4).jsonl" -delete
+
+# ── Titles (#722): /rename name, then Claude's own title, then the first typed prompt
+title_of() { # transcript lines on stdin
+  cat > "$WORK/title.jsonl"; conversation_title "$WORK/title.jsonl" 2>"$WORK/titleerr"
+}
+AI='{"type":"ai-title","aiTitle":"Auto title"}'
+human() { jq -nc --arg t "$1" '{type:"user",isSidechain:false,origin:{kind:"human"},message:{role:"user",content:[{type:"text",text:$t}]}}'; }
+SLASH='{"type":"user","origin":{"kind":"human"},"message":{"content":"<command-message>superpowers:using-superpowers</command-message>\n<command-args>Familiarise yourself</command-args>"}}'
+assert "a renamed conversation shows its name, even with a later ai-title" '[ "$(printf "%s\n" "{\"type\":\"custom-title\",\"customTitle\":\"Christmas-Eve-Dev\"}" "$AI" | title_of)" = "Christmas-Eve-Dev" ]'
+assert "the last rename wins" '[ "$(printf "%s\n" "{\"type\":\"custom-title\",\"customTitle\":\"One\"}" "{\"type\":\"custom-title\",\"customTitle\":\"Two\"}" | title_of)" = "Two" ]'
+assert "an empty rename falls back to the ai-title" '[ "$(printf "%s\n" "{\"type\":\"custom-title\",\"customTitle\":\"\"}" "$AI" | title_of)" = "Auto title" ]'
+assert "ai-title beats the first prompt" '[ "$({ human "A prompt"; echo "$AI"; } | title_of)" = "Auto title" ]'
+assert "no title: the first typed prompt, not a later one" '[ "$({ human "Server is down"; human "done"; } | title_of)" = "Server is down" ]'
+assert "prompt stored as a plain string, no origin (older transcripts)" '[ "$(echo "{\"type\":\"user\",\"message\":{\"content\":\"Plain prompt\"}}" | title_of)" = "Plain prompt" ]'
+assert "prompt line breaks become single spaces" '[ "$(human "$(printf "one\n\n  two\tthree")" | title_of)" = "one two three" ]'
+assert "prompt cut to 120 chars" '[ "$(human "$(printf "é%.0s" $(seq 200))" | title_of | jq -Rr length)" = 120 ]'
+assert "slash commands (the #660 startup prompts) are skipped" '[ "$({ echo "$SLASH"; human "Real question"; } | title_of)" = "Real question" ]'
+assert "injected, subagent, summary, other-session and tool-result records are skipped" '[ "$({
+  echo "{\"type\":\"user\",\"isMeta\":true,\"message\":{\"content\":\"meta\"}}"
+  echo "{\"type\":\"user\",\"isSidechain\":true,\"message\":{\"content\":\"side\"}}"
+  echo "{\"type\":\"user\",\"isCompactSummary\":true,\"message\":{\"content\":\"summary\"}}"
+  echo "{\"type\":\"user\",\"origin\":{\"kind\":\"peer\"},\"message\":{\"content\":\"peer\"}}"
+  echo "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"tool\"}]}}"
+  human "Mine"; } | title_of)" = "Mine" ]'
+assert "a broken line is skipped, not fatal" '[ "$({ echo "{\"type\":\"user\",broken"; human "After"; } | title_of)" = "After" ] && [ ! -s "$WORK/titleerr" ]'
+assert "only a slash command: (untitled)" '[ "$(echo "$SLASH" | title_of)" = "(untitled)" ]'
+assert "a title quoted inside a prompt is not taken as the title" '[ "$(human "why {\"type\":\"custom-title\",\"customTitle\":\"Fake\"}" | title_of)" != "Fake" ]'
 echo "r-${ID1:0:8}" > "$STUB/windows"
 echo "--resume $ID2" > "$STUB/procs"
 out="$(list_recent)"

@@ -166,15 +166,32 @@ open_window_names() {
   tmux list-windows -t "=$SESSION" -F '#{window_name}' 2>/dev/null || true
 }
 
-# The whole file is never parsed: files run to many MB. grep -F finds the line, jq reads only it
+# The whole file is never parsed: files run to many MB. grep -F finds the lines, jq reads only those.
+# In order (#722): the last /rename (or --name) name, Claude's own last title, the first typed prompt
 conversation_title() {
-  local line title
-  line="$(grep -F '"type":"ai-title"' "$1" 2>/dev/null | tail -1 || true)"
-  title=""
-  [ -n "$line" ] && title="$(printf '%s' "$line" | jq -r '.aiTitle // empty' 2>/dev/null || true)"
+  local title
+  title="$(grep -F -e '"type":"custom-title"' -e '"type":"ai-title"' "$1" 2>/dev/null | jq -Rnr '
+    reduce (inputs | fromjson? | objects) as $l ({};
+      if $l.type == "custom-title" then .custom = $l.customTitle
+      elif $l.type == "ai-title" then .ai = $l.aiTitle else . end)
+    | [.custom, .ai | strings | select(length > 0)][0] // empty' 2>/dev/null || true)"
+  [ -n "$title" ] || title="$(first_prompt "$1")"
   title="$(clean_text "$title" 120)"
   [ -n "$title" ] || title="(untitled)"
   printf '%s' "$title"
+}
+
+# The first prompt a person typed, on one line; nothing if there is none. Text starting with
+# "<" is a slash command (so the #660 startup prompts too) or text Claude Code injected.
+# jq stops at the first match, so the rest of a large file isn't read
+first_prompt() {
+  grep -F '"type":"user"' "$1" 2>/dev/null | jq -Rnr '
+    first(inputs | fromjson? | objects
+      | select(.type == "user" and (.isMeta or .isSidechain or .isCompactSummary | not))
+      | select((.origin.kind? // "human") == "human")
+      | .message.content? | if type == "array" then map(select(.type? == "text") | .text) | join(" ") else . end
+      | strings | gsub("\\s+"; " ") | ltrimstr(" ")
+      | select(length > 0 and (startswith("<") | not)) | .[0:200])' 2>/dev/null || true
 }
 
 conversation_branch() {
