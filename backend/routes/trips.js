@@ -50,8 +50,11 @@ function fail(res, next, err, operation, ids) {
     logger.warn({ ...ids, operation, status: refused.status, reason: refused.error }, `[trips] Refused — ${operation}: ${refused.error}`);
     return res.status(refused.status).json({ error: refused.error });
   }
-  logger.error({ err, operation, ...ids }, '[trips] Request failed');
-  next(err);
+  // A pg error's detail ("Failing row contains (...)") is the whole row: log and
+  // pass on only its message, code and constraint, never the error object.
+  const safe = { message: err?.message, code: err?.code, constraint: err?.constraint };
+  logger.error({ err: safe, operation, ...ids }, '[trips] Request failed');
+  next(Object.assign(new Error(err?.message), { code: err?.code, constraint: err?.constraint, status: err?.status }));
 }
 
 // ── Trips

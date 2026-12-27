@@ -14,6 +14,8 @@ vi.mock('../../db/pool.js', () => ({ pool: { query: mockQuery, connect: mockConn
 vi.mock('../../utils/audit.js', () => ({ logAudit: mockLogAudit }));
 
 import { createApp } from '../../app.js';
+import { logger } from '../../utils/logger.js';
+import { loggedText } from '../helpers/loggedText.js';
 
 const app = createApp();
 const ID = '11111111-2222-4333-8444-555555555555';
@@ -120,6 +122,37 @@ describe('validation', () => {
     const res = await call('post', `/trips/${TRIP_ID}/bookings`).send(BOOKING);
     expect(res.status).toBe(400);
     expect(res.body).toEqual({ error: 'Unknown time zone' });
+  });
+});
+
+describe('failures never log trip data', () => {
+  // A pg error's detail holds the whole failing row: title, reference, notes
+  const pgError = () => Object.assign(
+    new Error('new row for relation "trip_bookings" violates check constraint "trip_bookings_type_check"'),
+    { code: '23514', constraint: 'trip_bookings_type_check', detail: 'Failing row contains (secret-title, SECRET-REF, secret notes)' },
+  );
+
+  it('neither the [trips] line nor the errorHandler line carries the pg detail', async () => {
+    vi.stubEnv('NODE_ENV', 'production'); // errorHandler is silent under test
+    const spies = ['error', 'warn', 'info'].map((level) => vi.spyOn(logger, level));
+    try {
+      clientAnswers((sql) => {
+        if (sql.includes('FROM trips')) return { rows: [{ id: TRIP_ID }] };
+        if (sql.includes('INSERT INTO trip_bookings')) throw pgError();
+        return null;
+      });
+      const res = await call('post', `/trips/${TRIP_ID}/bookings`).send(BOOKING);
+      expect(res.status).toBe(500);
+      const text = loggedText(spies);
+      expect(text).toContain('[trips] Request failed');
+      expect(text).toContain('[errorHandler]');
+      expect(text).toContain('23514');
+      expect(text).toContain('trip_bookings_type_check');
+      expect(text).not.toMatch(/secret|SECRET-REF|Failing row/);
+    } finally {
+      spies.forEach((spy) => spy.mockRestore());
+      vi.unstubAllEnvs();
+    }
   });
 });
 
