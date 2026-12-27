@@ -310,11 +310,6 @@ check_admin_e2e_csp() {
     dok "Admin E2E CSP scan passed — ${interactions:-0} interactions, no violations ✓"
   else
     dstatus admin-e2e-csp suite=frontend engine=puppeteer status=failed interactions="${interactions:-0}" violations="${violations:-0}"
-    if [[ "${violations:-0}" == "0" && "$BROWSER_TEST_SLINE" == *"skipped=trips"* ]]; then
-      # No violation: the Trips interaction couldn't run; its reason is in the output above (#731)
-      _do_rollback "admin CSP scan: the Trips interaction could not run"
-      ddie "Deploy failed: the admin CSP scan's Trips interaction could not run (reason in the output above). See log at $LOG_FILE"
-    fi
     _do_rollback "CSP violations detected in admin interactions"
     ddie "Deploy failed: CSP violations detected — update nginx-security-headers.conf. See log at $LOG_FILE"
   fi

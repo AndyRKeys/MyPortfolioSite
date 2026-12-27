@@ -481,8 +481,8 @@ Every PR that touches backend code **must** include a `scripts/tests/Test-PRN.ps
 
 A feature that adds a new kind of content the owner creates (a new table of items, like trips or Workspace notes) **must add sample data for it to the dev seed in the same PR** (owner rule, 2026-12-27, #731). On a fresh or reset dev database every page should show realistic content, not an empty list.
 
-- Add the samples to `backend/scripts/seed-data.js` and a kind to `SAMPLE_KINDS` in `backend/utils/devSeed.js`, saved through the route's own insert function with `{ isSample: true }`. This is the one way `is_sample` is set; no request schema has the field.
-- Give the new table an `is_sample` column (in a new migration and `schema.sql`), and make Add (skip by title), Count, Remove and older copies cover it. The Deploy page's sample data card and `seed-dev-data.sh` / `--seed` then pick it up.
+- Add the samples to `backend/scripts/seed-data.js` and a kind to `SAMPLE_KINDS` in `backend/utils/devSeed.js`, saved through the same insert function the create route uses (in the route or its `utils/` module) with `{ isSample: true }`. This is the one way `is_sample` is set; no request schema has the field.
+- Give the new table an `is_sample` column (in a new migration and `schema.sql`; child rows that are deleted with their parent, like a trip's bookings, need none), and make Add (skip by title), Count, Remove and older copies cover it. The Deploy page's sample data card and `seed-dev-data.sh` / `--seed` then pick it up.
 - Samples must be safe on dev: nothing dated so it sets off pushes, reminders or scheduled jobs by itself, and nothing that changes dev's behaviour (for trips: no trip covering today).
 - Test it in `backend/tests/db/devSeed.db.test.js`: added once, skipped the second time, removed by Remove, the owner's own items left alone.
 - Not needed for settings, logs or system tables, or for features with nothing to seed. Say so in the PR's **Setup required before testing**.

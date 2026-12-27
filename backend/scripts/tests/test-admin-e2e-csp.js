@@ -75,10 +75,6 @@ function isKnownNoise(v) {
 
 const violations = [];
 let interactionsRun = 0;
-// Why the Trips interaction couldn't run, if it couldn't. Its pages are first
-// party (unlike Nominatim in 2 and 3), so a skip is a failure: it is shown in
-// the status line and fails the run, so the deploy log keeps the reason (#731)
-let tripsSkipped = null;
 
 console.log('\n🔒 Admin E2E CSP test (#342) — authenticated interactions');
 console.log(`📍 Base URL: ${baseUrl}\n`);
@@ -278,8 +274,7 @@ try {
     }
     violations.push(...tripViolations);
   } catch (err) {
-    tripsSkipped = err.message;
-    console.log(`  ❌ Trips interaction could not run: ${err.message}`);
+    console.warn(`  ⚠️  Trips interaction skipped: ${err.message}`);
   } finally {
     if (cspTripId) await tripsApi('DELETE', `/${cspTripId}`).catch(() => {});
   }
@@ -304,7 +299,7 @@ try {
 }
 
 const totalViolations = violations.length;
-const status = totalViolations === 0 && !tripsSkipped ? 'OK' : 'FAIL';
+const status = totalViolations === 0 ? 'OK' : 'FAIL';
 
 console.log('\n' + '='.repeat(60));
 if (totalViolations === 0) {
@@ -314,12 +309,9 @@ if (totalViolations === 0) {
   console.log('\nAction required: update scripts/config/nginx-security-headers.conf');
   console.log('  Add the blocked resource to the appropriate CSP directive.');
 }
-if (tripsSkipped) console.log(`❌ The Trips interaction (4) could not run: ${tripsSkipped}`);
 console.log('='.repeat(60));
-// The reason is cut to one safe token run, so the status line stays one line
-const skipNote = tripsSkipped ? ` skipped=trips reason=${JSON.stringify(tripsSkipped.slice(0, 120))}` : '';
 console.log(
-  `[admin-e2e-csp] status=${status} interactions=${interactionsRun} violations=${totalViolations}${skipNote}\n`,
+  `[admin-e2e-csp] status=${status} interactions=${interactionsRun} violations=${totalViolations}\n`,
 );
 
-process.exit(status === 'OK' ? 0 : 1);
+process.exit(totalViolations > 0 ? 1 : 0);

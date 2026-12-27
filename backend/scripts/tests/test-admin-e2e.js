@@ -3314,21 +3314,17 @@ try {
         tripPage.waitForNavigation({ waitUntil: 'networkidle0', timeout: 20000 }),
         tripPage.click('.trip-edit-form .btn-delete'),   // the confirm() is accepted above
       ]);
-      // This probe expects a 404, and Chrome logs every 404 as a console
-      // error ("Failed to load resource"), so drop that one line from what
-      // (i) checks; any other error logged meanwhile is kept
-      const beforeProbe = tripErrors.length;
-      const gone = await api('GET', `/api/trips/${tripId}`);
-      await new Promise(r => setTimeout(r, 300));   // the console line can land just after the reply
-      const probe404 = tripErrors.slice(beforeProbe).findIndex(e => e.includes('status of 404'));
-      if (gone.status === 404 && probe404 !== -1) tripErrors.splice(beforeProbe + probe404, 1);
+      // Gone from the API: checked with the list (200), not GET /:id, whose
+      // expected 404 Chrome would log as a console error and (i) would count
+      const after = await api('GET', '/api/trips');
+      const gone = { stillListed: (after.json?.trips || []).some(t => t.id === tripId), status: after.status };
       const listed = await tripPage.$$eval('#trip-list .trip-row-name', as => as.map(a => a.textContent));
       interact('Trips I20 (g) — the delete question names the trip and its 3 bookings',
         dialogs.length === 1 && dialogs[0].includes(`"${TEST_TRIP}"`) && dialogs[0].includes('3 bookings'), JSON.stringify(dialogs));
       interact('Trips I20 (g) — the trip is deleted and gone from the Trips page',
-        new URL(tripPage.url()).pathname === '/admin/trips.html' && gone.status === 404 && !listed.includes(TEST_TRIP),
-        JSON.stringify({ url: tripPage.url(), status: gone.status, listed }));
-      if (gone.status === 404) tripId = null;
+        new URL(tripPage.url()).pathname === '/admin/trips.html' && gone.status === 200 && !gone.stillListed && !listed.includes(TEST_TRIP),
+        JSON.stringify({ url: tripPage.url(), status: gone.status, stillListed: gone.stillListed, listed }));
+      if (gone.status === 200 && !gone.stillListed) tripId = null;
 
       // (h) Settings → Notifications: the Trips group shows the saved values, and
       // a lead time shown in hours saves minutes
