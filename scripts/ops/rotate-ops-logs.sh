@@ -10,6 +10,10 @@
 # Each run writes ~/logs/log-rotate-status.json for the admin Stats page (#606).
 # A clean prod deploy of main installs the cron line (install_ops_crons).
 #
+# It also enforces the age limit on the portfolio containers' Docker logs
+# (log-retention.sh enforce, #717): a failure there fails this run too, so the
+# Stats page's Log rotation row shows it.
+#
 # Cron runs at 03:17, after the 02:00 backup. A writer that has the file open
 # mid-rotation (e.g. container-check.sh every 5 min) just finishes into the .1 copy.
 set -uo pipefail
@@ -38,6 +42,9 @@ rc=0
 for f in "${OPS_LOGS[@]}" "$HOME/logs/log-rotate.log"; do
   rotate_log "$f" || rc=1
 done
+
+# Docker log age limit (#717): its own [log-retention] lines go to this log
+bash "$SCRIPT_DIR/log-retention.sh" enforce || rc=1
 
 # Status file for the admin Stats page (#606): result and exit code only
 status_file="${LOG_ROTATE_STATUS_FILE:-$HOME/logs/log-rotate-status.json}"

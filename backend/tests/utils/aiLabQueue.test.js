@@ -53,6 +53,15 @@ describe('readStatus', () => {
     expect(status.session.window_list).toEqual([{ id: '@0', name: 'a' }, { id: '@1', name: '' }]);
   });
 
+  it('keeps a window\'s session_id only when it is a valid id (#723)', async () => {
+    put({ session: { running: true, window_list: [
+      { id: '@0', name: 'main' }, { id: '@1', name: 'n-1227-101552', session_id: ID }, { id: '@2', name: 'x', session_id: '<b>' },
+    ] } });
+    expect((await readStatus()).status.session.window_list).toEqual([
+      { id: '@0', name: 'main' }, { id: '@1', name: 'n-1227-101552', session_id: ID }, { id: '@2', name: 'x' },
+    ]);
+  });
+
   it('keeps allow_envs names, drops bad ones, and is null from a daemon that does not send it', async () => {
     put({ allow_envs: ['prod', 'dev', 5, 'Bad Name', ''] });
     expect((await readStatus()).status.allow_envs).toEqual(['prod', 'dev']);

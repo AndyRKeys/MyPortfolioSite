@@ -18,14 +18,17 @@ function folderName(folder) {
 }
 
 // What a tmux window holds, from its name: r-<id8> is a resumed conversation (titled from
-// the recent list when it is there), n-<MMDD-HHMMSS> a new one, anything else the main window
-function describeWindow(name, recent) {
+// the recent list when it is there), n-<MMDD-HHMMSS> a new one (titled the same way when the
+// daemon says which conversation it holds), anything else the main window
+function describeWindow({ name, session_id: sessionId }, recent) {
     const resumed = /^r-([0-9a-f]{8})$/.exec(name);
     if (resumed) {
         const match = recent.find(r => r.id.startsWith(resumed[1]));
         return match ? `Resumed: ${match.title || '(untitled)'}` : 'Resumed conversation';
     }
     const fresh = /^n-(\d{2})(\d{2})-(\d{2})(\d{2})\d{2}$/.exec(name);
+    const held  = fresh && sessionId && recent.find(r => r.id === sessionId);
+    if (held && held.title) return `New: ${held.title}`;
     if (fresh) return `New conversation (started ${fresh[2]}/${fresh[1]} ${fresh[3]}:${fresh[4]})`;
     return 'Main window';
 }
@@ -117,7 +120,7 @@ export function initAiLab() {
         winTbody.innerHTML = windows.map(w => `
             <tr>
                 <td>${escapeHtml(w.name)}</td>
-                <td>${escapeHtml(describeWindow(w.name, recent))}</td>
+                <td>${escapeHtml(describeWindow(w, recent))}</td>
                 <td><button type="button" class="btn-small btn-danger" data-window-id="${escapeHtml(w.id)}" data-window-name="${escapeHtml(w.name)}" data-last="${windows.length === 1 ? 'true' : 'false'}">Close</button></td>
             </tr>`).join('');
     }
@@ -207,7 +210,7 @@ export function initAiLab() {
     newBtn.addEventListener('click', () => runAction('/ai-lab/new'));
 
     killBtn.addEventListener('click', () => {
-        if (!confirm('Stop the Claude session? Any open conversation windows end immediately — wake it again afterward when you need it.')) return;
+        if (!confirm('Stop the Claude session? Any open conversation windows end immediately. Wait a couple of minutes before pressing Wake, or Remote Control may not start.')) return;
         runAction('/ai-lab/kill');
     });
 
@@ -216,7 +219,7 @@ export function initAiLab() {
         if (!btn || btn.disabled) return;
         const last = btn.dataset.last === 'true';
         const question = last
-            ? `Close window ${btn.dataset.windowName}? It is the last one, so the whole Claude session stops — wake it again afterward when you need it.`
+            ? `Close window ${btn.dataset.windowName}? It is the last one, so the whole Claude session stops. Wait a couple of minutes before pressing Wake, or Remote Control may not start.`
             : `Close window ${btn.dataset.windowName}? The Claude conversation in it ends now; the other windows keep running.`;
         if (!confirm(question)) return;
         runAction('/ai-lab/close', { window_id: btn.dataset.windowId });

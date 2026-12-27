@@ -134,12 +134,12 @@ function initContactForm() {
                     msgEl.className = 'contact-form-message success';
                     form.reset();
                 } else {
-                    msgEl.textContent = result.data.error || 'Something went wrong. Please try emailing directly.';
+                    msgEl.textContent = result.data.error || 'Something went wrong. Please try again later.';
                     msgEl.className = 'contact-form-message error';
                 }
             })
             .catch(function () {
-                msgEl.textContent = 'Network error. Please try emailing directly.';
+                msgEl.textContent = 'Network error. Please try again later.';
                 msgEl.className = 'contact-form-message error';
             })
             .finally(function () { submitBtn.disabled = false; });

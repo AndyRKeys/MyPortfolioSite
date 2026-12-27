@@ -1416,8 +1416,9 @@ try {
       configured: true,
       daemon: { online: true, reason: 'ok', age_seconds: 3 },
       mode: 'remote',
-      session: { name: 'claude', running: true, windows: ['main', 'r-11111111', 'n-1224-151226'],
-        window_list: [{ id: '@0', name: 'main' }, { id: '@4', name: 'r-11111111' }, { id: '@5', name: 'n-1224-151226' }] },
+      session: { name: 'claude', running: true, windows: ['main', 'r-11111111', 'n-1224-151226', 'n-1227-101552'],
+        window_list: [{ id: '@0', name: 'main' }, { id: '@4', name: 'r-11111111' }, { id: '@5', name: 'n-1224-151226' },
+          { id: '@6', name: 'n-1227-101552', session_id: '11111111-2222-4333-8444-555555555555' }] },
       remote_control: true,
       recent: [{
         id: '11111111-2222-4333-8444-555555555555',
@@ -1604,6 +1605,7 @@ try {
     interact('AI Lab — open windows listed with what they hold (resumed title escaped, new, main)',
       wins.imgs === 0 && JSON.stringify(wins.rows) === JSON.stringify([
         ['main', 'Main window'], ['r-11111111', 'Resumed: <img src=x onerror=alert(1)>'], ['n-1224-151226', 'New conversation (started 24/12 15:12)'],
+        ['n-1227-101552', 'New: <img src=x onerror=alert(1)>'],
       ]), JSON.stringify(wins));
     aiLabRequests.length = 0;
     lastDialog = '';

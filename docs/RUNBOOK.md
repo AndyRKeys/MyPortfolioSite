@@ -299,6 +299,45 @@ bash ~/MyPortfolioSite/scripts/ops/container-check.sh status-file; cat ~/logs/co
 bash ~/MyPortfolioSite/scripts/ops/container-check.sh --install-cron
 ```
 
+#### Server log age limit (#717)
+
+`/privacy/` promises that server logs (nginx's access log and the backend's request lines: IP address, page, browser) are kept for **up to 30 days**. They live in Docker's `json-file` logs (`x-logging` in `docker-compose.yml`: 20 MB × 5 files per container), which have no age option and are root-only under `/var/lib/docker/containers`, so they can't be trimmed without sudo. A container's log is deleted with the container, though, and every deploy recreates all of them (`docker compose down` + `up`).
+
+So `scripts/ops/log-retention.sh` keeps every container of `portfolio_prod` and `portfolio_dev` younger than the limit, by its creation time (a log can't hold a line older than its container): from **28 days** (two nights' margin) it recreates that project from its own compose file and `.env` (`docker compose up -d --force-recreate --no-build`, keeping nginx's `DEPLOY_VERSION`), as a deploy would, minus the build. It loads `.env` exactly as `deploy.sh` does (`load_env` from `deploy-lib-env.sh`: values verbatim, so a `$` or ` #` in a password is kept; compose's own parser would cut it). Before recreating, it compares `docker compose config --hash '*'` with each running container's `com.docker.compose.config-hash` label: if `.env` or the compose file changed since the last deploy, it refuses (`config changed since last deploy`) and recreates nothing. After recreating, it waits up to 3 minutes for every service to be running and the backend healthy. One-off containers (`docker compose run`, label `com.docker.compose.oneoff=True`) never trigger a recreate. The site is down for about 30 seconds while it does this, at 03:17, and only after 28 days without a deploy. It reads no log content, and looks only at containers labelled with those two compose projects and named `<project>-…`: never Ollama, the Claude session, Home Assistant or anything else.
+
+`rotate-ops-logs.sh` runs `log-retention.sh enforce` every night (the existing 03:17 cron, from the prod checkout, covering prod and dev). A failure makes that run fail, so the Stats page's **Log rotation** row goes red. No sudo and no new cron line.
+
+```bash
+# How old is each portfolio container? (read-only; exit 1 if any is over 30 days)
+bash ~/MyPortfolioSite/scripts/ops/log-retention.sh check
+
+# What would tonight's run do? (changes nothing)
+bash ~/MyPortfolioSite/scripts/ops/log-retention.sh enforce --dry-run
+
+# Last night's lines
+grep '\[log-retention\]' ~/logs/log-rotate.log | tail -20
+```
+
+Log lines: `[log-retention] ok mode=… containers=N recreated=N limit_days=30 recreate_after_days=28` when all is well; `WARN name=… age_days=…` from 28 days; `recreate project=…` and `recreated project=…` when it acts; `FAIL …` with a reason otherwise:
+
+| `FAIL` reason | Meaning | Fix |
+|---|---|---|
+| `name=… age_days=… limit_days=30` | A container is over the limit (logged before the recreate fixes it, or on `check`) | Nothing if the run then says `recreated`; else see the lines below it |
+| `reason=compose-up-failed` | The recreate failed; compose's own output is above it, prefixed | `docker compose -p <project> ps`; run a deploy for that environment |
+| `reason=compose-file-missing` / `no-compose-dir` | The compose file the containers were made from is gone | Run a deploy for that environment |
+| `reason=config-changed-since-deploy service=…` | `.env` or the compose file changed since the last deploy, so a recreate would start a config nobody has tested; nothing was recreated | Run a deploy for that environment (it validates, health-checks and can roll back) |
+| `reason=env-missing` / `compose-config-failed` | No `.env` in the compose folder, or compose can't read its config | Fix the checkout; run a deploy |
+| `reason=unhealthy-after-recreate … <name>:<state>` | After the recreate a service isn't running, or the backend isn't healthy, within 3 minutes. **The site may be down**, and the Stats page with it, so this line (in `~/logs/log-rotate.log`) and the exit code are the record; `container-check.sh status-file` also reports the container as a problem within 5 minutes (`~/logs/container-check.log`) | `docker compose -p <project> ps`, `docker compose -p <project> logs --tail=50 backend`; run a deploy |
+| `reason=old-one-off age_days=…` | A leftover one-off container (`compose run`) is over the limit; it is never recreated | `docker rm <name>` |
+| `reason=still-old-after-recreate` | A service container the recreate didn't replace | `docker rm <name>`; run a deploy |
+| `reason=docker-unreachable` | Docker isn't answering | `sudo systemctl status docker` |
+
+Settings (env, for a manual run): `LOG_MAX_DAYS` (30), `RECREATE_AFTER_DAYS` (28, must be below the limit), `LOG_RETENTION_PROJECTS` (`portfolio_prod portfolio_dev`), `LOG_RETENTION_WAIT` (180 s to wait for a healthy stack), `LOG_RETENTION_POLL` (5 s). If you change the limit, change `/privacy/` in the same PR (`test-log-retention.sh` checks they match). `RECREATE_AFTER_DAYS=0` with `LOG_RETENTION_PROJECTS=portfolio_dev` recreates the dev containers now, to try it on dev.
+
+The database side (login activity 90 days, rate-limit rows about 3 hours, browser error reports 30 days) is kept by the backend's hourly `[retention]` job (`backend/utils/dataRetention.js`): `docker compose logs backend | grep '\[retention\]'`.
+
+A failed deploy copies the last 30–50 nginx and backend log lines into the deploy log; those copies go through `mask_ips` (`deploy-lib-health.sh`), so they hold no IP addresses and the 30-day limit on `/privacy/` stays true.
+
 ---
 
 ### 3. Restart services
@@ -609,6 +648,12 @@ How it works: the backend writes a trigger file into `~/ai-lab-queue` (mounted i
 
 **Which site may use it (`ALLOW_ENVS`):** dev and prod both mount `~/ai-lab-queue`, so the daemon obeys only the sites listed in `ALLOW_ENVS` in `~/.config/claude-session/config` (default `prod`). To test the AI Lab from dev, rerun `install-claude-session.sh --allow-envs prod,dev` (plus any non-default flags you used), then rerun it without `--allow-envs` when you're done. `--refresh` never changes it, but says so when the key is missing. A refused request shows as `outcome=refused reason=requests from env=dev are not allowed (ALLOW_ENVS=prod)` in `journalctl -t claude-lab`, and the page shows "Online, but this site may not control it".
 
+**Titles in the list (#722):** the name given with `/rename` (or `--name`), else Claude's own title, else the first prompt a person typed (one line, 120 characters), else `(untitled)`. Slash commands, including the startup prompts, don't count as a typed prompt.
+
+**Names for new sessions (#723):** **New session** names each conversation with today's UK date and a number that starts at 1 each day, for example `2026-12-27 #1`. `/rename` replaces it. The session opened at boot or by Wake gets one too (#725). Resume and sessions started from the Claude app don't. **Open windows** shows the title of each new or resumed conversation. The last number used is in `~/.local/state/claude-session/new-count`; delete the file to start again at 1. A launch that fails can leave a gap in the numbers. If the file can't be saved, the session still starts, named with the date and time, and `journalctl -t claude-session` shows `WARN: could not save the session number`. The name is on the `started new conversation … name='…'` line.
+
+**Auto-start (#725):** when boot or **Wake** opens the main window, the launcher also opens one conversation like **New session** does: startup prompts, a date and number name, its own `n-…` window. The main window then doesn't create its own empty session, but you can still start sessions from the Claude app (those get no startup prompts). Each such start runs one recap, which uses some of the plan's allowance. `journalctl -t claude-session` says `primed=yes`, `primed=off` (`STARTUP_PROMPTS=off`, or terminal mode) or `primed=failed` with a `WARN` line; on a failure the main window still runs, so press **New session**. Wake on a running session changes nothing.
+
 **Startup prompts for new sessions (#660):** **New session** (launcher `--new`) starts Claude with two fixed prompts, in this order: `/superpowers:using-superpowers`, then `Familiarise yourself with the project and its key documents and recap`. They are sent together as claude's one initial prompt argument, so by the time you open the window from claude.ai/code it has loaded the skills and is reading the project or waiting with a recap. Resume and the `main` window never get them. The text is fixed in the installed launcher; the config only turns it on or off. On by default, including for an existing config without the key (`--refresh` says so). **To turn it off**, add the line `STARTUP_PROMPTS=off` to `~/.config/claude-session/config` (or rerun the installer with `--startup-prompts off`, plus any non-default flags you used); the next New session uses it, nothing needs restarting. For one launch by hand: `claude-session-launch.sh --new --startup-prompts off`. Check it with `journalctl -t claude-session -n 5 --no-pager`: `started new conversation in session 'claude' window 'n-…' … startup-prompts=2` (or `startup-prompts=off`); the same line is in `journalctl -t claude-lab` and the page's result. The text itself is never logged.
 
 **Install:** `install-claude-session.sh` (above) now also installs `~/.local/lib/claude-session/ai-lab-daemon.sh`, the user unit `claude-lab.service` (enabled and restarted on every run; the unit has `KillMode=process`, so restarting or stopping the daemon, or a crash, never kills a tmux session it started) and creates `~/ai-lab-queue`. `--no-lab` skips all three. A deploy creates `~/ai-lab-queue` as the deploying user before `docker compose up` (`[deploy:ai-lab-queue]` line in the deploy log), so Docker never creates it root-owned; if it is owned by someone else the deploy warns with the `chown` to run. The installer exits 7 if the folder exists but isn't writable by you.
@@ -634,7 +679,8 @@ ls -l ~/ai-lab-queue ~/ai-lab-queue/results          # owned by your user; one r
 | "Not configured" / `503 Queue not configured` | `/ai-lab-queue` isn't mounted in the backend. Check `AI_LAB_QUEUE_DIR` and the volume in `docker-compose.yml`, then redeploy |
 | `FATAL: … missing or not writable` (exit 3, `[ai-lab-daemon]`) | The folder is missing or owned by root (Docker made it). `sudo chown -R $USER:$USER ~/ai-lab-queue`, then `systemctl --user restart claude-lab` |
 | Resume answers 404 "Session not in the recent list" | The id isn't in the daemon's fresh list (older than the newest 10, or the page is out of date). Reload the page |
-| Resume answers 409 "already open", or `refused … reason=that conversation is already open` | That conversation is running in an `r-<id8>` tmux window, in another `claude --resume` process, in any live Claude process that lists it in `~/.claude/sessions/<pid>.json` (a terminal session too), or its transcript was written in the last 2 minutes (`AI_LAB_OPEN_WINDOW_SECONDS`, default 120). Use the open copy instead (`tmux attach -t claude`, the terminal it runs in, or claude.ai/code); a session file only counts while its process is alive |
+| Resume answers 409 "already open", or `refused … reason=that conversation is already open` | That conversation is running in an `r-<id8>` tmux window, in another `claude --resume` process, or in any live Claude process that lists it in `~/.claude/sessions/<pid>.json` (a terminal session, or one the main window's Remote Control server started, too). A conversation that has just ended shows **Resume** straight away (#727). Use the open copy instead (`tmux attach -t claude`, the terminal it runs in, or claude.ai/code); a session file only counts while its process is alive |
+| After Wake, the Claude app can't start conversations; the `main` window is a plain shell and `journalctl -t claude-session` shows `claude exited in session claude (rc=69, mode=remote)` | Wake ran too soon after **Stop Claude** or closing the last window: Claude Code still counts the folder as served by the stopped Remote Control ("This folder is already served by a terminal `claude remote-control`") for at least 90 s (#728). The stop result and its confirm say to wait a couple of minutes. To recover, wait, then press **Stop Claude** and, a couple of minutes later, **Wake**; or rerun the command the `main` window prints |
 | `refused … reason=request is too old` | The daemon was down when you clicked; triggers over 10 minutes old are refused. Click again |
 | No result within 60 s on the page | The request may still run. Check `journalctl -t claude-lab`, and `ls ~/ai-lab-queue/results` |
 

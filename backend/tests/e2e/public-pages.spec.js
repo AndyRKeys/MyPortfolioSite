@@ -24,7 +24,7 @@ import { test, expect } from '@playwright/test';
 
 // Static pages always included — individual content pages added dynamically below.
 const STATIC_PAGES = [
-  '/', '/blog/', '/travel/', '/login/', '/setup/',
+  '/', '/blog/', '/travel/', '/login/', '/setup/', '/privacy/',
   // Christmas theme forced on (#664): the same pages must load cleanly with snow running
   '/?christmas=1', '/blog/?christmas=1', '/travel/?christmas=1',
   // Admin sub-pages (#378) — unauthenticated load still runs all page JS before the auth redirect
@@ -192,7 +192,7 @@ test('all public pages load without unhandled JS errors', async ({ page, baseURL
 // post pages need no slug: the header is static markup either way.
 const HEADER_PAGES = [
   '/', '/blog/', '/blog/post/', '/travel/', '/travel/post/', '/ai-blog/', '/ai-blog/post/',
-  '/github/', '/search/', '/login/', '/setup/', '/offline.html',
+  '/github/', '/search/', '/login/', '/setup/', '/offline.html', '/privacy/',
 ];
 
 // What the header offers: the logo and the name each sit in a link to /, the
@@ -279,3 +279,101 @@ test('on a phone the menu button still opens and closes the menu and stays out o
   await toggle.click();
   await expect(page.locator('ul.nav')).not.toHaveClass(/nav-open/);
 });
+
+// ── Privacy notice and footer link (#717), no email address (#719) ────────────
+
+const mockErrorReports = (page) => page.route('**/api/debug/errors', (route) => {
+  if (route.request().method() === 'POST') {
+    route.fulfill({ status: 200, contentType: 'application/json', body: '{"received":true}' });
+  } else {
+    route.continue();
+  }
+});
+
+// Every page with a footer (login, search, setup and the admin have none)
+const FOOTER_PAGES = [
+  '/', '/blog/', '/blog/post/', '/travel/', '/travel/post/', '/ai-blog/', '/ai-blog/post/',
+  '/github/', '/offline.html', '/privacy/',
+];
+
+test('/privacy/ loads with no console errors or CSP violations (#717)', async ({ page, baseURL }) => {
+  await mockErrorReports(page);
+  // Collect CSP violations from the page itself (inline script or style, a blocked origin)
+  await page.addInitScript(() => {
+    window.__cspViolations = [];
+    document.addEventListener('securitypolicyviolation', (e) => {
+      window.__cspViolations.push(`${e.violatedDirective} ${e.blockedURI}`);
+    });
+  });
+  const problems = [];
+  page.on('pageerror', (err) => problems.push(`pageerror: ${err.message}`));
+  page.on('console', (msg) => {
+    // Only the page's own errors: a failed API call on a static harness is a network error, not the page's
+    if (msg.type() === 'error' && !/Failed to load resource/.test(msg.text())) problems.push(`console: ${msg.text()}`);
+  });
+  const res = await page.goto(`${baseURL}/privacy/`, { waitUntil: 'load' });
+  expect(res.status()).toBe(200);
+  await page.waitForTimeout(PAGE_SETTLE_MS);
+  const csp = await page.evaluate(() => window.__cspViolations);
+  console.log(`  [privacy] ${problems.length + csp.length === 0 ? 'PASS' : 'FAIL'} /privacy/ — console/page errors=${problems.length} csp=${csp.length}`);
+  expect(problems, 'console or page errors on /privacy/').toEqual([]);
+  expect(csp, 'CSP violations on /privacy/').toEqual([]);
+
+  // The notice covers each thing the site records, with its limit
+  await expect(page.locator('h2', { hasText: 'Privacy notice' })).toBeVisible();
+  await expect(page.locator('#privacy-updated')).toContainText(/Last updated: \d{1,2} \w+ 20\d\d/);
+  await expect(page.locator('#privacy-server-logs')).toContainText('30 days');
+  await expect(page.locator('#privacy-logins')).toContainText('90 days');
+  await expect(page.locator('#privacy-backups')).toContainText('up to 8 days');
+  await expect(page.locator('#privacy-contact')).toContainText('does not store');
+  await expect(page.locator('main a[href="/#contact-form-section"]').first()).toBeVisible();
+  await expect(page.locator('main a[href^="https://www.odpa.gg/"]')).toBeVisible();
+  await expect(page.locator('#privacy-basis')).toContainText('legitimate interests');
+  await expect(page.locator('#privacy-other')).toContainText('GitHub');
+  // No email address anywhere on the page
+  expect(await page.locator('a[href^="mailto:"]').count()).toBe(0);
+});
+
+test('every page footer links to /privacy/ (#717)', async ({ page, baseURL }) => {
+  test.setTimeout(HEADROOM_MS + FOOTER_PAGES.length * PER_PAGE_BUDGET_MS);
+  await mockErrorReports(page);
+  const failedPages = [];
+  for (const path of FOOTER_PAGES) {
+    await page.goto(`${baseURL}${path}`, { waitUntil: 'domcontentloaded', timeout: 15000 });
+    const link = page.locator('footer a[href="/privacy/"]');
+    const ok = (await link.count()) === 1 && (await link.textContent()).trim() === 'Privacy' && await link.isVisible();
+    console.log(`  [footer-privacy] ${ok ? 'PASS' : 'FAIL'} ${path}`);
+    if (ok) results.passed++; else { results.failed++; failedPages.push(path); }
+  }
+  expect(failedPages, 'Footer Privacy link missing on these pages — see [footer-privacy] lines above').toEqual([]);
+
+  await page.goto(`${baseURL}/blog/`, { waitUntil: 'domcontentloaded' });
+  await page.locator('footer a[href="/privacy/"]').click();
+  await expect(page).toHaveURL(`${baseURL}/privacy/`);
+});
+
+test('the login page has a small Privacy link next to the email form (#717)', async ({ page, baseURL }) => {
+  await mockErrorReports(page);
+  await page.goto(`${baseURL}/login/`, { waitUntil: 'domcontentloaded' });
+  const link = page.locator('#login-card .login-privacy a[href="/privacy/"]');
+  await expect(link).toBeVisible();
+  await expect(link).toHaveText('Privacy');
+  await link.click();
+  await expect(page).toHaveURL(`${baseURL}/privacy/`);
+});
+
+for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['phone', { width: 390, height: 844 }]]) {
+  test(`homepage: no mailto: link, and "Get in touch" goes to the contact form on ${label} (#719)`, async ({ page, baseURL }) => {
+    await page.setViewportSize(viewport);
+    await mockErrorReports(page);
+    await page.goto(`${baseURL}/`, { waitUntil: 'domcontentloaded' });
+    expect(await page.locator('a[href^="mailto:"]').count(), 'mailto: links on the homepage').toBe(0);
+    const link = page.locator('.contact-info a');
+    await expect(link).toHaveCount(1);
+    await expect(link).toHaveAttribute('href', '#contact-form-section');
+    await expect(link).toHaveText('Send me a message');
+    await link.click();
+    await expect(page).toHaveURL(`${baseURL}/#contact-form-section`);
+    await expect(page.locator('#contact-form')).toBeInViewport();
+  });
+}

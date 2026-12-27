@@ -1,5 +1,5 @@
 # Tests for the deploy (#579, seeding #548, read-only dry run #616, install host scripts #652, every installer listed #665), the deploy daemon (#627) and its installer, log rotation (#559), backup (#592), restore (#597)
-# and client error clean-up (#593) scripts, the dev site certificate (#626), Glances setup (#668), the Claude Code session launcher (#641), Ollama container safety (#650, #651), the Stats page's status files and cron lines (#606), no secret on a deploy command line (#681), the deploy report email (#689), and for the nginx templates (#612).
+# and client error clean-up (#593) scripts, the dev site certificate (#626), Glances setup (#668), the Claude Code session launcher (#641), Ollama container safety (#650, #651), the Stats page's status files and cron lines (#606), the server log age limit (#717), no secret on a deploy command line (#681), the deploy report email (#689), and for the nginx templates (#612).
 #
 # The backend suite runs inside the deployed container (see ci.yml), but the
 # deploy scripts' own logic — e.g. which commit a failed deploy rolls back to —
@@ -19,6 +19,8 @@ on:
       - 'scripts/tests/test-ollama-container-safety.sh'
       - 'scripts/ops/container-check.sh'
       - 'scripts/ops/rotate-ops-logs.sh'
+      - 'scripts/ops/log-retention.sh'
+      - 'scripts/tests/test-log-retention.sh'
       - 'scripts/tests/test-ops-status.sh'
       - 'scripts/ops/migration-restore.sh'
       - 'scripts/config/ollama.sh'
@@ -96,6 +98,9 @@ jobs:
         run: bash scripts/tests/test-install-deploy-daemon.sh
       - name: Log rotation (#559)
         run: bash scripts/tests/test-log-rotate.sh
+      # docker is a stub with a fake container list; never touches real containers
+      - name: Server log age limit, portfolio containers only (#717)
+        run: bash scripts/tests/test-log-retention.sh
       - name: Backup and offsite sync (#592)
         run: bash scripts/tests/test-backup.sh
       # Uses the PostgreSQL that comes with the runner image, on a private socket
