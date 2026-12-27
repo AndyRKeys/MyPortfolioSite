@@ -1088,7 +1088,7 @@ Part 3 adds more switches to **Settings → Notifications**. Each is saved on it
 
 | Switch | Prod default | Dev default | What it sends |
 | --- | --- | --- | --- |
-| Morning summary, at 07:30 | on | off | One push at the set time (UK time): tasks due today and overdue, the first 3 titles, overdue first |
+| Morning summary, at 07:30 | on | off | One push at the set time (UK time, or the zone of the trip in progress since #731, §16): tasks due today and overdue, the first 3 titles, overdue first |
 | Task reminders | on | off | One push per task that has a **Reminder time**, at that time on its due date |
 | Routine added a task | off | off | Held until the summary time, then in the summary (or its own push if the summary is off) |
 | Task now overdue | off | off | Tasks that were due yesterday and aren't done, at the summary time |
@@ -1096,21 +1096,21 @@ Part 3 adds more switches to **Settings → Notifications**. Each is saved on it
 
 A routine's **Reminder time** is copied to every task it makes. Pausing a routine drops its held events but keeps reminders on tasks it already made (follow-up #716).
 
-**How sending works.** A tick runs every minute (`utils/remindersJob.js`, Europe/London). Each send is claimed once in `notification_sends` (one row per kind, task and day), so a restart, two ticks or a second backend never send twice. A failed send is retried on the next tick, up to 3 attempts in all; a row left `claimed` by a crash is never retried (no double push). **Catch-up:** a task reminder whose time passed while the backend was down is still sent later the same UK day; the summary and events are sent up to 4 hours after the summary time, the same day, and are skipped after that. Nothing is sent on a day with nothing to say. Titles are inside the encrypted push only; logs carry kinds and counts.
+**How sending works.** A tick runs every minute (`utils/remindersJob.js`, Europe/London). Since #731 each tick first asks which zone the owner is in (§16, Europe/London unless a trip is in progress), and the reminder and summary times are read in that zone; "UK day" below means the local day in that zone. Each send is claimed once in `notification_sends` (one row per kind, task and day), so a restart, two ticks or a second backend never send twice. A failed send is retried on the next tick, up to 3 attempts in all; a row left `claimed` by a crash is never retried (no double push). **Catch-up:** a task reminder whose time passed while the backend was down is still sent later the same UK day; the summary and events are sent up to 4 hours after the summary time, the same day, and are skipped after that. Nothing is sent on a day with nothing to say. Titles are inside the encrypted push only; logs carry kinds and counts.
 
 **Reading the logs:**
 
 ```bash
 docker compose logs backend --since 1h | grep -E '\[reminders|\[scheduler/routines\] could not queue'
 # [reminders/job] scheduled — every minute, Europe/London          (at startup; missing = no reminders)
-# [reminders] sent — kind=task-reminder count=1
-# [reminders] sent — kind=morning-summary count=3                  (the summary plus the events it carried)
-# [reminders] failed — kind=task-reminder count=1 reason=no-device-took-it   (retried next minute, 3 attempts)
-# [reminders] skipped — kind=morning-summary count=0 reason=empty dropped=0
+# [reminders] sent — kind=task-reminder count=1 zone=Europe/London
+# [reminders] sent — kind=morning-summary count=3 zone=Europe/London   (the summary plus the events it carried)
+# [reminders] failed — kind=task-reminder count=1 zone=Europe/London reason=no-device-took-it   (retried next minute, 3 attempts)
+# [reminders] skipped — kind=morning-summary count=0 zone=Europe/London reason=empty dropped=0
 # [reminders/job] tick failed | tick skipped — the previous tick is still going
 ```
 
-Quiet ticks log at `debug` only (`LOG_LEVEL=debug` shows `[reminders] tick — due=… sent=… summary=…`).
+Quiet ticks log at `debug` only (`LOG_LEVEL=debug` shows `[reminders] tick — zone=… due=… sent=… trips=… summary=…`).
 
 **What was sent today, and why not** (state `queued` = held event, `claimed` = in flight or crashed mid-send, `sent`, `failed` = retrying while attempts < 3, `skipped` = switched off, nothing to send or no devices):
 
@@ -1148,6 +1148,75 @@ When a deploy fails so early that the backend never started, `no-backend` or `db
 2. Deploy dev from the admin Deploy page. When it finishes, the phone shows `[dev] Deploy COMPLETE — dev` with the branch and counts. The log line above shows `status=sent`.
 3. Reminders: turn on **Task reminders**, then in Workspace → Tasks give a task today's due date and a **Reminder time** two minutes ahead. Within a minute of that time the phone shows `[dev] <task title>` with the task's details (or "Due today"); tapping opens Tasks. The `notification_sends` query shows a `task-reminder` row `sent`.
 4. Morning summary: turn it on and set the time a minute or two ahead; with tasks due today the phone shows `[dev] Morning summary` ("2 tasks today, 1 overdue" and the first titles). Only one summary is sent per day: delete its row (above) to see it again.
+
+### 16. Trips (#731)
+
+**What it is.** An admin-only trip planner: **Trips** in the admin menu and on the dashboard. `/admin/trips.html` lists trips and any unfiled drafts; `/admin/trip.html?id=…` shows one trip's day-by-day timeline, a map of its placed bookings and the booking editor. A booking is a flight, transport, stay, car, activity or other, with a start (and optional end) given as **local wall-clock time plus its IANA zone**, so a 22:00 flight from London stays 22:00 wherever you look at it; a time in a different zone from yours carries a zone label. Bookings are `confirmed` (manual ones) or `draft` (from email, added in part B); a draft gets no reminders until **Accept** confirms it, and only once it is on a trip. Data lives in `trips` and `trip_bookings` (`docs/DATABASE.md`); the API is `/api/trips/*` (admin JWT, `no-store`, never in search or the service worker cache, `docs/SECURITY.md` → Trips). Deleting a trip deletes its bookings (the page asks first and names how many).
+
+**Reminders and their Settings.** All in **Settings → Notifications → Trips**, saved on their own like the part 3 switches (§15). Switches default **on in prod, off on dev**:
+
+| Setting | Default | What it sends |
+| --- | --- | --- |
+| Booking reminders | on (prod) / off (dev) | One push before each confirmed booking on a trip: title, place name and local time ("Flight to New York" / "Heathrow 22:00") |
+| Flight reminder (hours before) | 3 hours (`180` min) | How long before a flight that push goes |
+| Other bookings reminder (minutes before) | 60 minutes | The same for every other type |
+| Check-in opens | on / off | "Check-in open" for each confirmed flight, at the flight's own check-in time if it has one (in the departure zone), else the lead time below |
+| Check-in reminder (hours before the flight) | 24 hours (`1440` min) | Used when a flight has no check-in time |
+| Trip coming up | on / off | "Lisbon in 3 days", at the morning summary time; in the summary if it is on, else a push of its own |
+| Trip coming up (days before) | 3 | 1–30 |
+| Booking emails | on / off | Part B: an email became a draft, or was rejected. Nothing uses it yet |
+| Trips in the morning summary | on / off | A "Trips:" line for bookings in the next 24 hours, in the summary (or its own push if the summary is off) |
+
+Lead times are stored in minutes (5–10080); Settings shows hours or days where marked. A reminder is due from its moment until the booking starts: a tick missed while the backend was down sends late, never after the start. Each is sent once (`notification_sends`, kinds `trip-booking`, `trip-checkin`, `trip-upcoming`, `trip-summary`); a booking moved to another day is reminded again. Switching a kind off claims nothing, so switching it back on before the start still reminds. A push never carries the booking reference, address or notes; a tap opens the trip.
+
+**Which zone clock-time pushes follow.** Task reminders, the morning summary and "trip coming up" are clock times, so the every-minute tick asks `currentZone` (`utils/tripZone.js`) once, and every sender reads its clock in that zone:
+
+1. Within a trip whose dates cover today: the zone of the latest **confirmed** booking that has started, its **end** zone once it has ended (landing in Tokyo switches to Tokyo).
+2. That trip has no started booking yet: its first booking's start zone.
+3. Otherwise: Europe/London.
+
+A trip "covers today" when today's date, in the start zone of its first confirmed booking, is within its start and end dates. Drafts never count. With two covering trips, the one with the latest started booking wins. On a database error or a zone Node doesn't know, it uses Europe/London and logs why. Booking and check-in reminders don't depend on it: each booking's moment is fixed by its own zone.
+
+**What the owner will notice when crossing zones.** The morning summary is once per local date in the current zone. So on a travel day it can come early or late, and flying east past midnight (for example home from Tokyo) can skip that day's summary, because the local date it would have gone on was already covered in the old zone. It never comes twice in one local day. Task reminders behave the same way (at most once, on the due date in the current zone).
+
+**Reading the logs** (never a title, place, reference, address or note; ids, kinds, counts and zones only):
+
+```bash
+docker compose logs backend --since 1h | grep -E '\[trips\]|\[trip-reminders\]|\[trip-zone\]'
+```
+
+| Line | Meaning |
+| --- | --- |
+| `[trips] created — trip=<id>` / `updated` / `deleted — trip=<id> bookings=N` | A trip was saved or deleted (also in Activity as `trips.trip.*`) |
+| `[trips] created — trip=<id> booking=<id> type=flight` / `updated` / `deleted` | A booking was saved or deleted (Activity: `trips.booking.*`, with the type) |
+| `[trips] accepted — trip=<id> booking=<id> type=…` | A draft was confirmed (`trips.booking.accept`); it now gets reminders |
+| `[trips] Refused — <operation>: <reason>` (warn) | A request the page can fix: e.g. `Unknown time zone` (a zone Node knows but PostgreSQL's tzdata doesn't), `Trip not found`, `A confirmed booking must be on a trip`, `Already confirmed`, `Add it to a trip first`, an end before the start, or a `details:` validation message |
+| `[trips] Request failed` (error) | A real failure (database down, a bug); the `err` field has the reason and the operation and ids say where |
+| `[trip-reminders] sent — kind=trip-booking count=1 zone=Europe/London` | Booking reminders went out (also `kind=trip-checkin`). The summary's trip parts are logged by the summary: `[reminders] sent — kind=morning-summary …` when folded in, or `[reminders] sent — kind=trip-summary|trip-upcoming …` as pushes of their own when the summary is off |
+| `[trip-reminders] failed — kind=… count=N zone=… reason=no-device-took-it` (warn) | No device accepted it; retried next minute, 3 attempts in all (see §15, "No notification arrives") |
+| `[trip-reminders] skipped — kind=… count=N zone=… reason=nowhere-to-send` | No device has notifications enabled (or push isn't configured) |
+| `[trip-reminders] failed — kind=… booking=<id> reason=bad-booking` (error) | That booking's message couldn't be built (a zone this runtime doesn't know): marked skipped, not retried. Fix the booking's zone |
+| `[trip-reminders] skipped — kind=trip-summary booking=<id> reason=bad-booking` (warn) | That booking was left out of the summary's Trips line for the same reason; the rest of the line still goes |
+| `[trip-reminders] failed — kind=… count=0 zone=… reason=error` (error) | The trip query or settings read failed for this tick (`err` says why). In the summary, the trip lines are left out and the task summary still goes |
+| `[trip-zone] changed — from=Europe/London zone=Asia/Tokyo rule=booking-ended trip=<id>` (info) | The zone clock-time pushes follow changed. `rule` is `booking-started`, `booking-ended`, `first-booking` or `default` (no trip in progress, back to Europe/London). Logged once per change; at `debug`, `[trip-zone] same — …` every tick. The first tick after a restart logs a change if a trip is in progress, since the server starts out assuming Europe/London |
+| `[trip-zone] failed — reason=error zone=Europe/London` (error) | The zone query failed; this tick uses Europe/London |
+| `[trip-zone] failed — reason=bad-zone trip=<id> zone=Europe/London` (warn) | The winning booking's zone is one Node doesn't know; this tick uses Europe/London. Fix that booking's zone |
+
+**What was sent for trips:**
+
+```bash
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT kind, item_id, for_date, state, attempts, updated_at FROM notification_sends WHERE kind LIKE '"'"'trip-%'"'"' ORDER BY updated_at DESC LIMIT 20;"'
+```
+
+`item_id` is the booking (`trip-booking`, `trip-checkin`) or the trip (`trip-upcoming`); `for_date` is the UTC date of the reminder's moment (the local date in the current zone for `trip-upcoming` and `trip-summary`).
+
+**Testing on dev** (dev's trip switches default to off):
+
+1. On the phone, enable notifications on the **dev** app (§15), then turn on **Booking reminders** in Settings → Notifications → Trips and set **Other bookings reminder** to 5 minutes.
+2. Add a trip covering today with an **activity** booking starting 7 minutes from now in your zone. Within about 2 minutes the phone shows `[dev] <booking title>` with the place and time; tapping opens the trip. The `[trip-reminders] sent — kind=trip-booking` line and the query above show it.
+3. Zone: delete the step 2 booking, then add a flight that left `Europe/London` 13 hours ago and landed (end zone `Asia/Tokyo`) an hour ago. Within a minute the log shows `[trip-zone] changed — from=Europe/London zone=Asia/Tokyo rule=booking-ended trip=<id>`, and task reminders and the summary now follow Tokyo time. Delete the trip afterwards: the next tick logs the change back (`zone=Europe/London rule=default`).
+
+**Mail check:** added in PR B (forwarded booking emails become drafts; `trip_mail_log`).
 
 ---
 

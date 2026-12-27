@@ -302,6 +302,8 @@ scripts/
 │   ├── test-ai-lab-daemon.sh   AI Lab host daemon (CI)
 │   ├── test-workspace-db.sh    Workspace tables and API on real PostgreSQL (CI)
 │   ├── test-workspace-format.mjs  Workspace page text and grouping (CI)
+│   ├── test-trips-format.mjs   Trip page text, local times and timeline grouping (CI, #731)
+│   ├── test-push-client.mjs    Settings push helpers: resync, endpoint hash, lead time units (CI, #549, #731)
 │   ├── test-sw-rules.mjs       What the service worker may cache (CI, #549)
 │   ├── test-pwa-pages.mjs      Manifest and install tags on every page (CI, #549)
 │   ├── test-sw-tombstone.mjs   Tombstone worker for a rollback past #549 (CI)

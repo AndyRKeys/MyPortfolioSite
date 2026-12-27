@@ -33,6 +33,8 @@ Schema changes are managed by a lightweight migration runner (`backend/db/migrat
 - `backend/db/migrations/006_sample_data_flag.sql` — `is_sample` on `posts`, `workspace_tasks`, `workspace_notes` and `workspace_tags` (#616). No backfill.
 - `backend/db/migrations/007_workspace_snippets_bookmarks.sql` — Workspace snippets and bookmarks tables, each with `is_sample` from the start (#551).
 - `backend/db/migrations/008_workspace_routines.sql` — Workspace routines table (with `is_sample`), and `routine_id` / `routine_due` on `workspace_tasks` with the unique (`routine_id`, `routine_due`) index (#552).
+- `backend/db/migrations/009_push_subscriptions.sql` — `push_subscriptions`, one row per device with push notifications on (#549).
+- `backend/db/migrations/010_push_reminders.sql` — `notification_sends`, and `reminder_time` on `workspace_tasks` and `workspace_routines` (#549 part 3).
 - `backend/db/migrations/011_trips.sql` — trip tracking tables `trips`, `trip_bookings` and `trip_mail_log`, and the five trip kinds on `notification_sends.kind` (#731).
 - `backend/db/migrate.js` — migration runner; call `runMigrations(pool)` on startup.
 - `backend/tests/utils/migrate.test.js` — Vitest suite for the runner.
@@ -444,8 +446,8 @@ One row per push reminder, summary or event (#549 part 3, migration `010`). It m
 |--------|------|-------|
 | `id` | `UUID PK` | |
 | `kind` | `TEXT NOT NULL` | `task-reminder`, `morning-summary`, `routine-task` (a routine made a task) or `task-overdue`; since #731 (migration `011`) also `trip-booking`, `trip-checkin`, `trip-upcoming`, `trip-mail` and `trip-summary` (CHECK `notification_sends_kind_check`) |
-| `item_id` | `UUID` | The task. `NULL` for the summary. No foreign key: a task can be deleted after its send |
-| `for_date` | `DATE NOT NULL` | The UK day the send belongs to (for `routine-task`, the day the event was queued) |
+| `item_id` | `UUID` | The task; for `trip-booking` and `trip-checkin` the booking, for `trip-upcoming` the trip, for `trip-mail` the `trip_mail_log` row. `NULL` for the summary and `trip-summary`. No foreign key: an item can be deleted after its send |
+| `for_date` | `DATE NOT NULL` | The local day the send belongs to, in the zone the owner is in (Europe/London unless a trip is in progress, #731; RUNBOOK §16); for `routine-task`, the day the event was queued; for `trip-booking` and `trip-checkin`, the UTC date of the reminder's moment, so a booking moved to another day is reminded again |
 | `state` | `TEXT NOT NULL` | `queued` (an event waiting for the summary time), `claimed` (being sent, or cut off by a crash: never retried), `sent`, `failed` (no device took it: re-claimed on a later tick, 3 attempts in all) or `skipped` (switched off, empty, or no devices: final) |
 | `attempts` | `INT NOT NULL DEFAULT 0` | Claims so far |
 | `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |

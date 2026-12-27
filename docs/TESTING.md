@@ -333,9 +333,10 @@ The regression run checks `GET /api/push/devices without auth returns 401` (dev 
 ```bash
 # Inside the backend container, with DEPLOY_ENV=dev as on the dev server (the dev defaults are tested both ways)
 # Message shapes, UK clock, the 4-hour catch-up, retries, the summary carrying held events
-npx vitest run tests/utils/reminders.test.js            # expect: 19 passed
-# The every-minute tick: overlap guard, one failing half doesn't stop the other, quiet ticks log at debug
-npx vitest run tests/utils/remindersJob.test.js         # expect: 8 passed
+npx vitest run tests/utils/reminders.test.js            # expect: 24 passed
+# The every-minute tick: overlap guard, one failing half doesn't stop the other, quiet ticks log at debug,
+# the zone asked once per tick and passed to every sender (#731)
+npx vitest run tests/utils/remindersJob.test.js         # expect: 12 passed
 # Routines queue a "routine-task" event per task they make; a failed queue never fails the run
 npx vitest run tests/utils/routinesJob.test.js          # expect: 15 passed
 # The deploy push: title per verdict, counts only (no problem lines, test names or secrets), every reason
@@ -344,12 +345,46 @@ npx vitest run tests/utils/deployReportPush.test.js     # expect: 17 passed
 npx vitest run tests/scripts/send-deploy-push.test.js   # expect: 4 passed
 # Real PostgreSQL: notification_sends claimed exactly once (two ticks, a crash-left claim, 3 attempts),
 # catch-up windows, the summary and its events, routine copies, the deploy push's settings read
-npx vitest run --config vitest.db.config.js tests/db/reminders.db.test.js   # expect: 30 passed
+npx vitest run --config vitest.db.config.js tests/db/reminders.db.test.js   # expect: 34 passed
 # Reminder text on task and routine rows (Workspace workflow)
 node --test scripts/tests/test-workspace-format.mjs
 ```
 
 `tests/db/push.db.test.js`, `tasks.db`, `routines.db` and `schema.db` cover the new settings keys, `reminder_time` and migration 010 (applied twice). Admin E2E I18 (below) covers the editors and the switches.
+
+### Trip tests (#731)
+
+Trips are admin only, so every check is about the owner's data staying private (never public, in search, in the service worker cache, in a log line or in a push beyond title, local time and place name) and about times staying right across zones. **No test sends a real push.**
+
+```bash
+# Inside the backend container, with DEPLOY_ENV=dev as on the dev server
+# Trip and booking bodies: types, local times, IANA zones, places, per-type details, unknown keys refused
+npx vitest run tests/utils/tripSchemas.test.js          # expect: 37 passed
+# Local wall-clock time plus zone: formatting, the zone label when it differs from the current zone, bad input
+npx vitest run tests/utils/tripTime.test.js             # expect: 13 passed
+# /api/trips (mocked DB): limiter before auth, 401 without a login, no-store reads, bad ids 400,
+# audit rows with ids and the booking type only, accept rules (409 when confirmed or unfiled)
+npx vitest run tests/routes/trips.test.js               # expect: 47 passed
+# currentZone: never throws, Europe/London on a DB error or an unknown zone, logs a change once
+npx vitest run tests/utils/tripZone.test.js             # expect: 6 passed
+# Trip push messages: title, local time and place only (never reference, address or notes), tap URLs
+npx vitest run tests/utils/tripReminders.test.js        # expect: 14 passed
+# Real PostgreSQL: trips and bookings end to end, cascade delete, drafts, migration 011
+npx vitest run --config vitest.db.config.js tests/db/trips.db.test.js            # expect: 24 passed
+# Real PostgreSQL: which zone wins (booking started, ended, first booking, default; drafts never count)
+npx vitest run --config vitest.db.config.js tests/db/tripZone.db.test.js         # expect: 14 passed
+# Real PostgreSQL: booking and check-in reminders exactly once, lead times, switches, a missed tick
+# sends late but never after the start, summary lines, trip-upcoming once per local date
+npx vitest run --config vitest.db.config.js tests/db/tripReminders.db.test.js    # expect: 29 passed
+# Trip pages' text, local times and timeline grouping (Workspace workflow, Node 22 or later)
+node --test scripts/tests/test-trips-format.mjs   # expect: pass 6, fail 0
+# Lead times shown in hours or days and saved in minutes (PWA workflow)
+node --test scripts/tests/test-push-client.mjs    # expect: pass 8, fail 0
+```
+
+`tests/routes/push.test.js`, `tests/db/push.db.test.js` cover the nine trip settings (defaults on prod and dev, ranges, refusals); `tests/utils/reminders.test.js`, `remindersJob.test.js` and `tests/db/reminders.db.test.js` cover the morning summary and task reminders following the current zone, and the summary carrying the trip lines (a trip failure never costs the task summary); `tests/db/schema.db.test.js` covers migration 011. Admin E2E I20 (below) drives the Trips pages and the trip settings in a browser, and the admin CSP E2E's Interaction 4 checks the Trips pages and the trip map's tiles.
+
+`scripts/tests/Test-PR731A.ps1` (#731 part A) checks the deployed site from Windows with `curl.exe`, GET only (nothing is created, changed or pushed): `/api/trips` (list, one trip, a write) is 401 without a login, and `/admin/trips.html` and `/admin/trip.html` are 200 with the CSP header; with `-Token`, `GET /api/trips` is 200 with `Cache-Control: no-store` and `trips` and `drafts` lists, a bad id is 400, and `GET /api/push/settings` has the five trip switches as booleans and the four lead times in range. It prints counts only, never trip names. Expect `Passed: 7  Failed: 0` without `-Token`, `Passed: 20  Failed: 0` with it.
 
 ### Workspace tests (#548, #550, #551, #552)
 
@@ -358,10 +393,13 @@ The main backend tests fake the database, so they can't check ordering, dates or
 ```bash
 # Tables and API on a throwaway PostgreSQL. Needs its server programs, and `npm ci` in backend/.
 # Never uses a real site database.
-bash scripts/tests/test-workspace-db.sh            # expect: 14 test files passed, 0 failed
+bash scripts/tests/test-workspace-db.sh            # expect: 21 test files passed, 0 failed (every file in backend/tests/db, trips included)
 
 # Text and grouping used by the Workspace pages. Needs Node 22 or later.
 node --test scripts/tests/test-workspace-format.mjs   # expect: pass 14, fail 0
+
+# Trip pages' text and timeline grouping (#731). Needs Node 22 or later.
+node --test scripts/tests/test-trips-format.mjs       # expect: pass 6, fail 0
 
 # Markdown rendering in Chromium (#707): needs `npx playwright install chromium` in
 # backend/ and the repo served at NGINX_URL (the workflow uses python3 -m http.server).
@@ -567,13 +605,16 @@ Loads `/admin/` as an authenticated session (admin JWT minted from `JWT_SECRET` 
 | 1 | Admin page load — all static resources | self (+ Google Fonts) |
 | 2 | Nominatim forward geocode (location search button) | `nominatim.openstreetmap.org` |
 | 3 | Nominatim reverse geocode (lat/lng → location name) | `nominatim.openstreetmap.org` |
+| 4 | Trips list and one trip with its map (#731) | `*.tile.openstreetmap.org` (map tiles) |
 
 Any `securitypolicyviolation` event during these interactions fails the check. This is the Nominatim `connect-src` path that was the root cause of the original #330 breakage.
+
+Interaction 4 creates a throwaway trip named **E2E trip CSP**, dated 2099, with one placed booking, through the real API, and deletes it in `finally`. Like the Workspace E2E items, this happens on **every deploy, prod included**; if a run dies before `finally`, the next admin CRUD E2E run's clean-up removes it (it deletes every trip named `E2E trip …`). Being in 2099, it can never cause a reminder.
 
 Machine-parseable summary:
 
 ```text
-[admin-e2e-csp] status=OK interactions=3 violations=0
+[admin-e2e-csp] status=OK interactions=4 violations=0
 ```
 
 ### Admin CRUD E2E (`test-admin-e2e.js`)
@@ -604,6 +645,7 @@ Runs a full authenticated Puppeteer session against the admin panel and exercise
 | I15 | Push notifications (#549) | On its own page and request interception. Logged out, `/admin/settings.html` goes to `/login/?next=%2Fadmin%2Fsettings.html` → the magic link still works: `#token=` and the legacy `?token=` are POSTed in the body (the verify is answered here, never sent) and cleared from the address bar → logged in, `/login/?next=/admin/settings.html` lands on Settings; `?next=//evil.example`, `https://evil.example/`, `%2F%5Cevil.example` and `javascript:alert(1)` land on `/admin/` → the dashboard registers no subscription → Settings shows the push status in **This device** and the **Notifications** card → `GET /api/push/public-key` answers `no-store` → with VAPID keys set, a stub device on `push.invalid` is subscribed through the real API, listed by its hash (neither endpoint nor key in the page) and removed through the UI; without keys these two record "push not configured" → **Send test** is always answered here ("Sent to 1 device, 1 failed"; a hostile label stays text) → the **Login alerts** switch shows the saved value and a change sends exactly `{ loginAlerts }` (answered here), then the real value is put back → Activity shows a blocked request's `submitted <full address>` as text, never markup → no console errors. Clean-up deletes the stub device |
 | I17 | Header home link (#714) | On `/admin/posts.html` and `/admin/workspace/notes.html`: "A|K" and "Andy | Keys" link to `/`, only "A|K" is in the tab order (the name's copy has `tabindex="-1"` and `aria-hidden`) → the menu button's `A|K` is not inside a link → the first Tab reaches the logo with a visible `:focus-visible` ring and a pointer cursor → Enter on it goes to the public homepage |
 | I18 | Reminders and notification switches (#549 part 3) | On its own page and request interception, logged in. A task due in 2099 saved with a **Reminder time** shows "Reminder 09:15" on its row and the API has `09:15`; clearing the time in the edit form saves `null` → a routine saved with a reminder time shows "Reminder 07:00" → Settings → Notifications shows every control with its saved value → flipping Task reminders sends exactly `{ taskReminders }` (answered here) → a switch is locked while its save is in flight, so a quick second flip can't be lost → a refused save puts the switch back with the reason → typing the summary time part by part, as desktop Chrome/Edge do (`change` at 01:00, 12:00, 12:45 while focused), saves nothing and keeps the box focused and enabled; leaving the box sends one `{ summaryTime: "12:45" }` (answered here) → on dev only, **Deploy results** is saved for real, survives a reload, and is put back in `finally`; on prod its save is answered here and no settings request from the page reaches the server → no console errors. Clean-up deletes its task and routine, so no reminder can fire |
+| I20 | Trips (#731) | On its own page, logged in; map tiles and Nominatim are answered by the test (never sent to OpenStreetMap). The trip is dated 2099, so no reminder can fire. (a) **New trip** on `/admin/trips.html` makes "E2E trip I20" and opens its own page with its dates → (b) a flight Heathrow 22:00 (Europe/London) → JFK 01:10 (America/New_York), places picked through the (answered) Nominatim search, is saved in both zones with both map points, and a stay at a London hotel → (c) the timeline puts the stay first and the flight under its own day heading, showing 22:00 and arriving 01:10 with a zone label; each placed address has a `geo:` link and OpenStreetMap directions, never Google → (d) editing the seat sends only `details` → (e) a booking whose title is markup shows as text and its script never runs → (f) the map has one marker per placed booking → (g) the delete question names the trip and its 3 bookings, and the trip is gone from the Trips page (`GET` answers 404) → (h) Settings → Notifications shows the **Trips** group with every saved trip setting (lead times in hours or days); setting the flight lead to 2 hours (4 if already 2) sends exactly `{ tripFlightLeadMin: 120 }` (or 240). On dev the save is real and the old value is put back in `finally`; on prod it is answered here → (i) no console errors. `finally` and the suite's clean-up delete every trip named `E2E trip …` |
 
 Test records are prefixed `[E2E]` (tags included) and cleaned up through the API at the start and end of each run. Cleanup is also attempted on failure to avoid data pollution.
 
@@ -705,7 +747,7 @@ Every deploy ends with a structured report block that collects all `[deploy:*]` 
 ║  [deploy:error-logger-contracts] suite=frontend status=ok tests=10 pas…    ║
 ║  [deploy:csp-violations] suite=frontend status=ok pages=6 violations=0     ║
 ║  [deploy:admin-e2e] suite=frontend status=ok tests=5 passed=5 failed=0      ║
-║  [deploy:admin-e2e-csp] suite=frontend status=ok interactions=3 violat…    ║
+║  [deploy:admin-e2e-csp] suite=frontend status=ok interactions=4 violat…    ║
 ║  [deploy:regression] suite=regression status=ok tests=13 passed=13 fai…    ║
 ║  [deploy:summary] status=ok env=dev branch=feat/x sha=def5678              ║
 ╚════════════════════════════════════════════════════════════════════════════╝

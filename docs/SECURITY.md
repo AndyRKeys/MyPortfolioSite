@@ -129,6 +129,7 @@ Every other protected route refuses both scopes with 403: deploys (for `test-run
 | `/api/deploy/*` | Yes | Admin JWT or a `deploy-webhook` service token |
 | `/api/dev/seed`, `/api/dev/seed/older-copies` | Yes | **Dev only (#616):** 404 for every request unless `DEPLOY_ENV=dev`, checked on each request before the login. Adds, counts and removes sample data. `Cache-Control: no-store` |
 | `/api/workspace/*` | Yes | Admin Workspace: tasks, notes, snippets, bookmarks, routines, tags, summary. Rate limited, `Cache-Control: no-store`, never in `/api/search`. Bookmark links must be `http:` or `https:` (400 otherwise) and are never fetched by the server (#551). Routines (#552) also have `POST /api/workspace/routines/:id/run-now`; the daily routines job makes tasks with no request and audits each as `workspace.routine.task` with actor `routines-job` (titles only, never details) |
+| `/api/trips/*` | Yes | Admin Trips (#731): trips, bookings, drafts and accept. Rate limited, `Cache-Control: no-store`, never in `/api/search`, never cached by the service worker. See Trips below |
 | `GET /api/audit` | Yes | Admin activity log |
 | `GET /api/search`, `GET /api/github/activity` | No | Published content; public GitHub activity |
 | `POST /api/stats/visit` | No | Records a page visit |
@@ -222,6 +223,7 @@ The following routes are rate-limited using the `rate_limits` table (DB-backed �
 | `/api/dev/seed` (dev only) | 20/min |
 | `/api/debug` reports and error list | 50/min |
 | `/api/stats`, `/api/search`, `/api/health` | 60/min each |
+| `/api/trips` | 300 per 15 min |
 
 Limits live in `backend/utils/constants.js`. Each limiter is built with `rateLimit(rateLimiterOptions({...}))` from `backend/middleware/rateLimiter.js` and must come before the auth middleware. A logged-in admin is exempt, except on the email, passkey and health routes. Service tokens are never exempt (#615). If the database is unavailable, requests are allowed and the error is logged.
 
@@ -274,11 +276,26 @@ The owner's phones and computers can get push notifications (login alerts now; t
 - **API:** every `/api/push/*` route needs the admin JWT, is rate limited (30 a minute) and `no-store`; changes are audited (`push.subscribed`, `push.unsubscribed`, `push.device_removed`, `push.test`, `push.settings_updated`) with the label and host only.
 - **CSP:** no change. The admin page talks only to `/api/push/*` (same origin); the browser itself talks to its push service.
 - **Reminders and the morning summary (part 3):** task and routine titles go inside the encrypted push payload only; logs (`[reminders] …`) carry the kind and a count, never a title or task id beyond the routine job's existing `taskId`. `notification_sends` stores kind, task id, date and state, no text. The switches go through the same `PUT /api/push/settings` (JWT, rate limited, audited with the changed field names and values only).
+- **Trip reminders (#731):** a trip push carries the booking title, its local time and the place name only (for check-in, the flight number and day), never the booking reference, address or notes, because it shows on the lock screen. `[trip-reminders]` logs carry the kind, a count, the zone and booking ids, never a title or place. See Trips below.
 - **Deploy push (part 3):** `send-deploy-push.js` reads the deploy report on stdin (never on a command line; `test-deploy-no-secret-argv.sh` check 4) and sends only the verdict, environment, branch, short commits and the Vitest/Regression counts: no problem lines, test names, `.env` values or log text. The branch name is cleaned and cut like the email's. Its single output line carries a status, reason and device count.
 
 ### Safe target paths (`?next=` and notification taps)
 
 The login page goes back to the page that sent it there (`/login/?next=/admin/settings.html`, set by the admin's login redirect), and a notification tap opens its payload's page. Both go through one check, `PortfolioSafePath.safeLocalPath` in `resources/js/safe-path.js`, because an unchecked `next` would make the login page an open redirect (a phishing link on our domain that lands on someone else's site after a real login). A target is used only if it is a string of at most 2000 characters that starts with exactly one `/`, has no `\`, no encoded `/` or `\` (`%2f`, `%5c`, any case), no whitespace or control character, isn't the login page itself, and resolves to this site; it keeps its query and fragment. Anything else (`//evil.example`, `https://…`, `/\evil.example`, `javascript:…`, a loop back to `/login/`) gives `/admin/`. Tested in `scripts/tests/test-safe-path.mjs`, `test-sw-push.mjs` and admin E2E I15.
+
+---
+
+## Trips (#731)
+
+The admin Trips area (`/admin/trips.html`, `/admin/trip.html`, `/api/trips/*`) holds the owner's travel plans: dates, places, booking references, addresses and notes. It is the owner's own data, but it says when the house is empty, so it is kept as private as anything on the site.
+
+- **Admin only.** Every `/api/trips` route has the limiter first, then `resolveUser`, `authenticate`; reads are `no-store`. Trip data is never on a public page, never in `/api/search`, and never cached by the service worker: `/api/trips` is not in `PUBLIC_API_ROOTS` in `resources/js/sw-rules.js`, so it is network-only (don't add it).
+- **Ids and SQL.** Ids are checked with `requireUuid()` (400 before the database); every statement is literal and parameterised.
+- **What is logged and audited.** `[trips]` log lines and audit rows (`trips.trip.create|update|delete`, `trips.booking.create|update|delete|accept`) carry ids and the booking `type` only: never titles, references, addresses or notes. The `[trips] Refused` line carries the refusal reason: fixed text, or for `details` the first validation message, which names a field, never its value.
+- **Push payloads.** Title, local time and place name only; never reference, address or notes. A tap opens `/admin/trip.html?id=<trip id>` (or `/admin/trips.html`), behind the login like any admin page.
+- **The zone rule.** Clock-time pushes (the morning summary, task reminders, "trip in N days") follow the zone the owner is in, read from the trips (`utils/tripZone.js`): the latest started confirmed booking of a trip covering today, else its first booking's zone, else Europe/London. Drafts never count, so an email that becomes a draft can't move the owner's clock. On any error or an unknown zone it falls back to Europe/London. `[trip-zone]` lines carry the zone, rule and trip id only.
+- **Map and addresses.** The trip map loads OpenStreetMap tiles, and place search goes to Nominatim, from the owner's browser (already allowed in the CSP for the travel pages); directions links are `geo:` and OpenStreetMap, never Google. Nothing is fetched by the server.
+- **Mail:** the trips forwarding mailbox check is added in part B, with its own rules here.
 
 ---
 
