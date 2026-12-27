@@ -31,7 +31,8 @@
 #                      values; default prod. Dev runs unreviewed branches and shares the queue
 #                      folder, so add it (prod,dev) only while testing the AI Lab on dev.
 #   --startup-prompts  on (default) or off: whether a new AI Lab session (New session button,
-#                      launcher --new) starts with the fixed startup prompts (#660). Written to
+#                      launcher --new) starts with the fixed startup prompts (#660), and whether
+#                      boot and Wake open one such session (#725). Written to
 #                      the config as STARTUP_PROMPTS; a config without it means on.
 #   --no-start         install and enable, but don't start it now
 #   --no-lab           skip the AI Lab daemon, its unit and ~/ai-lab-queue (terminal-only use)

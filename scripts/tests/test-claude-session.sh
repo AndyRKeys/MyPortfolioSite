@@ -43,7 +43,7 @@ case "$1" in
   new-window)
     printf '%s' "${@: -1}" > "$STATE/last_cmd"
     win=""; while [ $# -gt 0 ]; do [ "$1" = -n ] && win="$2"; shift; done
-    [ -n "${TMUX_STUB_FAIL:-}" ] && exit 1
+    [ -n "${TMUX_STUB_FAIL:-}${TMUX_STUB_FAIL_WINDOW:-}" ] && exit 1
     echo "$win" >> "$STATE/windows" ;;
   kill-session)
     name=""; while [ $# -gt 0 ]; do [ "$1" = -t ] && name="${2#=}"; shift; done
@@ -282,8 +282,8 @@ launch --new; rc=$?
 assert "counter can't be saved: still starts, named with date and time, warns" '[ "$rc" -eq 0 ] && name_arg | grep -qE "^ARG<$TODAY [0-9]{2}:[0-9]{2}:[0-9]{2}>$" && grep -q "WARN: .*new-count" "$WORK/err"'
 
 reset
-launch; launch --kill; launch --resume "$RID"; launch --new --validate-only
-assert "wake, kill, resume and --validate-only set no name and use no number" '! grep -q -- "--name" "$STATE/calls" && [ ! -e "$COUNT_FILE" ]'
+launch --startup-prompts off; launch --kill; launch --resume "$RID"; launch --new --validate-only
+assert "wake with prompts off, kill, resume and --validate-only set no name and use no number" '! grep -q -- "--name" "$STATE/calls" && [ ! -e "$COUNT_FILE" ]'
 
 echo "── launcher: startup prompts (#660)"
 
@@ -307,11 +307,11 @@ launch --resume "$RID"; rc=$?
 assert "resume gets no startup prompt" '[ "$rc" -eq 0 ] && ! grep -qE "superpowers|Familiarise" "$STATE/calls" && ! grep -q "startup-prompts" "$WORK/err"'
 reset
 launch; rc=$?
-assert "the main window (wake) gets no startup prompt" '[ "$rc" -eq 0 ] && ! grep -qE "superpowers|Familiarise" "$STATE/calls"'
+assert "the main window's own command gets no startup prompt (its primed conversation is separate, #725)" '[ "$rc" -eq 0 ] && ! new_session_line | grep -qE "superpowers|Familiarise"'
 reset
 touch "$STATE/sessions/claude"; printf 'r-0a1b2c3d\n' > "$STATE/windows"
 launch; rc=$?
-assert "the main window opened into a running session gets no startup prompt" '[ "$rc" -eq 0 ] && grep -q "^tmux new-window" "$STATE/calls" && ! grep -qE "superpowers|Familiarise" "$STATE/calls"'
+assert "same for a main window opened into a running session" '[ "$rc" -eq 0 ] && new_window_line | grep -q -- "-n main " && ! new_window_line | grep -- "-n main " | grep -qE "superpowers|Familiarise"'
 
 reset
 mkdir -p "$WORK/home/.config/claude-session"
@@ -367,6 +367,38 @@ mkdir -p "$WORK/home/.config/claude-session"
 printf 'MODE=remote\nALLOW_ENVS=prod\n' > "$WORK/home/.config/claude-session/config"
 launch --new
 assert "ALLOW_ENVS (the daemon's key) in the shared config no longer warns" '! grep -q "unknown key" "$WORK/err"'
+
+echo "── launcher: auto-start opens a primed conversation (#725)"
+
+primed_line() { new_window_line | grep -E -- "-n n-[0-9]{4}-[0-9]{6} "; }
+reset
+launch; rc=$?
+assert "fresh start: main window, then a named and primed conversation in its own window" '[ "$rc" -eq 0 ] && new_session_line | grep -q -- "-n main " && primed_line | grep -qF -- "--name '\''$TODAY #1'\'' $STARTUP_ARG;"'
+assert "main window doesn't also create an empty session" 'new_session_line | grep -q -- "--spawn same-dir --no-create-session-in-dir;"'
+assert "last log line is the main start and says primed=yes" 'tail -1 "$WORK/err" | grep -q "started session .claude. .*primed=yes"'
+launch; rc=$?
+assert "already running: nothing opened" '[ "$rc" -eq 0 ] && [ "$(grep -c "^tmux new-" "$STATE/calls")" -eq 2 ]'
+
+reset
+touch "$STATE/sessions/claude"; printf 'r-0a1b2c3d\n' > "$STATE/windows"
+launch; rc=$?
+assert "main window reopened in a running session: primed conversation too" '[ "$rc" -eq 0 ] && primed_line | grep -qF "$STARTUP_ARG" && tail -1 "$WORK/err" | grep -q "without its main window .*primed=yes"'
+
+reset; mkdir -p "$WORK/home/other"
+launch --dir "$WORK/home/other" --session work --permission-mode plan
+assert "the primed conversation uses the same session, folder and permission mode" 'primed_line | grep -q -- "-t =work: .*-c $WORK/home/other .*--permission-mode plan --name"'
+
+reset
+launch --startup-prompts off; rc=$?
+assert "startup prompts off: only the main window, which creates its own session as before" '[ "$rc" -eq 0 ] && ! grep -q "^tmux new-window" "$STATE/calls" && new_session_line | grep -q -- "--spawn same-dir;" && tail -1 "$WORK/err" | grep -q "primed=off"'
+
+reset
+launch --mode terminal; rc=$?
+assert "terminal mode: only the main window" '[ "$rc" -eq 0 ] && ! grep -q "^tmux new-window" "$STATE/calls"'
+
+reset
+TMUX_STUB_FAIL_WINDOW=1 launch; rc=$?
+assert "primed conversation can't open: main window stays, exit 0, warns, primed=failed" '[ "$rc" -eq 0 ] && [ -e "$STATE/sessions/claude" ] && grep -q "WARN: .*primed conversation" "$WORK/err" && tail -1 "$WORK/err" | grep -q "primed=failed"'
 
 echo "── launcher: close one window"
 

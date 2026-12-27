@@ -51,6 +51,9 @@
 # sent together as claude's one initial prompt argument ("/superpowers:using-superpowers
 # Familiarise ..."), so the skill loads first and the recap request follows in the same
 # turn, with no timing or typing into tmux. Resume and the main window never get them.
+# Auto-start (#725): when a run opens the main window in remote mode (boot, or Wake), it also
+# runs --new, so one primed and named conversation is ready; the main window then doesn't
+# create its own empty one. Logged as primed=yes, off or failed (main window kept).
 # The text lives only here: the config, environment, flags and the AI Lab daemon can turn
 # it on or off, never change it. Logs say startup-prompts=2 (or off), never the text.
 #
@@ -349,6 +352,7 @@ elif [ -n "$RESUME" ]; then
     detail="resume=$id8"
 elif [ "$MODE" = remote ]; then
     claude_cmd="claude remote-control --permission-mode $PERMISSION_MODE --spawn $SPAWN"
+    if [ "$STARTUP_PROMPTS" = on ]; then claude_cmd="$claude_cmd --no-create-session-in-dir"; fi
     detail="permission-mode=$PERMISSION_MODE spawn=$SPAWN"
 else
     # Claude Code keeps each folder's conversations in ~/.claude/projects/<folder
@@ -416,12 +420,27 @@ if [ -n "$RESUME" ]; then
     exit 0
 fi
 
+# After the main window opens: one primed conversation beside it (#725). Sets primed_detail.
+# A failure is only a warning, because the main window is up and usable.
+open_primed_conversation() {
+    primed_detail="primed=off"
+    if [ "$MODE" != remote ] || [ "$STARTUP_PROMPTS" != on ]; then return 0; fi
+    if bash "${BASH_SOURCE[0]}" --new --session "$SESSION" --dir "$DIR" --mode "$MODE" \
+        --permission-mode "$PERMISSION_MODE" --startup-prompts on; then
+        primed_detail="primed=yes"
+    else
+        primed_detail="primed=failed"
+        log "WARN: the primed conversation did not open in session '$SESSION' — the main window is running; use New session"
+    fi
+}
+
 if [ "$WAKE_INTO_SESSION" -eq 1 ]; then
     if ! tmux new-window -d -t "=$SESSION:" -n main -c "$DIR" bash -lc "$inner"; then
         log "ERROR: tmux could not open the main window in session '$SESSION' (dir=$DIR)"
         exit 4
     fi
-    log "session '$SESSION' was running without its main window — opened it in $DIR mode=$MODE $detail ($claude_cmd)"
+    open_primed_conversation
+    log "session '$SESSION' was running without its main window — opened it in $DIR mode=$MODE $detail $primed_detail ($claude_cmd)"
     exit 0
 fi
 
@@ -435,4 +454,5 @@ if ! tmux new-session -d -s "$SESSION" -n main -c "$DIR" bash -lc "$inner"; then
     exit 4
 fi
 
-log "started session '$SESSION' in $DIR mode=$MODE $detail ($claude_cmd) — attach with: tmux attach -t $SESSION"
+open_primed_conversation
+log "started session '$SESSION' in $DIR mode=$MODE $detail $primed_detail ($claude_cmd) — attach with: tmux attach -t $SESSION"

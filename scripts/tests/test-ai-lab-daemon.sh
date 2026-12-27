@@ -29,7 +29,8 @@ case "$1" in
   list-windows)
     [ -f "$STUB_DIR/session" ] || exit 0
     # a -F format with #{window_id} gets "@<line-1><TAB>name", like tmux's id + name rows
-    if [[ "$*" == *window_id* ]]; then awk '{ printf "@%d\t%s\n", NR-1, $0 }' "$STUB_DIR/windows" 2>/dev/null
+    if [[ "$*" == *pane_pid* ]]; then cat "$STUB_DIR/panes" 2>/dev/null
+    elif [[ "$*" == *window_id* ]]; then awk '{ printf "@%d\t%s\n", NR-1, $0 }' "$STUB_DIR/windows" 2>/dev/null
     else cat "$STUB_DIR/windows" 2>/dev/null; fi
     exit 0 ;;
   *) exit 1 ;;
@@ -194,6 +195,20 @@ write_status
 assert "allow_envs published as a list" 'jq -e ".allow_envs==[\"test\",\"dev\"]" "$S.keep" >/dev/null'
 assert "window_list: id and name per window, in tmux order" 'jq -e ".session.window_list==[{\"id\":\"@0\",\"name\":\"claude\"},{\"id\":\"@1\",\"name\":\"r-aaaaaaaa\"}]" "$S.keep" >/dev/null'
 assert "no session / no remote control: running=false, windows=[], remote_control=false" 'jq -e ".session.running==false and .session.windows==[] and .remote_control==false" "$S" >/dev/null'
+
+# ── Which conversation a window holds (#723): its Claude process is a child of the window's shell
+reset_state
+sleep 60 & KID=$!
+KIDSTART="$(awk '{sub(/.*\) /, ""); print $20}' /proc/$KID/stat)"
+printf 'main\nn-1227-101552\n' > "$STUB/windows"
+printf '@0\t4194303\n@1\t%s\n' "$BASHPID" > "$STUB/panes"
+sess "$KID" "$KID" "$ID2" "$KIDSTART"
+write_status
+assert "window_list: session_id on the window whose shell started that Claude, absent on others" 'jq -e ".session.window_list==[{\"id\":\"@0\",\"name\":\"main\"},{\"id\":\"@1\",\"name\":\"n-1227-101552\",\"session_id\":\"$ID2\"}]" "$S" >/dev/null'
+kill "$KID"; wait "$KID" 2>/dev/null
+write_status
+assert "window_list: no session_id once that Claude has exited" 'jq -e "[.session.window_list[]|has(\"session_id\")]|any|not" "$S" >/dev/null'
+rm -f "$SD"/*
 
 echo "── process_trigger"
 # name json; a JSON object with no env gets env=test, like a real trigger always carries one.
