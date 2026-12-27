@@ -113,7 +113,7 @@ MyPortfolioSite/
 backend/
 ├── server.js               ← Startup: env validation, migrations, listen, shutdown
 ├── app.js                  ← Express app: middleware and route registration
-├── scheduler.js            ← Nightly AI blog drafts (switch and time in app_settings, #605; commits from origin/dev via utils/aiDraftsCommits.js, #682; Draft now button and real Day N numbers, #696); also registers the Workspace routines job (utils/routinesJob.js, #552)
+├── scheduler.js            ← Nightly AI blog drafts (switch and time in app_settings, #605; commits from origin/dev via utils/aiDraftsCommits.js, #682; Draft now button and real Day N numbers, #696); also registers the Workspace routines job (utils/routinesJob.js, #552) and the every-minute push reminders tick (utils/remindersJob.js, #549)
 ├── routes/
 │   ├── auth.js             ← WebAuthn, JWT, magic links (complex)
 │   ├── posts.js            ← Blog CRUD
@@ -140,7 +140,9 @@ backend/
 │   └── migrations/         ← Numbered SQL migrations
 ├── utils/                  ← Logger, email, audit, deploy queue, constants, etc.
 │   ├── securityAlerts.js   ← Login security alerts (#684): decisions, flood control, webhook → email
-│   └── webhookUrl.js       ← SECURITY_WEBHOOK_URL rule (https, or http for a LAN host)
+│   ├── webhookUrl.js       ← SECURITY_WEBHOOK_URL rule (https, or http for a LAN host)
+│   ├── reminders.js        ← Task reminders, the morning summary and held events (#549), each sent once via notification_sends
+│   └── deployReportPush.js ← The deploy result push (#549), run by scripts/send-deploy-push.js after the deploy email
 ├── tests/                  ← Vitest suite and Playwright specs (tests/e2e/)
 ├── package.json            ← Dependencies and scripts
 └── Dockerfile              ← Docker image definition
@@ -246,6 +248,8 @@ As an example of how the system works end-to-end:
 - `sw.js` (a classic worker) follows the rules in `resources/js/sw-rules.js`: public pages and the public post/travel/AI blog reads are cached for offline, admin pages and anything sent with a login never are. nginx writes the deploy commit into `sw.js`, so each deploy gets a fresh cache. Details: `docs/SECURITY.md` → Service worker cache
 - Push notifications (#549): the admin's Settings page (`resources/js/admin/push.js`, helpers in `resources/js/utils/push.js`) subscribes the browser with the site's VAPID public key and registers it through `/api/push/*` (`backend/routes/push.js`, table `push_subscriptions`). `backend/utils/push.js` checks each endpoint against the push-service allow-list and sends to every device in parallel. `sw.js` loads `resources/js/sw-push.js` to show each push and open its page on a tap, through `resources/js/safe-path.js` (the same check the login page uses for `?next=`)
 - Login alert delivery (#684, #549): `securityAlerts.js` formats an alert once, then sends push (`pushAlert`, behind the Login alerts switch in `app_settings`) and the webhook in parallel; email goes only if neither delivered. The outcome per channel is kept in `app_settings` for the Stats Security row
+- Reminders and the morning summary (#549 part 3): `utils/remindersJob.js` ticks every minute (Europe/London) and calls `utils/reminders.js`. Each send is first claimed in `notification_sends` (`utils/notificationSends.js`, one row per kind, task and day) in one statement, so it goes out at most once however many ticks or backends run; failures retry up to 3 attempts. The routines job queues a `routine-task` event per task it makes, held until the summary time. Switches and the summary time are in `app_settings` (`utils/pushSettings.js`)
+- Deploy results (#549 part 3): the deploy's report step (`scripts/deploy/deploy-lib-report.sh`) runs `backend/scripts/send-deploy-push.js` in the backend container right after the email, with the same report on stdin; it never changes the deploy's result
 - These three root files are single-file mounts in both compose files, like `index.html`
 
 ### How is the admin panel organised?
@@ -297,7 +301,7 @@ Pre-flight checks → rebuild containers → health check
     ↓
 Vitest, browser and regression tests (automatic rollback on failure)
     ↓
-LIVE
+LIVE (or FAILED / ROLLED BACK) → deploy email and deploy push (#689, #549)
 ```
 
 ---

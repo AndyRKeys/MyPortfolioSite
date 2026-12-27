@@ -1,6 +1,6 @@
 // One task in a list. Used by the Tasks page and the dashboard's Due now list.
 import { el } from '../../utils/dom.js';
-import { dueText } from './task-format.js';
+import { dueText, reminderText } from './task-format.js';
 
 const STATE_CLASS = { overdue: 'is-overdue', today: 'is-today' };
 
@@ -8,6 +8,8 @@ function buildMeta(task) {
     const box = el('div', { className: 'task-meta' });
     const due = dueText(task);
     if (due) box.append(el('span', { className: 'task-due', textContent: due }));
+    const reminder = reminderText(task);
+    if (reminder) box.append(el('span', { className: 'task-reminder', textContent: reminder }));
     if (task.priority === 'high') box.append(el('span', { className: 'task-high', textContent: 'High priority' }));
     // Made by a routine (#552): ticking it moves the routine on to its next due date
     if (task.routine_id) {

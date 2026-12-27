@@ -32,6 +32,7 @@ const tasksRateLimit = rateLimit(rateLimiterOptions({
 // DATE into a JavaScript date, which can shift it by a day.
 const SELECT_TASK = `
   SELECT t.id, t.title, t.details, t.priority, to_char(t.due_date, 'YYYY-MM-DD') AS due_date,
+         to_char(t.reminder_time, 'HH24:MI') AS reminder_time,
          t.done, t.completed_at, t.created_at, t.updated_at,
          t.routine_id, (SELECT r.title FROM workspace_routines r WHERE r.id = t.routine_id) AS routine_title,
          CASE WHEN t.done OR t.due_date IS NULL THEN 'none'
@@ -81,11 +82,11 @@ export function findDueTasks(date) {
 // only (utils/devSeed.js, #616): no request schema has is_sample, and a new
 // task is never done through the API.
 export async function insertTask(client, body, { isSample = false, done = false } = {}) {
-  const { title, details, priority = 'normal', due_date, tags = [] } = body;
+  const { title, details, priority = 'normal', due_date, reminder_time, tags = [] } = body;
   const { rows } = await client.query(
-    `INSERT INTO workspace_tasks (title, details, priority, due_date, is_sample, done, completed_at)
-     VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6 THEN now() END) RETURNING id`,
-    [title, details || null, priority, due_date ?? null, isSample, done],
+    `INSERT INTO workspace_tasks (title, details, priority, due_date, reminder_time, is_sample, done, completed_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $7 THEN now() END) RETURNING id`,
+    [title, details || null, priority, due_date ?? null, reminder_time ?? null, isSample, done],
   );
   await setItemTags(client, 'task', rows[0].id, tags, { isSample });
   return rows[0].id;
@@ -136,7 +137,8 @@ router.patch('/:id', tasksRateLimit, resolveUser, authenticate, requireUuid(), v
     const { tags, ...changes } = req.body;
     const result = await withTransaction(async (client) => {
       const { rows } = await client.query(
-        `SELECT title, details, priority, to_char(due_date, 'YYYY-MM-DD') AS due_date, done
+        `SELECT title, details, priority, to_char(due_date, 'YYYY-MM-DD') AS due_date,
+                to_char(reminder_time, 'HH24:MI') AS reminder_time, done
          FROM workspace_tasks WHERE id = $1 FOR UPDATE`,
         [id],
       );
@@ -145,10 +147,10 @@ router.patch('/:id', tasksRateLimit, resolveUser, authenticate, requireUuid(), v
       const after = { ...before, ...changes };
       await client.query(
         `UPDATE workspace_tasks
-         SET title = $2, details = $3, priority = $4, due_date = $5, done = $6, updated_at = now(),
+         SET title = $2, details = $3, priority = $4, due_date = $5, done = $6, reminder_time = $7, updated_at = now(),
              completed_at = CASE WHEN NOT $6 THEN NULL WHEN done THEN completed_at ELSE now() END
          WHERE id = $1`,
-        [id, after.title, after.details || null, after.priority, after.due_date, after.done],
+        [id, after.title, after.details || null, after.priority, after.due_date, after.done, after.reminder_time ?? null],
       );
       if (tags) await setItemTags(client, 'task', id, tags);
       // A routine's task done (#552): the routine moves on in the same transaction

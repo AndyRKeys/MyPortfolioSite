@@ -104,6 +104,24 @@ describe('other input checks', () => {
     expect((await auth(request(app).put('/push/settings')).send({ loginAlerts: true, extra: 1 })).status).toBe(400);
   });
 
+  it('PUT /push/settings refuses a bad time, an empty body and unknown keys', async () => {
+    for (const body of [{ summaryTime: '7:30' }, { summaryTime: '24:00' }, { summaryTime: '12:60' }, {}, { deployResults: 'no' }]) {
+      expect((await auth(request(app).put('/push/settings')).send(body)).status, JSON.stringify(body)).toBe(400);
+    }
+  });
+
+  it('PUT /push/settings saves just the keys sent', async () => {
+    const res = await auth(request(app).put('/push/settings')).send({ deployResults: false });
+    expect(res.status).toBe(200);
+    const saves = mockQuery.mock.calls.filter(([sql]) => /INSERT INTO app_settings/.test(sql));
+    expect(saves).toHaveLength(1);
+    expect(saves[0][1].flat()).toEqual(['push_deploy_results', 'false']);
+  });
+
+  it('PUT /push/settings still takes { loginAlerts } alone (part 2 and E2E I15)', async () => {
+    expect((await auth(request(app).put('/push/settings')).send({ loginAlerts: true })).status).toBe(200);
+  });
+
   it('DELETE /push/devices/:id needs a UUID', async () => {
     expect((await auth(request(app).delete('/push/devices/not-a-uuid'))).status).toBe(400);
   });

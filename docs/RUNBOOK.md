@@ -1080,6 +1080,73 @@ docker compose logs backend --since 1h | grep -E '\[push|\[security-alert\].*cha
 
 **Testing on dev:** dev pushes start with `[dev] ` and dev's Login alerts switch defaults to off, so turn it on in the dev Notifications card first. A blocked login link request (a magic link for any other email) is the quickest real alert to trigger.
 
+#### Reminders, the morning summary and deploy results (#549 part 3)
+
+Part 3 adds more switches to **Settings → Notifications**. Each is saved on its own (`app_settings`, keys `push_*`); until one is saved the default applies:
+
+| Switch | Prod default | Dev default | What it sends |
+| --- | --- | --- | --- |
+| Morning summary, at 07:30 | on | off | One push at the set time (UK time): tasks due today and overdue, the first 3 titles, overdue first |
+| Task reminders | on | off | One push per task that has a **Reminder time**, at that time on its due date |
+| Routine added a task | off | off | Held until the summary time, then in the summary (or its own push if the summary is off) |
+| Task now overdue | off | off | Tasks that were due yesterday and aren't done, at the summary time |
+| Deploy results | on | **on** (owner decision) | One push after every dev and prod deploy: complete, failed or rolled back |
+
+A routine's **Reminder time** is copied to every task it makes. Pausing a routine drops its held events but keeps reminders on tasks it already made (follow-up #716).
+
+**How sending works.** A tick runs every minute (`utils/remindersJob.js`, Europe/London). Each send is claimed once in `notification_sends` (one row per kind, task and day), so a restart, two ticks or a second backend never send twice. A failed send is retried on the next tick, up to 3 attempts in all; a row left `claimed` by a crash is never retried (no double push). **Catch-up:** a task reminder whose time passed while the backend was down is still sent later the same UK day; the summary and events are sent up to 4 hours after the summary time, the same day, and are skipped after that. Nothing is sent on a day with nothing to say. Titles are inside the encrypted push only; logs carry kinds and counts.
+
+**Reading the logs:**
+
+```bash
+docker compose logs backend --since 1h | grep -E '\[reminders|\[scheduler/routines\] could not queue'
+# [reminders/job] scheduled — every minute, Europe/London          (at startup; missing = no reminders)
+# [reminders] sent — kind=task-reminder count=1
+# [reminders] sent — kind=morning-summary count=3                  (the summary plus the events it carried)
+# [reminders] failed — kind=task-reminder count=1 reason=no-device-took-it   (retried next minute, 3 attempts)
+# [reminders] skipped — kind=morning-summary count=0 reason=empty dropped=0
+# [reminders/job] tick failed | tick skipped — the previous tick is still going
+```
+
+Quiet ticks log at `debug` only (`LOG_LEVEL=debug` shows `[reminders] tick — due=… sent=… summary=…`).
+
+**What was sent today, and why not** (state `queued` = held event, `claimed` = in flight or crashed mid-send, `sent`, `failed` = retrying while attempts < 3, `skipped` = switched off, nothing to send or no devices):
+
+```bash
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT kind, for_date, state, attempts, updated_at FROM notification_sends ORDER BY updated_at DESC LIMIT 20;"'
+```
+
+To send today's summary again (for testing), delete its row: `DELETE FROM notification_sends WHERE kind = 'morning-summary' AND for_date = CURRENT_DATE;` and it goes out on the next tick if still within 4 hours of the summary time.
+
+**Deploy results.** Right after the deploy email, the deploy runs `backend/scripts/send-deploy-push.js` inside the backend container with the same report on stdin (never on a command line), limited to 30 s (`DEPLOY_REPORT_PUSH_TIMEOUT`). The push says `Deploy COMPLETE|FAILED|ROLLED BACK — dev|prod`, the branch and commit (or `ROLLED BACK a → b`) and the Vitest/Regression counts only: no problem lines, test names or secrets. Tapping it opens the Deploy page. It never fails or slows the deploy. The deploy log carries one line:
+
+```bash
+grep 'deploy:report-push' ~/logs/dev-deploy.log | tail -3     # prod: ~/logs/prod-deploy.log
+# [deploy:report-push] step=N status=sent reason=sent devices=1 verdict=COMPLETE
+```
+
+| `reason` | Meaning |
+| --- | --- |
+| `sent` | Delivered to `devices` devices |
+| `off` | The Deploy results switch is off |
+| `no-devices` | No device has notifications enabled |
+| `unset` / `invalid` | VAPID keys not set / half set or malformed (see above) |
+| `all-failed` | Every device refused; see the `[push]` lines and the device list |
+| `db` | The database couldn't be read (for example it is down after a failed deploy) |
+| `timeout` | No answer within the time limit |
+| `bad-report` / `error` | The report couldn't be read / unexpected error (see the backend output in the deploy log) |
+| `dry-run` / `no-backend` | Not attempted: a dry run, or no backend container was running |
+| `no-status-line` | The backend predates part 3 (a rollback to an older release); the email still went |
+
+When a deploy fails so early that the backend never started, `no-backend` or `db` is expected: the email is the record then.
+
+**Testing on dev and the phone:**
+
+1. On the phone, enable notifications on the **dev** app (AK dev) if not already, and check **Settings → Notifications → Deploy results** is on (it is by default on dev).
+2. Deploy dev from the admin Deploy page. When it finishes, the phone shows `[dev] Deploy COMPLETE — dev` with the branch and counts. The log line above shows `status=sent`.
+3. Reminders: turn on **Task reminders**, then in Workspace → Tasks give a task today's due date and a **Reminder time** two minutes ahead. Within a minute of that time the phone shows `[dev] <task title>` with the task's details (or "Due today"); tapping opens Tasks. The `notification_sends` query shows a `task-reminder` row `sent`.
+4. Morning summary: turn it on and set the time a minute or two ahead; with tasks due today the phone shows `[dev] Morning summary` ("2 tasks today, 1 overdue" and the first titles). Only one summary is sent per day: delete its row (above) to see it again.
+
 ---
 
 ## When Something Is Broken

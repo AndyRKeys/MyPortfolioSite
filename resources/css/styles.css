@@ -565,13 +565,34 @@ ul.nav {
 
 /* Notifications (#549): Settings → This device push buttons and the Notifications card */
 .device-section .form-actions button[hidden] { display: none; }
-.push-switch { display: flex; align-items: center; gap: 0.5rem; font-weight: 500; }
-.push-device-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; padding: 0.6rem 0; border-bottom: 1px solid var(--color-border); }
+.push-group { margin: 1.5rem 0 0.25rem; font-size: 1rem; font-weight: 600; color: var(--color-text-secondary); }
+/* One setting per row: name over its hint, the control on the right */
+.push-setting { display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: 1.25rem; padding: 0.75rem 0; border-bottom: 1px solid var(--color-border); }
+.push-setting:has(+ .push-group), .push-setting:has(+ #notifications-message) { border-bottom: 0; }
+.push-setting label { align-self: end; margin: 0; font-weight: 500; cursor: pointer; }
+.push-setting .hint { grid-column: 1; align-self: start; margin: 0.15rem 0 0; line-height: 1.4; color: var(--color-text-secondary); }
+.push-setting input { grid-column: 2; grid-row: 1 / span 2; margin: 0; }
+.push-setting input.push-time { width: auto; padding: 0.4rem 0.6rem; }
+[data-theme="dark"] .push-time { color-scheme: dark; }
+#notifications-message { margin: 0.25rem 0 0; }
+#notifications-message + .saved-list-title { margin-top: 0.25rem; }
+/* A checkbox drawn as a switch */
+.push-setting input.push-switch { appearance: none; position: relative; width: 2.75rem; height: 1.5rem; border-radius: 1rem; background: var(--color-text-muted); cursor: pointer; transition: background 0.15s; }
+.push-switch::before { content: ''; position: absolute; top: 0.1875rem; left: 0.1875rem; width: 1.125rem; height: 1.125rem; border-radius: 50%; background: #fff; transition: transform 0.15s; }
+.push-setting input.push-switch:checked { background: var(--color-button); }
+.push-switch:checked::before { transform: translateX(1.25rem); }
+.push-switch:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.push-switch:disabled { opacity: 0.6; cursor: progress; }
+/* Devices: details under the name, Remove on the right */
+.push-device-row { display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: 1.25rem; padding: 0.75rem 0; border-bottom: 1px solid var(--color-border); }
 .push-device-label { font-weight: 500; }
 .push-device-this { margin-left: 0.4rem; padding: 0.1rem 0.45rem; border-radius: 4px; font-size: 0.75rem; background: rgba(39, 174, 96, 0.15); color: #27ae60; }
-.push-device-meta { flex: 1; color: var(--color-text-secondary); font-size: 0.85rem; }
+.push-device-meta { grid-column: 1; color: var(--color-text-secondary); font-size: 0.85rem; line-height: 1.4; }
+.push-device-remove { grid-column: 2; grid-row: 1 / span 2; }
 .push-test-actions { margin-top: 1rem; }
 .push-test-result { min-height: 1.25em; margin-top: 0.5rem; font-size: 0.9rem; }
+/* Reminder times in Workspace lists (#549 part 3) */
+.task-reminder, .routine-reminder { white-space: nowrap; }
 
 .saved-list-title {
     font-size: 1rem;

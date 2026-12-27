@@ -273,6 +273,8 @@ The owner's phones and computers can get push notifications (login alerts now; t
 - **Logging out keeps the device:** a phone should still get login alerts while logged out. Push stops only through **Disable** on the device or **Remove** in the list (or a `404`/`410` from the push service).
 - **API:** every `/api/push/*` route needs the admin JWT, is rate limited (30 a minute) and `no-store`; changes are audited (`push.subscribed`, `push.unsubscribed`, `push.device_removed`, `push.test`, `push.settings_updated`) with the label and host only.
 - **CSP:** no change. The admin page talks only to `/api/push/*` (same origin); the browser itself talks to its push service.
+- **Reminders and the morning summary (part 3):** task and routine titles go inside the encrypted push payload only; logs (`[reminders] …`) carry the kind and a count, never a title or task id beyond the routine job's existing `taskId`. `notification_sends` stores kind, task id, date and state, no text. The switches go through the same `PUT /api/push/settings` (JWT, rate limited, audited with the changed field names and values only).
+- **Deploy push (part 3):** `send-deploy-push.js` reads the deploy report on stdin (never on a command line; `test-deploy-no-secret-argv.sh` check 4) and sends only the verdict, environment, branch, short commits and the Vitest/Regression counts: no problem lines, test names, `.env` values or log text. The branch name is cleaned and cut like the email's. Its single output line carries a status, reason and device count.
 
 ### Safe target paths (`?next=` and notification taps)
 

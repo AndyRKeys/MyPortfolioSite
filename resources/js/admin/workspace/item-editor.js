@@ -8,7 +8,7 @@ import { buildTagInput } from './tag-input.js';
 import { formatDay } from './task-format.js';
 
 // field: { key, label, multiline?, rows?, maxlength, required?, code?, inputmode?, placeholder?, hint?,
-//          type?: 'number' | 'date' | 'select', min?, max?, blank? (what an empty number box sends; else null),
+//          type?: 'number' | 'date' | 'time' | 'select', min?, max?, blank? (what an empty number box sends; else null),
 //          options?: [{ value, label }],
 //          default? (a value, or a function giving one, for a new item) }
 function buildInput(field) {
@@ -25,6 +25,7 @@ function buildInput(field) {
         return input;
     }
     if (field.type === 'date') return el('input', { type: 'date' });
+    if (field.type === 'time') return el('input', { type: 'time' });
     return el('input', { type: 'text', autocomplete: 'off' });
 }
 
@@ -78,6 +79,7 @@ export function buildItemEditor(item, config, { existingTags, onSaved, onDeleted
     function readField(f) {
         const value = inputs[f.key].value;
         if (f.type === 'number') return value.trim() === '' ? (f.blank ?? null) : Number(value);
+        if (f.type === 'time') return value ? value.slice(0, 5) : null;   // HH:MM, or none (#549)
         return f.code ? value : value.trim();
     }
     const read = () => ({
