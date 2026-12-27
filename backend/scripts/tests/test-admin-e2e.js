@@ -108,10 +108,16 @@ function interact(label, ok, detail = '') {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-// Flip a notification switch and wait for the save it sends. The locator waits
-// for the switch to stop moving first, so a layout shift can't make the click
-// miss (a dev deploy of #720 rolled back on a switch click that sent nothing).
-// Returns what the page saw, for the failure message.
+// Click a switch after centring it on screen. Puppeteer only scrolls to an
+// element that is outside the window, so a switch hidden under the sticky menu
+// counts as visible and the click lands on the menu (rolled back #720 twice).
+async function clickCentred(page, selector) {
+  await page.$eval(selector, (el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  await page.locator(selector).setTimeout(8000).click();
+}
+
+// Flip a notification switch and wait for the save it sends. Returns what the
+// page saw, for the failure message.
 async function flipSwitch(page, selector) {
   await page.evaluate(() => {
     window.__switchEvents = [];
@@ -123,7 +129,7 @@ async function flipSwitch(page, selector) {
   });
   const sent = page.waitForRequest((r) => r.method() === 'PUT' && r.url().includes('/api/push/settings'), { timeout: 8000 })
     .then(() => true, () => false);
-  await page.locator(selector).setTimeout(8000).click();
+  await clickCentred(page, selector);
   const requestSent = await sent;
   await page.waitForFunction((sel) => !document.querySelector(sel).disabled, { timeout: 8000 }, selector).catch(() => {});
   return { requestSent, events: await page.evaluate(() => window.__switchEvents) };
@@ -2907,7 +2913,7 @@ try {
       const overdue = '#push-overdue-events';
       const switchState = () => remPage.$eval(overdue, (el) => ({ checked: el.checked, disabled: el.disabled }));
       const atStart = await switchState();
-      await remPage.locator(overdue).click();
+      await clickCentred(remPage, overdue);
       for (let i = 0; i < 40 && held.length === 0; i++) await new Promise((r) => setTimeout(r, 50));
       const inFlight = await switchState();
       await remPage.click(overdue);   // the second quick flip
@@ -2923,7 +2929,7 @@ try {
       // A refused save: the switch goes back to the saved value, with the reason shown
       const errorsBefore = remErrors.length;
       holdSettings = (req) => req.respond({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'E2E refused save' }) });
-      await remPage.locator(overdue).click();
+      await clickCentred(remPage, overdue);
       await remPage.waitForFunction(() => /E2E refused save/.test(document.getElementById('notifications-message')?.textContent || ''), { timeout: 8000 }).catch(() => {});
       const refused = await remPage.evaluate((sel) => ({ checked: document.querySelector(sel).checked, disabled: document.querySelector(sel).disabled,
         message: document.getElementById('notifications-message').textContent }), overdue);
@@ -2945,7 +2951,7 @@ try {
           settingsPuts.length === before + 1 && settingsPuts[before] === JSON.stringify({ deployResults: !realDeploy }), JSON.stringify(settingsPuts));
       } else {
         const realSave = remPage.waitForResponse((r) => r.request().method() === 'PUT' && r.url().includes('/api/push/settings'), { timeout: 10000 });
-        await remPage.locator('#push-deploy-results').click();
+        await clickCentred(remPage, '#push-deploy-results');
         const realRes = await realSave;
         changedDeploy = true;
         await remPage.reload({ waitUntil: 'networkidle0', timeout: 20000 });
