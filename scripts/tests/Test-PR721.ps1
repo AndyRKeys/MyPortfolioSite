@@ -62,7 +62,7 @@ $checks = [ordered]@{
     'Server logs: up to 30 days'  = 'Kept for up to 30 days'
     'Login attempts: 90 days'     = 'Kept for 90 days'
     'Rate limiting: about 3 hours'= 'within about 3 hours'
-    'Backups: 7 days'             = 'kept for 7 days'
+    'Backups: up to 8 days'       = 'up to 8 days'
     'Contact form link'           = 'href="/#contact-form-section"'
     'ICO complaint link'          = 'href="https://ico.org.uk/'
     'Last updated date'           = 'Last updated: \d{1,2} \w+ 20\d\d'

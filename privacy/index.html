@@ -65,7 +65,7 @@
                     This is for security: to spot and investigate attacks.
                     Kept for up to 30 days.
                     If an update to the site fails, a few dozen recent log lines, with IP addresses removed,
-                    are kept with that update's log to work out what went wrong.</li>
+                    are kept with that update's log to work out what went wrong, until that log is rotated.</li>
                 <li id="privacy-logins"><strong>Login attempts.</strong>
                     Failed or blocked attempts to log in to the admin area record your IP address,
                     how you tried to log in and why it failed.
@@ -74,7 +74,8 @@
                     This helps protect the admin area from unauthorised access. Kept for 90 days.
                     I also get an alert with the IP address, the browser and a partly hidden email address:
                     as a push notification on my own devices, through my own Home Assistant,
-                    or by email through Microsoft Outlook.</li>
+                    or by email through Microsoft Outlook.
+                    Alerts stay in my email and notifications until I delete them.</li>
                 <li id="privacy-rate-limits"><strong>Rate limiting.</strong>
                     To stop abuse, the site counts requests from each IP address for a short time.
                     The record is deleted within about 3 hours.</li>
@@ -87,7 +88,8 @@
                     with no IP address or name. Kept for 30 days.</li>
                 <li id="privacy-backups"><strong>Backups.</strong>
                     The site's database, including the login attempts above, is backed up every night.
-                    Backups are normally kept for 7 days.</li>
+                    Backups are kept for about a week (up to 8 days),
+                    so records deleted from the site can last that much longer in a backup.</li>
             </ul>
 
             <h3>Other services</h3>

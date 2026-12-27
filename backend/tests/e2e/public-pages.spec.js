@@ -324,7 +324,7 @@ test('/privacy/ loads with no console errors or CSP violations (#717)', async ({
   await expect(page.locator('#privacy-updated')).toContainText(/Last updated: \d{1,2} \w+ 20\d\d/);
   await expect(page.locator('#privacy-server-logs')).toContainText('30 days');
   await expect(page.locator('#privacy-logins')).toContainText('90 days');
-  await expect(page.locator('#privacy-backups')).toContainText('7 days');
+  await expect(page.locator('#privacy-backups')).toContainText('up to 8 days');
   await expect(page.locator('#privacy-contact')).toContainText('does not store them');
   await expect(page.locator('main a[href="/#contact-form-section"]').first()).toBeVisible();
   await expect(page.locator('main a[href^="https://ico.org.uk/"]')).toBeVisible();
