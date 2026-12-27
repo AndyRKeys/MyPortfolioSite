@@ -35,9 +35,15 @@ let lastZone = HOME_ZONE;
 export async function findZone(now, { db = pool } = {}) {
   const { rows } = await db.query(
     `WITH first_booking AS (
+       -- Only trips within a day of today (UTC; no zone is more than 14 h off),
+       -- so an old bad row can't break the zone and the per-minute query
+       -- doesn't grow with history
        SELECT DISTINCT ON (b.trip_id) b.trip_id, b.start_tz
        FROM trip_bookings b
-       WHERE b.status = 'confirmed' AND b.trip_id IS NOT NULL
+       JOIN trips nt ON nt.id = b.trip_id
+       WHERE b.status = 'confirmed'
+         AND nt.end_date >= ($1::timestamptz AT TIME ZONE 'UTC')::date - 1
+         AND nt.start_date <= ($1::timestamptz AT TIME ZONE 'UTC')::date + 1
        ORDER BY b.trip_id, b.start_local AT TIME ZONE b.start_tz, b.id
      )
      SELECT t.id AS trip_id,

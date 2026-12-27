@@ -122,6 +122,14 @@ describe('currentZone', () => {
     expect(await findZone(at('2027-06-03T00:00:00Z'), { db: pool })).toEqual({ zone: 'Asia/Tokyo', rule: 'booking-started', tripId: tokyo });
   });
 
+  it('an old trip with a hand-inserted bad zone never affects a current trip', async () => {
+    const old = await addTrip('2025-03-01', '2025-03-05');
+    await addBooking(old, { startLocal: '2025-03-01 09:00', startTz: 'Not/AZone' });
+    const tokyo = await addTrip('2027-06-01', '2027-06-08');
+    await addBooking(tokyo, { type: 'stay', startLocal: '2027-06-01 15:00', startTz: 'Asia/Tokyo' });
+    expect(await findZone(at('2027-06-03T00:00:00Z'), { db: pool })).toEqual({ zone: 'Asia/Tokyo', rule: 'booking-started', tripId: tokyo });
+  });
+
   it('a zone PostgreSQL does not know never throws: Europe/London', async () => {
     const trip = await addTrip('2027-06-01', '2027-06-08');
     await addBooking(trip, { startLocal: '2027-06-01 09:00', startTz: 'Not/AZone' });

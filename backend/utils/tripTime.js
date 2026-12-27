@@ -20,6 +20,12 @@ export function isValidZone(zone) {
   }
 }
 
+// A valid zone in the runtime's own spelling ('europe/london' → 'Europe/London'),
+// so one zone is always stored one way. Call after isValidZone.
+export function canonicalZone(zone) {
+  return new Intl.DateTimeFormat('en-GB', { timeZone: zone }).resolvedOptions().timeZone;
+}
+
 // ── Formatting
 
 const LOCAL_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/;

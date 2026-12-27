@@ -1,5 +1,16 @@
 import { describe, it, expect } from 'vitest';
-import { isValidZone, formatLocal } from '../../utils/tripTime.js';
+import { isValidZone, canonicalZone, formatLocal } from '../../utils/tripTime.js';
+
+describe('canonicalZone', () => {
+  it.each([
+    ['europe/london', 'Europe/London'],
+    ['Europe/London', 'Europe/London'],
+    ['AMERICA/NEW_YORK', 'America/New_York'],
+    ['UTC', 'UTC'],
+  ])('%s → %s', (zone, want) => {
+    expect(canonicalZone(zone)).toBe(want);
+  });
+});
 
 describe('isValidZone', () => {
   it.each(['Europe/London', 'Asia/Tokyo', 'UTC'])('accepts %s', zone => {

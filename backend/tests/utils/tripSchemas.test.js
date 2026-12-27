@@ -97,6 +97,17 @@ describe('CreateBookingSchema', () => {
     expect(CreateBookingSchema.safeParse(booking({ title: 'a'.repeat(200) })).success).toBe(true);
   });
 
+  it('saves a zone in its canonical spelling: europe/london becomes Europe/London', () => {
+    const r = CreateBookingSchema.safeParse(booking({
+      start_tz: 'europe/london', end_local: '2027-03-13T09:40', end_tz: 'ASIA/TOKYO',
+    }));
+    expect(r.success).toBe(true);
+    expect(r.data.start_tz).toBe('Europe/London');
+    expect(r.data.end_tz).toBe('Asia/Tokyo');
+    expect(UpdateBookingSchema.parse({ start_tz: 'america/new_york' }).start_tz).toBe('America/New_York');
+    expect(UpdateBookingSchema.parse({ end_local: null, end_tz: null }).end_tz).toBeNull();
+  });
+
   it("rejects 'GMT+1' and an unknown zone", () => {
     expect(CreateBookingSchema.safeParse(booking({ start_tz: 'GMT+1' })).success).toBe(false);
     expect(CreateBookingSchema.safeParse(booking({ start_tz: 'Mars/Base' })).success).toBe(false);

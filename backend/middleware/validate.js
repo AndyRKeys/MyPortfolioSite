@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { isValidZone } from '../utils/tripTime.js';
+import { isValidZone, canonicalZone } from '../utils/tripTime.js';
 import { TRIP_TITLE_MAX, TRIP_NOTES_MAX } from '../utils/constants.js';
 
 /**
@@ -273,8 +273,10 @@ const localDateTime = z.string()
   .regex(/^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$/, 'Must be a local date and time, as YYYY-MM-DDTHH:MM')
   .refine(v => workspaceDate.safeParse(v.slice(0, 10)).success, 'Must be a real date between 2000 and 2099');
 
+// Stored in its canonical spelling, so 'europe/london' is saved as 'Europe/London'
 const tripZone = z.string('Must be a time zone like Europe/London')
-  .refine(isValidZone, 'Must be a time zone like Europe/London');
+  .refine(isValidZone, 'Must be a time zone like Europe/London')
+  .transform(canonicalZone);
 
 const tripTitle = text.trim().min(1, 'Title is required')
   .max(TRIP_TITLE_MAX, `Must be ${TRIP_TITLE_MAX} characters or fewer`);
