@@ -24,6 +24,10 @@ mkdir -p "$STUBS" "$STATE/sessions"
 cat > "$STUBS/tmux" <<'EOF'
 #!/usr/bin/env bash
 echo "tmux $*" >> "$STATE/calls"
+# TMUX_STUB_RUN=1 (#728): really run the main window's command, in the background as tmux would;
+# $STATE/pane.done appears when it has finished. HOME is another folder, as in a tmux server
+# started earlier by someone else: the window must not find its state file through HOME
+run_pane() { ( mkdir -p "$STATE/tmux-home"; HOME="$STATE/tmux-home" bash -c "$1" </dev/null >"$STATE/pane.out" 2>&1; touch "$STATE/pane.done" ) & }
 case "$1" in
   has-session) [ -e "$STATE/sessions/${3#=}" ] ;;
   new-session)
@@ -31,7 +35,8 @@ case "$1" in
     name=""; win=""; while [ $# -gt 0 ]; do [ "$1" = -s ] && name="$2"; [ "$1" = -n ] && win="$2"; shift; done
     if [ -n "${TMUX_STUB_RACE:-}" ]; then touch "$STATE/sessions/$name"; exit 1; fi
     [ -n "${TMUX_STUB_FAIL:-}" ] && exit 1
-    touch "$STATE/sessions/$name"; echo "${win:-bash}" >> "$STATE/windows" ;;
+    touch "$STATE/sessions/$name"; echo "${win:-bash}" >> "$STATE/windows"
+    if [ -n "${TMUX_STUB_RUN:-}" ] && [ "$win" = main ]; then run_pane "$(cat "$STATE/last_cmd")"; fi ;;
   list-windows)
     if [[ "$*" == *window_id* ]]; then awk '{ printf "@%d\t%s\n", NR-1, $0 }' "$STATE/windows" 2>/dev/null
     else cat "$STATE/windows" 2>/dev/null; fi ;;
@@ -44,7 +49,8 @@ case "$1" in
     printf '%s' "${@: -1}" > "$STATE/last_cmd"
     win=""; while [ $# -gt 0 ]; do [ "$1" = -n ] && win="$2"; shift; done
     [ -n "${TMUX_STUB_FAIL:-}${TMUX_STUB_FAIL_WINDOW:-}" ] && exit 1
-    echo "$win" >> "$STATE/windows" ;;
+    echo "$win" >> "$STATE/windows"
+    if [ -n "${TMUX_STUB_RUN:-}" ] && [ "$win" = main ]; then run_pane "$(cat "$STATE/last_cmd")"; fi ;;
   kill-session)
     name=""; while [ $# -gt 0 ]; do [ "$1" = -t ] && name="${2#=}"; shift; done
     [ -n "${TMUX_STUB_FAIL:-}" ] && exit 1
@@ -55,6 +61,16 @@ cat > "$STUBS/claude" <<'EOF'
 #!/usr/bin/env bash
 # Records each argv entry on its own line when replayed by the startup-prompt tests
 if [ -n "${CLAUDE_ARGV_LOG:-}" ]; then printf 'ARG<%s>\n' "$@" > "$CLAUDE_ARGV_LOG"; fi
+# #728: with $STATE/claude_plan, each run takes the next line: "exit N" exits N at once (69 is
+# Remote Control refused), "up" stays running for 4 s (longer than the tests' Wake check)
+if [ -f "$STATE/claude_plan" ]; then
+  echo "$*" >> "$STATE/claude_runs"
+  step=$(head -n1 "$STATE/claude_plan"); sed -i 1d "$STATE/claude_plan"
+  case "$step" in
+    "exit "*) exit "${step#exit }" ;;
+    up) sleep 4; exit 0 ;;
+  esac
+fi
 exit 0
 EOF
 cat > "$STUBS/logger" <<'EOF'
@@ -83,9 +99,11 @@ chmod +x "$STUBS"/*
 export STATE PATH="$STUBS:$PATH"
 # CI runners run under systemd and export INVOCATION_ID; the launcher skips logger then
 unset INVOCATION_ID
+# The Wake check (#728) waits for the main window's state, which only the tests that run the window write
+export CLAUDE_SESSION_WAKE_CHECK_SECONDS=0
 
 reset() {
-    rm -rf "$STATE/sessions" "$STATE/calls" "$STATE/windows" "$WORK/home"
+    rm -rf "$STATE/sessions" "$STATE/calls" "$STATE/windows" "$WORK/home" "$STATE/claude_plan" "$STATE/claude_runs" "$STATE/pane.out" "$STATE/pane.done"
     mkdir -p "$STATE/sessions" "$WORK/home/MyPortfolioSite-dev"
     touch "$STATE/calls"
 }
@@ -412,7 +430,7 @@ assert "close never kills the session or starts anything" '! grep -qE "kill-sess
 reset
 touch "$STATE/sessions/claude"; printf 'claude\n' > "$STATE/windows"
 launch --close-window @0; rc=$?
-assert "close the last window: exit 0, says the session ended" '[ "$rc" -eq 0 ] && grep -q "the last one — session .claude. has ended" "$WORK/err" && grep -q "wait a couple of minutes before Wake" "$WORK/err"'
+assert "close the last window: exit 0, says the session ended" '[ "$rc" -eq 0 ] && grep -q "the last one — session .claude. has ended" "$WORK/err" && grep -q "a Wake soon after reconnects to the Remote Control environment it kept, or says why it can.t (#728)" "$WORK/err"'
 
 reset
 touch "$STATE/sessions/claude"; printf 'claude\n' > "$STATE/windows"
@@ -449,7 +467,7 @@ touch "$STATE/sessions/claude"; echo bash >> "$STATE/windows"
 launch --kill; rc=$?
 assert "kill, session running: exit 0, session removed" '[ "$rc" -eq 0 ] && kill_session_line | grep -q -- "-t =claude" && [ ! -e "$STATE/sessions/claude" ]'
 assert "kill logs what it stopped" 'grep -q "stopped session .claude." "$WORK/err"'
-assert "kill says to wait before Wake (#728)" 'grep -q "wait a couple of minutes before Wake" "$WORK/err"'
+assert "kill says a Wake soon after reconnects or says why not (#728)" 'grep -q "a Wake soon after reconnects to the Remote Control environment it kept, or says why it can.t (#728)" "$WORK/err"'
 assert "kill never starts a new session" '! grep -q new-session "$STATE/calls"'
 
 reset
@@ -513,6 +531,83 @@ assert "outside systemd: also logs via logger" 'grep -q "^logger -t claude-sessi
 reset
 INVOCATION_ID=x launch
 assert "under systemd: no logger (stderr reaches the journal)" '! grep -q "^logger -t claude-session -- started" "$STATE/calls"'
+
+echo "── launcher: Remote Control refused after a stop (#728)"
+
+# The main window's command really runs (TMUX_STUB_RUN) with a scripted claude; the Wake check
+# waits 2 s. pane_wait: until the window's command has finished (its retries included)
+MAIN_STATE="$WORK/home/.local/state/claude-session/main-claude.state"
+pane_wait() { local i=0; while [ ! -e "$STATE/pane.done" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done; }
+run_wake() { TMUX_STUB_RUN=1 CLAUDE_SESSION_WAKE_CHECK_SECONDS=2 launch "$@"; }
+plan() { printf '%s\n' "$@" > "$STATE/claude_plan"; }
+journal() { grep '^logger -t claude-session' "$STATE/calls"; }
+run_line() { sed -n "${1}p" "$STATE/claude_runs"; }
+
+reset; plan up
+run_wake; rc=$?; pane_wait
+assert "normal start: exit 0, Remote Control up on the first try, says so" '[ "$rc" -eq 0 ] && [ "$(wc -l < "$STATE/claude_runs")" -eq 1 ] && tail -1 "$WORK/err" | grep -q "started session .claude. .*remote-control=up primed=yes"'
+assert "normal start: no rc=69 handling, nothing refused in the journal" '! journal | grep -q "refused" && ! grep -q "attempt=" "$WORK/err"'
+assert "normal start: the main window ran claude remote-control with --no-create-session-in-dir" 'run_line 1 | grep -q "^remote-control --permission-mode auto --spawn same-dir --no-create-session-in-dir$"'
+
+reset; plan "exit 69" up
+CLAUDE_SESSION_RC69_DELAYS="5" run_wake; rc=$?; pane_wait
+assert "rc=69, then the kept environment: exit 0, up on attempt 2" '[ "$rc" -eq 0 ] && tail -1 "$WORK/err" | grep -q "remote-control=up attempt=2 (reused the kept environment after rc=69, #728) primed=yes"'
+assert "rc=69: the retry runs at once without --no-create-session-in-dir (it asks to reuse the environment)" 'run_line 2 | grep -q "^remote-control --permission-mode auto --spawn same-dir$"'
+assert "rc=69: the journal says refused, why, and attempt 2/3 with delay 0s" 'journal | grep -q "main window: Remote Control refused (rc=69) in session .claude. — Claude Code still holds .* (#728); retrying at once without --no-create-session-in-dir to reuse it (attempt 2/3, delay 0s)"'
+assert "rc=69: the launcher logs that Remote Control is up on attempt 2" 'grep -q "main window: Remote Control is up in session .claude. on attempt 2 after rc=69" "$WORK/err"'
+
+reset; plan "exit 69" "exit 69"
+CLAUDE_SESSION_RC69_DELAYS="" run_wake; rc=$?; pane_wait
+assert "retries exhausted: Wake fails with exit 5 and says why" '[ "$rc" -eq 5 ] && tail -1 "$WORK/err" | grep -q "ERROR: Remote Control did not start in the main window: still refused (rc=69) after every retry"'
+assert "retries exhausted: the journal says it gave up after 2 attempts" 'journal | grep -q "ERROR: main window: Remote Control still refused (rc=69) in session .claude. after 2 attempts — gave up"'
+assert "retries exhausted: the window logs the final exit and becomes a plain shell" 'journal | grep -q "claude exited in session claude (rc=69, mode=remote)" && grep -q "plain shell now" "$STATE/pane.out" && [ "$(cat "$MAIN_STATE")" = "exited 69" ]'
+assert "retries exhausted: the primed conversation still opens" 'grep -qE "^tmux new-window .* -n n-[0-9]{4}-[0-9]{6} " "$STATE/calls" && tail -1 "$WORK/err" | grep -q "primed=yes"'
+
+reset; plan "exit 69" "exit 69" "exit 69"
+CLAUDE_SESSION_RC69_DELAYS="2" run_wake; rc=$?
+assert "still refused, waiting to retry: Wake fails with exit 5 and says it retries by itself" '[ "$rc" -eq 5 ] && tail -1 "$WORK/err" | grep -q "ERROR: Remote Control did not start in the main window yet: .*(rc=69, #728). It retries by itself (attempt 3 in 2s)"'
+pane_wait
+assert "the delayed retry is logged with attempt and delay, then the give-up" 'journal | grep -q "retrying in 2s (attempt 3/3, delay 2s)" && journal | grep -q "after 3 attempts — gave up"'
+assert "the delayed retry uses the first command again (--no-create-session-in-dir)" 'run_line 3 | grep -q -- "--no-create-session-in-dir$"'
+
+reset; plan "exit 69" up
+CLAUDE_SESSION_RC69_DELAYS="0" run_wake --startup-prompts off; rc=$?; pane_wait
+assert "prompts off (the window already asks to reuse): the retry is the delayed one, attempt 2/2" '[ "$rc" -eq 0 ] && journal | grep -q "retrying in 0s (attempt 2/2, delay 0s)" && ! journal | grep -q "retrying at once" && run_line 2 | grep -q "same-dir$"'
+
+reset; plan "exit 1"
+run_wake; rc=$?; pane_wait
+assert "Remote Control exits at once for another reason: exit 5, says so with its rc" '[ "$rc" -eq 5 ] && tail -1 "$WORK/err" | grep -q "ERROR: Remote Control in the main window exited straight away (rc=1)"'
+assert "another exit code: no rc=69 retry" '[ "$(wc -l < "$STATE/claude_runs")" -eq 1 ] && ! journal | grep -q "refused"'
+
+reset; plan "exit 69" up
+touch "$STATE/sessions/claude"; printf 'r-0a1b2c3d\n' > "$STATE/windows"
+CLAUDE_SESSION_RC69_DELAYS="5" run_wake; rc=$?; pane_wait
+assert "wake into a running session without its main window: rc=69 handled the same way" '[ "$rc" -eq 0 ] && tail -1 "$WORK/err" | grep -q "without its main window — opened it .*remote-control=up attempt=2"'
+
+reset; plan up
+mkdir -p "$(dirname "$MAIN_STATE")"; echo "exited 1" > "$MAIN_STATE"
+run_wake; rc=$?; pane_wait
+assert "a state left by an earlier main window doesn't fail the next Wake" '[ "$rc" -eq 0 ] && tail -1 "$WORK/err" | grep -q "remote-control=up"'
+
+reset
+launch
+assert "the main window hands rc=69 to --main-refused with its checked settings only" 'new_session_line | grep -qF -- "if [ \$rc -eq 69 ]; then CLAUDE_SESSION_MAIN_STATE=" && new_session_line | grep -q -- "--main-refused --session claude --dir .* --mode remote --permission-mode auto --spawn same-dir --startup-prompts on; rc=\$?; fi"'
+assert "Wake check off (0): no wait, says unchecked" 'tail -1 "$WORK/err" | grep -q "remote-control=unchecked"'
+reset; launch --mode terminal
+assert "terminal mode: no state, no rc=69 handling" '! new_session_line | grep -q -- "--main-refused" && ! tail -1 "$WORK/err" | grep -q "remote-control="'
+
+reset; plan "exit 69" "exit 69"
+INVOCATION_ID=x CLAUDE_SESSION_RC69_DELAYS="" launch --main-refused; rc=$?
+assert "--main-refused under systemd still logs to the journal (its stderr is the tmux pane)" '[ "$rc" -eq 69 ] && journal | grep -q "main window: Remote Control refused (rc=69)"'
+
+reset; CLAUDE_SESSION_RC69_DELAYS="soon" launch; rc=$?
+assert "bad CLAUDE_SESSION_RC69_DELAYS: exit 2" '[ "$rc" -eq 2 ] && grep -q "CLAUDE_SESSION_RC69_DELAYS" "$WORK/err" && ! grep -q "^tmux new" "$STATE/calls"'
+reset; CLAUDE_SESSION_WAKE_CHECK_SECONDS="x" launch; rc=$?
+assert "bad CLAUDE_SESSION_WAKE_CHECK_SECONDS: exit 2" '[ "$rc" -eq 2 ] && grep -q "CLAUDE_SESSION_WAKE_CHECK_SECONDS" "$WORK/err"'
+reset; launch --main-refused --new; rc=$?
+assert "--main-refused combined with another action: exit 2" '[ "$rc" -eq 2 ] && grep -q "cannot be combined" "$WORK/err"'
+reset; launch --main-refused --mode terminal; rc=$?
+assert "--main-refused in terminal mode: exit 2" '[ "$rc" -eq 2 ] && grep -q "only for the main window in remote mode" "$WORK/err"'
 
 echo "── installer"
 
