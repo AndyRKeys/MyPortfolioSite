@@ -96,6 +96,9 @@ const clip = (s) => (s.length > MAX_LINE_CHARS ? `${s.slice(0, MAX_LINE_CHARS - 
 const clean = (s) => clip(redactReportLine(oneLine(s)));
 const short = (sha) => oneLine(sha).slice(0, 7) || 'unknown';
 
+// Shared with the deploy push (utils/deployReportPush.js, #549): the same cleaning
+export { clean as cleanReportValue, short as shortSha };
+
 const UK_TIME = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Europe/London', day: 'numeric', month: 'short', year: 'numeric',
   hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZoneName: 'short',

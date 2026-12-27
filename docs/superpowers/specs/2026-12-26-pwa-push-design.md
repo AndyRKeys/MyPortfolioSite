@@ -1,6 +1,6 @@
 # Installable app and push notifications: design (#549)
 
-Date: 2026-12-26. Status: draft for owner approval (builder-check questions answered 2026-12-26). Issue: #549. Builds on #684 (login alerts), #548 (Tasks) and #552 (Routines).
+Date: 2026-12-26. Status: draft for owner approval (builder-check questions answered 2026-12-26). Amended 2026-12-26: deploy results join Part 3 (owner scope change on #549). Issue: #549. Builds on #684 (login alerts), #548 (Tasks) and #552 (Routines).
 
 ## Intent
 
@@ -32,6 +32,7 @@ Long term the owner may move off self-hosting. This doesn't change the no-build 
    - a daily morning summary
    - individual task reminders at an optional time
    - two optional event notifications
+   - a push for every deploy's result, dev and prod (Part 3, owner scope change 2026-12-26)
 7. **One Notifications settings section** controls all of it.
 8. **Works on dev** with dev's own keys, for testing. Dev's certificate is CA-issued now, so phones trust it.
 
@@ -40,7 +41,7 @@ Long term the owner may move off self-hosting. This doesn't change the no-build 
 - Push to public visitors (no "new post" alerts).
 - Background sync or offline editing of admin content.
 - App-store packaging.
-- Deploy, contact-form or health-check notifications. Possible follow-ups, not in v1.
+- Contact-form or health-check notifications. Possible follow-ups, not in v1. (Deploy results were moved into Part 3 by the owner on 2026-12-26.)
 - Notifications from Notes, Snippets or Bookmarks.
 - iOS support.
 
@@ -99,7 +100,7 @@ The owner chose approach 1.
 | D8 | **Public read requests are cached for offline, on an allow-list only.** See Part 1. Nothing with an `Authorization` header and nothing admin is ever cached. |
 | D9 | **The app is for the owner.** `start_url` is `/admin/`. The site never shows visitors an install prompt (suppress `beforeinstallprompt` on public pages); it stays installable from the browser menu (scope `/`, D1). The admin's "Install app" button is the only prompt. |
 | D10 | **The two event notifications wait for the morning summary time.** "Routine added a task" and "Task now overdue" are queued and sent at the summary time, folded into the summary when it's on, or as their own notifications at that time when it's off. No quiet-hours setting. |
-| D6 | **Three PRs, in order:** (1) installable + offline; (2) push, devices, Notifications settings, login alerts over push; (3) reminders (reminder times, morning summary, events). Each is tested on dev on its own. |
+| D6 | **Three PRs, in order:** (1) installable + offline; (2) push, devices, Notifications settings, login alerts over push; (3) reminders (reminder times, morning summary, events) and deploy results. Each is tested on dev on its own. |
 
 ## Design
 
@@ -222,14 +223,26 @@ The owner chose approach 1.
 - **Never notify:** done tasks and paused routines.
 - **Logs:** `[reminders] tick|sent|skipped|failed — kind=… count=…`, never titles.
 
+#### Deploy results (owner scope change, 2026-12-26)
+
+- **A push for every deploy, on dev and prod:** complete, failed or rolled back. Dry runs send nothing, as they send no email.
+- **Content:** a title like `Deploy COMPLETE — prod` (or `FAILED`, `ROLLED BACK`), and a body with the short sha, the branch and the main counts (Vitest and regression passed/failed). A rollback names `<from> → <to>`. url = the Deploy page.
+- **Never in the push:** secrets, `.env` values, or failing test output beyond counts. Test names and the report's warning lines stay in the email.
+- **Sent from the deploy's report step** (`scripts/deploy/deploy-lib-report.sh`, #689), from inside the backend container with the report on stdin (never argv), using the same sender as login alerts (`sendToAllDevices`). **The email report is unchanged.**
+- **Each site notifies its own devices:** the backend container reads its own database, so dev deploys go to devices subscribed on dev and prod deploys to prod's.
+- **If the backend can't be reached after a bad deploy** (no running container, or its database is down), the push is skipped and logged as `[deploy:report-push] status=skipped|failed reason=…`; the email is still attempted on its own, exactly as today.
+- **Warn-only:** a push problem never changes the deploy's verdict or exit code, and is bounded by a timeout so it can't hold the deploy lock.
+- **The "Deploy results" switch** in Settings → Notifications turns it off. Defaults below.
+- **Tests:** the report step sends exactly one push per deploy and never a real one; the switch off means no push; the backend down means email only.
+
 ### Dev and logout (Claude's calls after the builder check)
 
-- **Dev notifications** are titled with a `[dev]` prefix. On dev every switch defaults to **off**, so a subscribed dev install doesn't send a second morning summary. Prod keeps the defaults below.
+- **Dev notifications** are titled with a `[dev]` prefix. On dev every switch defaults to **off**, so a subscribed dev install doesn't send a second morning summary. Prod keeps the defaults below. **Exception:** Deploy results defaults to **on** on dev too (owner confirmed 2026-12-26): the owner deploys dev far more than prod, so dev deploy pushes are likely the most wanted. It's one constant, so changing it is a one-line edit.
 - **Logging out does not unsubscribe the device.** Push is the primary alert channel, and logging out must not silence it. Removing a device from the list, or Disable on the device, are the explicit ways.
 
 ### Notification settings and defaults
 
-Prod defaults (on dev everything defaults to off):
+Prod defaults (on dev everything defaults to off, except Deploy results):
 
 | Switch | Default | Notes |
 |---|---|---|
@@ -238,6 +251,7 @@ Prod defaults (on dev everything defaults to off):
 | Task reminders (timed tasks) | on | Only tasks with a reminder time |
 | Routine added a task | off | Avoids repeating the summary |
 | Task now overdue | off | Same |
+| Deploy results | on (dev: on, owner confirmed) | One push per deploy, complete, failed or rolled back. Email report unaffected |
 
 ## Left to the builder
 

@@ -271,26 +271,75 @@ async function sendTest() {
     }
 }
 
-async function initSwitch() {
-    const box = document.getElementById('push-login-alerts');
+// Each [data-push-setting] control (a switch, or the summary time) saves just
+// its own field on change (#549 part 3). The reply's value for that field is
+// shown, so a reply with only that field (I15's stub) is fine.
+const read = (el) => (el.type === 'checkbox' ? el.checked : el.value.slice(0, 5));
+const show = (el, value) => { if (el.type === 'checkbox') el.checked = Boolean(value); else el.value = value || ''; };
+
+function savedText(field, value) {
+    if (field === 'loginAlerts') return value ? 'Login alerts will be pushed.' : 'Login alerts will not be pushed.';
+    return 'Saved.';
+}
+
+// Desktop Chrome and Edge fire `change` on a time box each time one part of
+// the time is typed (07:00 → 01:00 → 12:00), so while the box has focus a
+// change only (re)starts a short wait; leaving the box saves at once. One
+// save, of the finished value, and the box is never disabled while focused.
+// A switch has no half-typed value, so it is always locked while its save is in
+// flight: otherwise a quick second flip is lost and the page shows the opposite
+// of what was saved.
+const TIME_SAVE_WAIT_MS = 2000;
+
+async function initSwitches() {
+    const controls = [...document.querySelectorAll('[data-push-setting]')];
     const r = await getJson('/push/settings');
-    if (r.ok) box.checked = Boolean(r.body?.loginAlerts);
-    box.addEventListener('change', async () => {
-        const wanted = box.checked;
-        box.disabled = true;
-        setMessage('');
-        try {
-            const res = await getJson('/push/settings', { method: 'PUT', body: JSON.stringify({ loginAlerts: wanted }) });
-            if (!res.ok) throw new Error(res.body?.error || `could not save (${res.status})`);
-            box.checked = Boolean(res.body?.loginAlerts);
-            setMessage(box.checked ? 'Login alerts will be pushed.' : 'Login alerts will not be pushed.');
-        } catch (err) {
-            box.checked = !wanted;
-            setMessage(err.message || 'Could not save the setting.', true);
-        } finally {
-            box.disabled = false;
+    if (r.ok) controls.forEach((el) => show(el, r.body?.[el.dataset.pushSetting]));
+    for (const el of controls) {
+        let saved = read(el);
+        let timer = null;
+        const field = el.dataset.pushSetting;
+        const save = async () => {
+            clearTimeout(timer);
+            timer = null;
+            const wanted = read(el);
+            if (field === 'summaryTime' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(wanted)) {
+                if (document.activeElement === el) return;   // still being typed
+                show(el, saved);
+                setMessage('Choose a time for the morning summary.', true);
+                return;
+            }
+            if (wanted === saved) return;
+            const focused = document.activeElement === el;
+            const isSwitch = el.type === 'checkbox';
+            if (isSwitch || !focused) el.disabled = true;
+            setMessage('');
+            try {
+                const res = await getJson('/push/settings', { method: 'PUT', body: JSON.stringify({ [field]: wanted }) });
+                if (!res.ok) throw new Error(res.body?.error || `could not save (${res.status})`);
+                saved = res.body?.[field] ?? wanted;
+                if (isSwitch || document.activeElement !== el || read(el) === wanted) show(el, saved);
+                setMessage(savedText(field, saved));
+            } catch (err) {
+                if (isSwitch || document.activeElement !== el) show(el, saved);
+                setMessage(err.message || 'Could not save the setting.', true);
+            } finally {
+                el.disabled = false;
+                // Locking took the keyboard focus off the switch: put it back, unless it moved on
+                if (isSwitch && focused && document.activeElement === document.body) el.focus({ preventScroll: true });
+            }
+        };
+        if (el.type === 'time') {
+            el.addEventListener('change', () => {
+                clearTimeout(timer);
+                if (document.activeElement === el) timer = setTimeout(save, TIME_SAVE_WAIT_MS);
+                else save();
+            });
+            el.addEventListener('blur', save);
+        } else {
+            el.addEventListener('change', save);
         }
-    });
+    }
 }
 
 /** Settings page: fills This device → push and the Notifications card. */
@@ -308,7 +357,7 @@ export async function initPushSettings() {
             showStatus(pushSupported() ? 'off' : 'unsupported');
         });
         renderDevices();
-        await initSwitch();
+        await initSwitches();
     } catch (err) {
         setMessage(err.message || 'Could not load the notification settings.', true);
     }

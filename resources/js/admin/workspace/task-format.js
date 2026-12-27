@@ -31,6 +31,11 @@ export function dueText(task) {
     return dayText(task.due_date);
 }
 
+// A push reminder time (#549): only shown when there's a due date to send it on
+export function reminderText({ reminder_time: time, due_date: date }) {
+    return time && date ? `Reminder ${time}` : '';
+}
+
 // task.group is set to keep a task where it is after it's ticked
 export function groupKey(task) {
     return task.group || (task.done ? 'done' : task.due_state);

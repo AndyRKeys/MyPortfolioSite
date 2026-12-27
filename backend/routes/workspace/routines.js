@@ -44,6 +44,7 @@ router.use(noStore);
 const SELECT_ROUTINE = `
   SELECT r.id, r.title, r.details, r.interval_unit, r.interval_count,
          to_char(r.next_due, 'YYYY-MM-DD') AS next_due, r.lead_days,
+         to_char(r.reminder_time, 'HH24:MI') AS reminder_time,
          to_char(r.next_due - r.lead_days, 'YYYY-MM-DD') AS create_on,
          r.active, r.last_done_at, r.created_at, r.updated_at,
          (SELECT t.id FROM workspace_tasks t WHERE t.routine_id = r.id AND NOT t.done
@@ -75,11 +76,11 @@ async function listRoutines({ q, tag }) {
 // body is CreateRoutineSchema's output. isSample (#616) is for the dev seeding
 // code only (utils/devSeed.js): no request schema has an is_sample field.
 export async function insertRoutine(client, body, { isSample = false } = {}) {
-  const { title, details = null, interval_unit, interval_count, next_due, lead_days = 0, active = true, tags = [] } = body;
+  const { title, details = null, interval_unit, interval_count, next_due, lead_days = 0, active = true, reminder_time = null, tags = [] } = body;
   const { rows } = await client.query(
-    `INSERT INTO workspace_routines (title, details, interval_unit, interval_count, next_due, lead_days, active, is_sample)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-    [title, details || null, interval_unit, interval_count, next_due, lead_days, active, isSample],
+    `INSERT INTO workspace_routines (title, details, interval_unit, interval_count, next_due, lead_days, active, reminder_time, is_sample)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+    [title, details || null, interval_unit, interval_count, next_due, lead_days, active, reminder_time, isSample],
   );
   await setItemTags(client, 'routine', rows[0].id, tags, { isSample });
   return rows[0].id;
@@ -133,7 +134,7 @@ router.patch('/:id', routinesRateLimit, resolveUser, authenticate, requireUuid()
     const result = await withTransaction(async (client) => {
       const { rows } = await client.query(
         `SELECT title, details, interval_unit, interval_count, to_char(next_due, 'YYYY-MM-DD') AS next_due,
-                lead_days, active
+                lead_days, active, to_char(reminder_time, 'HH24:MI') AS reminder_time
          FROM workspace_routines WHERE id = $1 FOR UPDATE`,
         [id],
       );
@@ -143,10 +144,10 @@ router.patch('/:id', routinesRateLimit, resolveUser, authenticate, requireUuid()
       await client.query(
         `UPDATE workspace_routines
          SET title = $2, details = $3, interval_unit = $4, interval_count = $5, next_due = $6,
-             lead_days = $7, active = $8, updated_at = now()
+             lead_days = $7, active = $8, reminder_time = $9, updated_at = now()
          WHERE id = $1`,
         [id, after.title, after.details || null, after.interval_unit, after.interval_count, after.next_due,
-          after.lead_days, after.active],
+          after.lead_days, after.active, after.reminder_time ?? null],
       );
       if (tags) await setItemTags(client, 'routine', id, tags);
       return { routine: await getRoutine(id, client), wasActive: before.active };

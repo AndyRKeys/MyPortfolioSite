@@ -48,6 +48,8 @@ print_deploy_status() {
   # banner the deploy history reads). Warn-only: `|| true` also turns off -e
   # inside it, so a mail problem never changes the verdict or exit code.
   send_deploy_report_email "$status" || true
+  # #549: one push per deploy to this site's devices, same report, warn-only too
+  send_deploy_report_push "$status" || true
   _print_box "$colour" "${icon}  DEPLOY ${status} — ${label} — $(_deploy_timestamp)"
 }
 
@@ -144,6 +146,28 @@ _deploy_problem_lines() {
     | head -n 400 || true
 }
 
+# The report the email and the push both get on stdin (format: backend/utils/deployReport.js)
+# Usage: _write_deploy_report <verdict> > file
+_write_deploy_report() {
+  local verdict="$1" sha
+  sha=$(git -C "${REPO_DIR}" rev-parse --short HEAD 2>/dev/null || echo unknown)
+  [ -n "${NEW_SHA:-}" ] && [ "${NEW_SHA}" != "none" ] && sha="${NEW_SHA:0:7}"
+  echo "DEPLOY-REPORT v1"
+  echo "verdict: ${verdict}"
+  echo "env: ${DEPLOY_ENV:-unknown}"
+  echo "branch: ${BRANCH:-unknown}"
+  echo "sha: ${sha}"
+  echo "from: ${ROLLBACK_FROM_SHA:-}"
+  echo "to: ${ROLLBACK_TO_SHA:-}"
+  echo "started: ${DEPLOY_STARTED_AT:-}"
+  echo "finished: $(date +%s)"
+  echo "log: ${LOG_FILE/#$HOME/\~}"
+  echo "@@report"
+  _deploy_report_lines
+  echo "@@problems"
+  _deploy_problem_lines
+}
+
 # ── Deploy report email (#689)
 # One email per deploy, dev and prod, whatever the verdict: the full report
 # (every [deploy:…] line), this run's warnings and failures, and next steps.
@@ -188,27 +212,8 @@ send_deploy_report_email() {
     return 0
   fi
 
-  local sha
-  sha=$(git -C "${REPO_DIR}" rev-parse --short HEAD 2>/dev/null || echo unknown)
-  [ -n "${NEW_SHA:-}" ] && [ "${NEW_SHA}" != "none" ] && sha="${NEW_SHA:0:7}"
-
   local report; report=$(mktemp) || { dstatus report-email status=failed reason=mktemp; return 0; }
-  {
-    echo "DEPLOY-REPORT v1"
-    echo "verdict: ${verdict}"
-    echo "env: ${DEPLOY_ENV:-unknown}"
-    echo "branch: ${BRANCH:-unknown}"
-    echo "sha: ${sha}"
-    echo "from: ${ROLLBACK_FROM_SHA:-}"
-    echo "to: ${ROLLBACK_TO_SHA:-}"
-    echo "started: ${DEPLOY_STARTED_AT:-}"
-    echo "finished: $(date +%s)"
-    echo "log: ${LOG_FILE/#$HOME/\~}"
-    echo "@@report"
-    _deploy_report_lines
-    echo "@@problems"
-    _deploy_problem_lines
-  } > "$report"
+  _write_deploy_report "$verdict" > "$report"
 
   # Bounded: a hung transport must not hold the deploy (and its lock) open
   local out rc=0
@@ -231,6 +236,71 @@ send_deploy_report_email() {
       dstatus report-email status=failed reason="$(printf '%s' "${reason:-exit-$rc}" | tr ' ' '-' | cut -c1-80)"
       dwarn "Deploy report email FAILED — magic-link and alert emails may not deliver either."
       dwarn "  ${line:-no [deploy-report-email] line (exit $rc); output is in $LOG_FILE}" ;;
+  esac
+  return 0
+}
+
+# ── Deploy results push (#549 part 3)
+# One push per deploy, dev and prod, whatever the verdict, to this site's own
+# devices (the backend container reads its own database), unless the admin's
+# Settings → Notifications → Deploy results switch is off. Called once, by
+# print_deploy_status, straight after the email. Sent from INSIDE the backend
+# container (VAPID keys never reach the host); the same report as the email goes
+# in on stdin, never argv. Warn-only and never fatal; bounded by
+# DEPLOY_REPORT_PUSH_TIMEOUT (default 30 s). DEPLOY_REPORT_EMAIL doesn't affect
+# it. Dry runs never push. Prints one status line:
+#   [deploy:report-push] status=sent|skipped|failed reason=… devices=N
+# reason=no-status-line: the backend has no send-deploy-push.js (an image from
+# before #549 part 3, e.g. after a rollback) — the email is unaffected.
+# Usage: send_deploy_report_push <COMPLETE|FAILED|ROLLED BACK|DRY RUN>
+_DEPLOY_REPORT_PUSHED=0
+send_deploy_report_push() {
+  local verdict="${1:-FAILED}"
+  [ "$_DEPLOY_REPORT_PUSHED" = "1" ] && return 0
+  _DEPLOY_REPORT_PUSHED=1
+
+  if [ "${DRY_RUN:-0}" = "1" ] || [ "$verdict" = "DRY RUN" ]; then
+    dstatus report-push status=skipped reason=dry-run
+    return 0
+  fi
+
+  local svc="${BACKEND_SERVICE:-backend}"
+  if [ -z "$(dc ps -q --status running "$svc" 2>/dev/null)" ]; then
+    dstatus report-push status=skipped reason=no-backend verdict="${verdict// /-}"
+    dwarn "Deploy push not sent: no running $svc container to send it from"
+    return 0
+  fi
+
+  local report; report=$(mktemp) || { dstatus report-push status=failed reason=mktemp; return 0; }
+  _write_deploy_report "$verdict" > "$report"
+
+  local out rc=0
+  out=$(timeout "${DEPLOY_REPORT_PUSH_TIMEOUT:-30}" docker compose -f "$COMPOSE_FILE" \
+          exec -T "$svc" node scripts/send-deploy-push.js < "$report" 2>&1) || rc=$?
+  rm -f "$report"
+  printf '%s\n' "$out" >> "$LOG_FILE"
+
+  local line status reason devices
+  line=$(printf '%s\n' "$out" | grep -o '\[deploy-report-push\] status=.*' | tail -1)
+  status=$(printf '%s' "$line" | sed -n 's/.*status=\([a-z]*\).*/\1/p')
+  reason=$(printf '%s' "$line" | sed -n 's/.*reason=\([^ ]*\).*/\1/p')
+  devices=$(printf '%s' "$line" | sed -n 's/.*devices=\([0-9]*\).*/\1/p')
+  if [ "$rc" -eq 124 ]; then
+    dstatus report-push status=failed reason=timeout verdict="${verdict// /-}"
+    dwarn "Deploy push timed out after ${DEPLOY_REPORT_PUSH_TIMEOUT:-30}s — the email is unaffected"
+    return 0
+  fi
+  case "$status" in
+    sent)
+      dstatus report-push status=sent reason="${reason:-sent}" devices="${devices:-0}" verdict="${verdict// /-}" ;;
+    skipped)
+      dstatus report-push status=skipped reason="${reason:-unknown}" verdict="${verdict// /-}" ;;
+    failed)
+      dstatus report-push status=failed reason="${reason:-unknown}" verdict="${verdict// /-}"
+      dwarn "Deploy push FAILED (${reason:-unknown}) — see the [push] lines above; the email is unaffected" ;;
+    *)
+      dstatus report-push status=skipped reason=no-status-line verdict="${verdict// /-}"
+      dwarn "Deploy push: no [deploy-report-push] line (exit $rc) — the backend may predate #549 part 3; output is in $LOG_FILE" ;;
   esac
   return 0
 }

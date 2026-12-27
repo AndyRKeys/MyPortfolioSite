@@ -2,8 +2,8 @@
 // Usage: node --test scripts/tests/test-workspace-format.mjs   (Node 22 or later)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dueText, dayText, groupTasks, parseTags, extractLinks, countText, formatDay } from '../../resources/js/admin/workspace/task-format.js';
-import { intervalText, nextDueText, leadText, routineCountText } from '../../resources/js/admin/workspace/routine-format.js';
+import { dueText, dayText, groupTasks, parseTags, extractLinks, countText, formatDay, reminderText } from '../../resources/js/admin/workspace/task-format.js';
+import { intervalText, nextDueText, leadText, routineCountText, routineReminderText } from '../../resources/js/admin/workspace/routine-format.js';
 
 test('dueText says when a task is due', () => {
   assert.equal(dueText({ due_state: 'overdue', days_overdue: 1 }), '1 day overdue');
@@ -108,4 +108,15 @@ test('routineCountText counts routines for the Workspace page', () => {
   assert.equal(routineCountText({ active: 0, paused: 0 }), 'No routines yet');
   assert.equal(routineCountText({ active: 1, paused: 0 }), '1 routine');
   assert.equal(routineCountText({ active: 2, paused: 1 }), '3 routines, 1 paused');
+});
+
+test('reminderText shows a reminder only when the task has a date to send it on (#549)', () => {
+    assert.equal(reminderText({ reminder_time: '09:15', due_date: '2027-01-08' }), 'Reminder 09:15');
+    assert.equal(reminderText({ reminder_time: '09:15', due_date: null }), '');
+    assert.equal(reminderText({ reminder_time: null, due_date: '2027-01-08' }), '');
+});
+
+test('routineReminderText (#549)', () => {
+    assert.equal(routineReminderText({ reminder_time: '07:00' }), 'Reminder 07:00');
+    assert.equal(routineReminderText({ reminder_time: null }), '');
 });
