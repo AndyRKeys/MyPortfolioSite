@@ -193,6 +193,8 @@ Reload the Deploy page: the warning goes and Deploy is enabled. `daemon=clock-sk
 
 The daemon never deletes the lock file, and you shouldn't either: deleting it while a daemon is waiting could let two daemons run at once. There is no stale-lock workaround to apply any more.
 
+**Refreshing the Deploy page during a deploy (#738).** The page finds the run again and follows it to its outcome. A run with no end banner (a crash or reboot) stops being shown once its log has been quiet for 15 minutes, or at once if the daemon has stopped or restarted since. The backend log says why: `[deploy-status] run has no end banner but is over — reason=…`.
+
 **Overlapping deploys (#632):** triggers run one at a time, oldest first. A deploy or rollback requested while another is running is queued, not refused. Its dashboard shows `[admin] Waiting for the deploy daemon — another deploy may still be running…` after 30 s, then its own run once the first one ends. Each request's stream follows its own `run_id`, so it never reports the earlier run's result. The stream has two limits (#629 review): it waits up to **30 minutes** for the daemon to start the request, enough to sit behind another full deploy, and then allows the run **15 minutes from its own marker**. Hitting either shows an error that names the limit: `Wait limit reached: the deploy daemon did not start this request within 30 min` (check `journalctl -u deploy-daemon -n 50`), or `Run limit reached: no end banner 15 min after this deploy started` (check Deploy history later). The deploy itself carries on either way.
 
 > **Troubleshooting — crash loop / "Permission denied" on rm:** If
