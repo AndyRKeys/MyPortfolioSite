@@ -52,17 +52,17 @@
 
 ## The browser option, end to end
 
-Values are a non-empty set of `chromium`, `firefox`. The written form everywhere below the web page is a comma list in that fixed order (`chromium,firefox`), built from known names only.
+The browsers are two on/off deploy options, `browser_chromium` and `browser_firefox`, in the existing `DEPLOY_OPTIONS` table. They reuse every safety the options already have: known names only, true/false only, the backend and the daemon each mapping a name to its own fixed flag, the `.opts` trigger and the daemon-version checks. No new kind of option carries a value. **Chromium alone is the default and sends no option**, so a default deploy stays a plain trigger that any daemon runs.
 
 | Layer | Change |
 |---|---|
-| `admin/deploy.html` + `resources/js/admin/deploy.js` | A "Browsers" group of two tick boxes, Chromium · Firefox, with **Chromium ticked** by default, on dev and prod. Unticking the last one is prevented (or Deploy is disabled with a short message). The deploy summary text names the ticked browsers. A hint says public pages always run on both. |
-| `backend/routes/deploy.js` + `backend/utils/deployQueue.js` | A new option kind: `browsers`, an array of `z.enum(['chromium','firefox'])`, 1–2 unique entries; absent means `['chromium']`. Anything else → 400. Written into the trigger JSON as the array. Allowed on dev and prod. |
-| `scripts/deploy/deploy-daemon.sh` | Reads `browsers` with `jq` (must be an array of strings). Each entry goes through a `case` that accepts only the two names; anything else, an empty array or a duplicate refuses the trigger with a logged reason, as an unknown option does today. The flag is built from fixed tokens in fixed order (`--browsers chromium,firefox`), never by interpolating the raw value. Added to `FLAGS_NEEDING_SUPPORT` so an older installed `deploy.sh` refuses instead of ignoring it. |
-| `scripts/deploy/deploy.sh` (+ `deploy-lib.sh` docs) | `--browsers <list>`, default `chromium`, each name validated, duplicates and empty refused, before anything runs. Sets `DEPLOY_BROWSERS`. The dry run says which browsers it would use for which steps. |
-| `scripts/deploy/dev-deploy.ps1`, `prod-deploy.ps1` | `-Browsers chromium,firefox` (each validated), passed through. |
-| `scripts/deploy/deploy-lib-tests.sh` | `_run_browser_test` passes the browsers to the container (`dc exec -T -e E2E_BROWSERS=<list>`; not a secret): the ticked list for option-controlled steps, `chromium,firefox` for `public-pages` and `error-logger`. Every step's line gets `browsers=`, and step headers say which ran ("(Playwright: Chromium, Firefox)"). |
-| `backend/scripts/tests/run-e2e.js` | Reads `E2E_BROWSERS` (default `chromium`) and turns it into `--project` arguments. `package.json` scripts stop hard-coding `--project=…`. An unknown name exits non-zero with a clear message. |
+| `admin/deploy.html` + `resources/js/admin/deploy.js` | A "Browsers" group with two tick boxes, Chromium · Firefox, **Chromium ticked** by default, on dev and prod. The page sends `browser_*` options only when the ticks differ from the default (Firefox ticked, or Chromium unticked). With none ticked, Deploy is refused on the page with a short message. After a deploy the boxes go back to the default, like the other options. The confirm text names the browsers. A hint says public pages always run on both. |
+| `backend/utils/deployQueue.js` (+ route comment in `backend/routes/deploy.js`) | `browser_chromium: { flag: '--browser-chromium', envs: ['dev','prod'] }`, `browser_firefox: { flag: '--browser-firefox', envs: ['dev','prod'] }`. `parseDeployOptions` adds one rule: `browser_chromium: false` without `browser_firefox: true` → error "Tick at least one browser". |
+| `scripts/deploy/deploy-daemon.sh` | Both names in `DAEMON_OPTIONS` and the `case` (fixed flags). The "dev only" rule becomes an allow-list for prod: `dry_run`, `browser_chromium`, `browser_firefox`. Both flags join `FLAGS_NEEDING_SUPPORT`, so an older `deploy.sh` refuses instead of ignoring them. |
+| `scripts/deploy/deploy.sh` (+ `deploy-lib.sh` docs) | `--browser-chromium` / `--browser-firefox` (allowed on dev and prod). Sets `DEPLOY_BROWSERS` (comma list in fixed order `chromium,firefox`); no browser flag means `chromium`. The dry run says which browsers it would use for which steps. |
+| `scripts/deploy/dev-deploy.ps1`, `prod-deploy.ps1` | `-Firefox $true` and `-NoChromium $true` switches, mapping to the two flags. |
+| `scripts/deploy/deploy-lib-tests.sh` | `_run_browser_test` passes `-e E2E_BROWSERS=$DEPLOY_BROWSERS` to the option-controlled steps (not a secret). Every step's line gets `browsers=`, and step headers say which ran. |
+| `backend/scripts/tests/run-e2e.js` | If the arguments have no `--project`, adds one per name in `E2E_BROWSERS` (default `chromium`). An unknown name, an empty list or a duplicate exits non-zero with a clear message. The public steps' npm scripts keep their explicit `--project=chromium --project=firefox`, so they always run on both. |
 | Deploy report, history, push | Show the browsers with the counts. A deploy is "fully checked" (eligible as a rollback target) whatever is ticked, because every suite ran; skip flags keep their current meaning. |
 
 **Prod:** allowed, Chromium by default. Each extra browser ticked on prod runs the admin E2E again against prod (creating and deleting its `[E2E …]` data each time), and a CSP violation in any ticked browser rolls prod back. *(Owner confirmed 2026-12-27.)*
@@ -94,16 +94,16 @@ That is inside `deployQueue.js`'s 15-minute `MAX_WAIT_MS`. Measure the both-tick
 
 ## Delivery
 
-Three PRs, in this order, each with before/after counts and runtimes per browser. **Start after #750 merges**: it rewrites the counting in `_run_browser_test` and `check_public_page_js`, and these PRs build on it.
+Three PRs, each with before/after counts and runtimes per browser. The order puts the work that doesn't touch the deploy scripts' counting first, because #750 is rewriting that counting:
 
-1. **Browser option** (`security`, `ops`, `UI`): the option table above; public pages and the error logger keep running on both browsers. The Puppeteer steps ignore the option until they're ported, and their lines say `browsers=chromium`.
-2. **Small scripts → specs** (`ops`): the three small scripts on the ticked browsers, plus deleting the dead ones.
-3. **Admin E2E → specs, Puppeteer removed** (`ops`): the admin specs, removing `puppeteer`, the system `chromium` package and `PUPPETEER_*` from the Dockerfile, and docs. Report the image size before and after (system Chromium removed).
+1. **Small scripts → specs** (`ops`): `run-e2e.js` browser selection, the three small scripts as specs (Chromium by default), the shared admin-login helper, deleting the dead scripts. The deploy steps keep calling the same npm scripts.
+2. **Admin E2E → specs, Puppeteer removed** (`ops`): the admin specs, then switching the deploy step to them (with #750's Playwright counts, **so this step waits for #750**), removing `puppeteer`, the system `chromium` package and `PUPPETEER_*`, and docs. Report the image size before and after.
+3. **Browser option** (`security`, `ops`, `UI`): the table above. Needs #750 merged.
 
 ## Testing each PR
 
-- Bash tests for the option in `deploy.sh` and the daemon: unknown name, empty list and duplicates refused with nothing run; each valid set maps to its flag in fixed order; default chromium; an older installed `deploy.sh` refuses. Extend the existing `test-deploy-*.sh` / `test-deploy-daemon.sh` files.
-- Vitest for the route and `deployQueue.js`: valid sets, 400 on anything else, default when absent, allowed on dev and prod.
+- Bash tests for the option in `deploy.sh` and the daemon: each browser option maps to its fixed flag; both allowed on prod while `seed` etc. stay refused there; no flag means chromium; an older `deploy.sh` refuses. Extend the existing `test-deploy-*.sh` / `test-deploy-daemon.sh` files.
+- Vitest for `deployQueue.js` and the route: both options allowed on dev and prod, "Tick at least one browser" on `browser_chromium: false` alone, a default deploy queues a plain trigger.
 - Specs run against the dev site from a throwaway backend image built from the branch, on **each** browser: pass counts, skipped tests with reasons, runtime. Admin specs: 0 failures and 0 retries on Chromium in 5 consecutive runs before the PR.
 - The admin E2E checks the new Browsers tick boxes on the Deploy page: default Chromium, the last box can't be unticked, and the request carries the ticked set (answered by the test, as I5b does today).
 - Docs: `docs/TESTING.md` (drop the Puppeteer/Playwright split, how to run specs and pick browsers), `README.md` script tables, `docs/RUNBOOK.md` (deploy options, deploy times per choice), `docs/DEPENDENCIES.md` (Puppeteer gone), `docs/BUILD_STEP_DECISION.md` (migration table), `docs/AI.md` + `CLAUDE.md` (shared E2E file names), `docs/CHANGELOG.md`.
