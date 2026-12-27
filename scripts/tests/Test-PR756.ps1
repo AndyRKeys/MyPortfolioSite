@@ -17,8 +17,8 @@
          booleans and the four lead times as numbers in range
     It prints counts only, never trip names.
 
-        .\scripts\tests\Test-PR731A.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure
-        .\scripts\tests\Test-PR731A.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure -Token $token
+        .\scripts\tests\Test-PR756.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure
+        .\scripts\tests\Test-PR756.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure -Token $token
 
     The reminders themselves need a phone: see "Testing on dev" in
     docs/RUNBOOK.md §16.
