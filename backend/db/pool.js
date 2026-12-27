@@ -1,7 +1,10 @@
 import pg from 'pg';
 import dotenv from 'dotenv';
 
-dotenv.config();
+// quiet: dotenv 17+ prints "injected env (N) from .env" to stderr on every
+// call, even with no .env file (the containers have none). Logs go through
+// pino only, and scripts importing this run inside the deploy (#707).
+dotenv.config({ quiet: true });
 
 const { Pool } = pg;
 
