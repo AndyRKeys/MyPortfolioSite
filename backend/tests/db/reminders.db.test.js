@@ -365,6 +365,69 @@ describe('morning summary and events', () => {
   });
 });
 
+// ── Abroad (#731): clock-time pushes follow the zone the owner is in. The zone
+// is passed in here; working it out from trips is tests/db/tripZone.db.test.js.
+
+describe('abroad: the zone you are in', () => {
+  const TOKYO = { ...deps, zone: 'Asia/Tokyo' };
+  const LONDON = { ...deps, zone: 'Europe/London' };
+  const utc = (iso) => new Date(iso);
+
+  beforeEach(async () => {
+    fake = await startFakePushService();
+    subs.length = 0;
+    await savePushSettings(ALL_ON);
+  });
+  afterEach(async () => { await fake.close(); });
+
+  it('the 07:30 summary in Tokyo goes at 22:30 UTC the evening before, for_date the Tokyo date', async () => {
+    await addDevice();
+    await createTask({ title: 'Temple visit', due_date: '2027-06-02' });
+    expect(await sendMorningSummaryIfDue(utc('2027-06-01T22:29:00Z'), TOKYO)).toMatchObject({ result: 'not-yet' });
+    expect(await sendMorningSummaryIfDue(utc('2027-06-01T22:30:00Z'), TOKYO)).toMatchObject({ result: 'sent' });
+    expect(payloads()[0].body.startsWith('1 task today')).toBe(true);
+    expect(await sends()).toEqual([{ kind: 'morning-summary', item_id: null, for_date: '2027-06-02', state: 'sent', attempts: 1 }]);
+  });
+
+  it('zone flips Tokyo → London the same real day: no second summary for 2 June, and London\'s 1 June is past its window', async () => {
+    await addDevice();
+    await createTask({ title: 'x', due_date: '2027-06-02' });
+    // Tokyo 07:30 on 2 June: sent, for_date 2027-06-02
+    expect(await sendMorningSummaryIfDue(utc('2027-06-01T22:30:00Z'), TOKYO)).toMatchObject({ result: 'sent' });
+    // One minute later the zone is London: 23:31 on 1 June there, long after
+    // 07:30 + 4 h, so London's 1 June summary is too late (not claimed, not sent)
+    expect(await sendMorningSummaryIfDue(utc('2027-06-01T22:31:00Z'), LONDON)).toMatchObject({ result: 'too-late' });
+    // London 07:30 on 2 June (06:30Z): 2 June was already claimed by the Tokyo
+    // summary, so nothing more. At most one per local date: a lost London 2 June
+    // summary beats a duplicate.
+    expect(await sendMorningSummaryIfDue(utc('2027-06-02T06:30:00Z'), LONDON)).toMatchObject({ result: 'already' });
+    expect(fake.requests).toHaveLength(1);
+    expect((await sends()).map((r) => r.for_date)).toEqual(['2027-06-02']);
+    // London 3 June: a new for_date, sent as normal
+    expect(await sendMorningSummaryIfDue(utc('2027-06-03T06:30:00Z'), LONDON)).toMatchObject({ result: 'sent' });
+    expect(fake.requests).toHaveLength(2);
+  });
+
+  it('a task due 2 June at 09:00 rings at 09:00 Tokyo time (00:00 UTC), once, also after the zone flips to London', async () => {
+    await addDevice();
+    const t = await createTask({ title: 'Check out', due_date: '2027-06-02', reminder_time: '09:00' });
+    // 08:59 in Tokyo: not yet
+    expect(await sendDueReminders(utc('2027-06-01T23:59:00Z'), TOKYO)).toMatchObject({ due: 0, sent: 0 });
+    expect(await sendDueReminders(utc('2027-06-02T00:00:00Z'), TOKYO)).toMatchObject({ due: 1, sent: 1 });
+    expect(await sends()).toEqual([{ kind: 'task-reminder', item_id: t.id, for_date: '2027-06-02', state: 'sent', attempts: 1 }]);
+    // Back in London, 09:00 BST on 2 June: same for_date, already sent
+    expect(await sendDueReminders(utc('2027-06-02T08:00:00Z'), LONDON)).toMatchObject({ due: 0, sent: 0 });
+    expect(fake.requests).toHaveLength(1);
+  });
+
+  it('in UK time (no zone) the same task waits for 09:00 BST, as before', async () => {
+    await addDevice();
+    await createTask({ title: 'Check out', due_date: '2027-06-02', reminder_time: '09:00' });
+    expect(await sendDueReminders(utc('2027-06-02T00:00:00Z'), deps)).toMatchObject({ due: 0 });
+    expect(await sendDueReminders(utc('2027-06-02T08:00:00Z'), deps)).toMatchObject({ due: 1, sent: 1 });
+  });
+});
+
 describe('deploy results', () => {
   const REPORT = 'DEPLOY-REPORT v1\nverdict: COMPLETE\nenv: dev\nbranch: dev\nsha: 1234abcdef\n@@report\n'
     + '[deploy:vitest] step=5 status=ok tests=812 passed=812 failed=0\n@@problems\nFAIL tests/x.test.js > secret test name\n';

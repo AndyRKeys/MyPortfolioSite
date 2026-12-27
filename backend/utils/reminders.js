@@ -3,23 +3,25 @@
  * The once-a-minute tick (utils/remindersJob.js) calls them; an outside
  * scheduler could call the same functions.
  *
- *   sendDueReminders(now)         each open task due today whose reminder time
- *                                 has come, once (any later tick the same UK day
- *                                 catches up; never the next day)
- *   sendMorningSummaryIfDue(now)  at the summary time (catching up for up to
- *                                 SUMMARY_CATCH_UP_MS, same UK day): the summary,
+ *   sendDueReminders(now, { zone })         each open task due today whose
+ *                                 reminder time has come, once (any later tick
+ *                                 the same local day catches up; never the next day)
+ *   sendMorningSummaryIfDue(now, { zone })  at the summary time (catching up for
+ *                                 up to SUMMARY_CATCH_UP_MS, same local day): the summary,
  *                                 with the held events folded in; with the
  *                                 summary off, one push per switched-on event kind
  *
  * Exactly once through notification_sends (utils/notificationSends.js). Times
- * are UK local (Europe/London), so clock changes are handled. Never throws.
+ * are local to `zone`, the zone the owner is in (#731, utils/tripZone.js;
+ * Europe/London when not given), so clock changes are handled. for_date is the
+ * local date in that zone: crossing zones can make a summary come early, late
+ * or not at all that day, but never twice for one local date. Never throws.
  *
  * Titles go in the (end-to-end encrypted) push payload, never in a log line:
- *   [reminders] sent|skipped|failed — kind=… count=… reason=…
+ *   [reminders] sent|skipped|failed — kind=… count=… zone=… reason=…
  */
 import { pool } from '../db/pool.js';
 import { logger } from './logger.js';
-import { ukDate } from './ukDate.js';
 import { sendToAllDevices } from './push.js';
 import { readPushSettings } from './pushSettings.js';
 import { NOTIFY_KINDS, claimSend, claimQueued, finishSends, stateFor } from './notificationSends.js';
@@ -31,23 +33,37 @@ const LOG = '[reminders]';
 const TASKS_URL = '/admin/workspace/tasks.html';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-const UK_TIME = new Intl.DateTimeFormat('en-GB', {
-  timeZone: 'Europe/London', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-});
+const HOME_ZONE = 'Europe/London';
+
+// One formatter per zone (building one is slow; a tick runs every minute)
+const clockFormats = new Map();
+function clockFormat(zone) {
+  let f = clockFormats.get(zone);
+  if (!f) {
+    f = new Intl.DateTimeFormat('en-GB', {
+      timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    });
+    clockFormats.set(zone, f);
+  }
+  return f;
+}
 
 // ── Pure parts
 
-/** The UK date and time of an instant: { date: 'YYYY-MM-DD', time: 'HH:MM' }. */
-export function ukClock(now) {
-  const part = Object.fromEntries(UK_TIME.formatToParts(now).map((p) => [p.type, p.value]));
-  return { date: ukDate(now), time: `${part.hour}:${part.minute}` };
+/** The local date and time of an instant in an IANA zone: { date: 'YYYY-MM-DD', time: 'HH:MM' }. */
+export function localClock(now, zone) {
+  const part = Object.fromEntries(clockFormat(zone).formatToParts(now).map((p) => [p.type, p.value]));
+  return { date: `${part.year}-${part.month}-${part.day}`, time: `${part.hour}:${part.minute}` };
 }
+
+/** The UK date and time of an instant. */
+export const ukClock = (now) => localClock(now, HOME_ZONE);
 
 const minutesOf = (hhmm) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
 
-/** Whether the summary is due: from its time until SUMMARY_CATCH_UP_MS later, the same UK day only. */
-export function summaryDue(summaryTime, now) {
-  const nowMin = minutesOf(ukClock(now).time);
+/** Whether the summary is due: from its time until SUMMARY_CATCH_UP_MS later, the same local day only. */
+export function summaryDue(summaryTime, now, zone = HOME_ZONE) {
+  const nowMin = minutesOf(localClock(now, zone).time);
   const start = minutesOf(summaryTime);
   if (nowMin < start) return 'not-yet';
   return nowMin < start + SUMMARY_CATCH_UP_MS / 60000 ? 'due' : 'too-late';
@@ -100,13 +116,13 @@ async function trySend(send, message, env, ttl) {
 
 /** Task reminders due at `now`. Returns { due, sent, failed, skipped }. Never throws. */
 export async function sendDueReminders(now, {
-  db = pool, env = process.env, send = sendToAllDevices, readSettings = readPushSettings,
+  zone = HOME_ZONE, db = pool, env = process.env, send = sendToAllDevices, readSettings = readPushSettings,
 } = {}) {
   const kind = NOTIFY_KINDS.taskReminder;
   try {
     const settings = await readSettings({ env, db });
     if (!settings.taskReminders) return { ...zero };
-    const { date, time } = ukClock(now);
+    const { date, time } = localClock(now, zone);
     const { rows: tasks } = await db.query(
       `SELECT t.id, t.title, t.details FROM workspace_tasks t
        WHERE NOT t.done AND t.due_date = $1::date AND t.reminder_time IS NOT NULL AND t.reminder_time <= $2::time
@@ -125,12 +141,12 @@ export async function sendDueReminders(now, {
       await finishSends(db, [id], state);
       out[state] += 1;
     }
-    if (out.sent) logger.info(`${LOG} sent — kind=${kind} count=${out.sent}`);
-    if (out.failed) logger.warn(`${LOG} failed — kind=${kind} count=${out.failed} reason=no-device-took-it`);
-    if (out.skipped) logger.info(`${LOG} skipped — kind=${kind} count=${out.skipped} reason=nowhere-to-send`);
+    if (out.sent) logger.info(`${LOG} sent — kind=${kind} count=${out.sent} zone=${zone}`);
+    if (out.failed) logger.warn(`${LOG} failed — kind=${kind} count=${out.failed} zone=${zone} reason=no-device-took-it`);
+    if (out.skipped) logger.info(`${LOG} skipped — kind=${kind} count=${out.skipped} zone=${zone} reason=nowhere-to-send`);
     return out;
   } catch (err) {
-    logger.error({ err: err?.message }, `${LOG} failed — kind=${kind} count=0 reason=error`);
+    logger.error({ err: err?.message }, `${LOG} failed — kind=${kind} count=0 zone=${zone} reason=error`);
     return { ...zero, error: true };
   }
 }
@@ -180,17 +196,18 @@ async function summaryCounts(db, date) {
  * not-yet | too-late | already | empty | sent | failed | skipped | error. Never throws.
  */
 export async function sendMorningSummaryIfDue(now, {
-  db = pool, env = process.env, send = sendToAllDevices, readSettings = readPushSettings,
+  zone = HOME_ZONE, db = pool, env = process.env, send = sendToAllDevices, readSettings = readPushSettings,
 } = {}) {
   const kind = NOTIFY_KINDS.summary;
   try {
     const settings = await readSettings({ env, db });
-    const due = summaryDue(settings.summaryTime, now);
+    const due = summaryDue(settings.summaryTime, now, zone);
     if (due !== 'due') {
-      logger.debug(`${LOG} tick — kind=${kind} result=${due}`);
+      logger.debug(`${LOG} tick — kind=${kind} result=${due} zone=${zone}`);
       return { result: due };
     }
-    const { date } = ukClock(now);
+    // Once per local date in this zone (a zone change can reach a date already done)
+    const { date } = localClock(now, zone);
     const summaryId = await claimSend(db, { kind, forDate: date });
     if (!summaryId) return { result: 'already' };
 
@@ -225,7 +242,7 @@ export async function sendMorningSummaryIfDue(now, {
     }
     if (!batches.length) {
       await finishSends(db, [summaryId], 'skipped');
-      logger.info(`${LOG} skipped — kind=${kind} count=0 reason=empty dropped=${dropped.length}`);
+      logger.info(`${LOG} skipped — kind=${kind} count=0 zone=${zone} reason=empty dropped=${dropped.length}`);
       return { result: 'empty' };
     }
 
@@ -234,7 +251,7 @@ export async function sendMorningSummaryIfDue(now, {
       const state = stateFor(await trySend(send, message, env, SUMMARY_TTL_S));
       await finishSends(db, rows, state);
       states.push(state);
-      const line = `${LOG} ${state} — kind=${message.kind} count=${rows.length}`;
+      const line = `${LOG} ${state} — kind=${message.kind} count=${rows.length} zone=${zone}`;
       if (state === 'failed') logger.warn(line); else logger.info(line);
     }
     // Summary off: its row only marks the day done, unless a send failed (then retried)
@@ -242,7 +259,7 @@ export async function sendMorningSummaryIfDue(now, {
     const result = states.includes('sent') ? 'sent' : (states.includes('failed') ? 'failed' : 'skipped');
     return { result };
   } catch (err) {
-    logger.error({ err: err?.message }, `${LOG} failed — kind=${kind} count=0 reason=error`);
+    logger.error({ err: err?.message }, `${LOG} failed — kind=${kind} count=0 zone=${zone} reason=error`);
     return { result: 'error' };
   }
 }
