@@ -6,7 +6,7 @@
  * place name only: never the booking reference, address or notes.
  */
 import { describe, it, expect } from 'vitest';
-import { buildTripMessage, buildUpcomingMessage, buildTripsSummaryMessage, summaryItem } from '../../utils/tripReminders.js';
+import { buildTripMessage, buildUpcomingMessage, buildTripsSummaryMessage, summaryItem, tripsSummaryLine } from '../../utils/tripReminders.js';
 import { NOTIFY_KINDS } from '../../utils/notificationSends.js';
 
 const TRIP = '11111111-2222-4333-8444-555555555555';
@@ -107,5 +107,21 @@ describe('buildTripsSummaryMessage', () => {
     expect(buildTripsSummaryMessage('Trips: Flight BA123 14:05')).toEqual({
       title: 'Trips', body: 'Flight BA123 14:05', url: '/admin/trips.html', tag: 'trip-summary', kind: 'trip-summary',
     });
+  });
+});
+
+describe('tripsSummaryLine', () => {
+  it('a booking whose time can\'t be formatted is left out, the rest still listed', async () => {
+    const rows = [
+      { ...flight, start_tz: 'Not/AZone' },
+      { ...flight, id: 'bbbbbbbb-2222-4333-8444-555555555555', type: 'stay', title: 'Hotel X', start_local: '2027-03-12T15:00' },
+    ];
+    const db = { query: async () => ({ rows }) };
+    expect(await tripsSummaryLine(db, new Date('2027-03-12T07:30:00Z'), 'Europe/London')).toBe('Trips: Hotel X check-in 15:00');
+  });
+
+  it('only bad bookings: null', async () => {
+    const db = { query: async () => ({ rows: [{ ...flight, start_local: 'garbage' }] }) };
+    expect(await tripsSummaryLine(db, new Date('2027-03-12T07:30:00Z'), 'Europe/London')).toBeNull();
   });
 });

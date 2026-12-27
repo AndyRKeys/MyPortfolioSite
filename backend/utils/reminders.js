@@ -27,36 +27,20 @@ import { sendToAllDevices } from './push.js';
 import { readPushSettings } from './pushSettings.js';
 import { NOTIFY_KINDS, claimSend, claimQueued, finishSends, stateFor } from './notificationSends.js';
 import { tripsSummaryLine, claimUpcomingTrips, upcomingSummaryLine, buildUpcomingMessage, buildTripsSummaryMessage } from './tripReminders.js';
+import { DAY_MS, localClock, listTitles, plural, trySend, logOutcome } from './reminderCommon.js';
 import {
-  REMINDER_MAX_ATTEMPTS, REMINDERS_PER_TICK, SUMMARY_CATCH_UP_MS, SUMMARY_TITLES_MAX, REMINDER_TTL_S, SUMMARY_TTL_S,
+  REMINDER_MAX_ATTEMPTS, REMINDERS_PER_TICK, SUMMARY_CATCH_UP_MS, REMINDER_TTL_S, SUMMARY_TTL_S,
 } from './constants.js';
 
 const LOG = '[reminders]';
 const TASKS_URL = '/admin/workspace/tasks.html';
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 const HOME_ZONE = 'Europe/London';
 
-// One formatter per zone (building one is slow; a tick runs every minute)
-const clockFormats = new Map();
-function clockFormat(zone) {
-  let f = clockFormats.get(zone);
-  if (!f) {
-    f = new Intl.DateTimeFormat('en-GB', {
-      timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-    });
-    clockFormats.set(zone, f);
-  }
-  return f;
-}
-
 // ── Pure parts
 
-/** The local date and time of an instant in an IANA zone: { date: 'YYYY-MM-DD', time: 'HH:MM' }. */
-export function localClock(now, zone) {
-  const part = Object.fromEntries(clockFormat(zone).formatToParts(now).map((p) => [p.type, p.value]));
-  return { date: `${part.year}-${part.month}-${part.day}`, time: `${part.hour}:${part.minute}` };
-}
+// The local clock and title lists live in reminderCommon.js; re-exported for existing callers
+export { localClock, listTitles };
 
 /** The UK date and time of an instant. */
 export const ukClock = (now) => localClock(now, HOME_ZONE);
@@ -70,14 +54,6 @@ export function summaryDue(summaryTime, now, zone = HOME_ZONE) {
   if (nowMin < start) return 'not-yet';
   return nowMin < start + SUMMARY_CATCH_UP_MS / 60000 ? 'due' : 'too-late';
 }
-
-/** 'A, B, C and 2 more' */
-export function listTitles(titles, max = SUMMARY_TITLES_MAX) {
-  const shown = titles.slice(0, max).join(', ');
-  return titles.length > max ? `${shown} and ${titles.length - max} more` : shown;
-}
-
-const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 export function buildReminderMessage({ id, title, details }) {
   return {
@@ -111,15 +87,6 @@ export function buildEventMessage(kind, titles) {
 
 const zero = { due: 0, sent: 0, failed: 0, skipped: 0 };
 
-async function trySend(send, message, env, ttl) {
-  try {
-    return await send(message, { env, ttl });
-  } catch (err) {
-    logger.error({ err: err?.message }, `${LOG} failed — kind=${message.kind} reason=send-threw`);
-    return { status: 'failed', reason: 'error' };
-  }
-}
-
 /** Task reminders due at `now`. Returns { due, sent, failed, skipped }. Never throws. */
 export async function sendDueReminders(now, {
   zone = HOME_ZONE, db = pool, env = process.env, send = sendToAllDevices, readSettings = readPushSettings,
@@ -143,13 +110,11 @@ export async function sendDueReminders(now, {
     for (const task of tasks) {
       const id = await claimSend(db, { kind, itemId: task.id, forDate: date });
       if (!id) continue;   // another tick has it
-      const state = stateFor(await trySend(send, buildReminderMessage(task), env, REMINDER_TTL_S));
+      const state = stateFor(await trySend(send, buildReminderMessage(task), env, REMINDER_TTL_S, LOG));
       await finishSends(db, [id], state);
       out[state] += 1;
     }
-    if (out.sent) logger.info(`${LOG} sent — kind=${kind} count=${out.sent} zone=${zone}`);
-    if (out.failed) logger.warn(`${LOG} failed — kind=${kind} count=${out.failed} zone=${zone} reason=no-device-took-it`);
-    if (out.skipped) logger.info(`${LOG} skipped — kind=${kind} count=${out.skipped} zone=${zone} reason=nowhere-to-send`);
+    logOutcome(LOG, kind, out, zone);
     return out;
   } catch (err) {
     logger.error({ err: err?.message }, `${LOG} failed — kind=${kind} count=0 zone=${zone} reason=error`);
@@ -197,6 +162,16 @@ async function summaryCounts(db, date) {
   };
 }
 
+// The summary's trip parts (#731): on a throw, logged and replaced by `fallback`
+async function tripsPart(kind, zone, fallback, fn) {
+  try {
+    return await fn();
+  } catch (err) {
+    logger.error({ err: err?.message }, `[trip-reminders] failed — kind=${kind} count=0 zone=${zone} reason=error`);
+    return fallback;
+  }
+}
+
 /**
  * The morning summary and the held events, if due at `now`. Returns { result }:
  * not-yet | too-late | already | empty | sent | failed | skipped | error. Never throws.
@@ -234,8 +209,10 @@ export async function sendMorningSummaryIfDue(now, {
 
     // Trips (#731): the line for bookings in the next 24 h, and trips starting
     // in tripUpcomingDays (claimed once per local date)
-    const tripsLine = settings.tripSummary ? await tripsSummaryLine(db, now, zone) : null;
-    const upcoming = settings.tripUpcoming ? await claimUpcomingTrips(db, now, zone, settings.tripUpcomingDays) : [];
+    // A trip failure never costs the task summary: it degrades to no trip lines
+    const tripsLine = settings.tripSummary ? await tripsPart(NOTIFY_KINDS.tripSummary, zone, null, () => tripsSummaryLine(db, now, zone)) : null;
+    const upcoming = settings.tripUpcoming
+      ? await tripsPart(NOTIFY_KINDS.tripUpcoming, zone, [], () => claimUpcomingTrips(db, now, zone, settings.tripUpcomingDays)) : [];
     const upcomingRows = upcoming.map((t) => t.rowId);
 
     // What goes out: [{ message, rows }]; extra rows are finished with their message
@@ -267,7 +244,7 @@ export async function sendMorningSummaryIfDue(now, {
 
     const states = [];
     for (const { message, rows } of batches) {
-      const state = stateFor(await trySend(send, message, env, SUMMARY_TTL_S));
+      const state = stateFor(await trySend(send, message, env, SUMMARY_TTL_S, LOG));
       await finishSends(db, rows, state);
       states.push(state);
       const line = `${LOG} ${state} — kind=${message.kind} count=${rows.length} zone=${zone}`;

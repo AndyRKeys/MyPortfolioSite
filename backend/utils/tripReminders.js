@@ -31,15 +31,13 @@ import { sendToAllDevices } from './push.js';
 import { readPushSettings } from './pushSettings.js';
 import { NOTIFY_KINDS, claimSend, finishSends, stateFor } from './notificationSends.js';
 import { formatLocal } from './tripTime.js';
-import { localClock, listTitles } from './reminders.js';
+import { DAY_MS, localClock, listTitles, plural, trySend, logOutcome } from './reminderCommon.js';
 import { REMINDER_MAX_ATTEMPTS, REMINDERS_PER_TICK, REMINDER_TTL_S } from './constants.js';
 
 const LOG = '[trip-reminders]';
 const TRIPS_URL = '/admin/trips.html';
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 const tripUrl = (tripId) => `/admin/trip.html?id=${tripId}`;
-const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 // ── Pure parts
 
@@ -161,7 +159,15 @@ export async function tripsSummaryLine(db, now, zone) {
      LIMIT 50`,
     [now],
   );
-  return rows.length ? `Trips: ${listTitles(rows.map((b) => summaryItem(b, zone)))}` : null;
+  const items = [];
+  for (const b of rows) {
+    try {
+      items.push(summaryItem(b, zone));
+    } catch (err) {
+      logger.warn({ err: err?.message }, `${LOG} skipped — kind=trip-summary booking=${b.id} reason=bad-booking`);
+    }
+  }
+  return items.length ? `Trips: ${listTitles(items)}` : null;
 }
 
 /**
@@ -191,15 +197,6 @@ export async function claimUpcomingTrips(db, now, zone, days) {
 
 const zero = () => ({ due: 0, sent: 0, failed: 0, skipped: 0 });
 
-async function trySend(send, message, env) {
-  try {
-    return await send(message, { env, ttl: REMINDER_TTL_S });
-  } catch (err) {
-    logger.error({ err: err?.message }, `${LOG} failed — kind=${message.kind} reason=send-threw`);
-    return { status: 'failed', reason: 'error' };
-  }
-}
-
 async function sendKind(db, kind, bookings, { now, zone, env, send }) {
   const out = { ...zero(), due: bookings.length };
   for (const booking of bookings) {
@@ -207,7 +204,7 @@ async function sendKind(db, kind, bookings, { now, zone, env, send }) {
     if (!id) continue;   // another tick has it
     let state;
     try {
-      state = stateFor(await trySend(send, buildTripMessage(kind, booking, { currentZone: zone, now }), env));
+      state = stateFor(await trySend(send, buildTripMessage(kind, booking, { currentZone: zone, now }), env, REMINDER_TTL_S, LOG));
     } catch (err) {
       // A message that can't be built (a zone this runtime doesn't know): final, not retried
       logger.error({ err: err?.message }, `${LOG} failed — kind=${kind} booking=${booking.id} reason=bad-booking`);
@@ -216,9 +213,7 @@ async function sendKind(db, kind, bookings, { now, zone, env, send }) {
     await finishSends(db, [id], state);
     out[state] += 1;
   }
-  if (out.sent) logger.info(`${LOG} sent — kind=${kind} count=${out.sent} zone=${zone}`);
-  if (out.failed) logger.warn(`${LOG} failed — kind=${kind} count=${out.failed} zone=${zone} reason=no-device-took-it`);
-  if (out.skipped) logger.info(`${LOG} skipped — kind=${kind} count=${out.skipped} zone=${zone} reason=nowhere-to-send`);
+  logOutcome(LOG, kind, out, zone);
   return out;
 }
 

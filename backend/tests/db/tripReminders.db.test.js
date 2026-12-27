@@ -269,6 +269,19 @@ describe('trips summary line', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('a booking with a zone PostgreSQL doesn\'t know never costs the task summary', async () => {
+    await savePushSettings({ tripSummary: true, tripUpcoming: true });
+    const trip = await addTrip({ start: '2027-01-07', end: '2027-01-10' });
+    await addBooking(trip, { startLocal: '2027-01-04 14:05', startTz: 'Mars/Olympus_Mons' });
+    await createTask({ title: 'Pack', due_date: '2027-01-04' });
+    expect(await summary(utc('2027-01-04T07:30:00Z'))).toMatchObject({ result: 'sent' });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(pushed()[0]).toMatchObject({ kind: 'morning-summary' });
+    expect(pushed()[0].body).toContain('Pack');
+    expect(pushed()[0].body).not.toContain('Trips:');
+    expect((await sends()).find((r) => r.kind === 'morning-summary').state).toBe('sent');
+  });
+
   it('tripSummary off: no trips line', async () => {
     const trip = await addTrip({ start: '2027-01-04', end: '2027-01-10' });
     await addBooking(trip, { startLocal: '2027-01-04 14:05' });
