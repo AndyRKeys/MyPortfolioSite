@@ -12,13 +12,19 @@
 #
 # Usage:
 #   deploy.sh --env dev  [branch] [--skip-regression] [--quiet] [--dry-run] [--seed]
-#                        [--install-host-scripts]
+#                        [--skip-vitest] [--skip-browser] [--install-host-scripts]
 #   deploy.sh --env prod [--rollback <sha>] [--skip-regression] [--quiet] [--dry-run]
 #
 # --seed:    dev only. After a deploy that passed every check, adds the sample
 #            posts, travel memories and Workspace items (scripts/dev/seed-dev-data.sh,
 #            list in backend/scripts/seed-data.js). Skips what's already there.
 #            A seeding failure doesn't roll back.
+#
+# --skip-vitest, --skip-browser: dev only (#742), for quick deploys. Leave out
+#            the backend tests, or all six browser suites (most of a deploy's
+#            time). Build, health checks and their rollback still run. A deploy
+#            that skipped any tests, regression included, says so in its report
+#            and is not saved as the last-good rollback target.
 #
 # --install-host-scripts: dev only (#652). After a deploy that passed every
 #            check, runs the allowlisted sudo-free refresh installers
@@ -28,8 +34,8 @@
 #            until main is reinstalled. A failure is a WARN, never a rollback;
 #            with --dry-run it only says what it would run.
 #
-# The dev Deploy page can also send --seed, --dry-run, --skip-regression and
-# --install-host-scripts (prod: --dry-run only) through the queued trigger;
+# The dev Deploy page can also send --seed, --dry-run, --skip-regression,
+# --skip-vitest, --skip-browser and --install-host-scripts (prod: --dry-run only) through the queued trigger;
 # deploy-daemon.sh checks them and passes these fixed flags (#616, #652).
 #
 # --dry-run: read-only (#616 review). Never switches or resets the checkout
@@ -71,6 +77,8 @@ DEPLOY_ENV=""
 BRANCH=""
 ROLLBACK_SHA=""
 SKIP_REGRESSION=0
+SKIP_VITEST=0
+SKIP_BROWSER=0
 DEPLOY_QUIET=0
 DRY_RUN=0
 AUTO_YES=0
@@ -78,7 +86,7 @@ SEED=0
 INSTALL_HOST_SCRIPTS=0
 
 usage() {
-  echo "Usage: deploy.sh --env dev  [branch] [--skip-regression] [--quiet] [--dry-run] [--seed] [--install-host-scripts]" >&2
+  echo "Usage: deploy.sh --env dev  [branch] [--skip-regression] [--quiet] [--dry-run] [--seed] [--skip-vitest] [--skip-browser] [--install-host-scripts]" >&2
   echo "       deploy.sh --env prod [--rollback <sha>] [--skip-regression] [--quiet] [--dry-run]" >&2
 }
 
@@ -87,6 +95,8 @@ while [[ $# -gt 0 ]]; do
     --env)             DEPLOY_ENV="$2"; shift 2 ;;
     --rollback)        ROLLBACK_SHA="$2"; shift 2 ;;
     --skip-regression) SKIP_REGRESSION=1; shift ;;
+    --skip-vitest)     SKIP_VITEST=1; shift ;;
+    --skip-browser)    SKIP_BROWSER=1; shift ;;
     --quiet)           DEPLOY_QUIET=1; shift ;;
     --dry-run)         DRY_RUN=1; shift ;;
     --auto-yes|--yes)  AUTO_YES=1; shift ;;
@@ -110,6 +120,16 @@ fi
 
 if [ "$SEED" = "1" ] && [ "$DEPLOY_ENV" != "dev" ]; then
   echo "[ERROR] --seed is for dev only: it adds sample posts and tasks" >&2
+  exit 1
+fi
+
+if [ "$SKIP_VITEST" = "1" ] && [ "$DEPLOY_ENV" != "dev" ]; then
+  echo "[ERROR] --skip-vitest is for dev only: prod always runs its tests" >&2
+  exit 1
+fi
+
+if [ "$SKIP_BROWSER" = "1" ] && [ "$DEPLOY_ENV" != "dev" ]; then
+  echo "[ERROR] --skip-browser is for dev only: prod always runs its tests" >&2
   exit 1
 fi
 
@@ -461,9 +481,10 @@ if [ "$DRY_RUN" = "1" ]; then
   dinfo "  compose file: $COMPOSE_FILE"
   dinfo "  service:      $BACKEND_SERVICE"
   dinfo "  health URL:   $HEALTH_URL"
-  [ "$RUN_VITEST"        = "1" ] && dinfo "  vitest:        would run after health check"
-  [ "$RUN_ERROR_LOGGER"  = "1" ] && dinfo "  error-logger:  would run after vitest (incl. CSP violation scan)"
-  [ "$RUN_PUBLIC_PAGES"  = "1" ] && dinfo "  public-pages:  would check all public pages for JS runtime errors"
+  [ "$RUN_VITEST"        = "1" ] && [ "$SKIP_VITEST" = "0" ] && dinfo "  vitest:        would run after health check"
+  [ "$RUN_ERROR_LOGGER"  = "1" ] && [ "$SKIP_BROWSER" = "0" ] && dinfo "  error-logger:  would run after vitest (incl. CSP violation scan)"
+  [ "$RUN_PUBLIC_PAGES"  = "1" ] && [ "$SKIP_BROWSER" = "0" ] && dinfo "  public-pages:  would check all public pages for JS runtime errors"
+  [ -n "$(skipped_test_suites)" ] && dinfo "  tests skipped: $(skipped_test_suites)"
   [ "$SKIP_REGRESSION"   = "0" ] && dinfo "  regression:    would run smoke tests"
   [ "$RUN_BACKUP_CHECK"  = "1" ] && dinfo "  backup check:  would warn if backups absent/stale"
   [ "$SEED"              = "1" ] && dinfo "  seed:          would add sample data once every check has passed"
@@ -498,20 +519,11 @@ log_deploy_summary "$DEPLOY_ENV"
 
 check_outlook_token "$BACKEND_SERVICE"
 
-# ── In-container test suite ───────────────────────────────────────────────────
-
-[ "$RUN_VITEST" = "1" ] && run_deploy_tests "$BACKEND_SERVICE"
-
 # ── Post-deployment tests ─────────────────────────────────────────────────────
+# Vitest in the container, then the browser suites; --skip-vitest and
+# --skip-browser leave them out (#742).
 
-[ "$RUN_ERROR_LOGGER" = "1" ] && test_error_logger_all_pages
-[ "$RUN_ERROR_LOGGER" = "1" ] && test_error_logger_contracts
-[ "$RUN_PUBLIC_PAGES" = "1" ] && check_public_page_js
-[ "$RUN_ERROR_LOGGER" = "1" ] && check_csp_violations
-[ "$RUN_ERROR_LOGGER" = "1" ] && check_admin_e2e_csp
-[ "$RUN_ADMIN_E2E"    = "1" ] && check_admin_e2e
-
-test_csp_reporting
+run_post_deploy_tests "$BACKEND_SERVICE"
 
 # ── Regression smoke tests ────────────────────────────────────────────────────
 

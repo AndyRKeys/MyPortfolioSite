@@ -78,6 +78,7 @@ export function initDeploy() {
 
     const OPTION_LABELS = {
         seed: 'add sample data', dry_run: 'dry run', skip_regression: 'skip regression tests',
+        skip_vitest: 'skip backend tests', skip_browser: 'skip browser tests',
         install_host_scripts: 'install host scripts',
     };
 
@@ -255,7 +256,9 @@ export function initDeploy() {
                 ? ` (${Math.floor(secs / 60)}m ${secs % 60}s)`
                 : ` (${secs}s)`;
         }
-        return `${icon} ${escapeHtml(run.started_at)} → ${escapeHtml(run.ended_at || '?')}${duration}${RUN_LABELS[run.status] || ''}`;
+        // #742: a green run that left tests out must not read as fully tested
+        const skipped = run.tests_skipped?.length ? ` · tests skipped: ${escapeHtml(run.tests_skipped.join(', '))}` : '';
+        return `${icon} ${escapeHtml(run.started_at)} → ${escapeHtml(run.ended_at || '?')}${duration}${RUN_LABELS[run.status] || ''}${skipped}`;
     }
 
     function renderLog(data) {
@@ -569,12 +572,15 @@ export function initDeploy() {
         const restart  = options.dry_run
             ? '\n\nDry run: fetches the branch and runs the pre-flight checks on the current checkout. Nothing is switched, rebuilt or restarted, and .env and the database are not changed.'
             : '\n\nThe backend will restart briefly.';
+        // #742: mark_deploy_good leaves the rollback target alone when tests are skipped
+        const skipsTests = !options.dry_run && names.some(n => n.startsWith('skip_'))
+            ? '\n\nTests are skipped, so a later failed deploy will not roll back to it.' : '';
         // #652: installed host scripts outlive the deploy, so name the branch
         const hostScripts = !options.install_host_scripts ? ''
             : options.dry_run
                 ? `\n\nHost scripts: the dry run only reports what it would install from ${branch}; nothing is installed.`
                 : `\n\nHost scripts will be installed from ${branch} and keep running after a reboot until main is reinstalled.`;
-        if (!confirm(`${options.dry_run ? 'Dry run of deploying' : 'Deploy'} ${branch} (latest commit on GitHub) to ${deployEnv}?${withText}${restart}${hostScripts}`)) return;
+        if (!confirm(`${options.dry_run ? 'Dry run of deploying' : 'Deploy'} ${branch} (latest commit on GitHub) to ${deployEnv}?${withText}${restart}${skipsTests}${hostScripts}`)) return;
         setMessage('');
         try {
             // Prod ignores any branch server-side too; only dev sends one.

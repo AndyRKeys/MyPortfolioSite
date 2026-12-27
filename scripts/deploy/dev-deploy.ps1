@@ -2,7 +2,7 @@
 # Connects to the Ubuntu Server, switches to the requested branch via
 # switch-branch.sh, then runs deploy.sh --env dev.
 #
-# Usage: .\scripts\deploy\dev-deploy.ps1 [-Hostname <name>] [-Branch <branch>] [-SkipRegression $true] [-Quiet $true] [-Seed $true]
+# Usage: .\scripts\deploy\dev-deploy.ps1 [-Hostname <name>] [-Branch <branch>] [-SkipRegression $true] [-SkipVitest $true] [-SkipBrowser $true] [-Quiet $true] [-Seed $true]
 #
 # -DryRun $true: fetch the branch and run deploy.sh --dry-run — no switch,
 # rebuild, restart or .env change (#616 review).
@@ -13,6 +13,8 @@ param(
     [string]$Hostname = 'ak-home-server',
     [string]$Branch = '',
     [bool]$SkipRegression = $false,
+    [bool]$SkipVitest = $false,
+    [bool]$SkipBrowser = $false,
     [bool]$Quiet = $true,
     [bool]$DryRun = $false,
     [bool]$AutoYes = $true,
@@ -33,6 +35,8 @@ if ($DryRun) {
 
 $flags = @()
 if ($SkipRegression) { $flags += '--skip-regression' }
+if ($SkipVitest)     { $flags += '--skip-vitest' }
+if ($SkipBrowser)    { $flags += '--skip-browser' }
 if ($Quiet)          { $flags += '--quiet' }
 if ($DryRun)         { $flags += '--dry-run' }
 if ($AutoYes)        { $flags += '--auto-yes' }

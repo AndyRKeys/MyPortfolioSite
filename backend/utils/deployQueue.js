@@ -28,6 +28,9 @@ export const DEPLOY_OPTIONS = {
   seed:            { flag: '--seed',            envs: ['dev'] },
   dry_run:         { flag: '--dry-run',         envs: ['dev', 'prod'] },
   skip_regression: { flag: '--skip-regression', envs: ['dev'] },
+  // #742: quick dev deploys without the backend tests / the browser suites
+  skip_vitest:     { flag: '--skip-vitest',     envs: ['dev'] },
+  skip_browser:    { flag: '--skip-browser',    envs: ['dev'] },
   // #652: after a clean dev deploy, refresh the sudo-free host installs
   // (HOST_SCRIPT_INSTALLERS in deploy-lib-checks.sh) from the deployed branch
   install_host_scripts: { flag: '--install-host-scripts', envs: ['dev'] },

@@ -45,6 +45,12 @@ describe('buildDeployPush', () => {
     });
   });
 
+  it('skipped tests are named, known suites only (#742)', () => {
+    const body = (line) => buildDeployPush(parseDeployReport(report({ lines: [line] }))).body;
+    expect(body('[deploy:tests] step=24 status=skipped suites=backend,browser reason=skip-flag')).toBe('dev@1234abc\nTests skipped: backend, browser');
+    expect(body('[deploy:tests] step=24 status=skipped suites=hunter2,browser reason=skip-flag')).toBe('dev@1234abc\nTests skipped: browser');
+  });
+
   it('ROLLED BACK names from → to', () => {
     const m = buildDeployPush(parseDeployReport(report({ verdict: 'ROLLED BACK', env: 'dev', from: '6c32cca000', to: '3329ba3fff' })));
     expect(m.title).toBe('Deploy ROLLED BACK — dev');

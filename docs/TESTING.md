@@ -662,12 +662,16 @@ To skip regression tests during a quick iteration deploy, or suppress verbose st
 
 ```powershell
 .\scripts\deploy\dev-deploy.ps1 -SkipRegression $true              # skip regression tests only
+.\scripts\deploy\dev-deploy.ps1 -SkipBrowser $true                 # skip the browser suites (#742, dev only; saves the most time)
+.\scripts\deploy\dev-deploy.ps1 -SkipVitest $true                  # skip the backend tests (#742, dev only)
 .\scripts\deploy\dev-deploy.ps1 -Quiet $true                       # suppress verbose logs; show only checkpoints + report
 .\scripts\deploy\dev-deploy.ps1 -Quiet $true -SkipRegression $true # both
 
 .\scripts\deploy\prod-deploy.ps1 -SkipRegression $true
 .\scripts\deploy\prod-deploy.ps1 -Quiet $true
 ```
+
+A deploy that skipped any tests says so in its report, push and history, and is not saved as the rollback target (#742). `bash scripts/tests/test-deploy-skip-tests.sh` checks which suites each flag leaves out (expect `Passed: 8  Failed: 0`).
 
 In quiet mode, `dinfo`/`dok`/`dsection` output is suppressed on-screen. Warnings, errors, rollback events, and the final deploy report always print regardless.
 

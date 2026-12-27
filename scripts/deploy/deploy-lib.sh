@@ -33,6 +33,7 @@
 #
 #   DEPLOY_ENV     — environment name (dev|prod); used by run_regression_tests
 #   SKIP_REGRESSION — set to 1 to skip regression smoke tests
+#   SKIP_VITEST, SKIP_BROWSER — set to 1 to skip the backend tests / the browser suites (#742)
 #   SITE_HOST      — canonical hostname (dev/prod) used by run_regression_tests + cert generation
 #   DOMAIN         — prod public domain used by run_regression_tests
 #   BACKEND_SERVICE — compose service name for the backend container
