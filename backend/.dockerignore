@@ -1,0 +1,32 @@
+# Build context for the backend image is ./backend (docker-compose.yml and
+# docker-compose.local.yml), so this file is the one Docker reads (#752).
+# Only exclude what the image never needs: tests, scripts/, db/ (migrations,
+# schema.sql), vitest and playwright configs and .env.example all stay —
+# `npm test`, deploy-time Vitest and the E2E runs use them inside the container.
+
+# Host installs: `COPY . .` runs after `npm ci` and would overwrite the image's
+# Linux node_modules with the host's (e.g. Windows sharp binaries)
+node_modules
+
+# Secrets and local env files; the template stays
+.env
+.env.*
+!.env.example
+
+# Logs, coverage and test output
+*.log
+coverage
+test-results
+playwright-report
+blob-report
+
+# Git, OS and editor junk
+.git
+.gitignore
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.vscode
+.idea
