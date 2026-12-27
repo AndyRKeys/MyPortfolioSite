@@ -8,8 +8,9 @@
  *                                 the same local day catches up; never the next day)
  *   sendMorningSummaryIfDue(now, { zone })  at the summary time (catching up for
  *                                 up to SUMMARY_CATCH_UP_MS, same local day): the summary,
- *                                 with the held events folded in; with the
- *                                 summary off, one push per switched-on event kind
+ *                                 with the held events, the trips line and
+ *                                 trip-upcoming (#731) folded in; with the summary
+ *                                 off, one push per switched-on kind
  *
  * Exactly once through notification_sends (utils/notificationSends.js). Times
  * are local to `zone`, the zone the owner is in (#731, utils/tripZone.js;
@@ -25,6 +26,7 @@ import { logger } from './logger.js';
 import { sendToAllDevices } from './push.js';
 import { readPushSettings } from './pushSettings.js';
 import { NOTIFY_KINDS, claimSend, claimQueued, finishSends, stateFor } from './notificationSends.js';
+import { tripsSummaryLine, claimUpcomingTrips, upcomingSummaryLine, buildUpcomingMessage, buildTripsSummaryMessage } from './tripReminders.js';
 import {
   REMINDER_MAX_ATTEMPTS, REMINDERS_PER_TICK, SUMMARY_CATCH_UP_MS, SUMMARY_TITLES_MAX, REMINDER_TTL_S, SUMMARY_TTL_S,
 } from './constants.js';
@@ -84,12 +86,16 @@ export function buildReminderMessage({ id, title, details }) {
 }
 
 /** The summary, or null when there is nothing to say. */
-export function buildSummaryMessage({ todayCount, overdueCount, titles, routineTitles = [], overdueTitles = [] }) {
-  if (!todayCount && !overdueCount && !routineTitles.length && !overdueTitles.length) return null;
+export function buildSummaryMessage({
+  todayCount, overdueCount, titles, routineTitles = [], overdueTitles = [], tripsLine = null, upcomingLine = null,
+}) {
+  if (!todayCount && !overdueCount && !routineTitles.length && !overdueTitles.length && !tripsLine && !upcomingLine) return null;
   const counts = [todayCount ? `${plural(todayCount, 'task')} today` : '', overdueCount ? `${overdueCount} overdue` : '']
     .filter(Boolean).join(', ');
   const lines = [counts || 'Nothing due today'];
   if (titles.length) lines.push(listTitles(titles));
+  if (tripsLine) lines.push(tripsLine);
+  if (upcomingLine) lines.push(upcomingLine);
   if (routineTitles.length) lines.push(`New from routines: ${listTitles(routineTitles)}`);
   if (overdueTitles.length) lines.push(`Overdue: ${listTitles(overdueTitles)}`);
   return { title: 'Morning summary', body: lines.join('\n'), url: TASKS_URL, tag: NOTIFY_KINDS.summary, kind: NOTIFY_KINDS.summary };
@@ -226,6 +232,12 @@ export async function sendMorningSummaryIfDue(now, {
     const dropped = [...routine.dropped, ...overdue.dropped];
     await finishSends(db, dropped, 'skipped');
 
+    // Trips (#731): the line for bookings in the next 24 h, and trips starting
+    // in tripUpcomingDays (claimed once per local date)
+    const tripsLine = settings.tripSummary ? await tripsSummaryLine(db, now, zone) : null;
+    const upcoming = settings.tripUpcoming ? await claimUpcomingTrips(db, now, zone, settings.tripUpcomingDays) : [];
+    const upcomingRows = upcoming.map((t) => t.rowId);
+
     // What goes out: [{ message, rows }]; extra rows are finished with their message
     const batches = [];
     if (settings.morningSummary) {
@@ -233,12 +245,19 @@ export async function sendMorningSummaryIfDue(now, {
         ...(await summaryCounts(db, date)),
         routineTitles: routine.live.map((e) => e.title),
         overdueTitles: overdue.live.map((e) => e.title),
+        tripsLine,
+        upcomingLine: upcomingSummaryLine(upcoming, settings.tripUpcomingDays),
       });
-      if (message) batches.push({ message, rows: [summaryId, ...routine.live.map((e) => e.rowId), ...overdue.live.map((e) => e.rowId)] });
+      if (message) batches.push({ message, rows: [summaryId, ...routine.live.map((e) => e.rowId), ...overdue.live.map((e) => e.rowId), ...upcomingRows] });
     } else {
       for (const [k, ev] of [[NOTIFY_KINDS.routineTask, routine], [NOTIFY_KINDS.taskOverdue, overdue]]) {
         if (ev.live.length) batches.push({ message: buildEventMessage(k, ev.live.map((e) => e.title)), rows: ev.live.map((e) => e.rowId) });
       }
+      if (tripsLine) {
+        const rowId = await claimSend(db, { kind: NOTIFY_KINDS.tripSummary, forDate: date });
+        if (rowId) batches.push({ message: buildTripsSummaryMessage(tripsLine), rows: [rowId] });
+      }
+      if (upcoming.length) batches.push({ message: buildUpcomingMessage(upcoming, settings.tripUpcomingDays), rows: upcomingRows });
     }
     if (!batches.length) {
       await finishSends(db, [summaryId], 'skipped');

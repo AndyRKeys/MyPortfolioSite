@@ -1,0 +1,111 @@
+/**
+ * Trip reminders (#731): the pure parts, the push text. What it sends and when
+ * is tested on real PostgreSQL in tests/db/tripReminders.db.test.js.
+ *
+ * A push shows on the lock screen, so it carries the title, local time and
+ * place name only: never the booking reference, address or notes.
+ */
+import { describe, it, expect } from 'vitest';
+import { buildTripMessage, buildUpcomingMessage, buildTripsSummaryMessage, summaryItem } from '../../utils/tripReminders.js';
+import { NOTIFY_KINDS } from '../../utils/notificationSends.js';
+
+const TRIP = '11111111-2222-4333-8444-555555555555';
+const flight = {
+  id: 'aaaaaaaa-2222-4333-8444-555555555555',
+  trip_id: TRIP,
+  type: 'flight',
+  title: 'Flight BA123',
+  reference: 'XK9QZP',
+  start_local: '2027-03-12T14:05',
+  start_tz: 'Europe/London',
+  start_place_name: 'Gatwick',
+  start_address: '1 Secret Road, Crawley',
+  end_place_name: 'Lisbon',
+  end_address: 'Rua Escondida 9',
+  notes: 'Door code 4321',
+  details: { flight_number: 'BA123', seat: '12A' },
+};
+const LONDON = { currentZone: 'Europe/London' };
+const secrets = ['XK9QZP', 'Secret Road', 'Escondida', '4321'];
+const leaks = (msg) => secrets.filter((s) => JSON.stringify(msg).includes(s));
+
+describe('the kinds', () => {
+  it('NOTIFY_KINDS has the five trip kinds', () => {
+    expect(NOTIFY_KINDS).toMatchObject({
+      tripBooking: 'trip-booking', tripCheckin: 'trip-checkin', tripUpcoming: 'trip-upcoming',
+      tripMail: 'trip-mail', tripSummary: 'trip-summary',
+    });
+  });
+});
+
+describe('buildTripMessage', () => {
+  it('trip-booking: title, place and local time; tap opens the trip', () => {
+    expect(buildTripMessage('trip-booking', flight, LONDON)).toEqual({
+      title: 'Flight BA123', body: 'Gatwick 14:05', url: `/admin/trip.html?id=${TRIP}`, tag: `trip-booking-${flight.id}`, kind: 'trip-booking',
+    });
+  });
+
+  it('never carries the reference, addresses or notes', () => {
+    expect(leaks(buildTripMessage('trip-booking', flight, LONDON))).toEqual([]);
+    expect(leaks(buildTripMessage('trip-checkin', flight, { ...LONDON, now: new Date('2027-03-11T14:05:00Z') }))).toEqual([]);
+  });
+
+  it('the zone label only when the booking\'s zone is not the zone you are in', () => {
+    expect(buildTripMessage('trip-booking', flight, LONDON).body).toBe('Gatwick 14:05');
+    expect(buildTripMessage('trip-booking', flight, { currentZone: 'Asia/Tokyo' }).body).toBe('Gatwick 14:05 GMT');
+    const lisbon = { ...flight, start_tz: 'Europe/Lisbon', start_place_name: 'Lisbon', start_local: '2027-07-12T09:30' };
+    expect(buildTripMessage('trip-booking', lisbon, LONDON).body).toMatch(/^Lisbon 09:30 \S+$/);
+    expect(buildTripMessage('trip-booking', lisbon, { currentZone: 'Europe/Lisbon' }).body).toBe('Lisbon 09:30');
+  });
+
+  it('no place name: just the time', () => {
+    expect(buildTripMessage('trip-booking', { ...flight, start_place_name: null }, LONDON).body).toBe('14:05');
+  });
+
+  it('a hostile title is passed through as plain text (the push renders text, never HTML)', () => {
+    const msg = buildTripMessage('trip-booking', { ...flight, title: '<img src=x onerror=alert(1)>' }, LONDON);
+    expect(msg.title).toBe('<img src=x onerror=alert(1)>');
+  });
+
+  it('trip-checkin: "Check-in open", the flight number and when it leaves', () => {
+    expect(buildTripMessage('trip-checkin', flight, { ...LONDON, now: new Date('2027-03-11T14:05:00Z') })).toEqual({
+      title: 'Check-in open', body: 'BA123 · tomorrow 14:05', url: `/admin/trip.html?id=${TRIP}`, tag: `trip-checkin-${flight.id}`, kind: 'trip-checkin',
+    });
+    expect(buildTripMessage('trip-checkin', flight, { ...LONDON, now: new Date('2027-03-12T08:00:00Z') }).body).toBe('BA123 · today 14:05');
+    expect(buildTripMessage('trip-checkin', flight, { ...LONDON, now: new Date('2027-03-10T08:00:00Z') }).body).toBe('BA123 · Fri 12 Mar 14:05');
+  });
+
+  it('trip-checkin with no flight number uses the title', () => {
+    const msg = buildTripMessage('trip-checkin', { ...flight, details: {} }, { ...LONDON, now: new Date('2027-03-12T08:00:00Z') });
+    expect(msg.body).toBe('Flight BA123 · today 14:05');
+  });
+});
+
+describe('summaryItem', () => {
+  it('"Flight BA123 14:05", a stay says check-in', () => {
+    expect(summaryItem(flight, 'Europe/London')).toBe('Flight BA123 14:05');
+    expect(summaryItem({ ...flight, type: 'stay', title: 'Hotel X', start_local: '2027-03-12T15:00' }, 'Europe/London')).toBe('Hotel X check-in 15:00');
+  });
+});
+
+describe('buildUpcomingMessage', () => {
+  it('one trip: "Lisbon in 3 days", its bookings, tap opens it', () => {
+    expect(buildUpcomingMessage([{ tripId: TRIP, title: 'Lisbon', bookings: 2 }], 3)).toEqual({
+      title: 'Lisbon in 3 days', body: '2 bookings', url: `/admin/trip.html?id=${TRIP}`, tag: 'trip-upcoming', kind: 'trip-upcoming',
+    });
+    expect(buildUpcomingMessage([{ tripId: TRIP, title: 'Lisbon', bookings: 1 }], 1)).toMatchObject({ title: 'Lisbon in 1 day', body: '1 booking' });
+  });
+
+  it('several trips: listed, tap opens the trips list', () => {
+    expect(buildUpcomingMessage([{ tripId: TRIP, title: 'Lisbon', bookings: 2 }, { tripId: 'x', title: 'Rome', bookings: 0 }], 3))
+      .toMatchObject({ title: 'Trips in 3 days', body: 'Lisbon, Rome', url: '/admin/trips.html' });
+  });
+});
+
+describe('buildTripsSummaryMessage', () => {
+  it('the trips line on its own, when the morning summary is off', () => {
+    expect(buildTripsSummaryMessage('Trips: Flight BA123 14:05')).toEqual({
+      title: 'Trips', body: 'Flight BA123 14:05', url: '/admin/trips.html', tag: 'trip-summary', kind: 'trip-summary',
+    });
+  });
+});

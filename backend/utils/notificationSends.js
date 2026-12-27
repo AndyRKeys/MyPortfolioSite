@@ -21,6 +21,12 @@ export const NOTIFY_KINDS = Object.freeze({
   summary:      'morning-summary',
   routineTask:  'routine-task',
   taskOverdue:  'task-overdue',
+  // Trips (#731): utils/tripReminders.js; trip-mail is sent by the mail check
+  tripBooking:  'trip-booking',
+  tripCheckin:  'trip-checkin',
+  tripUpcoming: 'trip-upcoming',
+  tripMail:     'trip-mail',
+  tripSummary:  'trip-summary',
 });
 
 /** The row id when this caller now owns the send, else null. */

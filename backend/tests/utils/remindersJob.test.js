@@ -132,3 +132,29 @@ describe('runRemindersTick: the zone you are in (#731)', () => {
     expect(logged(logger, 'debug', '[reminders] tick — zone=Europe/London')).toBe(true);
   });
 });
+
+describe('runRemindersTick: trip reminders (#731)', () => {
+  it('sends trip reminders after the task reminders, with the same now and zone', async () => {
+    const { runRemindersTick, logger } = await load();
+    const calls = [];
+    const findZone = vi.fn(async () => 'Asia/Tokyo');
+    const sendReminders = vi.fn(async () => { calls.push('reminders'); return { due: 0, sent: 0, failed: 0, skipped: 0 }; });
+    const sendTrips = vi.fn(async () => { calls.push('trips'); return { due: 2, sent: 2, failed: 0, skipped: 0 }; });
+    const sendSummary = vi.fn(async () => { calls.push('summary'); return { result: 'not-yet' }; });
+    const r = await runRemindersTick({ now: NOW, findZone, sendReminders, sendTrips, sendSummary });
+    expect(r.result).toBe('ok');
+    expect(calls).toEqual(['reminders', 'trips', 'summary']);
+    expect(sendTrips.mock.calls[0][0]).toBe(NOW);
+    expect(sendTrips.mock.calls[0][1]).toMatchObject({ zone: 'Asia/Tokyo' });
+    expect(logged(logger, 'debug', 'trips=2')).toBe(true);
+  });
+
+  it('by default the real trip sender runs and never breaks the tick', async () => {
+    const { runRemindersTick, logger } = await load();
+    const r = await runRemindersTick({
+      now: NOW, sendReminders: async () => ({ due: 0, sent: 0, failed: 0, skipped: 0 }), sendSummary: async () => ({ result: 'not-yet' }),
+    });
+    expect(r.result).toBe('ok');
+    expect(logged(logger, 'error', '[reminders/job] tick failed')).toBe(false);
+  });
+});
