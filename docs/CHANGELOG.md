@@ -46,6 +46,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — entr
 
 - **Workflow:** **Security work can run in parallel when it doesn't overlap.** It replaces "one security branch at a time". Each security branch declares its files up front; no two share a file; only one at a time may touch the shared security core (`routes/auth.js`, `middleware/authenticate.js`, `utils/serviceToken.js`, JWT/session/passkey handling, rate limiters, the CSP file, `.env`/secrets); dev deploys and merges stay one at a time, with a re-test from the new `dev` before each later merge. No fixed limit on how many. Rule text: `docs/AI.md` (Critical guardrails) and `CLAUDE.md`.
 
+- **#729 (workflow):** **PRs link issues with `Refs #N`, not `Closes #N`; issues close at release.** `dev` is the repo's default branch on GitHub, so a closing keyword in a PR body or squash commit closed the issue as soon as the PR merged to `dev`, before it was released (#714, #703, #702 and #695 closed early and were reopened). The PR template, `docs/AI.md`, `README.md` and `CLAUDE.md` now say `Refs #N` and never `Closes`, `Fixes` or `Resolves`. `Closes` lines go only in the release commit, the release PR's squash message and the post-release `main` → `dev` sync PR, which is merged after the prod deploy succeeds, so issues close when the release reaches `dev`. Hotfix issues, and any released issue still open, are closed by hand.
+
 ---
 
 ## Release 2026-12-26

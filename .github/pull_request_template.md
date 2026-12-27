@@ -2,7 +2,8 @@
 
 <!-- One or two sentences describing what this PR does and why -->
 
-Closes #<!-- issue number -->
+<!-- Use Refs, never Closes/Fixes/Resolves: dev is the default branch, so a closing keyword closes the issue on merge, before the release. Only the release commit, the release PR's squash message and the post-release main → dev sync PR use Closes. -->
+Refs #<!-- issue number -->
 
 ## Changes
 
@@ -70,12 +71,15 @@ Closes #<!-- issue number -->
 
 <!-- Mandatory — repo squash-merges, so this becomes the permanent history entry.
      Format: short imperative summary (≤50 chars), blank line, short why/what body
-     (focus on WHY, not what — the diff shows what), then Co-Authored-By footer. -->
+     (focus on WHY, not what — the diff shows what), a Refs #N line (never Closes),
+     then Co-Authored-By footer. -->
 
 ```text
 <summary>
 
 <body>
+
+Refs #<!-- issue number -->
 
 Co-Authored-By: <actual model name> <noreply@anthropic.com>
 ```
