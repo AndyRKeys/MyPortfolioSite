@@ -8,6 +8,8 @@
 
 **Tech Stack:** Node 26 ES modules, `@playwright/test` (Chromium + Firefox projects), Vitest, bash deploy scripts, vanilla JS admin page.
 
+**Status:** approved by the owner 2026-12-27; execution deferred (trips planner first). Execute with superpowers:subagent-driven-development, Opus implementers.
+
 **Spec:** `docs/superpowers/specs/2026-12-27-playwright-migration-design.md`. Read it first; this plan argues from it.
 
 ## Global Constraints
