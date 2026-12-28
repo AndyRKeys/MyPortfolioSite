@@ -308,6 +308,7 @@ Keys in use:
 | `ai_blog_last_run` | JSON `{ result, at, draftId?, error? }`; result is `saved`, `no-activity`, `off`, `failed` or `settings-unreadable` (#605) | `scheduler.js` |
 | `ai_blog_covered_until` | ISO time the last saved-or-empty run covered activity up to; the next run starts here (#605). A Draft now run (#696) moves it too | `scheduler.js` |
 | `workspace_routines_last_run` | JSON `{ result, trigger, at, checked?, due?, created?, error? }`; result `ok` or `failed`, trigger `schedule` or `boot` (#552) | `utils/routinesJob.js` |
+| `trips_mail_last_run` | JSON `{ at, result, counts: { checked, imported, rejected, unreadable, duplicate } }`; result `ok`, `failed` or `not-configured`. Each Trips mail check run, for the Stats Trips mail row (#731) | `utils/tripMailJob.js` |
 | `security_alerts_last_send` | JSON `{ result, channel, event, at, webhookError?, reason?, error? }`; result `sent` or `failed`, channel `webhook`, `email` or `null`. The last login alert's outcome, for the Stats Security row (#684) | `utils/securityAlerts.js` |
 | `push_login_alerts` | `true` / `false`: login alerts on push (#549). Push only; the webhook and email are not affected. Unsaved: on in prod, off on dev | `PUT /api/push/settings` |
 | `push_morning_summary` | `true` / `false`: the morning summary push (#549 part 3). Unsaved: on in prod, off on dev | `PUT /api/push/settings` |
@@ -500,7 +501,7 @@ Indexes on `trip_id` and `status`.
 
 ### `trip_mail_log`
 
-One row per forwarded booking email the mail check has read (#731, migration `011`): what happened to it, so a missing import can be diagnosed. To be kept 90 days by a retention job that arrives with the mail check (part B); until then nothing writes to it. No subject, body or full sender is stored.
+One row per forwarded booking email the mail check (`backend/utils/tripMailJob.js`) has read (#731, migration `011`): what happened to it, so a missing import can be diagnosed. Each server keeps its own, so dev and prod each import a message once, and a message in it is never read again (delete its row to re-read it). A draft and its row are written in one transaction. Kept 90 days by the hourly `[retention]` job (`backend/utils/dataRetention.js`). No subject, body or full sender is stored.
 
 | Column | Type | Notes |
 |--------|------|-------|
@@ -508,9 +509,9 @@ One row per forwarded booking email the mail check has read (#731, migration `01
 | `message_id` | `TEXT NOT NULL UNIQUE` | The email's Message-ID |
 | `received_at` | `TIMESTAMPTZ` | When the mailbox received it |
 | `outcome` | `TEXT NOT NULL` | `imported`, `rejected`, `unreadable` or `duplicate` (CHECK) |
-| `reason` | `TEXT` | Why, e.g. the sender check that failed |
+| `reason` | `TEXT` | Why: `not-owner` or `auth-failed` for `rejected`, `insert-refused` for an `unreadable` draft the database refused as read (kept as an `other` draft) |
 | `sender_masked` | `TEXT` | The sender with most of the address masked |
-| `booking_id` | `UUID FK → trip_bookings(id)` | `ON DELETE SET NULL`: the log row outlives its booking |
+| `booking_id` | `UUID FK → trip_bookings(id)` | The draft made (`imported`, `unreadable`) or the booking it duplicates (`duplicate`). `ON DELETE SET NULL`: the log row outlives its booking |
 | `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
 
 Index on `created_at` (for the 90-day clean-up).

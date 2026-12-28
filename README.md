@@ -329,9 +329,11 @@ With Docker, `.env` lives in the repo root: copy `.env.example` (local or prod) 
 | `WEBAUTHN_ORIGIN` | Full origin (e.g. `https://andykeys.me` or `http://localhost:3000`) |
 | `FRONTEND_URL` | CORS allowed origin |
 | `SITE_HOST` | Public hostname for this environment (e.g. `andykeys.me`) |
-| `OUTLOOK_CLIENT_ID` / `OUTLOOK_CLIENT_SECRET` / `OUTLOOK_REFRESH_TOKEN` / `OUTLOOK_EMAIL` | Email sending via Outlook (preferred) |
+| `OUTLOOK_CLIENT_ID` / `OUTLOOK_CLIENT_SECRET` / `OUTLOOK_REFRESH_TOKEN` / `OUTLOOK_EMAIL` | Email sending via Outlook (preferred); the refresh token also needs `Mail.Read` for the Trips mail check (#731, RUNBOOK §16) |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` | SMTP fallback, used only if `OUTLOOK_*` is unset |
 | `ADMIN_EMAIL` | Address magic links are sent to |
+| `TRIPS_ALLOWED_SENDERS` | Optional, comma-separated: other addresses (besides `ADMIN_EMAIL`) whose forwarded booking emails may become Trips drafts. Set on dev and prod (#731) |
+| `TRIPS_MAIL_FOLDER` | Optional: the Outlook folder inside Inbox the Trips mail check reads (default `Trips`) |
 
 ---
 

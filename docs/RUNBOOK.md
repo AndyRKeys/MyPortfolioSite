@@ -487,7 +487,7 @@ docker compose -f ~/MyPortfolioSite/docker-compose.yml logs backend --tail=50 | 
 node scripts/generate-outlook-refresh-token.js
 ```
 
-You'll be prompted for your Azure app's CLIENT_ID, CLIENT_SECRET (the _value_, not the ID), and your Outlook email. The script opens a browser, you authorise, and it prints the new values:
+You'll be prompted for your Azure app's CLIENT_ID, CLIENT_SECRET (the _value_, not the ID), and your Outlook email. The script opens a browser, you authorise, and it prints the new values. The token carries `Mail.Send` and `Mail.Read` (the Trips mail check, §16), so put it on **dev as well as prod**:
 
 ```text
 OUTLOOK_CLIENT_ID=...
@@ -1166,7 +1166,7 @@ When a deploy fails so early that the backend never started, `no-backend` or `db
 
 ### 16. Trips (#731)
 
-**What it is.** An admin-only trip planner: **Trips** in the admin menu and on the dashboard. `/admin/trips.html` lists trips and any unfiled drafts; `/admin/trip.html?id=…` shows one trip's day-by-day timeline, a map of its placed bookings and the booking editor. A booking is a flight, transport, stay, car, activity or other, with a start (and optional end) given as **local wall-clock time plus its IANA zone**, so a 22:00 flight from London stays 22:00 wherever you look at it; a time in a different zone from yours carries a zone label. Bookings are `confirmed` (manual ones) or `draft` (from email, added in part B); a draft gets no reminders until **Accept** confirms it, and only once it is on a trip. Data lives in `trips` and `trip_bookings` (`docs/DATABASE.md`); the API is `/api/trips/*` (admin JWT, `no-store`, never in search or the service worker cache, `docs/SECURITY.md` → Trips). Deleting a trip deletes its bookings (the page asks first and names how many).
+**What it is.** An admin-only trip planner: **Trips** in the admin menu and on the dashboard. `/admin/trips.html` lists trips and any unfiled drafts; `/admin/trip.html?id=…` shows one trip's day-by-day timeline, a map of its placed bookings and the booking editor. A booking is a flight, transport, stay, car, activity or other, with a start (and optional end) given as **local wall-clock time plus its IANA zone**, so a 22:00 flight from London stays 22:00 wherever you look at it; a time in a different zone from yours carries a zone label. Bookings are `confirmed` (manual ones) or `draft` (from a forwarded email, below); a draft gets no reminders until **Accept** confirms it, and only once it is on a trip. Data lives in `trips` and `trip_bookings` (`docs/DATABASE.md`); the API is `/api/trips/*` (admin JWT, `no-store`, never in search or the service worker cache, `docs/SECURITY.md` → Trips). Deleting a trip deletes its bookings (the page asks first and names how many).
 
 **Reminders and their Settings.** All in **Settings → Notifications → Trips**, saved on their own like the part 3 switches (§15). Switches default **on in prod, off on dev**:
 
@@ -1179,10 +1179,10 @@ When a deploy fails so early that the backend never started, `no-backend` or `db
 | Check-in reminder (hours before the flight) | 24 hours (`1440` min) | Used when a flight has no check-in time |
 | Trip coming up | on / off | "Lisbon in 3 days", at the morning summary time; in the summary if it is on, else a push of its own |
 | Trip coming up (days before) | 3 | 1–30 |
-| Booking emails | on / off | Part B: an email became a draft, or was rejected. Nothing uses it yet |
+| Booking emails | on / off | A forwarded email became a draft ("Booking to check"), or was rejected (see Mail check below) |
 | Trips in the morning summary | on / off | A "Trips:" line for bookings in the next 24 hours, in the summary (or its own push if the summary is off) |
 
-Lead times are stored in minutes (5–10080); Settings shows hours or days where marked. A reminder is due from its moment until the booking starts: a tick missed while the backend was down sends late, never after the start. Each is sent once (`notification_sends`, kinds `trip-booking`, `trip-checkin`, `trip-upcoming`, `trip-summary`); a booking moved to another day is reminded again. Switching a kind off claims nothing, so switching it back on before the start still reminds. A push never carries the booking reference, address or notes; a tap opens the trip.
+Lead times are stored in minutes (5–10080); Settings shows hours or days where marked. A reminder is due from its moment until the booking starts: a tick missed while the backend was down sends late, never after the start. Each is sent once (`notification_sends`, kinds `trip-booking`, `trip-checkin`, `trip-upcoming`, `trip-summary`, and `trip-mail` for the mail check); a booking moved to another day is reminded again. Switching a kind off claims nothing, so switching it back on before the start still reminds. A push never carries the booking reference, address or notes; a tap opens the trip.
 
 **Which zone clock-time pushes follow.** Task reminders, the morning summary and "trip coming up" are clock times, so the every-minute tick asks `currentZone` (`utils/tripZone.js`) once, and every sender reads its clock in that zone:
 
@@ -1224,7 +1224,7 @@ docker compose logs backend --since 1h | grep -E '\[trips\]|\[trip-reminders\]|\
 docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT kind, item_id, for_date, state, attempts, updated_at FROM notification_sends WHERE kind LIKE '"'"'trip-%'"'"' ORDER BY updated_at DESC LIMIT 20;"'
 ```
 
-`item_id` is the booking (`trip-booking`, `trip-checkin`) or the trip (`trip-upcoming`); `for_date` is the UTC date of the reminder's moment (the local date in the current zone for `trip-upcoming` and `trip-summary`).
+`item_id` is the booking (`trip-booking`, `trip-checkin`), the trip (`trip-upcoming`) or the `trip_mail_log` row (`trip-mail`); `for_date` is the UTC date of the reminder's moment (the local date in the current zone for `trip-upcoming` and `trip-summary`).
 
 **Testing on dev** (dev's trip switches default to off):
 
@@ -1232,7 +1232,52 @@ docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB
 2. Add a trip covering today with an **activity** booking starting 7 minutes from now in your zone. Within about 2 minutes the phone shows `[dev] <booking title>` with the place and time; tapping opens the trip. The `[trip-reminders] sent — kind=trip-booking` line and the query above show it.
 3. Zone: delete the step 2 booking, then add a flight that left `Europe/London` 13 hours ago and landed (end zone `Asia/Tokyo`) an hour ago. Within a minute the log shows `[trip-zone] changed — from=Europe/London zone=Asia/Tokyo rule=booking-ended trip=<id>`, and task reminders and the summary now follow Tokyo time. Delete the trip afterwards: the next tick logs the change back (`zone=Europe/London rule=default`).
 
-**Mail check:** added in PR B (forwarded booking emails become drafts; `trip_mail_log`).
+**Mail check: forwarded booking emails become drafts (#731 part B).** Every 5 minutes (`utils/tripMailJob.js`, registered at boot from `server.js`) the backend reads the site's Outlook mailbox (`OUTLOOK_EMAIL`) through Microsoft Graph with `Mail.Read`. It reads only a folder called **Trips inside Inbox** (`TRIPS_MAIL_FOLDER` renames it), and only messages received in the last 30 days. It never moves, flags, marks or deletes mail; tidy the folder by hand whenever you like. **Dev and prod both read the folder and both import every booking**, each into its own database. Each server remembers what it has read in its own `trip_mail_log`, so a message is imported once per server, and a reset database re-reading 30 days imports nothing twice. Dev's push switches are off, so you aren't pushed twice.
+
+For each new message:
+
+1. **Sender check** (`utils/tripMailSender.js`). The From address must be `ADMIN_EMAIL` or one in `TRIPS_ALLOWED_SENDERS`, **and** Outlook's own `Authentication-Results` header (authserv-id `mx.microsoft.com`) must show DMARC pass, or DKIM pass aligned with the From domain. SPF is ignored: it fails after the forwarding hop. A message that fails is logged `rejected` with the reason and a masked sender and never read further, and you get the push "Trips email rejected · sender check failed" (no sender in it).
+2. **Reading it** (`utils/tripMailExtract.js`). First schema.org markup in the email, else the local Ollama model (never Anthropic), else an `other` draft titled with the subject at the received time (`unreadable`). If a booking with the same reference and start already exists, the message is a `duplicate` and makes no draft.
+3. **Draft.** It is saved as a **draft** (`source = email`) on the trip whose dates cover its start date. A dev sample trip is never used: with no real trip covering it, it waits unfiled on the Trips page. You get "Booking to check · <title>, <date>" (switch: **Booking emails**). Open it, check it, and press **Check and accept**.
+
+Attachments (PDF e-tickets, hotel vouchers) are not read yet: only the email body. Reading PDF attachments is follow-up issue #760.
+
+**Setting it up (once; on dev and prod).** The trips forwarding address is an alias on the site's domain. It is never written in the repo or on GitHub; use the one you chose.
+
+1. **Namecheap** → Domain List → the site's domain → **Manage** → **Redirect Email** (Email Forwarding) → **Add forwarder**: alias = the trips forwarding address's local part, forward to = the site mailbox (`OUTLOOK_EMAIL`). Save.
+2. **Outlook** (outlook.live.com, signed in as the site mailbox): in the folder list, right-click **Inbox** → **Create new subfolder** → `Trips`. Then Settings → Mail → **Rules** → **Add new rule**: condition *To* = the trips forwarding address (or "Recipient address includes" it), action *Move to* → **Inbox / Trips**. Save.
+3. **Re-consent for `Mail.Read`** (the old refresh token can only send). On Windows, as in §6 (Docker Desktop stopped so port 3001 is free), run `node scripts/generate-outlook-refresh-token.js` with the Azure app's client id and secret, sign in as the site mailbox, and accept the new **Read your mail** permission. Put the new refresh token in `.env` as `OUTLOOK_REFRESH_TOKEN` on **dev and prod** (`micro ~/MyPortfolioSite-dev/.env`, `micro ~/MyPortfolioSite/.env`), then restart each backend (`docker compose up -d backend` in each folder). It also keeps sending mail (it carries `Mail.Send` too). **Until then** the mail check logs `[trips/mail] not configured — reason=no-mail-read` once per boot and does nothing; trips by hand work as before, and the Stats page shows **Trips mail: Off**.
+4. **Allowed senders.** If you forward from an address other than `ADMIN_EMAIL`, put it in `.env` as `TRIPS_ALLOWED_SENDERS=` (comma-separated) on **dev and prod** (both read the mailbox), then restart. That address's provider must sign its mail so it passes DKIM or DMARC at Outlook. Gmail, Outlook.com, iCloud and Proton do. A custom domain without DKIM is rejected, and you get the reject push.
+5. **Test it.** Forward a booking confirmation to the trips forwarding address. Within about 5 minutes (plus the forwarding delay) it is a draft on the Trips page, and the log shows `[trips/mail] run — checked=1 imported=1 …`. If it was rejected instead, open the message in Outlook → **View message source** and find the first `Authentication-Results:` line (Outlook's own, starting `mx.microsoft.com`). It needs `dmarc=pass` for your From domain, or `dkim=pass header.d=<your From domain>`.
+
+**Reading the mail check logs** (never a subject, body, reference or full sender):
+
+```bash
+docker compose logs backend --since 1h | grep '\[trips/mail\]'
+```
+
+| Line | Meaning |
+| --- | --- |
+| `[trips/mail] scheduled — every 5 minutes, reading 30 days` | Registered at boot |
+| `[trips/mail] run — checked=N imported=N rejected=N unreadable=N duplicate=N ms=… result=ok` | One run: `checked` is new messages (not already in this server's `trip_mail_log`). At `debug` when not configured |
+| `[trips/mail] not configured — reason=no-mail-read` (warn, once per boot) | The refresh token has no `Mail.Read` (token refused, or Graph 403 / `ErrorAccessDenied`). No token is asked for again until a restart. Fix: setup step 3. `reason=no-outlook` means the `OUTLOOK_*` settings aren't set at all |
+| `[trips/mail] graph refused — status=403 code=ErrorAccessDenied` (info) | The detail behind that line (`status=token code=invalid_grant` when the token request itself was refused) |
+| `[trips/mail] graph failed — status=500 code=…` (error) | Graph or the network failed (`status=none code=token-request-failed`: the token endpoint couldn't be reached). Nothing was read; the next run tries again. Stats shows **Failed** |
+| `[trips/mail] folder not found — name=Trips parent=Inbox` (error) | No folder of that name inside Inbox: setup step 2, or fix `TRIPS_MAIL_FOLDER` |
+| `[trips/mail] rejected — reason=not-owner sender=ab***@example.com` (warn) | From isn't `ADMIN_EMAIL` or in `TRIPS_ALLOWED_SENDERS` (check the list on this server) |
+| `[trips/mail] rejected — reason=auth-failed sender=…` (warn) | From is allowed, but Outlook's own result shows no DMARC or aligned DKIM pass (see setup step 5); also a forged From |
+| `[trips/mail] extract — method=schema\|model\|none …` | How the booking was read; `none` gives an `other` draft (`reason=` says why the model didn't help, e.g. `model-error`) |
+| `[trips/mail] message failed — reason=…` (error) | Saving one message failed (database); it isn't marked read, so the next run tries it again |
+| `[trips/mail] refused — reason=test-source-outside-dev` (error) | Something ran the check with the test mail source on a server that isn't dev. Never expected on prod: report it |
+| `[trips/mail] skipped — count=N reason=no-message-id` (warn) | Messages without a Message-ID, ignored |
+
+**What the mail check did** (newest first; outcome, reason and masked sender only):
+
+```bash
+docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT created_at, outcome, reason, sender_masked, booking_id FROM trip_mail_log ORDER BY created_at DESC LIMIT 20;"'
+```
+
+To make a server read a message again (say, after fixing `TRIPS_ALLOWED_SENDERS` for a rejected one), delete its row there: `DELETE FROM trip_mail_log WHERE id = '<id>';`. Rows are kept 90 days (hourly `[retention]` job); the folder is only read 30 days back. The Stats page's **Trips mail** row shows the last run: **OK**, **Failed** (failed, or no run for 20 minutes), or **Off** (not configured).
 
 ---
 
