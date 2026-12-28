@@ -33,6 +33,9 @@ describe('Workspace tables', () => {
     await pool.query(await sqlFile('migrations/011_trips.sql'));               // #731: re-runnable
     await pool.query(await sqlFile('migrations/012_trips_sample.sql'));
     await pool.query(await sqlFile('migrations/012_trips_sample.sql'));        // #731 sample data: re-runnable
+    await pool.query(await sqlFile('migrations/013_trips_mail_reread.sql'));
+    await pool.query(await sqlFile('migrations/013_trips_mail_reread.sql'));   // #731 Read again: re-runnable
+    await pool.query(schema);
     const { rows } = await pool.query('SELECT count(*)::int AS n FROM workspace_tasks');
     expect(rows[0].n).toBe(0);
   });

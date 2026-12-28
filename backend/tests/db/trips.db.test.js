@@ -1,8 +1,10 @@
 /**
  * Trip tables on real PostgreSQL (#731, migration 011).
  *
- * - trips, trip_bookings and trip_mail_log: CHECKs, the unique message id,
+ * - trips, trip_bookings and trip_mail_log: CHECKs, the mail log's unique message id,
  *   ON DELETE CASCADE from a trip and ON DELETE SET NULL from a booking.
+ * - Migration 013 (Read again): source_message_id no longer unique (indexed),
+ *   `requeued` allowed, on a clean database and on one at migration 012.
  * - notification_sends.kind widened with the five trip kinds, both on a
  *   database built from schema.sql and on one upgraded from migration 010.
  * - The local-time-plus-zone to UTC conversion the reminder code relies on.
@@ -40,6 +42,27 @@ const kindChecks = async (client) => (await client.query(
      AND pg_get_constraintdef(oid) LIKE '%kind%'
    ORDER BY conname`)).rows.map((r) => r.conname);
 
+// What migration 013 leaves: no unique on source_message_id (a plain index
+// instead) and one outcome CHECK that allows requeued
+const mailShape = async (client) => {
+  const { rows: cons } = await client.query(
+    `SELECT conrelid::regclass::text AS tbl, conname, contype, pg_get_constraintdef(oid) AS def FROM pg_constraint
+     WHERE conrelid IN ('trip_bookings'::regclass, 'trip_mail_log'::regclass)
+       AND (contype = 'u' OR (contype = 'c' AND pg_get_constraintdef(oid) LIKE '%outcome%'))
+     ORDER BY 1, 2`);
+  const { rows: idx } = await client.query(
+    `SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'trip_bookings'
+       AND indexdef LIKE '%(source_message_id)%'`);
+  return {
+    constraints: cons.map((c) => `${c.tbl}.${c.conname}:${c.contype}${c.contype === 'c' ? (c.def.includes("'requeued'") ? '+requeued' : '-requeued') : ''}`),
+    indexes: idx.map((i) => i.indexname),
+  };
+};
+const MAIL_SHAPE_013 = {
+  constraints: ['trip_mail_log.trip_mail_log_message_id_key:u', 'trip_mail_log.trip_mail_log_outcome_check:c+requeued'],
+  indexes: ['trip_bookings_source_message_id'],
+};
+
 afterAll(() => pool.end());
 
 describe('trip tables', () => {
@@ -76,13 +99,6 @@ describe('trip tables', () => {
     await expect(addBooking({ endLocal: '2027-05-01 12:00', endTz: 'Europe/Lisbon' })).resolves.toBeTruthy();
   });
 
-  it('allows one booking per non-null source message id, and any number without one', async () => {
-    await addBooking({ source: 'email', messageId: '<abc@mail.test>' });
-    await expect(addBooking({ source: 'email', messageId: '<abc@mail.test>' })).rejects.toMatchObject({ code: '23505' });
-    await addBooking();
-    await expect(addBooking()).resolves.toBeTruthy();
-  });
-
   it('deletes a trip\'s bookings with the trip', async () => {
     const tripId = await addTrip();
     await addBooking({ tripId });
@@ -105,11 +121,17 @@ describe('trip tables', () => {
   it('checks the mail log outcome and keeps message ids unique', async () => {
     await expect(pool.query(`INSERT INTO trip_mail_log (message_id, outcome) VALUES ('<x@mail.test>', 'bounced')`))
       .rejects.toMatchObject({ code: '23514' });
-    for (const [i, outcome] of ['imported', 'rejected', 'unreadable', 'duplicate'].entries()) {
+    for (const [i, outcome] of ['imported', 'rejected', 'unreadable', 'duplicate', 'requeued'].entries()) {
       await pool.query('INSERT INTO trip_mail_log (message_id, outcome) VALUES ($1, $2)', [`<o${i}@mail.test>`, outcome]);
     }
     await expect(pool.query(`INSERT INTO trip_mail_log (message_id, outcome) VALUES ('<o0@mail.test>', 'duplicate')`))
       .rejects.toMatchObject({ code: '23505' });
+  });
+
+  it('lets two bookings come from the same email (Read again, migration 013), looked up by an index', async () => {
+    await addBooking({ source: 'email', status: 'draft', messageId: '<same@mail.test>' });
+    await addBooking({ source: 'email', status: 'draft', messageId: '<same@mail.test>' });
+    expect(await mailShape(pool)).toEqual(MAIL_SHAPE_013);
   });
 
   it('accepts the five trip notification kinds, and not trip-other', async () => {
@@ -182,6 +204,65 @@ describe('migration 011 on a database at migration 010', () => {
       `SELECT table_name FROM information_schema.tables
        WHERE table_schema = $1 AND table_name LIKE 'trip%' ORDER BY 1`, [UPGRADE]);
     expect(rows.map((r) => r.table_name)).toEqual(['trip_bookings', 'trip_mail_log', 'trips']);
+  });
+});
+
+// ── An existing database: migrations up to 012, then 013 (twice), then schema.sql as a deploy re-applies it
+describe('migration 013 on a database at migration 012', () => {
+  const SCHEMA = 'trips_upgrade_013';
+  let upgradePool;
+
+  beforeAll(async () => {
+    await pool.query('CREATE EXTENSION IF NOT EXISTS pgcrypto SCHEMA public');
+    await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${SCHEMA}`);
+    upgradePool = new pg.Pool({
+      host:     process.env.DB_HOST || 'localhost',
+      port:     parseInt(process.env.DB_PORT || '5432'),
+      database: process.env.DB_NAME || 'portfolio_db',
+      user:     process.env.DB_USER || 'postgres',
+      password: process.env.DB_PASSWORD,
+      options:  `-c search_path=${SCHEMA}`,
+    });
+    const files = (await readdir(new URL('../../db/migrations/', import.meta.url)))
+      .filter((f) => f.endsWith('.sql') && f < '013').sort();
+    for (const f of files) await upgradePool.query(await sqlFile(`migrations/${f}`));
+  });
+
+  afterAll(async () => {
+    await upgradePool?.end();
+    await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
+  });
+
+  it('drops the auto-named unique, adds the index and widens the outcome CHECK, keeping the rows, re-runnably', async () => {
+    // Migration 011's inline UNIQUE and CHECK: PostgreSQL named them <table>_<column>_key / _check
+    expect(await mailShape(upgradePool)).toEqual({
+      constraints: ['trip_bookings.trip_bookings_source_message_id_key:u', 'trip_mail_log.trip_mail_log_message_id_key:u',
+        'trip_mail_log.trip_mail_log_outcome_check:c-requeued'],
+      indexes: ['trip_bookings_source_message_id_key'],
+    });
+    const { rows: [b] } = await upgradePool.query(
+      `INSERT INTO trip_bookings (type, status, title, start_local, start_tz, source, source_message_id)
+       VALUES ('flight', 'draft', 'Held', '2027-05-01 09:30', 'Europe/London', 'email', '<held@mail.test>') RETURNING id`);
+    await upgradePool.query(`INSERT INTO trip_mail_log (message_id, outcome, booking_id) VALUES ('<held@mail.test>', 'imported', $1)`, [b.id]);
+    await expect(upgradePool.query(`UPDATE trip_mail_log SET outcome = 'requeued'`)).rejects.toMatchObject({ code: '23514' });
+
+    const migration = await sqlFile('migrations/013_trips_mail_reread.sql');
+    await upgradePool.query(migration);
+    await upgradePool.query(migration);
+    expect(await mailShape(upgradePool)).toEqual(MAIL_SHAPE_013);
+
+    // A deploy then re-applies schema.sql: the same shape, the rows kept
+    await upgradePool.query(await sqlFile('schema.sql'));
+    expect(await mailShape(upgradePool)).toEqual(MAIL_SHAPE_013);
+    expect((await upgradePool.query('SELECT outcome, booking_id FROM trip_mail_log')).rows).toEqual([{ outcome: 'imported', booking_id: b.id }]);
+
+    await upgradePool.query(`UPDATE trip_mail_log SET outcome = 'requeued', booking_id = NULL`);
+    await upgradePool.query(
+      `INSERT INTO trip_bookings (type, status, title, start_local, start_tz, source, source_message_id)
+       VALUES ('flight', 'draft', 'Again', '2027-05-01 09:30', 'Europe/London', 'email', '<held@mail.test>')`);
+    await expect(upgradePool.query(`UPDATE trip_mail_log SET outcome = 'bounced'`)).rejects.toMatchObject({ code: '23514' });
+    expect((await upgradePool.query('SELECT count(*)::int AS n FROM trip_bookings')).rows[0].n).toBe(2);
   });
 });
 

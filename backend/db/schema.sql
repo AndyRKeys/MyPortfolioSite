@@ -469,25 +469,34 @@ CREATE TABLE IF NOT EXISTS trip_bookings (
   notes             TEXT,
   details           JSONB            NOT NULL DEFAULT '{}',
   source            TEXT             NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'email')),
-  source_message_id TEXT             UNIQUE,
+  source_message_id TEXT,
   created_at        TIMESTAMPTZ      NOT NULL DEFAULT NOW(),
   updated_at        TIMESTAMPTZ      NOT NULL DEFAULT NOW(),
   CHECK ((end_local IS NULL) = (end_tz IS NULL))
 );
 CREATE INDEX IF NOT EXISTS trip_bookings_trip_id ON trip_bookings (trip_id);
 CREATE INDEX IF NOT EXISTS trip_bookings_status  ON trip_bookings (status);
+-- Read again (migration 013): one email may be the source of several drafts.
+-- A database made before 013 has the old inline UNIQUE; drop it by its name.
+ALTER TABLE trip_bookings DROP CONSTRAINT IF EXISTS trip_bookings_source_message_id_key;
+CREATE INDEX IF NOT EXISTS trip_bookings_source_message_id ON trip_bookings (source_message_id);
 
 CREATE TABLE IF NOT EXISTS trip_mail_log (
   id            UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
   message_id    TEXT        NOT NULL UNIQUE,
   received_at   TIMESTAMPTZ,
-  outcome       TEXT        NOT NULL CHECK (outcome IN ('imported', 'rejected', 'unreadable', 'duplicate')),
+  outcome       TEXT        NOT NULL CHECK (outcome IN ('imported', 'rejected', 'unreadable', 'duplicate', 'requeued')),
   reason        TEXT,
   sender_masked TEXT,
   booking_id    UUID        REFERENCES trip_bookings(id) ON DELETE SET NULL,
   created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS trip_mail_log_created_at ON trip_mail_log (created_at);
+-- `requeued` (Read again, migration 013): re-added so a database made before
+-- 013 allows it when this file is re-applied (the inline CHECK keeps its name)
+ALTER TABLE trip_mail_log DROP CONSTRAINT IF EXISTS trip_mail_log_outcome_check;
+ALTER TABLE trip_mail_log ADD CONSTRAINT trip_mail_log_outcome_check
+  CHECK (outcome IN ('imported', 'rejected', 'unreadable', 'duplicate', 'requeued'));
 
 ALTER TABLE notification_sends DROP CONSTRAINT IF EXISTS notification_sends_kind_check;
 ALTER TABLE notification_sends ADD CONSTRAINT notification_sends_kind_check CHECK (kind IN (
