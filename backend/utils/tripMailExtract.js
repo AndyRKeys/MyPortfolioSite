@@ -289,8 +289,11 @@ function microdataReservations(html) {
   return collectReservations(top, []);
 }
 
+// The first valid reservation, and how many valid ones the email had
 function fromMarkup(html) {
   for (const [source, found] of [['jsonld', jsonLdReservations(html)], ['microdata', microdataReservations(html)]]) {
+    let booking = null;
+    let count = 0;
     for (const r of found) {
       // One malformed reservation is skipped, never fatal to the others or the fallbacks
       let candidate;
@@ -301,12 +304,20 @@ function fromMarkup(html) {
         continue;
       }
       const parsed = candidate && CreateBookingSchema.safeParse(candidate);
-      if (parsed?.success) return { source, count: found.length, booking: parsed.data };
+      if (parsed?.success) {
+        count += 1;
+        booking ??= parsed.data;
+        continue;
+      }
       logger.debug(`${LOG} skipped — reason=${candidate ? 'schema-invalid' : 'no-start'} source=${source} kind=${typeName(r['@type'])}`);
     }
+    if (booking) return { source, count, booking };
   }
   return null;
 }
+
+// One booking per email: with several, the first is imported and its notes say so
+const manyNote = (count) => `This email had ${count} bookings; only the first was imported. Add the others by hand.`;
 
 // ── The local model
 
@@ -382,13 +393,17 @@ export function noneBooking(subject, receivedAt) {
  * One booking from a forwarded email. receivedAt (ISO string or Date, default
  * now) dates the fallback draft. Never throws for bad email or model output.
  * The booking has no status or source: the caller saves it as a draft from email.
- * @returns {Promise<{ method: 'schema'|'model'|'none', booking: object }>}
+ * One booking per email: count is how many valid bookings the markup held
+ * (1 otherwise); with more than one, the first is returned and its notes say
+ * how many there were.
+ * @returns {Promise<{ method: 'schema'|'model'|'none', booking: object, count: number }>}
  */
 export async function extractBooking({ subject, html, text, receivedAt } = {}, { ollama = callOllama } = {}) {
   const markup = html ? fromMarkup(String(html)) : null;
   if (markup) {
     logger.info(`${LOG} method=schema source=${markup.source} type=${markup.booking.type} found=${markup.count}`);
-    return { method: 'schema', booking: markup.booking };
+    const booking = markup.count > 1 ? { ...markup.booking, notes: manyNote(markup.count) } : markup.booking;
+    return { method: 'schema', booking, count: markup.count };
   }
 
   const emailText = (html ? htmlToText(html) : '') || String(text ?? '');
@@ -397,12 +412,12 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
     const result = fromModelOutput(await ollama(buildPrompt({ subject, text: emailText })));
     if (result.booking) {
       logger.info(`${LOG} method=model type=${result.booking.type}`);
-      return { method: 'model', booking: result.booking };
+      return { method: 'model', booking: result.booking, count: 1 };
     }
     reason = result.fields ? `${result.reason} fields=${result.fields}` : result.reason;
     logger.info(`${LOG} method=none reason=${reason}`);
   } catch (err) {
     logger.warn(`${LOG} method=none reason=model-error err=${err?.name ?? 'Error'}`);
   }
-  return { method: 'none', booking: noneBooking(subject, receivedAt) };
+  return { method: 'none', booking: noneBooking(subject, receivedAt), count: 1 };
 }

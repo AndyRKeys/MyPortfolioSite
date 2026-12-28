@@ -252,6 +252,11 @@ describe('trips-mail row (#731: the 5-minute Trips mail check)', () => {
   it('last run failed → fail', async () => {
     expect(row(await read({ tripsMail: tripsMailStatus(ran({ result: 'failed' })) }), 'trips-mail')).toMatchObject({ state: 'fail', reason: 'failed' });
   });
+  it('a token that worked and was then refused → fail, its own token-refused reason (red, not Off)', async () => {
+    const res = await read({ tripsMail: tripsMailStatus(ran({ result: 'failed', reason: 'token-refused' })) });
+    expect(row(res, 'trips-mail')).toMatchObject({ state: 'fail', reason: 'token-refused' });
+    expect(res.anyFailed).toBe(true);
+  });
   it('not configured (no Mail.Read yet) → off, however old', async () => {
     const r = row(await read({ tripsMail: tripsMailStatus(ran({ result: 'not-configured', at: iso(NOW - 3 * H) })) }), 'trips-mail');
     expect(r).toMatchObject({ state: 'off', reason: 'mail-not-configured' });

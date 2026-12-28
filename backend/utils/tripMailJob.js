@@ -8,23 +8,33 @@
  *
  * Each message whose internetMessageId isn't already in trip_mail_log:
  *   - checkSender fails → logged `rejected` with the reason and a masked
- *     sender, a "Trips email rejected" push, never read further;
+ *     sender (cut to 120 characters), never read further; one "Trips email
+ *     rejected" push per run, with the count when there were several;
  *   - else extractBooking reads it; a booking already held with the same
- *     (non-null) reference and start → `duplicate`, no draft, no push;
+ *     (non-null) reference and start, or already imported from this very
+ *     message (its log row deleted by hand) → `duplicate`, no draft, no push;
  *   - else it is saved as a draft (source email) on the trip covering its
  *     start date (matchTrip; never a dev sample trip), logged `imported`, or
  *     `unreadable` when nothing could be read (still an `other` draft), with a
- *     "Booking to check" push. The booking and its log row are one transaction.
+ *     "Booking to check" push ("Forwarded booking" in place of the subject
+ *     when unreadable; "(1 of N)" when the email held N bookings and only the
+ *     first was imported). The booking and its log row are one transaction.
  * The trip-mail push is claimed in notification_sends (item = the log row, for
- * the UTC date of the run) and sent only when the Trips email switch is on.
+ * the UTC date of the run; a run's rejects share the first one's claim) and
+ * sent only when the Trips email switch is on.
  *
  * Until the refresh token carries Mail.Read (or with no Outlook settings) the
  * run is `not-configured`: logged once per boot, after which no token is asked
- * for until a restart. Each run's { at, result, counts } is kept in
- * app_settings (trips_mail_last_run) for the Stats page (utils/jobStatus.js).
+ * for until a restart. A token that has worked (an ok run this boot, or the
+ * last recorded run) and is then refused is `failed` with reason
+ * `token-refused` instead, red on Stats, and is asked for again each run.
+ * Each real run's { at, result, reason?, counts } is kept in app_settings
+ * (trips_mail_last_run) for the Stats page (utils/jobStatus.js).
  *
  * fakeMailSource is for tests and the admin E2E only: any source other than
- * graphMailSource is refused unless DEPLOY_ENV=dev. There is no env switch.
+ * graphMailSource is refused unless DEPLOY_ENV=dev (and the process itself
+ * isn't prod). There is no env switch. A test-source run never records the
+ * last run, so it can't paint over the real check's Stats row.
  *
  * Logs never carry a subject, body, reference or unmasked sender:
  *   [trips/mail] run — checked=N imported=N rejected=N unreadable=N duplicate=N ms=…
@@ -32,6 +42,8 @@
  *   [trips/mail] extract — method=…            (tripMailExtract.js)
  *   [trips/mail] graph failed — status=… code=…
  *   [trips/mail] not configured — reason=no-outlook|no-mail-read
+ *   [trips/mail] token refused — status=… code=…
+ *   [trips/mail] duplicate — reason=already-imported
  */
 import cron from 'node-cron';
 import { pool } from '../db/pool.js';
@@ -54,12 +66,18 @@ export const TRIPS_MAIL_LAST_RUN_KEY = 'trips_mail_last_run';
 export { graphMailSource, MAIL_READ_SCOPE };
 
 let notConfigured = null;   // the reason, once a run found it; kept until restart
+let okSinceBoot = false;    // a real run has read the folder since boot
 let running = false;
 let task = null;
+
+const SENDER_MAX = 120;      // a masked From from unverified mail, as stored and logged
+const NONE_PUSH_TITLE = 'Forwarded booking';
+const SOURCE_ID_UNIQUE = 'trip_bookings_source_message_id_key';
 
 /** Clears the once-per-boot state (tests only). */
 export function resetTripMailJobForTests() {
   notConfigured = null;
+  okSinceBoot = false;
   running = false;
 }
 
@@ -101,6 +119,7 @@ async function fileMessage(db, msg, extracted) {
   try {
     await client.query('BEGIN');
     let { booking } = extracted;
+    let count = extracted.count ?? 1;
     let outcome = extracted.method === 'none' ? 'unreadable' : 'imported';
     let reason = null;
     const dupId = await findDuplicate(client, booking);
@@ -116,10 +135,20 @@ async function fileMessage(db, msg, extracted) {
     try {
       bookingId = await insertBooking(client, tripId, booking, opts);
     } catch (err) {
+      if (err?.code === '23505' && err?.constraint === SOURCE_ID_UNIQUE) {
+        // Already imported from this message (its log row was deleted by hand): a duplicate
+        await client.query('ROLLBACK TO SAVEPOINT booking');
+        const held = await client.query('SELECT id FROM trip_bookings WHERE source_message_id = $1', [msg.internetMessageId]);
+        logger.info(`${LOG} duplicate — reason=already-imported booking=${held.rows[0]?.id ?? 'none'}`);
+        const logId = await logRow(client, msg, { outcome: 'duplicate', reason: 'already-imported', bookingId: held.rows[0]?.id ?? null });
+        await client.query('COMMIT');
+        return { outcome: 'duplicate', logId };
+      }
       if (!(err instanceof TripRequestError)) throw err;
       // The database refused what was read (it ends before it starts): keep the email as an `other` draft
       await client.query('ROLLBACK TO SAVEPOINT booking');
       booking = noneBooking(msg.subject, msg.receivedDateTime);
+      count = 1;
       outcome = 'unreadable';
       reason = 'insert-refused';
       bookingId = await insertBooking(client, await matchTrip(client, booking.start_local, booking.start_tz), booking, opts);
@@ -131,7 +160,7 @@ async function fileMessage(db, msg, extracted) {
       return { outcome: 'raced', logId: null };
     }
     await client.query('COMMIT');
-    return { outcome, logId, tripId: filedTrip, booking };
+    return { outcome, logId, tripId: filedTrip, booking, count };
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     throw err;
@@ -159,12 +188,12 @@ async function checkMessage(msg, counts, deps) {
   const { db, env, ollama } = deps;
   const sender = checkSender({ from: msg.from, headers: msg.headers }, { env });
   if (!sender.ok) {
-    const masked = redactEmail(String(msg.from ?? ''));
+    const masked = redactEmail(String(msg.from ?? '')).slice(0, SENDER_MAX);
     logger.warn(`${LOG} rejected — reason=${sender.reason} sender=${masked}`);
     const logId = await logRow(db, msg, { outcome: 'rejected', reason: sender.reason, sender: masked });
     if (!logId) return;
     counts.rejected += 1;
-    await pushOnce(mailMessage('Trips email rejected', 'sender check failed', '/admin/trips.html', logId), logId, deps);
+    deps.rejectedIds.push(logId);   // one push for the run's rejects, after the loop
     return;
   }
   const extracted = await extractBooking(
@@ -175,8 +204,17 @@ async function checkMessage(msg, counts, deps) {
   counts[filed.outcome] += 1;
   if (filed.outcome === 'duplicate') return;
   const url = filed.tripId ? `/admin/trip.html?id=${filed.tripId}` : '/admin/trips.html';
-  const body = `${filed.booking.title}, ${localDay(filed.booking.start_local)}`;
+  // An unreadable draft is titled with the subject, which can carry a booking reference: not on the lock screen
+  const title = filed.outcome === 'unreadable' ? NONE_PUSH_TITLE : filed.booking.title;
+  const body = `${title}, ${localDay(filed.booking.start_local)}${filed.count > 1 ? ` (1 of ${filed.count})` : ''}`;
   await pushOnce(mailMessage('Booking to check', body, url, filed.logId), filed.logId, deps);
+}
+
+// One "Trips email rejected" push per run, claimed on the run's first rejected log row
+async function pushRejects(ids, deps) {
+  if (!ids.length) return;
+  const title = ids.length === 1 ? 'Trips email rejected' : `${ids.length} Trips emails rejected`;
+  await pushOnce(mailMessage(title, 'sender check failed', '/admin/trips.html', ids[0]), ids[0], deps);
 }
 
 // ── The run
@@ -193,6 +231,18 @@ async function recordRun(db, entry) {
   }
 }
 
+// Has the token worked before? An ok run this boot, or the last recorded run
+// ok (or already token-refused). Never throws.
+async function tokenWorkedBefore(db) {
+  if (okSinceBoot) return true;
+  try {
+    const last = await readTripMailStatus({ db });
+    return last?.result === 'ok' || last?.reason === 'token-refused';
+  } catch {
+    return false;
+  }
+}
+
 function markNotConfigured(reason) {
   if (!notConfigured) {
     logger.warn(`${LOG} not configured — reason=${reason} (re-run scripts/generate-outlook-refresh-token.js and restart; trips by hand still work)`);
@@ -203,13 +253,15 @@ function markNotConfigured(reason) {
 /**
  * One mail check. Never throws.
  * @returns {Promise<{ result: 'ok'|'not-configured'|'failed', checked, imported, rejected, unreadable, duplicate }>}
+ * (the recorded run also carries reason: 'token-refused' when that is why it failed)
  */
 export async function runTripMailCheck({
   now = new Date(), db = pool, env = process.env, source = graphMailSource, send = sendToAllDevices,
   readSettings = readPushSettings, ollama, graph = {},
 } = {}) {
   const counts = { checked: 0, imported: 0, rejected: 0, unreadable: 0, duplicate: 0 };
-  if (source !== graphMailSource && env.DEPLOY_ENV !== 'dev') {
+  const real = source === graphMailSource;
+  if (!real && (env.DEPLOY_ENV !== 'dev' || process.env.DEPLOY_ENV === 'prod')) {
     logger.error(`${LOG} refused — reason=test-source-outside-dev env=${env.DEPLOY_ENV ?? 'unset'}`);
     return { result: 'failed', ...counts };
   }
@@ -220,9 +272,10 @@ export async function runTripMailCheck({
   running = true;
   const started = Date.now();
   let result = 'ok';
+  let reason;
   try {
-    if (source === graphMailSource && !notConfigured && !isOAuth2Configured(env)) markNotConfigured('no-outlook');
-    if (source === graphMailSource && notConfigured) {
+    if (real && !notConfigured && !isOAuth2Configured(env)) markNotConfigured('no-outlook');
+    if (real && notConfigured) {
       logger.debug(`${LOG} skipped — not configured reason=${notConfigured}`);
       result = 'not-configured';
       return { result, ...counts };
@@ -232,7 +285,12 @@ export async function runTripMailCheck({
     try {
       messages = await source.list({ since, env, ...graph });
     } catch (err) {
-      if (err instanceof MailCheckError && err.notConfigured) {
+      if (err instanceof MailCheckError && err.notConfigured && real && await tokenWorkedBefore(db)) {
+        // It worked before, so this is a revoked or expired token, not setup still to do: red, retried each run
+        logger.error(`${LOG} token refused — status=${err.status ?? 'token'} code=${err.code} (it worked before: re-run scripts/generate-outlook-refresh-token.js; RUNBOOK §16)`);
+        result = 'failed';
+        reason = 'token-refused';
+      } else if (err instanceof MailCheckError && err.notConfigured) {
         markNotConfigured('no-mail-read');
         logger.info(`${LOG} graph refused — status=${err.status ?? 'token'} code=${err.code}`);
         result = 'not-configured';
@@ -261,7 +319,7 @@ export async function runTripMailCheck({
       logger.warn({ err: err?.message }, `${LOG} could not read the push settings — no trip-mail push this run`);
       return null;
     });
-    const deps = { db, env, send, settings, now, ollama };
+    const deps = { db, env, send, settings, now, ollama, rejectedIds: [] };
     for (const msg of fresh) {
       try {
         await checkMessage(msg, counts, deps);
@@ -271,6 +329,7 @@ export async function runTripMailCheck({
         logger.error({ err: err?.message }, `${LOG} message failed — reason=${err?.code ?? err?.name ?? 'error'}`);
       }
     }
+    await pushRejects(deps.rejectedIds, deps);
     return { result, ...counts };
   } catch (err) {
     result = 'failed';
@@ -282,7 +341,11 @@ export async function runTripMailCheck({
     const level = { ok: 'info', failed: 'warn' }[result] ?? 'debug';
     logger[level](`${LOG} run — checked=${counts.checked} imported=${counts.imported} rejected=${counts.rejected}`
       + ` unreadable=${counts.unreadable} duplicate=${counts.duplicate} ms=${Date.now() - started} result=${result}`);
-    await recordRun(db, { at: now.toISOString(), result, counts });
+    // Only the real check is the Stats row: a test-source run (dev E2E) never paints over it
+    if (real) {
+      if (result === 'ok') okSinceBoot = true;
+      await recordRun(db, { at: now.toISOString(), result, ...(reason && { reason }), counts });
+    }
   }
 }
 

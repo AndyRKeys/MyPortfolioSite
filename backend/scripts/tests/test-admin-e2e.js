@@ -3408,7 +3408,8 @@ try {
   // database, with the test mail source (no mailbox) and a sender allowed only
   // in the env passed to it. The job refuses the test source unless
   // DEPLOY_ENV=dev, so on prod this block is skipped (not failed). Nothing is
-  // pushed: `send` is a no-op. Its trip "E2E trip I20 mail" is in 2099, so no
+  // pushed: `send` is a no-op, and a test-source run records no last run, so
+  // dev's Stats "Trips mail" row stays the real check's. Its trip "E2E trip I20 mail" is in 2099, so no
   // other trip matches; `finally` deletes the trip (and the draft with it) and
   // this run's trip_mail_log row by id.
   console.log('\n📨 I20 (j) — Trips mail: an emailed draft is checked and accepted');

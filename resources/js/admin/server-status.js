@@ -43,6 +43,7 @@ const REASON_TEXT = {
     // Trips mail check (#731)
     'stale-mail':         'Last run over 20 minutes ago',
     'mail-not-configured': 'Not configured: the Outlook token has no Mail.Read yet (RUNBOOK §16)',
+    'token-refused':      'The Outlook token worked before and is now refused: re-run the token script (RUNBOOK §16)',
 };
 
 const SECURITY_ACTION_TEXT = { 'auth.login_failed': 'failed login', 'auth.login_blocked': 'blocked link request', 'auth.rate_limited': 'rate limit hit' };

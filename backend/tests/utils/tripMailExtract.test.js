@@ -126,6 +126,13 @@ describe('malformed markup', () => {
     }
   });
 
+  it('a bad first and one valid reservation is one booking: count 1, no note', async () => {
+    const html = ld([flight('2027-13-01T10:00:00+01:00'), flight('2027-06-01T10:00:00+02:00')]);
+    const result = await extractBooking({ subject: 's', html }, { ollama: noModel });
+    expect(result.count).toBe(1);
+    expect(result.booking.notes).toBeUndefined();
+  });
+
   it('a bad only reservation falls through to the model, then none, and never throws', async () => {
     for (const bad of ['2027-13-01T10:00:00+01:00', '2027-06-01T25:00:00+01:00']) {
       const ollama = vi.fn(async () => 'not json');
@@ -134,6 +141,30 @@ describe('malformed markup', () => {
       expect(result.method).toBe('none');
       valid(result.booking);
     }
+  });
+});
+
+describe('an email with several bookings', () => {
+  const flight = (n, time) => ({
+    '@type': 'FlightReservation', reservationNumber: `REF${n}`,
+    reservationFor: { flightNumber: String(n), departureAirport: { name: 'X', timeZone: 'Europe/Madrid' }, departureTime: time },
+  });
+  const ld = (v) => `<script type="application/ld+json">${JSON.stringify(v)}</script>`;
+
+  it('imports the first and says in the notes how many there were', async () => {
+    const html = ld([flight(1, '2027-06-01T10:00:00+02:00'), flight(2, '2027-06-08T18:00:00+02:00')]);
+    const result = await extractBooking({ subject: 's', html }, { ollama: noModel });
+    expect(result).toMatchObject({ method: 'schema', count: 2 });
+    expect(result.booking).toMatchObject({ reference: 'REF1', start_local: '2027-06-01T10:00' });
+    expect(result.booking.notes).toBe('This email had 2 bookings; only the first was imported. Add the others by hand.');
+    valid(result.booking);
+    expect(allLogs()).not.toContain('REF2');
+  });
+
+  it('one booking: count 1 and no note', async () => {
+    const result = await extractBooking({ subject: 's', html: fixture('flight-jsonld.html') }, { ollama: noModel });
+    expect(result.count).toBe(1);
+    expect(result.booking.notes).toBeUndefined();
   });
 });
 

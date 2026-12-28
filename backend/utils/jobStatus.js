@@ -203,7 +203,8 @@ async function routinesRow({ routines, now }) {
 
 // ── Trips mail check (#731): every 5 minutes, its last run from app_settings
 // Off until the refresh token has Mail.Read (not configured); red when it
-// failed or hasn't run for 20 minutes.
+// failed (token-refused: a token that worked was later refused) or hasn't run
+// for 20 minutes.
 
 async function tripsMailRow({ tripsMail, now }) {
   const label = 'Trips mail';
@@ -219,7 +220,7 @@ async function tripsMailRow({ tripsMail, now }) {
   const details = Object.fromEntries(['checked', 'imported', 'rejected', 'unreadable', 'duplicate']
     .map((k) => [k, Number.isInteger(c[k]) ? c[k] : null]));
   if (run.result === 'not-configured') return jobRow('trips-mail', label, 'off', 'mail-not-configured', run.at, details);
-  if (run.result === 'failed') return jobRow('trips-mail', label, 'fail', 'failed', run.at, details);
+  if (run.result === 'failed') return jobRow('trips-mail', label, 'fail', run.reason === 'token-refused' ? 'token-refused' : 'failed', run.at, details);
   const at = Date.parse(run.at);
   if (!Number.isFinite(at) || now - at > JOB_TRIPS_MAIL_MAX_AGE_MS) return jobRow('trips-mail', label, 'fail', 'stale-mail', run.at, details);
   return jobRow('trips-mail', label, 'ok', 'ok', run.at, details);

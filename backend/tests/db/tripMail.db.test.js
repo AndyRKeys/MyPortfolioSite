@@ -79,8 +79,9 @@ describe('importing a forwarded booking', () => {
     expect(JSON.stringify(msg)).not.toContain('TEST01');
     expect(await mailSends()).toEqual([{ item_id: log.id, state: 'sent', for_date: '2027-03-01' }]);
 
+    // The test source never records a last run: the Stats row is the real check's alone
     const { rows } = await pool.query('SELECT value FROM app_settings WHERE key = $1', [TRIPS_MAIL_LAST_RUN_KEY]);
-    expect(JSON.parse(rows[0].value)).toMatchObject({ at: NOW.toISOString(), result: 'ok', counts: { checked: 1, imported: 1 } });
+    expect(rows).toEqual([]);
   });
 
   it('is imported once across two runs', async () => {
@@ -143,6 +144,23 @@ describe('importing a forwarded booking', () => {
     expect(await bookings()).toHaveLength(1);
   });
 
+  it('an email with two bookings imports the first, notes how many, and says "(1 of 2)" in the push', async () => {
+    const leg = (n, time) => ({ '@type': 'FlightReservation', reservationNumber: `MULTI${n}`,
+      reservationFor: { flightNumber: String(n), departureAirport: { name: 'X', timeZone: 'Europe/London' }, departureTime: time } });
+    const html = `<script type="application/ld+json">${JSON.stringify([leg(1, '2027-03-12T08:00:00Z'), leg(2, '2027-03-19T08:00:00Z')])}</script>`;
+    const r = await run([message({ html })]);
+    expect(r).toMatchObject({ imported: 1 });
+    const { rows } = await pool.query('SELECT notes, reference FROM trip_bookings');
+    expect(rows).toEqual([{ reference: 'MULTI1', notes: 'This email had 2 bookings; only the first was imported. Add the others by hand.' }]);
+    expect(send.mock.calls[0][0].body).toMatch(/, 12 Mar \(1 of 2\)$/);
+  });
+
+  it('a single-booking email has no "(1 of N)" and no note', async () => {
+    await run([message()]);
+    expect(send.mock.calls[0][0].body).not.toContain(' of ');
+    expect((await pool.query('SELECT notes FROM trip_bookings')).rows[0].notes).toBeNull();
+  });
+
   it('a push that throws does not undo the import', async () => {
     send = vi.fn(async () => { throw new Error('push down'); });
     const r = await run([message()]);
@@ -158,7 +176,9 @@ describe('unreadable and duplicate emails', () => {
     const [b] = await bookings();
     expect(b).toMatchObject({ type: 'other', status: 'draft', title: SUBJECT, source: 'email' });
     expect((await mailLog())[0]).toMatchObject({ outcome: 'unreadable', booking_id: b.id });
-    expect(send.mock.calls[0][0]).toMatchObject({ title: 'Booking to check', body: `${SUBJECT}, 28 Feb` });
+    // The subject (which can carry a booking reference) stays off the lock screen
+    expect(send.mock.calls[0][0]).toMatchObject({ title: 'Booking to check', body: 'Forwarded booking, 28 Feb' });
+    expect(JSON.stringify(send.mock.calls[0][0])).not.toContain(SUBJECT);
   });
 
   it('a booking the site already has (same reference and start) is a duplicate: no draft, no push', async () => {
@@ -172,6 +192,29 @@ describe('unreadable and duplicate emails', () => {
     expect((await mailLog())[0]).toMatchObject({ outcome: 'duplicate', booking_id: rows[0].id });
     expect(send).not.toHaveBeenCalled();
     expect((await run([message()])).checked).toBe(0);
+  });
+
+  it('a deleted log row for a message whose draft is still held is a duplicate, not a failure every run', async () => {
+    await run([message()]);
+    await pool.query('DELETE FROM trip_mail_log');
+    send.mockClear();
+    // Its reference changed by hand, so only the source_message_id ties it to the email
+    await pool.query("UPDATE trip_bookings SET reference = 'EDITED'");
+    const r = await run([message()]);
+    expect(r).toMatchObject({ result: 'ok', checked: 1, imported: 0, duplicate: 1 });
+    const [held] = await bookings();
+    expect(await bookings()).toHaveLength(1);
+    expect((await mailLog())[0]).toMatchObject({ outcome: 'duplicate', reason: 'already-imported', booking_id: held.id });
+    expect(send).not.toHaveBeenCalled();
+    expect(loggedText(spies)).toMatch(/\[trips\/mail\] duplicate — reason=already-imported/);
+    expect((await run([message()])).checked).toBe(0);
+  });
+
+  it('with the draft deleted first, deleting the log row imports the email again', async () => {
+    await run([message()]);
+    await pool.query('DELETE FROM trip_bookings');
+    await pool.query('DELETE FROM trip_mail_log');
+    expect((await run([message()])).imported).toBe(1);
   });
 
   it('the same reference on another start is not a duplicate', async () => {
@@ -203,6 +246,30 @@ describe('rejected senders', () => {
     expect(msg).toMatchObject({ title: 'Trips email rejected', body: 'sender check failed', url: '/admin/trips.html', kind: 'trip-mail' });
     expect(JSON.stringify(msg)).not.toMatch(/stranger|example\.org/);
     expect(loggedText(spies)).toMatch(/\[trips\/mail\] rejected — reason=not-owner sender=st\*\*\*@example\.org/);
+  });
+
+  it('three rejected in one run → one push with the count, claimed once', async () => {
+    const r = await run(['a', 'b', 'c'].map((x) => message({ internetMessageId: `<rej-${x}@x>`, from: `stranger-${x}@example.org` })));
+    expect(r.rejected).toBe(3);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0]).toMatchObject({ title: '3 Trips emails rejected', body: 'sender check failed', url: '/admin/trips.html' });
+    expect(await mailSends()).toHaveLength(1);
+    expect(await mailLog()).toHaveLength(3);
+  });
+
+  it('a rejected one alongside an imported one: one reject push and one "Booking to check"', async () => {
+    await run([message(), message({ internetMessageId: '<rej@x>', from: 'stranger@example.org' })]);
+    expect(send.mock.calls.map(([m]) => m.title).sort()).toEqual(['Booking to check', 'Trips email rejected']);
+  });
+
+  it('a huge From is kept masked and cut to 120 characters, in the log row and the log line', async () => {
+    const from = `${'x'.repeat(50)}@${'d'.repeat(300)}.example`;
+    await run([message({ from })]);
+    const [log] = await mailLog();
+    expect(log.sender_masked).toHaveLength(120);
+    expect(log.sender_masked.startsWith('xx***@')).toBe(true);
+    expect(loggedText(spies)).toMatch(/rejected — reason=not-owner sender=xx\*\*\*@d+/);
+    expect(loggedText(spies)).not.toContain('d'.repeat(200));
   });
 
   it('a rejected message is not checked again', async () => {

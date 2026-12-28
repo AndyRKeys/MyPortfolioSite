@@ -45,7 +45,7 @@ const FOLDER_ID = 'AAMk-trips';
 function fakeDb() {
   return { query: vi.fn(async () => ({ rows: [], rowCount: 0 })), connect: vi.fn() };
 }
-const lastRunWrites = (db) => db.query.mock.calls.filter(([sql, params]) => /app_settings/.test(sql) && params?.[0] === TRIPS_MAIL_LAST_RUN_KEY);
+const lastRunWrites = (db) => db.query.mock.calls.filter(([sql, params]) => /INSERT INTO app_settings/.test(sql) && params?.[0] === TRIPS_MAIL_LAST_RUN_KEY);
 const json = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
 
 const graphMessage = (over = {}) => ({
@@ -128,6 +128,48 @@ describe('graphMailSource', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(4);
   });
 
+  it('refuses an @odata.nextLink off Graph (the token goes with it): bad-next-link, never fetched, the run failed', async () => {
+    const fetchImpl = vi.fn(async (url) => {
+      const u = String(url);
+      if (u.includes('/childFolders')) return json(200, { value: [{ id: FOLDER_ID }] });
+      if (u.startsWith('https://graph.microsoft.com/')) return json(200, { value: [graphMessage()], '@odata.nextLink': 'https://evil.example/v1.0/me/messages?$skiptoken=1' });
+      return json(200, { value: [] });
+    });
+    await expect(graphMailSource.list({ since: NOW, env: ENV, fetchImpl, getToken: async () => 't' }))
+      .rejects.toMatchObject({ code: 'bad-next-link' });
+    expect(fetchImpl.mock.calls.some(([u]) => String(u).includes('evil.example'))).toBe(false);
+
+    const db = fakeDb();
+    const r = await runTripMailCheck({ now: NOW, db, env: ENV, graph: { fetchImpl, getToken: async () => 't' } });
+    expect(r.result).toBe('failed');
+    expect(logged()).toMatch(/\[trips\/mail\] graph failed — status=none code=bad-next-link/);
+    expect(fetchImpl.mock.calls.some(([u]) => String(u).includes('evil.example'))).toBe(false);
+    expect(db.query.mock.calls.some(([sql]) => /trip_mail_log/.test(sql))).toBe(false);
+  });
+
+  it('a lookalike host that only starts with Graph\'s name is refused too', async () => {
+    const fetchImpl = vi.fn(async (url) => (String(url).includes('/childFolders')
+      ? json(200, { value: [{ id: FOLDER_ID }] })
+      : json(200, { value: [], '@odata.nextLink': 'https://graph.microsoft.com.evil.example/v1.0/x' })));
+    await expect(graphMailSource.list({ since: NOW, env: ENV, fetchImpl, getToken: async () => 't' }))
+      .rejects.toMatchObject({ code: 'bad-next-link' });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops paging after 40 pages with a warning, keeping what it read', async () => {
+    let n = 0;
+    const fetchImpl = vi.fn(async (url) => {
+      if (String(url).includes('/childFolders')) return json(200, { value: [{ id: FOLDER_ID }] });
+      n += 1;
+      return json(200, { value: [graphMessage({ internetMessageId: `<m${n}@x>` })],
+        '@odata.nextLink': `https://graph.microsoft.com/v1.0/me/mailFolders/${FOLDER_ID}/messages?$skiptoken=${n}` });
+    });
+    const list = await graphMailSource.list({ since: NOW, env: ENV, fetchImpl, getToken: async () => 't' });
+    expect(list).toHaveLength(40);
+    expect(fetchImpl).toHaveBeenCalledTimes(41);
+    expect(logged()).toMatch(/\[trips\/mail\] stopped paging — pages=40 reason=too-many-messages/);
+  });
+
   it('a missing folder is an error naming the folder', async () => {
     const fetchImpl = graphFetch({ folders: [] });
     await expect(graphMailSource.list({ since: NOW, env: ENV, fetchImpl, getToken: async () => 't' }))
@@ -160,6 +202,58 @@ describe('runTripMailCheck — Graph and token failures', () => {
     expect(getToken).toHaveBeenCalledTimes(1);
     expect(logged().match(/\[trips\/mail\] not configured/g)).toHaveLength(1);
     expect(logged()).not.toContain('AADSTS65001');
+  });
+
+  it('a token that worked this boot and is then refused → failed, reason token-refused, not latched', async () => {
+    let refuse = false;
+    const getToken = vi.fn(async () => { if (refuse) throw new Error('invalid_grant: AADSTS700082 expired'); return 'tok'; });
+    const db = fakeDb();
+    expect((await runTripMailCheck({ now: NOW, db, env: ENV, graph: { fetchImpl: graphFetch(), getToken } })).result).toBe('ok');
+    refuse = true;
+    const r = await runTripMailCheck({ now: NOW, db, env: ENV, graph: { fetchImpl: graphFetch(), getToken } });
+    expect(r.result).toBe('failed');
+    expect(JSON.parse(lastRunWrites(db).at(-1)[1][1])).toMatchObject({ result: 'failed', reason: 'token-refused' });
+    expect(logged()).toMatch(/\[trips\/mail\] token refused — status=token code=invalid_grant/);
+    expect(logged()).not.toMatch(/not configured/);
+    expect(logged()).not.toContain('AADSTS700082');
+    // Not latched: the next run asks for a token again
+    await runTripMailCheck({ now: NOW, db, env: ENV, graph: { fetchImpl: graphFetch(), getToken } });
+    expect(getToken).toHaveBeenCalledTimes(3);
+  });
+
+  it('a Graph 403 after an ok run is token-refused too', async () => {
+    const db = fakeDb();
+    await runTripMailCheck({ now: NOW, db, env: ENV, graph: { fetchImpl: graphFetch(), getToken: async () => 't' } });
+    const r = await runTripMailCheck({ now: NOW, db, env: ENV, graph: { fetchImpl: graphFetch({ status: { messages: 403 } }), getToken: async () => 't' } });
+    expect(r.result).toBe('failed');
+    expect(JSON.parse(lastRunWrites(db).at(-1)[1][1])).toMatchObject({ reason: 'token-refused' });
+  });
+
+  for (const last of [{ result: 'ok' }, { result: 'failed', reason: 'token-refused' }]) {
+    it(`after a restart, a refusal when the last recorded run was ${JSON.stringify(last)} → token-refused`, async () => {
+      const db = fakeDb();
+      db.query.mockImplementation(async (sql) => (/^SELECT value FROM app_settings/.test(sql)
+        ? { rows: [{ value: JSON.stringify({ at: NOW.toISOString(), counts: {}, ...last }) }] } : { rows: [], rowCount: 0 }));
+      const getToken = vi.fn(async () => { throw new Error('interaction_required: x'); });
+      const r = await runTripMailCheck({ now: NOW, db, env: ENV, graph: { fetchImpl: graphFetch(), getToken } });
+      expect(r.result).toBe('failed');
+      expect(JSON.parse(lastRunWrites(db).at(-1)[1][1])).toMatchObject({ result: 'failed', reason: 'token-refused' });
+    });
+  }
+
+  it('refused first (never worked, last recorded not ok) → still not-configured', async () => {
+    const db = fakeDb();
+    db.query.mockImplementation(async (sql) => (/^SELECT value FROM app_settings/.test(sql)
+      ? { rows: [{ value: JSON.stringify({ at: NOW.toISOString(), result: 'not-configured', counts: {} }) }] } : { rows: [], rowCount: 0 }));
+    const getToken = vi.fn(async () => { throw new Error('invalid_grant: x'); });
+    const r = await runTripMailCheck({ now: NOW, db, env: ENV, graph: { fetchImpl: graphFetch(), getToken } });
+    expect(r.result).toBe('not-configured');
+    // then the token is fixed and restarted: ok, then refused again → token-refused
+    resetTripMailJobForTests();
+    getToken.mockImplementation(async () => 'tok');
+    expect((await runTripMailCheck({ now: NOW, db, env: ENV, graph: { fetchImpl: graphFetch(), getToken } })).result).toBe('ok');
+    getToken.mockImplementation(async () => { throw new Error('invalid_grant: x'); });
+    expect((await runTripMailCheck({ now: NOW, db, env: ENV, graph: { fetchImpl: graphFetch(), getToken } })).result).toBe('failed');
   });
 
   it('no Outlook settings at all → not-configured, reason no-outlook, nothing fetched', async () => {
@@ -217,6 +311,28 @@ describe('runTripMailCheck — the test mail source is dev only', () => {
       expect(logged()).toMatch(/\[trips\/mail\] refused — reason=test-source-outside-dev/);
     });
   }
+
+  it('refuses the test source when the process itself is prod, whatever env says', async () => {
+    const before = process.env.DEPLOY_ENV;
+    process.env.DEPLOY_ENV = 'prod';
+    try {
+      const list = vi.fn(async () => []);
+      const db = fakeDb();
+      const r = await runTripMailCheck({ now: NOW, db, env: { ...ENV, DEPLOY_ENV: 'dev' }, source: { list } });
+      expect(r.result).toBe('failed');
+      expect(list).not.toHaveBeenCalled();
+      expect(db.query).not.toHaveBeenCalled();
+    } finally {
+      if (before === undefined) delete process.env.DEPLOY_ENV; else process.env.DEPLOY_ENV = before;
+    }
+  });
+
+  it('a run with the test source (dev) never records the last run, so the Stats row stays the real check\'s', async () => {
+    const db = fakeDb();
+    const r = await runTripMailCheck({ now: NOW, db, env: { ...ENV, DEPLOY_ENV: 'dev' }, source: fakeMailSource([]) });
+    expect(r.result).toBe('ok');
+    expect(lastRunWrites(db)).toHaveLength(0);
+  });
 
   it('fakeMailSource hands back copies of its messages', async () => {
     const msgs = [{ internetMessageId: '<a@x>' }];
