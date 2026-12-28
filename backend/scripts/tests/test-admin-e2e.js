@@ -17,7 +17,8 @@
  *                 timeline and map, and delete the trip; Settings shows
  *                 the trip push settings and saves a lead time (I20); on
  *                 dev, one Trips mail check with the test mail source files
- *                 an emailed draft, which is then accepted (I20 j).
+ *                 an emailed draft, which is then accepted (I20 j), and an
+ *                 unfiled one, opened with Check and fixed (I20 k).
  *
  * Auth: mints a short-lived admin JWT from JWT_SECRET and injects it into
  * localStorage.adminToken — no passkey ceremony needed. This is a listed
@@ -3412,6 +3413,11 @@ try {
   // dev's Stats "Trips mail" row stays the real check's. Its trip "E2E trip I20 mail" is in 2099, so no
   // other trip matches; `finally` deletes the trip (and the draft with it) and
   // this run's trip_mail_log row by id.
+  // (k) The same check files a second booking, dated 2097 where no trip is, as
+  // an unfiled draft: the Trips page's Check opens it in the booking form, a
+  // title fix is saved, and it stays an unfiled draft. Nothing may go to
+  // Nominatim while it is open (#731 privacy rule). `finally` deletes it and
+  // its trip_mail_log row by id.
   console.log('\n📨 I20 (j) — Trips mail: an emailed draft is checked and accepted');
   if (process.env.DEPLOY_ENV !== 'dev') {
     console.log(`  ⏭ skipped — reason=DEPLOY_ENV=${process.env.DEPLOY_ENV || 'unset'} (the test mail source runs on dev only)`);
@@ -3423,6 +3429,12 @@ try {
     const MAIL_EVENT = `E2E mail event ${runId}`;
     const MAIL_SENDER = 'e2e-sender@example.com';
     const messageId = `<e2e-${runId}@e2e.invalid>`;
+    const UNFILED_EVENT = `E2E unfiled event ${runId}`;
+    const UNFILED_FIXED = `E2E unfiled fixed ${runId}`;
+    const unfiledMessageId = `<e2e-unfiled-${runId}@e2e.invalid>`;
+    let unfiledId = null;
+    let unfiledLogId = null;
+    const nominatimRequests = [];   // (k): every request to the Nominatim host
     const BLANK_TILE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
     let mailTripId = null;
     let mailLogId = null;
@@ -3444,6 +3456,7 @@ try {
         if (url.hostname.endsWith('.tile.openstreetmap.org')) return req.respond({ status: 200, contentType: 'image/png', body: BLANK_TILE });
         // The draft has no address, so accepting looks nothing up; answer anything that tries
         if (url.hostname === 'nominatim.openstreetmap.org') {
+          nominatimRequests.push(`${req.method()} ${url.pathname}`);
           return req.respond({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' }, body: '[]' });
         }
         req.continue();
@@ -3465,22 +3478,32 @@ try {
         reservationFor: { '@type': 'Event', name: MAIL_EVENT, startDate: '2099-04-14T10:00:00+01:00',
           location: { '@type': 'Place', name: 'E2E Hall', timeZone: 'Europe/London' } },
       })}</script></head><body><p>Booked.</p></body></html>`;
+      const authHeaders = [{ name: 'Authentication-Results',
+        value: 'mx.microsoft.com 1; spf=fail smtp.mailfrom=forwarder.example; dkim=pass (signature was verified) header.d=example.com;dmarc=pass action=none header.from=example.com' }];
       const message = {
         internetMessageId: messageId, receivedDateTime: new Date().toISOString(), from: MAIL_SENDER,
-        subject: 'E2E booking', html, text: null,
-        headers: [{ name: 'Authentication-Results',
-          value: 'mx.microsoft.com 1; spf=fail smtp.mailfrom=forwarder.example; dkim=pass (signature was verified) header.d=example.com;dmarc=pass action=none header.from=example.com' }],
+        subject: 'E2E booking', html, text: null, headers: authHeaders,
       };
+      // (k) Dated in 2097, where no trip is, so it stays unfiled
+      const unfiledHtml = `<html><head><script type="application/ld+json">${JSON.stringify({
+        '@context': 'http://schema.org', '@type': 'EventReservation', reservationNumber: `E2E-U-${runId}`,
+        reservationFor: { '@type': 'Event', name: UNFILED_EVENT, startDate: '2097-07-14T10:00:00+01:00',
+          location: { '@type': 'Place', name: 'E2E Unfiled Hall', address: 'E2E Unfiled Street, London', timeZone: 'Europe/London' } },
+      })}</script></head><body><p>Booked.</p></body></html>`;
+      const unfiledMessage = { ...message, internetMessageId: unfiledMessageId, subject: 'E2E unfiled booking', html: unfiledHtml };
       const result = await runTripMailCheck({
-        source: fakeMailSource([message]),
+        source: fakeMailSource([message, unfiledMessage]),
         env: { DEPLOY_ENV: process.env.DEPLOY_ENV, TRIPS_ALLOWED_SENDERS: MAIL_SENDER },
         send: async () => ({ status: 'skipped' }),
       });
       const logRow = (await db.query('SELECT id, outcome, booking_id FROM trip_mail_log WHERE message_id = $1', [messageId])).rows[0];
       mailLogId = logRow?.id ?? null;
+      const unfiledLog = (await db.query('SELECT id, outcome, booking_id FROM trip_mail_log WHERE message_id = $1', [unfiledMessageId])).rows[0];
+      unfiledLogId = unfiledLog?.id ?? null;
+      unfiledId = unfiledLog?.booking_id ?? null;
       const filed = (await api('GET', `/api/trips/${mailTripId}`)).json?.bookings?.find((b) => b.title === MAIL_EVENT);
       interact('Trips mail I20 (j) — one check files the emailed booking as a draft on its trip',
-        result.result === 'ok' && result.imported === 1 && logRow?.outcome === 'imported'
+        result.result === 'ok' && result.imported === 2 && logRow?.outcome === 'imported'
           && filed?.status === 'draft' && filed?.source === 'email' && filed?.id === logRow?.booking_id,
         JSON.stringify({ result, outcome: logRow?.outcome, status: filed?.status, source: filed?.source }));
 
@@ -3502,6 +3525,48 @@ try {
         acceptRes.status() === 200 && after?.status === 'confirmed' && after?.source === 'email',
         JSON.stringify({ status: acceptRes.status(), booking: after?.status }));
 
+      // (k) The unfiled draft: Check opens it in the booking form, a fix is saved, it stays an unfiled draft
+      const unfiledBefore = (await api('GET', '/api/trips')).json?.drafts?.find((d) => d.id === unfiledId);
+      interact('Trips mail I20 (k) — the 2097 booking is an unfiled draft',
+        unfiledLog?.outcome === 'imported' && unfiledBefore?.status === 'draft' && unfiledBefore?.trip_id === null
+          && unfiledBefore?.title === UNFILED_EVENT,
+        JSON.stringify({ outcome: unfiledLog?.outcome, status: unfiledBefore?.status, trip: unfiledBefore?.trip_id }));
+      await mailPage.goto(`${baseUrl}/admin/trips.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await mailPage.waitForFunction((t) => [...document.querySelectorAll('#draft-list .trip-booking-title')].some((el) => el.textContent === t),
+        { timeout: 10000 }, UNFILED_EVENT);
+      const lookupsBefore = nominatimRequests.length;
+      await mailPage.click(`#draft-list button[aria-label="Check ${UNFILED_EVENT}"]`);
+      const formSel = '#draft-list .trip-editor form';
+      await mailPage.waitForSelector(`${formSel} button[type=submit]`, { timeout: 5000 });
+      const shown = await mailPage.$eval(formSel, (form) => ({
+        title: form.querySelector('[name="title"]').value,
+        start: form.querySelector('[name="start_local"]').value.slice(0, 16),
+        zone: form.querySelector('[name="start_tz"]').value,
+        address: form.querySelector('[name="start_address"]').value,
+        point: form.querySelector('[data-place="start"] .trip-point').textContent,
+        save: form.querySelector('button[type=submit]').textContent,
+        hint: form.querySelector('.trip-editor-hint')?.textContent || '',
+      }));
+      interact('Trips mail I20 (k) — Check shows the draft in the booking form, with no accept',
+        shown.title === UNFILED_EVENT && shown.start === '2097-07-14T10:00' && shown.zone === 'Europe/London'
+          && shown.address === 'E2E Unfiled Street, London' && shown.point === 'Not on the map' && shown.save === 'Save changes' && shown.hint === 'Add it to a trip to accept it.',
+        JSON.stringify(shown));
+      await mailPage.$eval(`${formSel} [name="title"]`, (input, v) => {
+        input.value = v;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }, UNFILED_FIXED);
+      const patched = mailPage.waitForResponse((r) => r.request().method() === 'PATCH' && new URL(r.url()).pathname === `/api/trips/bookings/${unfiledId}`, { timeout: 10000 });
+      await mailPage.click(`${formSel} button[type=submit]`);
+      const patchRes = await patched;
+      await mailPage.waitForFunction((t) => [...document.querySelectorAll('#draft-list .trip-booking-title')].some((el) => el.textContent === t)
+        && !document.querySelector('#draft-list .trip-editor'), { timeout: 10000 }, UNFILED_FIXED);
+      const unfiledAfter = (await api('GET', '/api/trips')).json?.drafts?.find((d) => d.id === unfiledId);
+      interact('Trips mail I20 (k) — Save keeps it an unfiled draft with the new title',
+        patchRes.status() === 200 && unfiledAfter?.title === UNFILED_FIXED && unfiledAfter?.status === 'draft' && unfiledAfter?.trip_id === null,
+        JSON.stringify({ status: patchRes.status(), title: unfiledAfter?.title, draft: unfiledAfter?.status, trip: unfiledAfter?.trip_id }));
+      interact('Trips mail I20 (k) — nothing went to Nominatim while the draft was open or saved',
+        nominatimRequests.length === lookupsBefore, JSON.stringify(nominatimRequests.slice(lookupsBefore)));
+
       const realMailErrors = mailErrors.filter((e) => !e.includes('zlib'));
       interact('Trips mail I20 (j) — no console errors on these pages', realMailErrors.length === 0, realMailErrors.join('; '));
     } catch (e) {
@@ -3511,9 +3576,13 @@ try {
         if (mailTripId) await api('DELETE', `/api/trips/${mailTripId}`);
       } catch {}
       try {
-        if (db && mailLogId) {
-          await db.query("DELETE FROM notification_sends WHERE kind = 'trip-mail' AND item_id = $1", [mailLogId]);
-          await db.query('DELETE FROM trip_mail_log WHERE id = $1', [mailLogId]);
+        if (unfiledId) await api('DELETE', `/api/trips/bookings/${unfiledId}`);
+      } catch {}
+      try {
+        for (const id of [mailLogId, unfiledLogId].filter(Boolean)) {
+          if (!db) break;
+          await db.query("DELETE FROM notification_sends WHERE kind = 'trip-mail' AND item_id = $1", [id]);
+          await db.query('DELETE FROM trip_mail_log WHERE id = $1', [id]);
         }
       } catch {}
       await db?.end().catch(() => {});

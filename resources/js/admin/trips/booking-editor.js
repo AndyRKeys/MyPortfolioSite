@@ -190,12 +190,16 @@ function buildDetails(booking) {
 
 // ── The form
 
-// booking: null for a new one. mode: 'add' | 'edit' | 'accept'.
-// onSaved, onDeleted or onCancel is called once the form is finished with.
+// booking: null for a new one. mode: 'add' | 'edit' | 'accept' | 'check'.
+// 'check' is an unfiled draft opened from the Trips page: saved like 'edit',
+// never accepted (that needs a trip) and never looked up on the map unless
+// Find on map is pressed. onSaved, onDeleted or onCancel is called once the
+// form is finished with.
 export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 'add', onSaved, onDeleted, onCancel }) {
     const root = el(booking ? 'li' : 'div', { className: 'trip-editor' });
     const form = el('form', { novalidate: '' });
-    form.setAttribute('aria-label', booking ? `${mode === 'accept' ? 'Check' : 'Edit'} ${booking.title}` : 'New booking');
+    const editing = mode === 'edit' || mode === 'check';
+    form.setAttribute('aria-label', booking ? `${mode === 'edit' ? 'Edit' : 'Check'} ${booking.title}` : 'New booking');
 
     const type = el('select', { name: 'type' });
     Object.entries(BOOKING_TYPES).forEach(([value, info]) => type.append(el('option', { value, textContent: info.label })));
@@ -248,7 +252,9 @@ export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 
     fields.append(field('Type', type), field('Title', title), field('Provider', provider), field('Booking reference', reference),
         captioned(captions.start, start), captioned(captions.startTz, startTz),
         captioned(captions.end, end), captioned(captions.endTz, endTz), details.root, startPlace.root, endPlace.root, field('Notes', notes, 'full'));
-    form.append(fields, status, message, actions);
+    form.append(fields);
+    if (mode === 'check') form.append(el('p', { className: 'item-hint trip-editor-hint', textContent: 'Add it to a trip to accept it.' }));
+    form.append(status, message, actions);
     root.append(form);
 
     // The datetime-local box may add seconds; the API takes minutes
@@ -321,7 +327,7 @@ export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 
         if (save.disabled) return;
         const found = problem();
         if (found) { message.textContent = found[1]; found[0].focus(); return; }
-        if (mode === 'edit' && !Object.keys(changes()).length) { onCancel(); return; }
+        if (editing && !Object.keys(changes()).length) { onCancel(); return; }
         sending = send(submit, onSaved);
     });
     cancel.addEventListener('click', onCancel);

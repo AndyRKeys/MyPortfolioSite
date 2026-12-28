@@ -3,6 +3,7 @@
 import { el } from '../../utils/dom.js';
 import { todayIso } from '../auth.js';
 import { tripsApi, showError } from './api.js';
+import { buildBookingEditor } from './booking-editor.js';
 import { bookingCountText, dateRangeText, isUpcoming, localDate, tripCountText } from './format.js';
 import { buildDraftSummary } from './timeline.js';
 
@@ -82,6 +83,8 @@ export function initTripsList() {
 
     let trips = [];
     let forDraft = null;   // "New trip from this": the draft that joins the new trip
+    let drafts = [];
+    let editor = null;     // Check: the one open form for an unfiled draft
 
     function clearMessages() {
         alertBox.textContent = '';
@@ -139,7 +142,36 @@ export function initTripsList() {
         }
     }
 
+    // ── Check: an unfiled draft in the booking form, to see and fix what was
+    // read from the email. Saved as a draft with no trip; accepting needs a
+    // trip. Mode 'check' never looks an address up on the map by itself.
+
+    function mayCloseEditor() {
+        return !editor?.isDirty() || confirm('Discard your unsaved changes?');
+    }
+
+    async function finishCheck(text) {
+        editor = null;
+        await load();
+        status.textContent = text;
+    }
+
+    async function openCheck(draft) {
+        await editor?.settled();
+        if (!mayCloseEditor()) return;
+        clearMessages();
+        editor = buildBookingEditor(draft, {
+            mode: 'check',
+            onSaved: saved => finishCheck(`Saved "${saved.title}". Add it to a trip to accept it.`),
+            onDeleted: () => finishCheck(`Deleted "${draft.title}".`),
+            onCancel: () => { editor = null; render(); },
+        });
+        render();
+        editor.focus();
+    }
+
     function buildDraftRow(draft) {
+        if (editor?.bookingId === draft.id) return editor.root;
         const row = el('li', { className: 'trip-draft' });
         row.append(buildDraftSummary(draft));
         if (draft.trip_id) {
@@ -148,6 +180,12 @@ export function initTripsList() {
             row.append(on);
         }
         const actions = el('div', { className: 'trip-draft-actions' });
+        if (!draft.trip_id) {
+            const check = el('button', { type: 'button', className: 'btn-primary trip-draft-check', textContent: 'Check' });
+            check.setAttribute('aria-label', `Check ${draft.title}`);
+            check.addEventListener('click', () => openCheck(draft));
+            actions.append(check);
+        }
         const fromThis = el('button', { type: 'button', className: 'btn-secondary', textContent: 'New trip from this' });
         const remove = el('button', { type: 'button', className: 'btn-danger', textContent: 'Delete' });
         fromThis.addEventListener('click', () => startTripFrom(draft));
@@ -167,7 +205,9 @@ export function initTripsList() {
         return row;
     }
 
-    function render(drafts) {
+    function render() {
+        // A form whose draft has gone (accepted or deleted elsewhere) is dropped
+        if (editor && !drafts.some(d => d.id === editor.bookingId)) editor = null;
         draftSection.hidden = !drafts.length;
         draftList.replaceChildren(...drafts.map(buildDraftRow));
         const today = todayIso();
@@ -188,7 +228,8 @@ export function initTripsList() {
         try {
             const data = await tripsApi('GET', '');
             trips = data.trips;
-            render(data.drafts);
+            drafts = data.drafts;
+            render();
         } catch (err) {
             const box = el('div', { className: 'form-error', role: 'alert' });
             const reason = el('span');
