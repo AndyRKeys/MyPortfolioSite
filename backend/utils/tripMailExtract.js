@@ -97,6 +97,7 @@ function timeAt(value, place) {
   const placeZone = named && isValidZone(named) ? named : null;
   if (!offset) return placeZone ? { local, tz: placeZone } : null;
   const instant = Date.parse(`${local}:00${offset === 'Z' ? 'Z' : offset.replace(/^([+-]\d{2})(\d{2})$/, '$1:$2')}`);
+  if (Number.isNaN(instant)) return null; // matches the pattern but isn't a real time (month 13, hour 25)
   if (placeZone && zoneOffsetMs(instant, placeZone) === Date.parse(`${local}:00Z`) - instant) {
     return { local, tz: placeZone };
   }
@@ -291,7 +292,14 @@ function microdataReservations(html) {
 function fromMarkup(html) {
   for (const [source, found] of [['jsonld', jsonLdReservations(html)], ['microdata', microdataReservations(html)]]) {
     for (const r of found) {
-      const candidate = markupBooking(r);
+      // One malformed reservation is skipped, never fatal to the others or the fallbacks
+      let candidate;
+      try {
+        candidate = markupBooking(r);
+      } catch (err) {
+        logger.debug(`${LOG} skipped — reason=markup-error err=${err?.name ?? 'Error'} source=${source}`);
+        continue;
+      }
       const parsed = candidate && CreateBookingSchema.safeParse(candidate);
       if (parsed?.success) return { source, count: found.length, booking: parsed.data };
       logger.debug(`${LOG} skipped — reason=${candidate ? 'schema-invalid' : 'no-start'} source=${source} kind=${typeName(r['@type'])}`);

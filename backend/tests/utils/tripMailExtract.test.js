@@ -110,6 +110,33 @@ describe('schema.org JSON-LD', () => {
   });
 });
 
+describe('malformed markup', () => {
+  const flight = (time) => ({
+    '@type': 'FlightReservation',
+    reservationFor: { flightNumber: '5', departureAirport: { name: 'X', timeZone: 'Europe/Madrid' }, departureTime: time },
+  });
+  const ld = (v) => `<script type="application/ld+json">${JSON.stringify(v)}</script>`;
+
+  it('a bad first reservation is skipped and a valid second one is read', async () => {
+    for (const bad of ['2027-13-01T10:00:00+01:00', '2027-06-01T25:00:00+01:00']) {
+      const html = ld([flight(bad), flight('2027-06-01T10:00:00+02:00')]);
+      const { method, booking } = await extractBooking({ subject: 's', html }, { ollama: noModel });
+      expect(method).toBe('schema');
+      expect(booking).toMatchObject({ start_local: '2027-06-01T10:00', start_tz: 'Europe/Madrid' });
+    }
+  });
+
+  it('a bad only reservation falls through to the model, then none, and never throws', async () => {
+    for (const bad of ['2027-13-01T10:00:00+01:00', '2027-06-01T25:00:00+01:00']) {
+      const ollama = vi.fn(async () => 'not json');
+      const result = await extractBooking({ subject: 'Fwd', html: ld(flight(bad)) }, { ollama });
+      expect(ollama).toHaveBeenCalledOnce();
+      expect(result.method).toBe('none');
+      valid(result.booking);
+    }
+  });
+});
+
 describe('schema.org microdata', () => {
   it('reads a LodgingReservation as a stay', async () => {
     const { method, booking } = await extractBooking({ subject: 's', html: fixture('hotel-microdata.html') }, { ollama: noModel });
