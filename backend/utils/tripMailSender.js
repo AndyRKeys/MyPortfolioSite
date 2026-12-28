@@ -4,7 +4,7 @@
  *   - its From address is ADMIN_EMAIL or one in TRIPS_ALLOWED_SENDERS
  *     (comma-separated, trimmed, case-insensitive), and
  *   - the FIRST Authentication-Results header (the one Outlook added; Graph
- *     lists headers newest first) shows dmarc=pass for the From domain, or
+ *     lists headers newest first), with authserv-id mx.microsoft.com, shows dmarc=pass for the From domain, or
  *     dkim=pass with header.d the From domain or a parent domain of it.
  * SPF fails after the forwarding hop, so it is not used. Only the header named
  * exactly Authentication-Results counts: Authentication-Results-Original (the
@@ -16,6 +16,13 @@
  */
 
 const AUTH_RESULTS = 'authentication-results';
+
+// The authserv-id Outlook (Exchange Online) puts on its own result. RFC 8601
+// §5: a receiver trusts only results carrying its own authserv-id, since any
+// other could have been written by a sender or an earlier hop. If Microsoft
+// ever changes it, every forward is rejected as auth-failed (loudly, in the
+// mail check's log and trip-mail push), never silently accepted.
+export const OUTLOOK_AUTHSERV_ID = 'mx.microsoft.com';
 
 // ── Addresses
 
@@ -61,6 +68,13 @@ function segments(value) {
   endToken();
   out.push(tokens);
   return out;
+}
+
+// The authserv-id: the first token before the first ';' (an optional version
+// such as "mx.microsoft.com 1" follows it and is ignored), lower-cased.
+export function authServId(value) {
+  if (typeof value !== 'string') return null;
+  return segments(value)[0][0]?.toLowerCase() ?? null;
 }
 
 // [{ method, result, props }] for each method entry. The first segment is the
@@ -116,7 +130,7 @@ export function checkSender({ from, headers } = {}, { env = process.env } = {}) 
 
   const outlook = (Array.isArray(headers) ? headers : [])
     .find((h) => typeof h?.name === 'string' && h.name.trim().toLowerCase() === AUTH_RESULTS);
-  if (!outlook) return { ok: false, reason: 'auth-failed' };
+  if (!outlook || authServId(outlook.value) !== OUTLOOK_AUTHSERV_ID) return { ok: false, reason: 'auth-failed' };
 
   const fromDomain = addr.slice(addr.indexOf('@') + 1);
   return authPassed(parseAuthResults(outlook.value), fromDomain)

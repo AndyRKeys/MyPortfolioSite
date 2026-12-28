@@ -7,7 +7,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { checkSender, parseAuthResults, fromAddress } from '../../utils/tripMailSender.js';
+import { checkSender, parseAuthResults, fromAddress, authServId, OUTLOOK_AUTHSERV_ID } from '../../utils/tripMailSender.js';
 
 const real = JSON.parse(readFileSync(
   fileURLToPath(new URL('../fixtures/trip-mail/forward-headers.json', import.meta.url)), 'utf8',
@@ -164,6 +164,23 @@ describe('checkSender — Outlook\'s Authentication-Results', () => {
     }
   });
 
+  it('a first header with another authserv-id is auth-failed (no fallback to a later one)', () => {
+    for (const id of ['evil.example', 'mx.microsoft.com.evil.example', 'evil.mx.microsoft.com']) {
+      const headers = [
+        { name: 'Authentication-Results', value: `${id}; dmarc=pass header.from=pm.me` },
+        ...real.headers,
+      ];
+      expect(checkSender({ ...real, headers }, { env }), id).toEqual(AUTH_FAILED);
+    }
+  });
+
+  it('accepts the authserv-id in any case, with or without a version', () => {
+    for (const id of ['MX.Microsoft.COM', 'mx.microsoft.com', 'mx.microsoft.com 1']) {
+      const headers = withOutlookResult(`${id}; dmarc=pass action=none header.from=pm.me`);
+      expect(checkSender({ ...real, headers }, { env }), id).toEqual(OK);
+    }
+  });
+
   it('a folded header value still parses', () => {
     const headers = withOutlookResult('mx.microsoft.com 1;\r\n\tdkim=pass (signature was verified)\r\n header.d=pm.me;\r\n\tdmarc=fail header.from=pm.me');
     expect(checkSender({ ...real, headers }, { env })).toEqual(OK);
@@ -183,6 +200,17 @@ describe('parseAuthResults', () => {
       { method: 'dmarc', result: 'pass', props: { action: 'none', 'header.from': 'pm.me' } },
       { method: 'compauth', result: 'pass', props: { reason: '100' } },
     ]);
+  });
+});
+
+describe('authServId', () => {
+  it('is the leading token before the first ";", version ignored', () => {
+    expect(OUTLOOK_AUTHSERV_ID).toBe('mx.microsoft.com');
+    expect(authServId(real.headers.find(isAuthResults).value)).toBe('mx.microsoft.com');
+    expect(authServId('Evil.Example; dmarc=pass')).toBe('evil.example');
+    expect(authServId('dmarc=pass; dkim=pass')).toBe('dmarc=pass');
+    expect(authServId('')).toBeNull();
+    expect(authServId(undefined)).toBeNull();
   });
 });
 
