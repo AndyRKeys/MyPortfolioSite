@@ -8,11 +8,12 @@
  *   3. else type `other`, titled with the subject, at the received time.
  *
  * The email is untrusted. It goes to the model only as delimited data inside a
- * fixed prompt; the model's answer is only parsed as JSON and validated, never
- * followed, and anything that isn't a valid booking is dropped. No Anthropic
- * call: callOllama talks to Ollama directly, never through generateWithAI.
- * Logs carry the method, type and reason only: never the subject, body,
- * references, names or addresses.
+ * fixed prompt; the model's answer is only parsed as JSON, tidied (time format,
+ * title) and validated, never followed: an optional field that fails is
+ * dropped, and an answer without a valid type, start time and zone is dropped.
+ * No Anthropic call: callOllama talks to Ollama directly, never through generateWithAI.
+ * Logs carry the method, type, reason, dropped field names and masked time
+ * shapes only: never the subject, body, references, names or addresses.
  */
 import { logger } from './logger.js';
 import { isValidZone, zoneOffsetMs } from './tripTime.js';
@@ -23,6 +24,7 @@ const OLLAMA_TIMEOUT_MS = 60_000;
 const MAX_EMAIL_CHARS = 12_000;
 const NONE_TITLE = 'Forwarded booking';
 const NONE_ZONE = 'Europe/London';
+const TITLE_MAX = 200;
 
 export const EMAIL_START = '<<<EMAIL_START>>>';
 export const EMAIL_END = '<<<EMAIL_END>>>';
@@ -360,8 +362,70 @@ export async function callOllama(prompt) {
   return typeof data?.response === 'string' ? data.response : '';
 }
 
-// The model's answer as a valid booking, or { reason } why not
-function fromModelOutput(raw) {
+// ── Repairing the model's answer
+//
+// Small local models often get the facts right and the format slightly wrong.
+// Before validating, local times are normalised (never shifted: they are
+// wall-clock times in their stated zone) and the title is tidied; after, any
+// optional field that still fails is dropped instead of the whole booking.
+
+// 'YYYY-MM-DD[T or space]HH:MM', optional seconds and fraction, optional Z or offset
+const MODEL_TIME_RE = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::\d{2}(?:[.,]\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?$/i;
+
+// A model time as { local, tz? }: tz only when an offset stood in for a missing
+// zone. Left as it was when it can't be read, for the schema to refuse.
+function modelTime(value, zone) {
+  if (typeof value !== 'string') return { local: value };
+  const m = MODEL_TIME_RE.exec(value.trim());
+  if (!m) return { local: value };
+  const [, date, hm, offset] = m;
+  const local = `${date}T${hm}`;
+  if (!offset || isValidZone(zone)) return { local };
+  const tz = offsetZone(offset.toUpperCase());
+  return tz ? { local, tz } : { local: value };
+}
+
+// The time's shape for the log: digits 9, letters a, plain punctuation kept,
+// anything else ?, cut to 40. Never the value itself.
+function timeShape(value) {
+  if (typeof value !== 'string') return `(${value === null ? 'null' : typeof value})`;
+  return value.slice(0, 40).replace(/\p{N}/gu, '9').replace(/\p{L}/gu, 'a').replace(/[^9a \-:.,+/]/g, '?');
+}
+
+// The subject as a title, cut to 200, else 'Forwarded booking'
+function subjectTitle(subject) {
+  return String(subject ?? '').replace(/\0/g, '').trim().slice(0, TITLE_MAX).trim() || NONE_TITLE;
+}
+
+const TIME_FIELDS = { start_local: 'start', end_local: 'end', 'details.checkin_opens': 'checkin' };
+const REQUIRED = new Set(['type', 'start_local', 'start_tz', 'body']);
+const MAX_REPAIRS = 5;
+
+// Picked model keys with times and title normalised
+function normalised(value, subject) {
+  const b = Object.fromEntries(BOOKING_KEYS.filter((k) => value[k] != null).map((k) => [k, value[k]]));
+  const raw = { start_local: b.start_local, end_local: b.end_local };
+  const start = modelTime(b.start_local, b.start_tz);
+  if (b.start_local != null) b.start_local = start.local;
+  if (start.tz) b.start_tz = start.tz;
+  const end = modelTime(b.end_local, b.end_tz);
+  if (b.end_local != null) b.end_local = end.local;
+  if (end.tz) b.end_tz = end.tz;
+  if (isObject(b.details)) {
+    b.details = { ...b.details };
+    raw['details.checkin_opens'] = b.details.checkin_opens;
+    if (b.details.checkin_opens != null) b.details.checkin_opens = modelTime(b.details.checkin_opens, b.start_tz).local;
+  }
+  const title = typeof b.title === 'string' ? b.title.replace(/\0/g, '').trim().slice(0, TITLE_MAX).trim() : '';
+  b.title = title || subjectTitle(subject);
+  return { booking: b, raw, titleFrom: title ? 'model' : 'subject' };
+}
+
+// A details key safe to name in a log line
+const logKey = (k) => (/^[a-z_]{1,40}$/.test(String(k)) ? String(k) : '?');
+
+// The model's answer as a valid booking (with the optional fields it lost), or { reason } why not
+function fromModelOutput(raw, subject) {
   let value;
   try {
     value = JSON.parse(raw);
@@ -369,13 +433,49 @@ function fromModelOutput(raw) {
     return { reason: 'model-not-json' };
   }
   if (!isObject(value)) return { reason: 'model-not-object' };
-  const picked = Object.fromEntries(BOOKING_KEYS.filter((k) => value[k] != null).map((k) => [k, value[k]]));
-  const parsed = CreateBookingSchema.safeParse(picked);
-  if (!parsed.success) {
-    const fields = [...new Set(parsed.error.issues.map((i) => String(i.path[0] ?? 'body')))].join(',');
-    return { reason: 'model-invalid', fields };
+  const { booking, raw: rawTimes, titleFrom: modelTitle } = normalised(value, subject);
+  let titleFrom = modelTitle;
+  const dropped = [];
+  const shapes = {};
+  for (let pass = 0; pass <= MAX_REPAIRS; pass += 1) {
+    const parsed = CreateBookingSchema.safeParse(booking);
+    if (parsed.success) return { booking: parsed.data, dropped, shapes, titleFrom };
+    const paths = parsed.error.issues.map((i) => (i.path.length ? i.path.map(String) : ['body']));
+    for (const path of paths) {
+      const name = path[0] === 'details' && path[1] ? `details.${path[1]}` : path[0];
+      if (TIME_FIELDS[name]) shapes[TIME_FIELDS[name]] = timeShape(rawTimes[name]);
+    }
+    const fatal = paths.some(([top]) => REQUIRED.has(top) || (top === 'title' && booking.title === NONE_TITLE));
+    if (fatal || pass === MAX_REPAIRS) {
+      return { reason: 'model-invalid', fields: [...new Set(paths.map((p) => p[0]))].join(','), dropped, shapes };
+    }
+    for (const [top, key] of paths) {
+      if (top === 'title') {
+        titleFrom = booking.title === subjectTitle(subject) ? 'default' : 'subject';
+        booking.title = titleFrom === 'default' ? NONE_TITLE : subjectTitle(subject);
+      } else if (top === 'end_local' || top === 'end_tz') {
+        if ('end_local' in booking || 'end_tz' in booking) dropped.push('end_local', 'end_tz');
+        delete booking.end_local;
+        delete booking.end_tz;
+      } else if (top === 'details' && key !== undefined && isObject(booking.details)) {
+        if (key in booking.details) dropped.push(`details.${logKey(key)}`);
+        delete booking.details[key];
+      } else if (top in booking) {
+        dropped.push(top);
+        delete booking[top];
+      }
+    }
   }
-  return { booking: parsed.data };
+  return { reason: 'model-invalid' }; // not reached: the last pass returns above
+}
+
+// ' title=subject dropped=a,b shape_start=…' for the extract log line (where the
+// title came from when not the model, field names, shapes); shapes last, as they may hold spaces
+function repairNote({ dropped = [], shapes = {}, titleFrom }) {
+  const parts = titleFrom && titleFrom !== 'model' ? [`title=${titleFrom}`] : [];
+  if (dropped.length) parts.push(`dropped=${[...new Set(dropped)].join(',')}`);
+  for (const [field, shape] of Object.entries(shapes)) parts.push(`shape_${field}=${shape}`);
+  return parts.length ? ` ${parts.join(' ')}` : '';
 }
 
 // ── Extract
@@ -383,8 +483,7 @@ function fromModelOutput(raw) {
 // The fallback draft: type other, titled with the subject, at the received
 // time in London. The mail check also uses it when the database refuses a booking.
 export function noneBooking(subject, receivedAt) {
-  const title = String(subject ?? '').replace(/\0/g, '').trim().slice(0, 200).trim() || NONE_TITLE;
-  const body = { type: 'other', title, start_local: londonLocal(receivedAt), start_tz: NONE_ZONE };
+  const body = { type: 'other', title: subjectTitle(subject), start_local: londonLocal(receivedAt), start_tz: NONE_ZONE };
   const parsed = CreateBookingSchema.safeParse(body);
   return parsed.success ? parsed.data : CreateBookingSchema.parse({ ...body, title: NONE_TITLE });
 }
@@ -409,13 +508,13 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
   const emailText = (html ? htmlToText(html) : '') || String(text ?? '');
   let reason;
   try {
-    const result = fromModelOutput(await ollama(buildPrompt({ subject, text: emailText })));
+    const result = fromModelOutput(await ollama(buildPrompt({ subject, text: emailText })), subject);
     if (result.booking) {
-      logger.info(`${LOG} method=model type=${result.booking.type}`);
+      logger.info(`${LOG} method=model type=${result.booking.type}${repairNote(result)}`);
       return { method: 'model', booking: result.booking, count: 1 };
     }
     reason = result.fields ? `${result.reason} fields=${result.fields}` : result.reason;
-    logger.info(`${LOG} method=none reason=${reason}`);
+    logger.info(`${LOG} method=none reason=${reason}${repairNote(result)}`);
   } catch (err) {
     logger.warn(`${LOG} method=none reason=model-error err=${err?.name ?? 'Error'}`);
   }
