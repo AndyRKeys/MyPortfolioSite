@@ -27,7 +27,7 @@ function prompt(question) {
 
 const AUTH_URL = 'https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize';
 const TOKEN_URL = 'https://login.microsoftonline.com/consumers/oauth2/v2.0/token';
-const SCOPE = 'https://graph.microsoft.com/Mail.Send offline_access';
+const SCOPE = 'https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/Mail.Read offline_access';
 const REDIRECT_URI = 'http://localhost:3001/callback';
 
 let authCode = null;

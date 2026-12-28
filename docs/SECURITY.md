@@ -56,7 +56,7 @@ Two independent methods are supported. Either can be used to obtain a JWT.
 - `GET`/`POST /auth/email/verify` (use a link): 20 per hour (`keyType` `email-verify`). This is a separate budget (#581), so link clicks and post-deploy regression probes can't lock the admin out of requesting a link. Random, hashed, single-use, 15-minute tokens make 20/h useless for guessing.
 - Every block logs `[rateLimit] Blocked — <keyType> limit (…) exceeded` with the path and reset time, and no IP. To see the current window: `SELECT key_type, count, window_start + interval '1 hour' AS expires_at FROM rate_limits WHERE key_type LIKE 'email%';`
 
-**Email transport:** Outlook OAuth2 via the Microsoft Graph API (`/v1.0/me/sendMail`). Microsoft has disabled SMTP basic auth, so a long-lived refresh token (delegated `Mail.Send` scope, personal-account `/consumers/` endpoint) is exchanged for a short-lived access token on each send. The refresh token is stored in `.env` only. SMTP basic auth (`nodemailer`) is retained as a fallback for non-Outlook providers.
+**Email transport:** Outlook OAuth2 via the Microsoft Graph API (`/v1.0/me/sendMail`). Microsoft has disabled SMTP basic auth, so a long-lived refresh token (delegated `Mail.Send` and `Mail.Read` scopes, personal-account `/consumers/` endpoint) is exchanged for a short-lived access token on each send; `getGraphAccessToken(scope)` asks for one scope per token (default `Mail.Send`; the trips mail check asks for `Mail.Read`, #731). The refresh token is stored in `.env` only. SMTP basic auth (`nodemailer`) is retained as a fallback for non-Outlook providers.
 
 ---
 
