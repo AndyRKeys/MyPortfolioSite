@@ -17,8 +17,8 @@
       4. GET /api/push/settings has tripMail (the Booking emails switch) as true/false
     It prints states, reasons and counts only, never titles or senders.
 
-        .\scripts\tests\Test-PR731B.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure
-        .\scripts\tests\Test-PR731B.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure -Token $token
+        .\scripts\tests\Test-PR764.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure
+        .\scripts\tests\Test-PR764.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure -Token $token
 
     Forwarding a real booking email, and a rejected sender, need the mailbox:
     see "Mail check" in docs/RUNBOOK.md §16.
