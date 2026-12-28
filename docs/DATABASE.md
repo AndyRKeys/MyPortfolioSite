@@ -37,6 +37,7 @@ Schema changes are managed by a lightweight migration runner (`backend/db/migrat
 - `backend/db/migrations/010_push_reminders.sql` — `notification_sends`, and `reminder_time` on `workspace_tasks` and `workspace_routines` (#549 part 3).
 - `backend/db/migrations/011_trips.sql` — trip tracking tables `trips`, `trip_bookings` and `trip_mail_log`, and the five trip kinds on `notification_sends.kind` (#731).
 - `backend/db/migrations/012_trips_sample.sql` — `trips.is_sample`, so trips join the dev sample data (#616, #731).
+- `backend/db/migrations/013_trips_mail_reread.sql` — Read again (#731, #763): drops the UNIQUE on `trip_bookings.source_message_id` (`trip_bookings_source_message_id_key`, replaced by the plain index `trip_bookings_source_message_id`) and re-adds `trip_mail_log_outcome_check` with `requeued`. Re-runnable; `schema.sql` does the same after its `CREATE TABLE`s, so a database made before 013 converges when it is re-applied.
 - `backend/db/migrate.js` — migration runner; call `runMigrations(pool)` on startup.
 - `backend/tests/utils/migrate.test.js` — Vitest suite for the runner.
 
@@ -492,26 +493,26 @@ A flight, transport, stay, car, activity or other booking (#731, migration `011`
 | `notes` | `TEXT` | |
 | `details` | `JSONB NOT NULL DEFAULT '{}'` | Type-specific fields, checked by the API per type: flight `airline`, `flight_number`, `seat`, `terminal`, `checkin_opens` (local time in the start zone), `departure_airport` and `arrival_airport` (IATA codes, three upper-case letters; looked up in the airport table, `backend/data/airports.json`, whose places have addresses like `City, CC`, the ISO country code, or just `CC` with no city); stay `room_type`; car `pickup_instructions`. A new key needs no migration |
 | `source` | `TEXT NOT NULL DEFAULT 'manual'` | `manual` or `email` (CHECK) |
-| `source_message_id` | `TEXT UNIQUE` | The email's Message-ID for an imported booking, so each email imports once. `NULL` for manual bookings (any number) |
+| `source_message_id` | `TEXT` | The email's Message-ID for an imported booking. `NULL` for manual bookings. Not unique since migration 013: Read again adds a new draft beside the first, so one email can be the source of several. The mail check's "already imported" lookup uses it (indexed) |
 | `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
 
-Indexes on `trip_id` and `status`.
+Indexes on `trip_id`, `status` and `source_message_id`.
 
 ---
 
 ### `trip_mail_log`
 
-One row per forwarded booking email the mail check (`backend/utils/tripMailJob.js`) has read (#731, migration `011`): what happened to it, so a missing import can be diagnosed. Each server keeps its own, so dev and prod each import a message once, and a message in it is never read again (delete its row to re-read it). A draft and its row are written in one transaction. Kept 90 days by the hourly `[retention]` job (`backend/utils/dataRetention.js`). No subject, body or full sender is stored.
+One row per forwarded booking email the mail check (`backend/utils/tripMailJob.js`) has read (#731, migration `011`): what happened to it, so a missing import can be diagnosed. Each server keeps its own, so dev and prod each import a message once, and a message in it is never read again unless **Read again** (Trips page → Forwarded emails, `routes/tripsMail.js`) marks its row `requeued`: the next check reads it once more, adds a new draft and updates the same row (one row per email). A draft and its row are written in one transaction. Kept 90 days by the hourly `[retention]` job (`backend/utils/dataRetention.js`). No subject, body or full sender is stored.
 
 | Column | Type | Notes |
 |--------|------|-------|
 | `id` | `UUID PK` | Also the `item_id` of its `trip-mail` push in `notification_sends` |
 | `message_id` | `TEXT NOT NULL UNIQUE` | The email's Message-ID |
 | `received_at` | `TIMESTAMPTZ` | When the mailbox received it |
-| `outcome` | `TEXT NOT NULL` | `imported`, `rejected`, `unreadable` or `duplicate` (CHECK) |
+| `outcome` | `TEXT NOT NULL` | `imported`, `rejected`, `unreadable`, `duplicate` or `requeued` (CHECK `trip_mail_log_outcome_check`; `requeued` since migration 013: waiting to be read again, `booking_id` cleared) |
 | `reason` | `TEXT` | Why: `not-owner` or `auth-failed` for `rejected`, `insert-refused` for an `unreadable` draft the database refused as read (kept as an `other` draft), `already-imported` for a `duplicate` of a message imported before (its log row deleted by hand while its booking was still held) |
 | `sender_masked` | `TEXT` | The sender with most of the address masked, at most 120 characters |
-| `booking_id` | `UUID FK → trip_bookings(id)` | The draft made (`imported`, `unreadable`) or the booking it duplicates (`duplicate`). `ON DELETE SET NULL`: the log row outlives its booking |
+| `booking_id` | `UUID FK → trip_bookings(id)` | The draft made (`imported`, `unreadable`) or the booking it duplicates (`duplicate`); `NULL` while `requeued` (the old draft is kept, just no longer pointed to). `ON DELETE SET NULL`: the log row outlives its booking |
 | `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
 
 Index on `created_at` (for the 90-day clean-up).
