@@ -6,19 +6,27 @@
  * marks or changes mail: dev and prod both read the same folder and each
  * imports every booking into its own database.
  *
- * Each message whose internetMessageId isn't already in trip_mail_log:
+ * Each message whose internetMessageId isn't already in trip_mail_log, or
+ * whose row is `requeued` (Read again on the Trips page, routes/tripsMail.js):
  *   - checkSender fails → logged `rejected` with the reason and a masked
  *     sender (cut to 120 characters), never read further; one "Trips email
- *     rejected" push per run, with the count when there were several;
+ *     rejected" push per run, with the count when there were several. The
+ *     sender check runs on a re-read too;
  *   - else extractBooking reads it; a booking already held with the same
  *     (non-null) reference and start, or already imported from this very
- *     message (its log row deleted by hand) → `duplicate`, no draft, no push;
+ *     message (its log row deleted by hand) → `duplicate`, no draft, no push.
+ *     A re-read skips both checks: it is asked for, so it always adds a new
+ *     draft beside the old one, which is never touched;
  *   - else it is saved as a draft (source email) on the trip covering its
  *     start date (matchTrip; never a dev sample trip), logged `imported`, or
  *     `unreadable` when nothing could be read (still an `other` draft), with a
  *     "Booking to check" push ("Forwarded booking" in place of the subject
  *     when unreadable; "(1 of N)" when the email held N bookings and only the
  *     first was imported). The booking and its log row are one transaction.
+ * A re-read turns its `requeued` row into the new outcome in the same
+ * transaction as the draft, only while the row is still `requeued` (else
+ * another run had it, and this one rolls back); a first read inserts its row
+ * ON CONFLICT DO NOTHING, as before.
  * The trip-mail push is claimed in notification_sends (item = the log row, for
  * the UTC date of the run; a run's rejects share the first one's claim) and
  * sent only when the Trips email switch is on.
@@ -28,6 +36,9 @@
  * for until a restart. A token that has worked (an ok run this boot, or the
  * last recorded run) and is then refused is `failed` with reason
  * `token-refused` instead, red on Stats, and is asked for again each run.
+ * Check now (clearNotConfigured) clears that latch and asks once more; still
+ * refused, it is latched again. A run asked for while one is going returns
+ * at once with busy: true (isTripMailCheckRunning says whether one is).
  * Each real run's { at, result, reason?, counts } is kept in app_settings
  * (trips_mail_last_run) for the Stats page (utils/jobStatus.js).
  *
@@ -44,6 +55,8 @@
  *   [trips/mail] not configured — reason=no-outlook|no-mail-read
  *   [trips/mail] token refused — status=… code=…
  *   [trips/mail] duplicate — reason=already-imported
+ *   [trips/mail] reread — log=<id>
+ *   [trips/mail] reread taken — log=<id> (another run finished it first)
  */
 import cron from 'node-cron';
 import { pool } from '../db/pool.js';
@@ -72,7 +85,12 @@ let task = null;
 
 const SENDER_MAX = 120;      // a masked From from unverified mail, as stored and logged
 const NONE_PUSH_TITLE = 'Forwarded booking';
-const SOURCE_ID_UNIQUE = 'trip_bookings_source_message_id_key';
+const REQUEUED = 'requeued';
+
+/** Whether a mail check is going right now (Check now answers 409 then). */
+export function isTripMailCheckRunning() {
+  return running;
+}
 
 /** Clears the once-per-boot state (tests only). */
 export function resetTripMailJobForTests() {
@@ -94,7 +112,19 @@ const shortDate = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', day: 'nume
 // '12 Mar' from 'YYYY-MM-DDTHH:MM' (the booking's own local date)
 const localDay = (localIso) => shortDate.format(new Date(`${String(localIso).slice(0, 10)}T12:00:00Z`));
 
-async function logRow(client, msg, { outcome, reason = null, sender = null, bookingId = null }) {
+// The email's log row: a new one (another run may have it: ON CONFLICT DO
+// NOTHING), or on a re-read its `requeued` row turned into the outcome, only
+// while it is still requeued. The row's id, or null when another run had it.
+async function logRow(client, msg, { outcome, reason = null, sender = null, bookingId = null }, rereadLogId = null) {
+  if (rereadLogId) {
+    const { rows } = await client.query(
+      `UPDATE trip_mail_log SET outcome = $1, reason = $2, sender_masked = $3, booking_id = $4
+       WHERE id = $5 AND outcome = '${REQUEUED}' RETURNING id`,
+      [outcome, reason, sender, bookingId, rereadLogId],
+    );
+    if (!rows.length) logger.info(`${LOG} reread taken — log=${rereadLogId} (another run finished it first)`);
+    return rows[0]?.id ?? null;
+  }
   const { rows } = await client.query(
     `INSERT INTO trip_mail_log (message_id, received_at, outcome, reason, sender_masked, booking_id)
      VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (message_id) DO NOTHING RETURNING id`,
@@ -112,9 +142,18 @@ async function findDuplicate(client, booking) {
   return rows[0]?.id ?? null;
 }
 
+// A draft already imported from this very message (its log row deleted by
+// hand): the oldest, or null. source_message_id is indexed, not unique (013).
+async function findImported(client, msg) {
+  const { rows } = await client.query(
+    'SELECT id FROM trip_bookings WHERE source_message_id = $1 ORDER BY created_at LIMIT 1', [msg.internetMessageId]);
+  return rows[0]?.id ?? null;
+}
+
 // Saves the draft (or the duplicate) and its log row in one transaction.
 // { outcome, logId, tripId, booking } — logId null when another run had it.
-async function fileMessage(db, msg, extracted) {
+// A re-read (rereadLogId) skips both duplicate checks: it always adds a draft.
+async function fileMessage(db, msg, extracted, rereadLogId) {
   const client = await db.connect();
   try {
     await client.query('BEGIN');
@@ -122,11 +161,15 @@ async function fileMessage(db, msg, extracted) {
     let count = extracted.count ?? 1;
     let outcome = extracted.method === 'none' ? 'unreadable' : 'imported';
     let reason = null;
-    const dupId = await findDuplicate(client, booking);
-    if (dupId) {
-      const logId = await logRow(client, msg, { outcome: 'duplicate', bookingId: dupId });
-      await client.query('COMMIT');
-      return { outcome: 'duplicate', logId };
+    if (!rereadLogId) {
+      const dupId = await findDuplicate(client, booking);
+      const heldId = dupId ? null : await findImported(client, msg);
+      if (dupId || heldId) {
+        if (heldId) logger.info(`${LOG} duplicate — reason=already-imported booking=${heldId}`);
+        const logId = await logRow(client, msg, { outcome: 'duplicate', reason: heldId ? 'already-imported' : null, bookingId: dupId ?? heldId });
+        await client.query('COMMIT');
+        return { outcome: 'duplicate', logId };
+      }
     }
     const tripId = await matchTrip(client, booking.start_local, booking.start_tz);
     const opts = { status: 'draft', source: 'email', sourceMessageId: msg.internetMessageId };
@@ -135,15 +178,6 @@ async function fileMessage(db, msg, extracted) {
     try {
       bookingId = await insertBooking(client, tripId, booking, opts);
     } catch (err) {
-      if (err?.code === '23505' && err?.constraint === SOURCE_ID_UNIQUE) {
-        // Already imported from this message (its log row was deleted by hand): a duplicate
-        await client.query('ROLLBACK TO SAVEPOINT booking');
-        const held = await client.query('SELECT id FROM trip_bookings WHERE source_message_id = $1', [msg.internetMessageId]);
-        logger.info(`${LOG} duplicate — reason=already-imported booking=${held.rows[0]?.id ?? 'none'}`);
-        const logId = await logRow(client, msg, { outcome: 'duplicate', reason: 'already-imported', bookingId: held.rows[0]?.id ?? null });
-        await client.query('COMMIT');
-        return { outcome: 'duplicate', logId };
-      }
       if (!(err instanceof TripRequestError)) throw err;
       // The database refused what was read (it ends before it starts): keep the email as an `other` draft
       await client.query('ROLLBACK TO SAVEPOINT booking');
@@ -154,7 +188,7 @@ async function fileMessage(db, msg, extracted) {
       bookingId = await insertBooking(client, await matchTrip(client, booking.start_local, booking.start_tz), booking, opts);
     }
     const filedTrip = (await client.query('SELECT trip_id FROM trip_bookings WHERE id = $1', [bookingId])).rows[0].trip_id;
-    const logId = await logRow(client, msg, { outcome, reason, bookingId });
+    const logId = await logRow(client, msg, { outcome, reason, bookingId }, rereadLogId);
     if (!logId) {
       await client.query('ROLLBACK');
       return { outcome: 'raced', logId: null };
@@ -184,13 +218,15 @@ async function pushOnce(message, logId, { db, env, send, settings, now }) {
 
 const mailMessage = (title, body, url, logId) => ({ title, body, url, tag: `trip-mail-${logId}`, kind: NOTIFY_KINDS.tripMail });
 
-async function checkMessage(msg, counts, deps) {
+// rereadLogId: the `requeued` log row when this is a Read again, else null
+async function checkMessage(msg, counts, deps, rereadLogId = null) {
   const { db, env, ollama } = deps;
+  if (rereadLogId) logger.info(`${LOG} reread — log=${rereadLogId}`);
   const sender = checkSender({ from: msg.from, headers: msg.headers }, { env });
   if (!sender.ok) {
     const masked = redactEmail(String(msg.from ?? '')).slice(0, SENDER_MAX);
     logger.warn(`${LOG} rejected — reason=${sender.reason} sender=${masked}`);
-    const logId = await logRow(db, msg, { outcome: 'rejected', reason: sender.reason, sender: masked });
+    const logId = await logRow(db, msg, { outcome: 'rejected', reason: sender.reason, sender: masked }, rereadLogId);
     if (!logId) return;
     counts.rejected += 1;
     deps.rejectedIds.push(logId);   // one push for the run's rejects, after the loop
@@ -199,7 +235,7 @@ async function checkMessage(msg, counts, deps) {
   const extracted = await extractBooking(
     { subject: msg.subject, html: msg.html, text: msg.text, receivedAt: msg.receivedDateTime }, ollama ? { ollama } : {},
   );
-  const filed = await fileMessage(db, msg, extracted);
+  const filed = await fileMessage(db, msg, extracted, rereadLogId);
   if (!filed.logId) return;
   counts[filed.outcome] += 1;
   if (filed.outcome === 'duplicate') return;
@@ -252,12 +288,15 @@ function markNotConfigured(reason) {
 
 /**
  * One mail check. Never throws.
- * @returns {Promise<{ result: 'ok'|'not-configured'|'failed', checked, imported, rejected, unreadable, duplicate }>}
- * (the recorded run also carries reason: 'token-refused' when that is why it failed)
+ * clearNotConfigured (Check now): forget a "not configured" latch and ask for
+ * the token once more.
+ * @returns {Promise<{ result: 'ok'|'not-configured'|'failed', checked, imported, rejected, unreadable, duplicate, busy? }>}
+ * (busy: true when another run was going, so this one did nothing; the
+ * recorded run also carries reason: 'token-refused' when that is why it failed)
  */
 export async function runTripMailCheck({
   now = new Date(), db = pool, env = process.env, source = graphMailSource, send = sendToAllDevices,
-  readSettings = readPushSettings, ollama, graph = {},
+  readSettings = readPushSettings, ollama, graph = {}, clearNotConfigured = false,
 } = {}) {
   const counts = { checked: 0, imported: 0, rejected: 0, unreadable: 0, duplicate: 0 };
   const real = source === graphMailSource;
@@ -267,9 +306,13 @@ export async function runTripMailCheck({
   }
   if (running) {
     logger.warn(`${LOG} run skipped — the previous run is still going`);
-    return { result: 'failed', ...counts };
+    return { result: 'failed', busy: true, ...counts };
   }
   running = true;
+  if (real && clearNotConfigured && notConfigured) {
+    logger.info(`${LOG} check now — trying again after not-configured reason=${notConfigured}`);
+    notConfigured = null;
+  }
   const started = Date.now();
   let result = 'ok';
   let reason;
@@ -307,11 +350,13 @@ export async function runTripMailCheck({
     const ids = messages.map((m) => m.internetMessageId).filter((id) => typeof id === 'string' && id !== '');
     const skipped = messages.length - ids.length;
     if (skipped) logger.warn(`${LOG} skipped — count=${skipped} reason=no-message-id`);
+    // Already logged → skipped, unless its row is `requeued` (Read again)
     const { rows } = ids.length
-      ? await db.query('SELECT message_id FROM trip_mail_log WHERE message_id = ANY($1::text[])', [ids])
+      ? await db.query('SELECT id, message_id, outcome FROM trip_mail_log WHERE message_id = ANY($1::text[])', [ids])
       : { rows: [] };
-    const seen = new Set(rows.map((r) => r.message_id));
-    const fresh = messages.filter((m) => ids.includes(m.internetMessageId) && !seen.has(m.internetMessageId));
+    const logged = new Map(rows.map((r) => [r.message_id, r]));
+    const rereadOf = (m) => (logged.get(m.internetMessageId)?.outcome === REQUEUED ? logged.get(m.internetMessageId).id : null);
+    const fresh = messages.filter((m) => ids.includes(m.internetMessageId) && (!logged.has(m.internetMessageId) || rereadOf(m)));
     counts.checked = fresh.length;
     if (!fresh.length) return { result, ...counts };
 
@@ -322,7 +367,7 @@ export async function runTripMailCheck({
     const deps = { db, env, send, settings, now, ollama, rejectedIds: [] };
     for (const msg of fresh) {
       try {
-        await checkMessage(msg, counts, deps);
+        await checkMessage(msg, counts, deps, rereadOf(msg));
       } catch (err) {
         // Not logged as read, so the next run tries it again
         result = 'failed';

@@ -251,6 +251,12 @@ export const TRIPS_RATE_LIMIT     = 300;
 // messages received in the last 30 days (dev and prod each keep their own log)
 export const TRIPS_MAIL_CRON          = '*/5 * * * *';
 export const TRIPS_MAIL_LOOKBACK_DAYS = 30;
+// Check now and Read again (routes/tripsMail.js) each run the check: their own
+// budget, which applies to the admin JWT too. The Forwarded emails list shows
+// the lookback's rows, newest first, at most this many
+export const TRIPS_MAIL_RUN_RATE_WINDOW_MS = 60 * 1000; // 1 minute
+export const TRIPS_MAIL_RUN_RATE_LIMIT     = 6;
+export const TRIPS_MAIL_LOG_MAX            = 200;
 // Field limits, shared by the schemas (middleware/validate.js) and the pages
 export const TRIP_TITLE_MAX = 200;
 export const TRIP_NOTES_MAX = 10000;

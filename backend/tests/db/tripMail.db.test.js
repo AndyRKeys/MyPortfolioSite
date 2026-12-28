@@ -303,3 +303,113 @@ describe('what the logs never carry', () => {
     for (const secret of [SUBJECT, OWNER, 'stranger@example.org', 'TEST01', 'TEST02']) expect(text).not.toContain(secret);
   });
 });
+
+// ── Read again (#731, #763 pulled into #764): a `requeued` log row is read once more
+describe('Read again: a requeued email', () => {
+  const requeue = (messageId = '<flight-1@example.com>') => pool.query(
+    "UPDATE trip_mail_log SET outcome = 'requeued', booking_id = NULL WHERE message_id = $1 RETURNING id", [messageId]);
+  const LATER = new Date('2027-03-02T10:00:00Z');
+
+  it('is read once more: a second draft beside the untouched first, the same log row updated, no new row', async () => {
+    await run([message()]);
+    const [first] = await bookings();
+    const firstRow = (await pool.query('SELECT * FROM trip_bookings WHERE id = $1', [first.id])).rows[0];
+    const [{ id: logId }] = (await requeue()).rows;
+    send.mockClear();
+
+    const r = await run([message()], { now: LATER });
+    // Its reference and start match the first draft: still a new draft, not a duplicate
+    expect(r).toEqual({ result: 'ok', checked: 1, imported: 1, rejected: 0, unreadable: 0, duplicate: 0 });
+    const all = await bookings();
+    expect(all).toHaveLength(2);
+    expect(all.map((b) => b.source_message_id)).toEqual(['<flight-1@example.com>', '<flight-1@example.com>']);
+    expect(all.map((b) => b.reference)).toEqual(['TEST01', 'TEST01']);
+    expect((await pool.query('SELECT * FROM trip_bookings WHERE id = $1', [first.id])).rows[0]).toEqual(firstRow);
+    const log = await mailLog();
+    expect(log).toHaveLength(1);
+    expect(log[0]).toMatchObject({ id: logId, outcome: 'imported', reason: null, booking_id: all[1].id });
+    // Same push rules: a "Booking to check" for the new draft (a later day, so its own claim)
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0]).toMatchObject({ title: 'Booking to check' });
+    expect(loggedText(spies)).toContain(`[trips/mail] reread — log=${logId}`);
+    for (const secret of [SUBJECT, OWNER, 'TEST01']) expect(loggedText(spies)).not.toContain(secret);
+
+    // And then it is read like any other: skipped
+    expect((await run([message()], { now: LATER })).checked).toBe(0);
+    expect(await bookings()).toHaveLength(2);
+  });
+
+  it('a requeued unreadable email becomes a new `other` draft, logged unreadable on the same row', async () => {
+    await run([message({ html: '<p>nothing</p>' })]);
+    await requeue();
+    const r = await run([message({ html: '<p>nothing</p>' })]);
+    expect(r).toMatchObject({ checked: 1, unreadable: 1 });
+    expect((await bookings()).map((b) => b.type)).toEqual(['other', 'other']);
+    expect((await mailLog()).map((l) => l.outcome)).toEqual(['unreadable']);
+  });
+
+  it('a requeued email whose first draft was deleted is imported again', async () => {
+    await run([message()]);
+    await pool.query('DELETE FROM trip_bookings');
+    await requeue();
+    expect((await run([message()])).imported).toBe(1);
+    expect(await bookings()).toHaveLength(1);
+  });
+
+  it('two runs at once import it once: the second is refused while the first runs', async () => {
+    await run([message()]);
+    await requeue();
+    const [a, b] = await Promise.all([run([message()]), run([message()])]);
+    expect([a.busy, b.busy].filter(Boolean)).toHaveLength(1);
+    expect(a.imported + b.imported).toBe(1);
+    expect(await bookings()).toHaveLength(2);
+    expect(await mailLog()).toHaveLength(1);
+  });
+
+  it('a row another run finished first (no longer requeued when this one saves) is rolled back: no extra draft', async () => {
+    await run([message({ html: '<p>nothing</p>' })]);
+    const before = (await mailLog())[0];
+    await requeue();
+    // While this run reads the email, another one finishes the row first
+    ollama = vi.fn(async () => {
+      await pool.query("UPDATE trip_mail_log SET outcome = 'imported', booking_id = $1 WHERE id = $2", [before.booking_id, before.id]);
+      return JSON.stringify({ type: 'activity', title: 'Museum tour', start_local: '2027-03-13T10:00', start_tz: 'Europe/Madrid' });
+    });
+    send.mockClear();
+    const r = await run([message({ html: '<p>nothing</p>' })]);
+    expect(r).toMatchObject({ result: 'ok', checked: 1, imported: 0, unreadable: 0 });
+    expect(await bookings()).toHaveLength(1);
+    expect((await mailLog())[0]).toMatchObject({ id: before.id, outcome: 'imported', booking_id: before.booking_id });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('a requeued rejected email is sender-checked again, and imported once the allow list has the sender', async () => {
+    // Same domain as the passing Authentication-Results, so only the allow list decides
+    const stranger = message({ from: 'stranger@example.com' });
+    await run([stranger]);
+    const [{ id: logId }] = (await requeue()).rows;
+
+    // Still not allowed: rejected again on the same row, never read
+    const again = await run([stranger], { now: LATER });
+    expect(again).toMatchObject({ checked: 1, rejected: 1, imported: 0 });
+    expect(ollama).not.toHaveBeenCalled();
+    expect(await mailLog()).toEqual([expect.objectContaining({ id: logId, outcome: 'rejected', reason: 'not-owner', sender_masked: 'st***@example.com' })]);
+    expect(await bookings()).toEqual([]);
+
+    // Now allowed
+    await requeue();
+    const allowed = await run([stranger], { env: { ...ENV, TRIPS_ALLOWED_SENDERS: `${OWNER},stranger@example.com` } });
+    expect(allowed).toMatchObject({ checked: 1, imported: 1, rejected: 0 });
+    const [b] = await bookings();
+    expect(await mailLog()).toEqual([expect.objectContaining({ id: logId, outcome: 'imported', reason: null, sender_masked: null, booking_id: b.id })]);
+    expect((await run([stranger])).checked).toBe(0);
+  });
+
+  it('a row that is not requeued is still skipped, whatever its outcome', async () => {
+    await pool.query(`INSERT INTO trip_mail_log (message_id, outcome) VALUES
+      ('<s1@x>', 'imported'), ('<s2@x>', 'duplicate'), ('<s3@x>', 'unreadable'), ('<s4@x>', 'rejected')`);
+    const r = await run(['<s1@x>', '<s2@x>', '<s3@x>', '<s4@x>'].map((id) => message({ internetMessageId: id })));
+    expect(r.checked).toBe(0);
+    expect(await bookings()).toEqual([]);
+  });
+});

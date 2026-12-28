@@ -31,7 +31,7 @@ import { loggedText } from '../helpers/loggedText.js';
 import { TRIPS_MAIL_CRON, TRIPS_MAIL_LOOKBACK_DAYS } from '../../utils/constants.js';
 import {
   runTripMailCheck, graphMailSource, fakeMailSource, startTripMailJob, resetTripMailJobForTests,
-  TRIPS_MAIL_LAST_RUN_KEY, MAIL_READ_SCOPE,
+  TRIPS_MAIL_LAST_RUN_KEY, MAIL_READ_SCOPE, isTripMailCheckRunning,
 } from '../../utils/tripMailJob.js';
 
 const NOW = new Date('2027-03-01T10:00:00Z');
@@ -295,6 +295,58 @@ describe('runTripMailCheck — Graph and token failures', () => {
     const r = await runTripMailCheck({ now: NOW, db: fakeDb(), env: ENV, graph: { fetchImpl: graphFetch(), getToken: async () => 't' } });
     expect(r).toEqual({ result: 'ok', checked: 0, imported: 0, rejected: 0, unreadable: 0, duplicate: 0 });
     expect(logged()).toMatch(/\[trips\/mail\] run — checked=0 imported=0 rejected=0 unreadable=0 duplicate=0 ms=\d+/);
+  });
+});
+
+describe('runTripMailCheck — Check now (#731)', () => {
+  it('clearNotConfigured tries the token once more after a latch; still refused → not-configured, latched again', async () => {
+    const getToken = vi.fn(async () => { throw new Error('invalid_grant: AADSTS65001 consent required'); });
+    const db = fakeDb();
+    const run = (over = {}) => runTripMailCheck({ now: NOW, db, env: ENV, graph: { fetchImpl: graphFetch(), getToken }, ...over });
+    expect((await run()).result).toBe('not-configured');
+    expect(getToken).toHaveBeenCalledTimes(1);
+    expect((await run()).result).toBe('not-configured');
+    expect(getToken).toHaveBeenCalledTimes(1);
+    // Check now: asked again, refused again, latched again
+    expect(await run({ clearNotConfigured: true })).toEqual({ result: 'not-configured', checked: 0, imported: 0, rejected: 0, unreadable: 0, duplicate: 0 });
+    expect(getToken).toHaveBeenCalledTimes(2);
+    expect((await run()).result).toBe('not-configured');
+    expect(getToken).toHaveBeenCalledTimes(2);
+  });
+
+  it('clearNotConfigured after a latch, with the token now working → ok', async () => {
+    let refuse = true;
+    const getToken = vi.fn(async () => { if (refuse) throw new Error('invalid_grant: x'); return 'tok'; });
+    const db = fakeDb();
+    const run = (over = {}) => runTripMailCheck({ now: NOW, db, env: ENV, graph: { fetchImpl: graphFetch(), getToken }, ...over });
+    expect((await run()).result).toBe('not-configured');
+    refuse = false;
+    expect((await run()).result).toBe('not-configured');
+    expect((await run({ clearNotConfigured: true })).result).toBe('ok');
+  });
+
+  it('with no Outlook settings, clearNotConfigured is still not-configured and fetches nothing', async () => {
+    const fetchImpl = graphFetch();
+    const r = await runTripMailCheck({ now: NOW, db: fakeDb(), env: { DEPLOY_ENV: 'prod' }, clearNotConfigured: true, graph: { fetchImpl, getToken: vi.fn() } });
+    expect(r.result).toBe('not-configured');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('a run while one is going is refused as busy; isTripMailCheckRunning says so meanwhile', async () => {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const getToken = vi.fn(async () => { await gate; return 'tok'; });
+    const db = fakeDb();
+    expect(isTripMailCheckRunning()).toBe(false);
+    const first = runTripMailCheck({ now: NOW, db, env: ENV, graph: { fetchImpl: graphFetch(), getToken } });
+    expect(isTripMailCheckRunning()).toBe(true);
+    const second = await runTripMailCheck({ now: NOW, db, env: ENV, graph: { fetchImpl: graphFetch(), getToken } });
+    expect(second).toMatchObject({ result: 'failed', busy: true, checked: 0 });
+    release();
+    expect((await first).result).toBe('ok');
+    expect(isTripMailCheckRunning()).toBe(false);
+    // The refused run wrote no last run of its own
+    expect(lastRunWrites(db)).toHaveLength(1);
   });
 });
 

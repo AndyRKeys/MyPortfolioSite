@@ -31,6 +31,7 @@ import githubRoutes  from './routes/github.js';
 import aiBlogRoutes  from './routes/ai-blog.js';
 import workspaceRoutes from './routes/workspace/index.js';
 import tripsRoutes   from './routes/trips.js';
+import tripsMailRoutes from './routes/tripsMail.js';
 import devSeedRoutes from './routes/dev-seed.js';
 import aiLabRoutes   from './routes/ai-lab.js';
 import pushRoutes    from './routes/push.js';
@@ -107,6 +108,7 @@ export function createApp() {
   app.use('/ai-lab',  aiLabRoutes);
   app.use('/push',    pushRoutes);
   app.use('/workspace', workspaceRoutes);
+  app.use('/trips/mail', tripsMailRoutes);   // #731: Check now, the mail log, Read again (before /trips)
   app.use('/trips',   tripsRoutes);     // #731
   app.use('/dev/seed', devSeedRoutes);   // dev only (#616): 404 elsewhere
 
