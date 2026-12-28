@@ -359,7 +359,7 @@ Trips are admin only, so every check is about the owner's data staying private (
 ```bash
 # Inside the backend container, with DEPLOY_ENV=dev as on the dev server
 # Trip and booking bodies: types, local times, IANA zones, places, per-type details, unknown keys refused
-npx vitest run tests/utils/tripSchemas.test.js          # expect: 38 passed
+npx vitest run tests/utils/tripSchemas.test.js          # expect: 41 passed
 # Local wall-clock time plus zone: formatting, the zone label when it differs from the current zone, bad input
 npx vitest run tests/utils/tripTime.test.js             # expect: 17 passed
 # /api/trips (mocked DB): limiter before auth, 401 without a login, no-store reads, bad ids 400,
@@ -397,9 +397,15 @@ npx vitest run tests/utils/tripMailJob.test.js          # expect: 30 passed
 # as "Forwarded booking"; two bookings in one email: the first, a note and "(1 of 2)"; never filed on
 # a sample trip; no subject, From or reference logged
 npx vitest run --config vitest.db.config.js tests/db/tripMail.db.test.js         # expect: 24 passed
+# Reading an email: markup, the model and its repair, the prompt, logs; flight airports from the
+# table (an invented arrival zone like Asia/Abu_Dhabi replaced by Asia/Dubai so the arrival is kept,
+# no zones but both codes, markup iataCode, an unknown code unchanged, logs name legs, never codes)
+npx vitest run tests/utils/tripMailExtract.test.js      # expect: 57 passed
+# The airport table: AUH/DXB Asia/Dubai, LHR, JFK, NRT, SIN; bad codes null; every entry's zone valid
+npx vitest run tests/utils/airports.test.js             # expect: 23 passed
 ```
 
-`tests/routes/push.test.js`, `tests/db/push.db.test.js` cover the nine trip settings (defaults on prod and dev, ranges, refusals); `tests/utils/reminders.test.js`, `remindersJob.test.js` and `tests/db/reminders.db.test.js` cover the morning summary and task reminders following the current zone, and the summary carrying the trip lines (a trip failure never costs the task summary); `tests/db/schema.db.test.js` covers migration 011. Admin E2E I20 (below) drives the Trips pages and the trip settings in a browser, and the admin CSP E2E's Interaction 4 checks the Trips pages and the trip map's tiles. For the mail check (part B), `tests/utils/dataRetention.test.js` and `tests/db/dataRetention.db.test.js` cover the 90-day `trip_mail_log` clean-up, `tests/utils/jobStatus.test.js` the Stats **Trips mail** row (ok, failed, token-refused, stale after 20 minutes, off when not configured), the `tripMailSender` and `tripMailExtract` tests the sender check and the reading of an email, and admin E2E **I20 (j)** accepts an emailed draft on dev and **I20 (k)** opens an unfiled one with **Check** and saves a fix.
+`tests/routes/push.test.js`, `tests/db/push.db.test.js` cover the nine trip settings (defaults on prod and dev, ranges, refusals); `tests/utils/reminders.test.js`, `remindersJob.test.js` and `tests/db/reminders.db.test.js` cover the morning summary and task reminders following the current zone, and the summary carrying the trip lines (a trip failure never costs the task summary); `tests/db/schema.db.test.js` covers migration 011. Admin E2E I20 (below) drives the Trips pages and the trip settings in a browser, and the admin CSP E2E's Interaction 4 checks the Trips pages and the trip map's tiles. For the mail check (part B), `tests/utils/dataRetention.test.js` and `tests/db/dataRetention.db.test.js` cover the 90-day `trip_mail_log` clean-up, `tests/utils/jobStatus.test.js` the Stats **Trips mail** row (ok, failed, token-refused, stale after 20 minutes, off when not configured), the `tripMailSender` and `tripMailExtract` tests the sender check and the reading of an email, and admin E2E **I20 (b)** saves a flight's airport codes upper-case with no lookup of their own, **I20 (j)** accepts an emailed draft on dev and **I20 (k)** opens an unfiled one with **Check** and saves a fix.
 
 `scripts/tests/Test-PR764.ps1` (#731 part B) checks the mail check from Windows with `curl.exe`, read-only: `/api/stats/jobs` is 401 without a login; with `-Token`, the **Trips mail** row is present with a known state (`ok`, `fail`, `unknown` or `off`) and, once it has run, a last run under 20 minutes old (or Off with `mail-not-configured`), `/api/trips` is still `no-store` with its `drafts` list, and `GET /api/push/settings` has `tripMail` as a boolean. It prints counts and states only, never titles or senders. Expect `Passed: 1  Failed: 0` without `-Token`, `Passed: 6  Failed: 0` with it.
 

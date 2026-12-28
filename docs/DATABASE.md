@@ -490,7 +490,7 @@ A flight, transport, stay, car, activity or other booking (#731, migration `011`
 | `start_place_name`, `start_address`, `start_lat`, `start_lng` | `TEXT`, `TEXT`, `DOUBLE PRECISION`, `DOUBLE PRECISION` | Where it starts. Addresses are never logged |
 | `end_place_name`, `end_address`, `end_lat`, `end_lng` | as above | Where it ends (flights, transport, car drop-off) |
 | `notes` | `TEXT` | |
-| `details` | `JSONB NOT NULL DEFAULT '{}'` | Type-specific fields (e.g. flight number, seat) |
+| `details` | `JSONB NOT NULL DEFAULT '{}'` | Type-specific fields, checked by the API per type: flight `airline`, `flight_number`, `seat`, `terminal`, `checkin_opens` (local time in the start zone), `departure_airport` and `arrival_airport` (IATA codes, three upper-case letters; looked up in the airport table, `backend/data/airports.json`); stay `room_type`; car `pickup_instructions`. A new key needs no migration |
 | `source` | `TEXT NOT NULL DEFAULT 'manual'` | `manual` or `email` (CHECK) |
 | `source_message_id` | `TEXT UNIQUE` | The email's Message-ID for an imported booking, so each email imports once. `NULL` for manual bookings (any number) |
 | `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |

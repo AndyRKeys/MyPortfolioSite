@@ -188,6 +188,14 @@ npm run check                                                      # expect: OK
 
 To add a new library, add it to the manifest **and** to `LIBS` in `sync-vendor.mjs`; the check fails if the two disagree. Then reference `/resources/vendor/<slug>@<version>/…` from the page. Don't re-add a CDN origin to `script-src` to get a library working. Vendor it instead.
 
+## Vendored data
+
+### Airport table (#731, #766)
+
+`backend/data/airports.json` maps IATA codes to an airport's name, city, country, map point and IANA zone, for the Trips mail check (`backend/utils/airports.js`). It is not an npm package: it is a filtered copy of `airports.json` from [mwgg/Airports](https://github.com/mwgg/Airports), **MIT licence, Copyright (c) 2014 mwgg** (full text in `backend/data/airports.LICENSE`). `backend/data/airports.source.json` records the upstream commit, the download date and the record count.
+
+Only records with a three-letter IATA code and a zone the runtime knows are kept, with seven fields and coordinates rounded to 4 decimals (about 1 MB, against 9 MB upstream). Refresh it by hand with `scripts/data/update-airports.mjs` (Node, no npm dependency), which treats the download as untrusted: `JSON.parse` only, every field checked for type and length, bad records left out. Steps: `docs/RUNBOOK.md` §16 → The airport table. Nothing updates it automatically; refresh when an airport is missing or a zone changes.
+
 ## Security
 
 - Run `npm audit` regularly — treat vulnerabilities as blockers

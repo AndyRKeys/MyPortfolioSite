@@ -305,14 +305,19 @@ export const UpdateTripSchema = tripFields.partial()
   .superRefine(endNotBeforeStart);
 
 // Type-specific booking fields, kept in the details JSONB. Unknown keys are
-// stripped. checkin_opens is local time in the departure (start) zone.
+// stripped. checkin_opens is local time in the departure (start) zone. The
+// airport codes are IATA codes, looked up in the airport table (utils/airports.js).
 const detailText = text.trim().max(200, 'Must be 200 characters or fewer').optional();
+const airportCode = z.string('Must be a three-letter airport code, like LHR').trim().toUpperCase()
+  .regex(/^[A-Z]{3}$/, 'Must be a three-letter airport code, like LHR').optional();
 const flightDetails = z.object({
-  airline:       detailText,
-  flight_number: detailText,
-  seat:          detailText,
-  terminal:      detailText,
-  checkin_opens: localDateTime.optional(),
+  airline:           detailText,
+  flight_number:     detailText,
+  seat:              detailText,
+  terminal:          detailText,
+  checkin_opens:     localDateTime.optional(),
+  departure_airport: airportCode,
+  arrival_airport:   airportCode,
 });
 const stayDetails = z.object({ room_type: detailText });
 const carDetails = z.object({ pickup_instructions: text.trim().max(2000, 'Must be 2,000 characters or fewer').optional() });

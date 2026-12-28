@@ -11,12 +11,17 @@
  * fixed prompt; the model's answer is only parsed as JSON, tidied (time format,
  * title) and validated, never followed: an optional field that fails is
  * dropped, and an answer without a valid type, start time and zone is dropped.
+ * A flight's airport codes found in the airport table (utils/airports.js) set
+ * its zones and fill its places, before the repair step: the table is trusted
+ * over the email's or the model's zone.
  * No Anthropic call: callOllama talks to Ollama directly, never through generateWithAI.
- * Logs carry the method, type, reason, dropped field names and masked time
- * shapes only: never the subject, body, references, names or addresses.
+ * Logs carry the method, type, reason, dropped field names, masked time shapes
+ * and which flight legs matched an airport only: never the subject, body,
+ * references, names, addresses or airport codes.
  */
 import { logger } from './logger.js';
 import { isValidZone, zoneOffsetMs } from './tripTime.js';
+import { airportCode, lookupAirport } from './airports.js';
 import { CreateBookingSchema } from '../middleware/validate.js';
 
 const LOG = '[trips/mail] extract —';
@@ -87,13 +92,15 @@ export function offsetZone(offset) {
 
 const ISO_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/;
 
-// A markup date-time as { local, tz }. The zone is the place's IANA zone when
-// the email names one that agrees with the offset, else the offset's Etc zone.
-// No zone we can trust (no offset and no named zone, or a part-hour offset): null.
-function timeAt(value, place) {
+// A markup date-time as { local, tz }. The zone is knownZone (an airport's,
+// from the table) when given; else the place's IANA zone when the email names
+// one that agrees with the offset, else the offset's Etc zone. No zone we can
+// trust (no offset and no named zone, or a part-hour offset): null.
+function timeAt(value, place, knownZone = null) {
   const m = ISO_RE.exec(str(value) ?? '');
   if (!m) return null;
   const [, local, offset] = m;
+  if (knownZone) return { local, tz: knownZone };
   const p = first(place);
   const named = isObject(p) ? str(p.timeZone ?? p.timezone) : null;
   const placeZone = named && isValidZone(named) ? named : null;
@@ -138,6 +145,55 @@ function placeOf(p) {
   return { ...(label && { name: clip(label, 200) }), ...(address && { address: clip(address, 500) }) };
 }
 
+// ── Airports from the table
+
+const AIRPORT_LEGS = [['start', 'departure_airport'], ['end', 'arrival_airport']];
+
+// A place for an airport, or the place given with the table's point (and its
+// address when missing, and its name when it was only the code). The point is
+// always the table's: neither markup nor the model is asked for one, so a point
+// in the model's reply is a guess.
+function airportPlace(place, airport) {
+  const table = {
+    name: `${airport.name} (${airport.iata})`,
+    address: [airport.city, airport.country].filter(Boolean).join(', '),
+    lat: airport.lat, lng: airport.lon,
+  };
+  if (!isObject(place)) return table;
+  const given = (v) => typeof v === 'string' && v.trim() !== '';
+  return {
+    ...place,
+    name: given(place.name) && airportCode(place.name) !== airport.iata ? place.name : table.name,
+    address: given(place.address) ? place.address : table.address,
+    lat: table.lat, lng: table.lng,
+  };
+}
+
+// A flight whose airport codes (details.departure_airport, arrival_airport) are
+// in the table takes each leg's zone from it, replacing whatever zone was
+// given, valid or not, and gets the airport as its place. The end zone is set
+// only when there is an end time. Changes booking in place; runs before
+// validation, so any field may still be the wrong shape. A code not in the
+// table changes nothing.
+function applyAirports(booking) {
+  if (booking.type !== 'flight' || !isObject(booking.details)) return booking;
+  for (const [leg, key] of AIRPORT_LEGS) {
+    const airport = lookupAirport(booking.details[key]);
+    if (!airport) continue;
+    if (leg === 'start' || booking.end_local != null) booking[`${leg}_tz`] = airport.tz;
+    booking[`${leg}_place`] = airportPlace(booking[`${leg}_place`], airport);
+  }
+  return booking;
+}
+
+// ' airports=start,end' (the legs whose code is in the table) for the extract
+// log line. Never the codes: they would say where the owner is going.
+function airportNote(booking) {
+  if (booking.type !== 'flight') return '';
+  const legs = AIRPORT_LEGS.filter(([, key]) => lookupAirport(booking.details?.[key])).map(([leg]) => leg);
+  return legs.length ? ` airports=${legs.join(',')}` : '';
+}
+
 // ── schema.org markup to a booking
 
 const TYPES = {
@@ -153,14 +209,20 @@ function flightFields(r, f) {
   const num = str(f.flightNumber);
   const flightNumber = num && code && !num.startsWith(code) ? `${code}${num}` : num;
   const route = str(dep?.iataCode) && str(arr?.iataCode) ? ` ${str(dep.iataCode)} to ${str(arr.iataCode)}` : '';
-  const start = timeAt(f.departureTime, dep);
-  const checkin = timeAt(r.checkinTime, dep);
+  const depCode = airportCode(str(dep?.iataCode));
+  const arrCode = airportCode(str(arr?.iataCode));
+  // A known airport's zone reads a time the email gives without an offset or zone
+  const depZone = lookupAirport(depCode)?.tz ?? null;
+  const arrZone = lookupAirport(arrCode)?.tz ?? null;
+  const start = timeAt(f.departureTime, dep, depZone);
+  const checkin = timeAt(r.checkinTime, dep, depZone);
   return {
     title: `Flight${flightNumber ? ` ${flightNumber}` : ''}${route}`,
-    start, end: timeAt(f.arrivalTime, arr), start_place: placeOf(dep), end_place: placeOf(arr),
+    start, end: timeAt(f.arrivalTime, arr, arrZone), start_place: placeOf(dep), end_place: placeOf(arr),
     details: {
       airline: str(f.airline), flight_number: flightNumber, seat: str(first(r.reservedTicket)?.airplaneSeat),
       terminal: str(f.departureTerminal), checkin_opens: checkin && start && checkin.tz === start.tz ? checkin.local : null,
+      departure_airport: depCode, arrival_airport: arrCode,
     },
   };
 }
@@ -210,7 +272,7 @@ function markupBooking(r) {
   const fields = fieldsFor(kind, r);
   if (!fields.start) return null;
   const details = Object.fromEntries(Object.entries(fields.details ?? {}).filter(([, v]) => v != null).map(([k, v]) => [k, clip(v, 200)]));
-  return {
+  return applyAirports({
     type: TYPES[kind],
     title: clip(fields.title, 200),
     provider: clip(str(r.provider) || str(r.broker) || str(isObject(f) ? f.airline : null), 200),
@@ -220,7 +282,7 @@ function markupBooking(r) {
     ...(fields.start_place && { start_place: fields.start_place }),
     ...(fields.end_place && { end_place: fields.end_place }),
     ...(Object.keys(details).length && { details }),
-  };
+  });
 }
 
 // Every *Reservation in a JSON-LD value (arrays and @graph included)
@@ -336,7 +398,11 @@ Reply in this shape, leaving out any field the email doesn't state:
  "start_local": local date and time where it starts, as "YYYY-MM-DDTHH:MM", "start_tz": the IANA time zone there, such as "Europe/Lisbon",
  "end_local": local date and time where it ends, as "YYYY-MM-DDTHH:MM", "end_tz": the IANA time zone there,
  "start_place": {"name": text, "address": text}, "end_place": {"name": text, "address": text},
- "details": for a flight {"airline", "flight_number", "seat", "terminal"}, for a stay {"room_type"}}
+ "details": for a flight {"airline", "flight_number", "seat", "terminal",
+   "departure_airport": the 3-letter IATA code of the airport it leaves from, such as "LHR",
+   "arrival_airport": the 3-letter IATA code of the airport it lands at},
+  for a stay {"room_type"}}
+Time zones must be IANA names, such as "Asia/Dubai", never abbreviations or made-up names. If you are not sure of a zone, leave the zone out rather than guess.
 If the email is not a booking, reply {}.`;
 
 // The fixed instructions, then the email as delimited data. Marker look-alikes
@@ -401,9 +467,10 @@ const TIME_FIELDS = { start_local: 'start', end_local: 'end', 'details.checkin_o
 const REQUIRED = new Set(['type', 'start_local', 'start_tz', 'body']);
 const MAX_REPAIRS = 5;
 
-// Picked model keys with times and title normalised
+// Picked model keys with airports applied, then times and title normalised
 function normalised(value, subject) {
   const b = Object.fromEntries(BOOKING_KEYS.filter((k) => value[k] != null).map((k) => [k, value[k]]));
+  applyAirports(b);
   const raw = { start_local: b.start_local, end_local: b.end_local };
   const start = modelTime(b.start_local, b.start_tz);
   if (b.start_local != null) b.start_local = start.local;
@@ -500,7 +567,7 @@ export function noneBooking(subject, receivedAt) {
 export async function extractBooking({ subject, html, text, receivedAt } = {}, { ollama = callOllama } = {}) {
   const markup = html ? fromMarkup(String(html)) : null;
   if (markup) {
-    logger.info(`${LOG} method=schema source=${markup.source} type=${markup.booking.type} found=${markup.count}`);
+    logger.info(`${LOG} method=schema source=${markup.source} type=${markup.booking.type} found=${markup.count}${airportNote(markup.booking)}`);
     const booking = markup.count > 1 ? { ...markup.booking, notes: manyNote(markup.count) } : markup.booking;
     return { method: 'schema', booking, count: markup.count };
   }
@@ -510,7 +577,7 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
   try {
     const result = fromModelOutput(await ollama(buildPrompt({ subject, text: emailText })), subject);
     if (result.booking) {
-      logger.info(`${LOG} method=model type=${result.booking.type}${repairNote(result)}`);
+      logger.info(`${LOG} method=model type=${result.booking.type}${airportNote(result.booking)}${repairNote(result)}`);
       return { method: 'model', booking: result.booking, count: 1 };
     }
     reason = result.fields ? `${result.reason} fields=${result.fields}` : result.reason;

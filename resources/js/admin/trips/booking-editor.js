@@ -10,9 +10,11 @@ import { BOOKING_TYPES, browserZone, placePoint, typeInfo } from './format.js';
 const ZONE_LIST_ID = 'trip-zones';
 const SEARCH_RESULTS = 5;
 
-// Type-specific fields, saved in details: [key, label, kind]
+// Type-specific fields, saved in details: [key, label, kind]. The airport
+// codes are only saved here: typing one looks nothing up (#766).
 const DETAIL_FIELDS = {
     flight: [['airline', 'Airline'], ['flight_number', 'Flight number'], ['terminal', 'Terminal'], ['seat', 'Seat'],
+        ['departure_airport', 'Departure airport code (like LHR)', 'code'], ['arrival_airport', 'Arrival airport code', 'code'],
         ['checkin_opens', 'Check-in opens (departure time zone)', 'datetime']],
     stay: [['room_type', 'Room type']],
     car: [['pickup_instructions', 'Pick-up instructions', 'textarea']],
@@ -168,6 +170,10 @@ function buildDetails(booking) {
                 input.value = kept[key] || '';
             } else if (kind === 'datetime') {
                 input = dateTimeInput(kept[key], `detail_${key}`);
+            } else if (kind === 'code') {
+                input = textInput(kept[key], 3, `detail_${key}`);
+                input.setAttribute('autocapitalize', 'characters');
+                input.spellcheck = false;
             } else {
                 input = textInput(kept[key], 200, `detail_${key}`);
             }
@@ -184,6 +190,7 @@ function buildDetails(booking) {
         // A datetime-local box may add seconds; the API takes minutes, as for start and end
         read: () => Object.fromEntries(Object.entries(inputs)
             .map(([key, input]) => [key, input.type === 'datetime-local' ? input.value.slice(0, 16) : input.value.trim()])
+            .map(([key, value]) => [key, key.endsWith('_airport') ? value.toUpperCase() : value])
             .filter(([, value]) => value)),
     };
 }

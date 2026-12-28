@@ -3233,6 +3233,8 @@ try {
         await setField(scope, 'end_tz', 'America/New_York');
         await setField(scope, 'detail_flight_number', 'E2E117');
         await setField(scope, 'detail_seat', '12A');
+        await setField(scope, 'detail_departure_airport', 'lhr');
+        await setField(scope, 'detail_arrival_airport', 'JFK');
         await findPlace(scope, 'start', 'Heathrow Airport, London');
         await findPlace(scope, 'end', 'JFK Airport, New York');
       });
@@ -3247,6 +3249,9 @@ try {
       });
       interact('Trips I20 (b) — place search went through Nominatim search (answered here)',
         placeQueries.length === 3 && placeQueries.includes('JFK Airport, New York'), JSON.stringify(placeQueries));
+      interact('Trips I20 (b) — the airport codes are saved upper-case in details, with no lookup of their own',
+        flight.details?.departure_airport === 'LHR' && flight.details?.arrival_airport === 'JFK' && placeQueries.length === 3,
+        JSON.stringify({ details: flight.details, placeQueries }));
       interact('Trips I20 (b) — the flight was saved in two zones, with both map points',
         flight.start_tz === 'Europe/London' && flight.end_tz === 'America/New_York' && flight.end_local === '2099-03-15T01:10'
           && Number(flight.start_lat) === 51.47 && Number(flight.end_lng) === -73.7781 && flight.status === 'confirmed',

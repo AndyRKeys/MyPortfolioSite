@@ -45,10 +45,13 @@ describe('schema.org JSON-LD', () => {
       start_local: '2027-03-12T14:05',
       start_tz: 'Europe/London',            // the departure airport's zone, given in the email
       end_local: '2027-03-12T17:20',
-      end_tz: 'Etc/GMT-1',                  // no zone given: the ISO offset +01:00
-      start_place: { name: 'London Gatwick (LGW)' },
-      end_place: { name: 'Barcelona El Prat (BCN)' },
-      details: { flight_number: 'EX123', airline: 'Example Air', seat: '12A', terminal: 'South', checkin_opens: '2027-03-11T14:05' },
+      end_tz: 'Europe/Madrid',              // no zone given: BCN's zone from the airport table
+      start_place: { name: 'London Gatwick (LGW)', lat: expect.any(Number), lng: expect.any(Number) },
+      end_place: { name: 'Barcelona El Prat (BCN)', lat: expect.any(Number), lng: expect.any(Number) },
+      details: {
+        flight_number: 'EX123', airline: 'Example Air', seat: '12A', terminal: 'South', checkin_opens: '2027-03-11T14:05',
+        departure_airport: 'LGW', arrival_airport: 'BCN',
+      },
     });
     expect(noModel).not.toHaveBeenCalled();
   });
@@ -58,8 +61,9 @@ describe('schema.org JSON-LD', () => {
       '@type': 'FlightReservation',
       reservationFor: {
         '@type': 'Flight', flightNumber: '9', airline: { iataCode: 'ZZ' },
-        departureAirport: { name: 'Somewhere', iataCode: 'AAA' }, departureTime: '2027-06-01T08:00:00-05:00',
-        arrivalAirport: { name: 'Elsewhere', iataCode: 'BBB' }, arrivalTime: '2027-06-01T20:00:00Z',
+        // QQQ and ZZZ are not in the airport table, so the offsets decide the zones
+        departureAirport: { name: 'Somewhere', iataCode: 'QQQ' }, departureTime: '2027-06-01T08:00:00-05:00',
+        arrivalAirport: { name: 'Elsewhere', iataCode: 'ZZZ' }, arrivalTime: '2027-06-01T20:00:00Z',
       },
     })}</script>`;
     const { method, booking } = await extractBooking({ subject: 's', html }, { ollama: noModel });
@@ -422,6 +426,14 @@ describe('the prompt', () => {
     expect(prompt.slice(0, start)).toMatch(/untrusted data/i);
   });
 
+  it('asks for the flight\'s airport codes, and for IANA zones or none rather than a guess', () => {
+    const prompt = buildPrompt({ subject: 's', text: 't' });
+    expect(prompt).toContain('"departure_airport"');
+    expect(prompt).toContain('"arrival_airport"');
+    expect(prompt).toMatch(/IATA/);
+    expect(prompt).toMatch(/leave the zone out/i);
+  });
+
   it('the email text reaches the model through the prompt, stripped of tags and scripts', async () => {
     const ollama = vi.fn(async () => 'not json');
     await extractBooking({ subject: 'Sub', html: '<style>.a{}</style><script>evil()</script><p>Room&nbsp;<b>12</b> &amp; more</p>' }, { ollama });
@@ -461,6 +473,116 @@ describe('method none', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// ── airports from the table
+
+describe('flight airports from the airport table', () => {
+  const FLIGHT = {
+    type: 'flight', title: 'Flight EY20 LHR to AUH', provider: 'Example Air',
+    start_local: '2027-03-12T21:30', start_tz: 'Europe/London',
+    end_local: '2027-03-13T08:35', end_tz: 'Asia/Abu_Dhabi',   // a zone small models invent: not IANA
+    details: { flight_number: 'EY20', departure_airport: 'LHR', arrival_airport: 'AUH' },
+  };
+  const run = (reply) => extractBooking({ subject: 'Fwd: Your flight', html: '<p>Your flight</p>' }, { ollama: async () => JSON.stringify(reply) });
+  const extractLog = () => logger.info.mock.calls.flat().filter((l) => String(l).startsWith('[trips/mail] extract')).join('\n');
+  const LHR = { name: 'London Heathrow Airport (LHR)', address: 'London, GB', lat: 51.4706, lng: -0.4619 };
+  const AUH = { name: 'Abu Dhabi International Airport (AUH)', address: 'Abu Dhabi, AE', lat: 24.433, lng: 54.6511 };
+
+  it('an invented arrival zone is replaced by the airport\'s, so the arrival time is kept', async () => {
+    const { method, booking } = await run(FLIGHT);
+    expect(method).toBe('model');
+    valid(booking);
+    expect(booking).toMatchObject({ start_tz: 'Europe/London', end_local: '2027-03-13T08:35', end_tz: 'Asia/Dubai' });
+    expect(booking.start_place).toEqual(LHR);
+    expect(booking.end_place).toEqual(AUH);
+    expect(extractLog()).not.toContain('dropped=');
+  });
+
+  it('the airport\'s zone wins over a valid but wrong one', async () => {
+    const { booking } = await run({ ...FLIGHT, start_tz: 'Europe/Paris', end_tz: 'GST' });
+    expect(booking).toMatchObject({ start_tz: 'Europe/London', end_tz: 'Asia/Dubai' });
+  });
+
+  it('no zones at all, but both codes (any case): zones and places filled', async () => {
+    const { method, booking } = await run({
+      ...FLIGHT, start_tz: undefined, end_tz: undefined, details: { departure_airport: ' lhr', arrival_airport: 'auh' },
+    });
+    expect(method).toBe('model');
+    valid(booking);
+    expect(booking).toMatchObject({ start_local: '2027-03-12T21:30', start_tz: 'Europe/London', end_local: '2027-03-13T08:35', end_tz: 'Asia/Dubai' });
+    expect(booking.details).toEqual({ departure_airport: 'LHR', arrival_airport: 'AUH' });
+    expect(booking.end_place).toEqual(AUH);
+  });
+
+  it('a place the model named keeps its name and address; the point is always the table\'s', async () => {
+    const { booking } = await run({
+      ...FLIGHT,
+      start_place: { name: 'Heathrow T3' },
+      end_place: { name: 'Abu Dhabi', address: 'Somewhere road', lat: 1.5, lng: 2.5 },
+    });
+    expect(booking.start_place).toEqual({ name: 'Heathrow T3', address: 'London, GB', lat: 51.4706, lng: -0.4619 });
+    expect(booking.end_place).toEqual({ name: 'Abu Dhabi', address: 'Somewhere road', lat: 24.433, lng: 54.6511 });
+  });
+
+  it('only the arrival code known: the start is the model\'s', async () => {
+    const { booking } = await run({ ...FLIGHT, start_tz: 'Europe/Lisbon', details: { arrival_airport: 'AUH' } });
+    expect(booking).toMatchObject({ start_tz: 'Europe/Lisbon', end_tz: 'Asia/Dubai' });
+    expect(booking).not.toHaveProperty('start_place');
+    expect(extractLog()).toMatch(/method=model type=flight airports=end(\s|$)/);
+  });
+
+  it('a code not in the table changes nothing: the invented zone still drops the arrival', async () => {
+    const { method, booking } = await run({ ...FLIGHT, details: { departure_airport: 'QQQ', arrival_airport: 'ZZZ' } });
+    expect(method).toBe('model');
+    expect(booking).toMatchObject({ start_tz: 'Europe/London', details: { departure_airport: 'QQQ', arrival_airport: 'ZZZ' } });
+    expect(booking).not.toHaveProperty('end_local');
+    expect(booking).not.toHaveProperty('start_place');
+    const log = extractLog();
+    expect(log).toContain('dropped=end_local,end_tz');
+    expect(log).not.toContain('airports=');
+  });
+
+  it('a code that is not three letters is dropped as a bad detail, the rest kept', async () => {
+    const { method, booking } = await run({ ...FLIGHT, details: { departure_airport: 'Heathrow', arrival_airport: 'AUH' } });
+    expect(method).toBe('model');
+    expect(booking).toMatchObject({ end_tz: 'Asia/Dubai', details: { arrival_airport: 'AUH' } });
+    expect(booking.details).not.toHaveProperty('departure_airport');
+  });
+
+  it('codes are ignored for a booking that is not a flight', async () => {
+    const { booking } = await run({ ...FLIGHT, type: 'transport', end_tz: 'Asia/Dubai' });
+    expect(booking.start_place).toBeUndefined();
+  });
+
+  it('a FlightReservation\'s iataCode values fill the same fields, even with no offset or zone in the email', async () => {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      '@type': 'FlightReservation', reservationNumber: 'TEST09',
+      reservationFor: {
+        '@type': 'Flight', flightNumber: '20', airline: { name: 'Example Air', iataCode: 'EY' },
+        departureAirport: { '@type': 'Airport', iataCode: 'LHR' }, departureTime: '2027-03-12T21:30:00',
+        arrivalAirport: { '@type': 'Airport', iataCode: 'AUH' }, arrivalTime: '2027-03-13T08:35:00+04:00',
+      },
+    })}</script>`;
+    const { method, booking } = await extractBooking({ subject: 's', html }, { ollama: noModel });
+    expect(method).toBe('schema');
+    valid(booking);
+    expect(booking).toMatchObject({
+      start_local: '2027-03-12T21:30', start_tz: 'Europe/London', end_local: '2027-03-13T08:35', end_tz: 'Asia/Dubai',
+      details: { departure_airport: 'LHR', arrival_airport: 'AUH' },
+    });
+    // the markup place was just the code: it becomes the table's airport
+    expect(booking.start_place).toEqual(LHR);
+    expect(booking.end_place).toEqual(AUH);
+    expect(extractLog()).toMatch(/method=schema .*airports=start,end/);
+  });
+
+  it('logs which legs matched and never the codes', async () => {
+    await run(FLIGHT);
+    expect(extractLog()).toMatch(/method=model type=flight airports=start,end/);
+    const logs = allLogs();
+    for (const code of ['LHR', 'AUH', 'Heathrow', 'Abu Dhabi']) expect(logs).not.toContain(code);
   });
 });
 

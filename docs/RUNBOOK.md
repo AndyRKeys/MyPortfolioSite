@@ -1267,12 +1267,26 @@ docker compose logs backend --since 1h | grep '\[trips/mail\]'
 | `[trips/mail] folder not found — name=Trips parent=Inbox` (error) | No folder of that name inside Inbox: setup step 2, or fix `TRIPS_MAIL_FOLDER` |
 | `[trips/mail] rejected — reason=not-owner sender=ab***@example.com` (warn) | From isn't `ADMIN_EMAIL` or in `TRIPS_ALLOWED_SENDERS` (check the list on this server) |
 | `[trips/mail] rejected — reason=auth-failed sender=…` (warn) | From is allowed, but Outlook's own result shows no DMARC or aligned DKIM pass (see setup step 5); also a forged From |
-| `[trips/mail] extract — method=schema\|model\|none …` | How the booking was read; `none` gives an `other` draft (`reason=` says why the model didn't help, e.g. `model-error`; `model-invalid fields=…` names the fields that failed). The model's times are repaired first (seconds, a space for `T`, `Z` or an offset beside a named zone); an optional field that still fails is dropped and the booking kept: `dropped=end_local,end_tz` names them, `title=subject\|default` says the title came from the subject or is "Forwarded booking". A time that still fails adds its shape last on the line, digits as `9` and letters as `a` (`shape_start=99 aaaaa 9999, 99:99aa`), never the value. `none` with `fields=type`, `start_local` or `start_tz` means the model missed the essentials |
+| `[trips/mail] extract — method=schema\|model\|none …` | How the booking was read; `none` gives an `other` draft (`reason=` says why the model didn't help, e.g. `model-error`; `model-invalid fields=…` names the fields that failed). The model's times are repaired first (seconds, a space for `T`, `Z` or an offset beside a named zone); an optional field that still fails is dropped and the booking kept: `dropped=end_local,end_tz` names them, `title=subject\|default` says the title came from the subject or is "Forwarded booking". A time that still fails adds its shape last on the line, digits as `9` and letters as `a` (`shape_start=99 aaaaa 9999, 99:99aa`), never the value. `none` with `fields=type`, `start_local` or `start_tz` means the model missed the essentials. `airports=start,end` (or one of them) means that flight leg's IATA code was in the airport table: its zone and place (name, address, map point) came from the table, not the email or the model, so its time is kept even when the model wrote a made-up zone. Never the codes themselves. A flight with no `airports=` had no code, or one the table doesn't know (the old behaviour) |
 | `[trips/mail] duplicate — reason=already-imported booking=<id>` (info) | The message's log row was deleted, but its draft (or accepted booking) is still here: logged `duplicate`, no second draft |
 | `[trips/mail] stopped paging — pages=40 reason=too-many-messages` (warn) | More than 2000 messages in 30 days: only the first 40 pages were read. Tidy the folder |
 | `[trips/mail] message failed — reason=…` (error) | Saving one message failed (database); it isn't marked read, so the next run tries it again |
 | `[trips/mail] refused — reason=test-source-outside-dev` (error) | Something ran the check with the test mail source on a server that isn't dev. Never expected on prod: report it |
 | `[trips/mail] skipped — count=N reason=no-message-id` (warn) | Messages without a Message-ID, ignored |
+
+**The airport table** (`backend/data/airports.json`, read by `utils/airports.js`). IATA code → name, city, country, map point and IANA zone for 7,917 airports, from [mwgg/Airports](https://github.com/mwgg/Airports) (MIT; licence in `airports.LICENSE`, upstream commit, date and count in `airports.source.json`). It is part of the code: a refresh is a normal PR, never an edit on the server. To refresh it (say a new airport is missing, or a zone changed), from a clone on a branch:
+
+```bash
+# Download the latest upstream file into a new empty folder (it is untrusted data)
+D=$(mktemp -d) && SHA=$(gh api repos/mwgg/Airports/commits/master --jq .sha)
+curl -fsSL -o "$D/airports.json" "https://raw.githubusercontent.com/mwgg/Airports/$SHA/airports.json"
+curl -fsSL -o "$D/LICENSE" "https://raw.githubusercontent.com/mwgg/Airports/$SHA/LICENSE"
+# Filter and check it in the backend image (no host Node needed); writes the three files in backend/data/
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD":/repo -v "$D":/dl:ro -w /repo --entrypoint node portfolio_dev-backend \
+  scripts/data/update-airports.mjs --input /dl/airports.json --license /dl/LICENSE --sha "$SHA"
+```
+
+Expect `[data/airports] upstream=… no_iata=… rejected=… kept=… bytes=… commit=…` and `collisions=N` (each shared code is listed with the record kept, preferring a name with "Airport" or "International"). With network in the container, `node scripts/data/update-airports.mjs` alone downloads into a temp folder itself. Check `git diff --stat backend/data`, run `npx vitest run tests/utils/airports.test.js tests/utils/tripMailExtract.test.js`, then open a PR. A record with a bad field (wrong type, too long, control characters, a zone the runtime doesn't know) is left out, never fixed up.
 
 **What the mail check did** (newest first; outcome, reason and masked sender only):
 

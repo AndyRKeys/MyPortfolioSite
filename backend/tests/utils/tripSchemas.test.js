@@ -171,6 +171,27 @@ describe('CreateBookingSchema', () => {
   it('rejects details that are not an object', () => {
     expect(CreateBookingSchema.safeParse(booking({ details: 'x' })).success).toBe(false);
   });
+
+  it('takes a flight\'s departure and arrival airport codes, trimmed and upper-cased', () => {
+    const r = CreateBookingSchema.safeParse(booking({ details: { departure_airport: ' lis ', arrival_airport: 'NRT' } }));
+    expect(r.success).toBe(true);
+    expect(r.data.details).toEqual({ departure_airport: 'LIS', arrival_airport: 'NRT' });
+  });
+
+  it('refuses an airport code that is not three letters', () => {
+    for (const key of ['departure_airport', 'arrival_airport']) {
+      for (const bad of ['LI', 'LISB', 'L1S', 'Lisbon', '', 123, null]) {
+        const r = CreateBookingSchema.safeParse(booking({ details: { [key]: bad } }));
+        expect(r.success, `${key}=${bad}`).toBe(false);
+        expect(r.error.issues[0].path).toEqual(['details', key]);
+      }
+    }
+  });
+
+  it('keeps airport codes for flights only', () => {
+    const r = CreateBookingSchema.safeParse(booking({ type: 'stay', details: { departure_airport: 'LIS' } }));
+    expect(r.data.details).toEqual({});
+  });
 });
 
 describe('BookingDetailsSchemas', () => {
