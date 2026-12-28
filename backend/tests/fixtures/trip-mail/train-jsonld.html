@@ -1,0 +1,19 @@
+<!-- Made-up booking email (#731 tests): no real person, rail booking or reference. -->
+<html><head>
+<script type="application/ld+json">
+[{
+  "@context": "https://schema.org",
+  "@type": "TrainReservation",
+  "reservationNumber": "TEST03",
+  "provider": { "@type": "Organization", "name": "Sample Rail" },
+  "reservationFor": {
+    "@type": "TrainTrip",
+    "trainNumber": "9014",
+    "departureStation": { "@type": "TrainStation", "name": "London St Pancras" },
+    "departureTime": "2027-04-02T09:01:00+01:00",
+    "arrivalStation": { "@type": "TrainStation", "name": "Paris Nord" },
+    "arrivalTime": "2027-04-02T12:20:00+02:00"
+  }
+}]
+</script>
+</head><body><p>Your train tickets.</p></body></html>

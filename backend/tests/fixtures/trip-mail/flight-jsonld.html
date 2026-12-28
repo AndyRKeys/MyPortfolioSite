@@ -1,0 +1,24 @@
+<!-- Made-up booking email (#731 tests): no real person, airline booking or reference. -->
+<html><head>
+<script type="application/ld+json">
+{
+  "@context": "http://schema.org",
+  "@type": "FlightReservation",
+  "reservationNumber": "TEST01",
+  "underName": { "@type": "Person", "name": "Sample Traveller" },
+  "provider": { "@type": "Organization", "name": "Example Air" },
+  "reservedTicket": { "@type": "Ticket", "airplaneSeat": "12A" },
+  "checkinTime": "2027-03-11T14:05:00+00:00",
+  "reservationFor": {
+    "@type": "Flight",
+    "flightNumber": "123",
+    "airline": { "@type": "Airline", "name": "Example Air", "iataCode": "EX" },
+    "departureAirport": { "@type": "Airport", "name": "London Gatwick", "iataCode": "LGW", "timeZone": "Europe/London" },
+    "departureTerminal": "South",
+    "departureTime": "2027-03-12T14:05:00+00:00",
+    "arrivalAirport": { "@type": "Airport", "name": "Barcelona El Prat", "iataCode": "BCN" },
+    "arrivalTime": "2027-03-12T17:20:00+01:00"
+  }
+}
+</script>
+</head><body><p>Your flight EX123 is confirmed.</p></body></html>

@@ -30,8 +30,9 @@ export function canonicalZone(zone) {
 
 const LOCAL_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/;
 
-// The zone's offset from UTC, in ms, at the instant utcMs
-function zoneOffsetMs(utcMs, zone) {
+// The zone's offset from UTC, in ms, at the instant utcMs. tripMailExtract.js
+// uses it to check a zone an email names against the email's ISO offset.
+export function zoneOffsetMs(utcMs, zone) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
     timeZone: zone, hourCycle: 'h23',
     year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
