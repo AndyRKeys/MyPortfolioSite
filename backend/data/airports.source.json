@@ -5,6 +5,6 @@
   "commit": "a89e4e0dda9d9878337e2da190ebe1ef1d6af705",
   "downloaded": "2026-12-28",
   "records": 7917,
-  "filter": "three-letter IATA code and an IANA zone the runtime knows; iata, name, city, country, lat, lon (4 decimals), tz",
+  "filter": "three-letter IATA code and an IANA zone the runtime knows, stored by its current IANA name; iata, name, city, country, lat, lon (4 decimals), tz",
   "update": "node scripts/data/update-airports.mjs"
 }

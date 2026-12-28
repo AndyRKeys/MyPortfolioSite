@@ -108,6 +108,16 @@ describe('CreateBookingSchema', () => {
     expect(UpdateBookingSchema.parse({ end_local: null, end_tz: null }).end_tz).toBeNull();
   });
 
+  it('saves an old zone name by its current IANA name, either way it is written', () => {
+    const r = CreateBookingSchema.safeParse(booking({
+      start_tz: 'Asia/Saigon', end_local: '2027-03-13T09:40', end_tz: 'asia/ho_chi_minh',
+    }));
+    expect(r.success).toBe(true);
+    expect(r.data.start_tz).toBe('Asia/Ho_Chi_Minh');
+    expect(r.data.end_tz).toBe('Asia/Ho_Chi_Minh');
+    expect(UpdateBookingSchema.parse({ start_tz: 'Asia/Calcutta' }).start_tz).toBe('Asia/Kolkata');
+  });
+
   it("rejects 'GMT+1' and an unknown zone", () => {
     expect(CreateBookingSchema.safeParse(booking({ start_tz: 'GMT+1' })).success).toBe(false);
     expect(CreateBookingSchema.safeParse(booking({ start_tz: 'Mars/Base' })).success).toBe(false);

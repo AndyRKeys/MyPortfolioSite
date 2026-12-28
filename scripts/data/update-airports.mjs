@@ -12,7 +12,8 @@
 // untrusted data: it is only parsed with JSON.parse, every field is checked
 // for type and length, and a record that fails any check is left out. Only
 // records with a three-letter IATA code and an IANA zone the runtime knows are
-// kept. Prints counts and any IATA codes two records share (the one that looks
+// kept, each zone by its current IANA name (canonicalZone: 'Asia/Saigon' is
+// stored as 'Asia/Ho_Chi_Minh'). Prints counts and any IATA codes two records share (the one that looks
 // like the real airport is kept). No npm dependency.
 
 import fs from 'node:fs';
@@ -174,7 +175,7 @@ async function main() {
     commit: src.sha,
     downloaded: new Date().toISOString().slice(0, 10),
     records: count,
-    filter: 'three-letter IATA code and an IANA zone the runtime knows; iata, name, city, country, lat, lon (4 decimals), tz',
+    filter: 'three-letter IATA code and an IANA zone the runtime knows, stored by its current IANA name; iata, name, city, country, lat, lon (4 decimals), tz',
     update: 'node scripts/data/update-airports.mjs',
   }, null, 2)}\n`);
 

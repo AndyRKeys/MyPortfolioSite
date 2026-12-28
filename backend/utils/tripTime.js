@@ -20,10 +20,38 @@ export function isValidZone(zone) {
   }
 }
 
-// A valid zone in the runtime's own spelling ('europe/london' → 'Europe/London'),
+// The runtime's ICU names a few zones by a spelling IANA has since renamed
+// (it resolves 'Asia/Ho_Chi_Minh' to 'Asia/Saigon'). Each old name → IANA's
+// name for the same zone. Renames only: a country's own zone that IANA links
+// to a neighbour's (Europe/Bratislava → Europe/Prague) is a zone of its own here.
+const IANA_NAMES = new Map([
+  ['Africa/Asmera', 'Africa/Asmara'],
+  ['America/Buenos_Aires', 'America/Argentina/Buenos_Aires'],
+  ['America/Catamarca', 'America/Argentina/Catamarca'],
+  ['America/Coral_Harbour', 'America/Atikokan'],
+  ['America/Cordoba', 'America/Argentina/Cordoba'],
+  ['America/Godthab', 'America/Nuuk'],
+  ['America/Indianapolis', 'America/Indiana/Indianapolis'],
+  ['America/Jujuy', 'America/Argentina/Jujuy'],
+  ['America/Louisville', 'America/Kentucky/Louisville'],
+  ['America/Mendoza', 'America/Argentina/Mendoza'],
+  ['Asia/Calcutta', 'Asia/Kolkata'],
+  ['Asia/Katmandu', 'Asia/Kathmandu'],
+  ['Asia/Rangoon', 'Asia/Yangon'],
+  ['Asia/Saigon', 'Asia/Ho_Chi_Minh'],
+  ['Atlantic/Faeroe', 'Atlantic/Faroe'],
+  ['Europe/Kiev', 'Europe/Kyiv'],
+  ['Pacific/Enderbury', 'Pacific/Kanton'],
+  ['Pacific/Ponape', 'Pacific/Pohnpei'],
+  ['Pacific/Truk', 'Pacific/Chuuk'],
+]);
+
+// A valid zone in one spelling: the runtime's ('europe/london' → 'Europe/London'),
+// then IANA's current name for an old one ('Asia/Saigon' → 'Asia/Ho_Chi_Minh'),
 // so one zone is always stored one way. Call after isValidZone.
 export function canonicalZone(zone) {
-  return new Intl.DateTimeFormat('en-GB', { timeZone: zone }).resolvedOptions().timeZone;
+  const resolved = new Intl.DateTimeFormat('en-GB', { timeZone: zone }).resolvedOptions().timeZone;
+  return IANA_NAMES.get(resolved) ?? resolved;
 }
 
 // ── Formatting
@@ -48,6 +76,17 @@ function localToUtcMs(y, mo, d, h, mi, zone) {
   let utc = wall - zoneOffsetMs(wall, zone);
   utc = wall - zoneOffsetMs(utc, zone);
   return utc;
+}
+
+// The UTC instant, in ms, a local 'YYYY-MM-DDTHH:MM' in a valid zone means;
+// null for anything else (a bad time, an impossible date or a bad zone)
+export function localInstant(localIso, zone) {
+  const m = LOCAL_RE.exec(typeof localIso === 'string' ? localIso : '');
+  if (!m || !isValidZone(zone)) return null;
+  const [, y, mo, d, h, mi] = m.map(Number);
+  const day = new Date(Date.UTC(y, mo - 1, d));
+  if (day.getUTCFullYear() !== y || day.getUTCMonth() !== mo - 1 || day.getUTCDate() !== d || h > 23 || mi > 59) return null;
+  return localToUtcMs(y, mo, d, h, mi, zone);
 }
 
 // '14:05', or '14:05 WET' when zone isn't the zone the owner is in now, so a
