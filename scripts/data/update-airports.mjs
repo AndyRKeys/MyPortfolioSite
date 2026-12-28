@@ -48,18 +48,40 @@ async function fetchOk(url, accept) {
   return res;
 }
 
+// A response body, refused as soon as it passes max bytes (by its
+// Content-Length first, then while reading), so a huge download never fills memory
+export async function cappedBody(res, max, url) {
+  const declared = Number(res.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > max) throw new Error(`${LOG} ${url} is ${declared} bytes, over the ${max}-byte cap`);
+  const chunks = [];
+  let total = 0;
+  const reader = res.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel();
+      throw new Error(`${LOG} ${url} passed the ${max}-byte cap while downloading`);
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
+}
+
 // The latest commit and its two files, saved in a new temp folder
 async function download() {
   const commit = await (await fetchOk(`https://api.github.com/repos/${REPO}/commits/master`, 'application/vnd.github+json')).json();
   const sha = commit?.sha;
   if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) throw new Error(`${LOG} the GitHub API gave no commit SHA`);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'airports-'));
-  const save = async (name) => {
+  const save = async (name, max) => {
     const file = path.join(dir, name);
-    fs.writeFileSync(file, Buffer.from(await (await fetchOk(`https://raw.githubusercontent.com/${REPO}/${sha}/${name}`, '*/*')).arrayBuffer()));
+    const url = `https://raw.githubusercontent.com/${REPO}/${sha}/${name}`;
+    fs.writeFileSync(file, await cappedBody(await fetchOk(url, '*/*'), max, url));
     return file;
   };
-  return { input: await save('airports.json'), license: await save('LICENSE'), sha };
+  return { input: await save('airports.json', MAX_INPUT_BYTES), license: await save('LICENSE', MAX_LICENSE_BYTES), sha };
 }
 
 // ── Checking one record

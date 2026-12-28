@@ -431,6 +431,8 @@ describe('the prompt', () => {
     expect(prompt).toContain('"departure_airport"');
     expect(prompt).toContain('"arrival_airport"');
     expect(prompt).toMatch(/IATA/);
+    expect(prompt).toMatch(/as printed in the email/i);
+    expect(prompt).not.toContain('"LHR"');                 // no real code to copy
     expect(prompt).toMatch(/leave the zone out/i);
   });
 
@@ -485,7 +487,9 @@ describe('flight airports from the airport table', () => {
     end_local: '2027-03-13T08:35', end_tz: 'Asia/Abu_Dhabi',   // a zone small models invent: not IANA
     details: { flight_number: 'EY20', departure_airport: 'LHR', arrival_airport: 'AUH' },
   };
-  const run = (reply) => extractBooking({ subject: 'Fwd: Your flight', html: '<p>Your flight</p>' }, { ollama: async () => JSON.stringify(reply) });
+  // The model's codes count only when the email prints them
+  const EMAIL = '<p>Your flight EY20 from London LHR to Abu Dhabi AUH (also QQQ and ZZZ)</p>';
+  const run = (reply, html = EMAIL) => extractBooking({ subject: 'Fwd: Your flight', html }, { ollama: async () => JSON.stringify(reply) });
   const extractLog = () => logger.info.mock.calls.flat().filter((l) => String(l).startsWith('[trips/mail] extract')).join('\n');
   const LHR = { name: 'London Heathrow Airport (LHR)', address: 'London, GB', lat: 51.4706, lng: -0.4619 };
   const AUH = { name: 'Abu Dhabi International Airport (AUH)', address: 'Abu Dhabi, AE', lat: 24.433, lng: 54.6511 };
@@ -551,6 +555,35 @@ describe('flight airports from the airport table', () => {
     expect(booking.details).not.toHaveProperty('departure_airport');
   });
 
+  it('a code the email never prints is not trusted: removed, old behaviour, logged by leg only', async () => {
+    const { method, booking } = await run(FLIGHT, '<p>Your flight EY20 to Abu Dhabi on 13 March</p>');
+    expect(method).toBe('model');
+    expect(booking).toMatchObject({ start_tz: 'Europe/London' });
+    expect(booking).not.toHaveProperty('end_local');          // Asia/Abu_Dhabi still drops the arrival
+    expect(booking).not.toHaveProperty('start_place');
+    expect(booking.details).toEqual({ flight_number: 'EY20' });
+    const log = extractLog();
+    expect(log).toMatch(/airports_ignored=start,end/);
+    expect(log).not.toMatch(/airports=/);
+    expect(allLogs()).not.toMatch(/LHR|AUH/);
+  });
+
+  it('a code the email prints is trusted, even when the model gives it in lower case; one it does not print is not', async () => {
+    const { booking } = await run(
+      { ...FLIGHT, details: { departure_airport: 'LHR', arrival_airport: 'auh' } },
+      '<p>Arriving AUH at 08:35</p>',
+    );
+    expect(booking).toMatchObject({ end_local: '2027-03-13T08:35', end_tz: 'Asia/Dubai', details: { arrival_airport: 'AUH' } });
+    expect(booking.details).not.toHaveProperty('departure_airport');
+    expect(booking).not.toHaveProperty('start_place');
+    expect(extractLog()).toMatch(/airports=end airports_ignored=start/);
+  });
+
+  it('a code counts only as a whole upper-case word in the email', async () => {
+    const { booking } = await run(FLIGHT, '<p>xLHRx, lhr, auh, MAUHE</p>');
+    expect(booking.details).toEqual({ flight_number: 'EY20' });
+  });
+
   it('codes are ignored for a booking that is not a flight', async () => {
     const { booking } = await run({ ...FLIGHT, type: 'transport', end_tz: 'Asia/Dubai' });
     expect(booking.start_place).toBeUndefined();
@@ -583,6 +616,36 @@ describe('flight airports from the airport table', () => {
     expect(extractLog()).toMatch(/method=model type=flight airports=start,end/);
     const logs = allLogs();
     for (const code of ['LHR', 'AUH', 'Heathrow', 'Abu Dhabi']) expect(logs).not.toContain(code);
+  });
+});
+
+describe('with the airport table missing', () => {
+  it('extraction behaves as before the table: zones from the email or model, no airports=, one warning', async () => {
+    vi.resetModules();
+    const real = await vi.importActual('node:fs');
+    const read = vi.fn((file, ...rest) => {
+      if (String(file).endsWith('airports.json')) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return real.readFileSync(file, ...rest);
+    });
+    vi.doMock('node:fs', () => ({ ...real, readFileSync: read, default: { ...real, readFileSync: read } }));
+    const { extractBooking: extract } = await import('../../utils/tripMailExtract.js');
+    const { logger: log } = await import('../../utils/logger.js');
+    const reply = JSON.stringify({
+      type: 'flight', title: 'Flight EY20', start_local: '2027-03-12T21:30', start_tz: 'Europe/London',
+      end_local: '2027-03-13T08:35', end_tz: 'Asia/Abu_Dhabi', details: { departure_airport: 'LHR', arrival_airport: 'AUH' },
+    });
+    const html = '<p>LHR to AUH</p>';
+    const first = await extract({ subject: 's', html }, { ollama: async () => reply });
+    await extract({ subject: 's', html }, { ollama: async () => reply });
+    expect(first.method).toBe('model');
+    expect(first.booking).toMatchObject({ start_tz: 'Europe/London', details: { departure_airport: 'LHR', arrival_airport: 'AUH' } });
+    expect(first.booking).not.toHaveProperty('end_local');
+    expect(first.booking).not.toHaveProperty('start_place');
+    const warns = log.warn.mock.calls.flat().filter((l) => String(l).startsWith('[airports]'));
+    expect(warns).toHaveLength(1);
+    expect(log.info.mock.calls.flat().join('\n')).not.toMatch(/airports=/);
+    vi.doUnmock('node:fs');
+    vi.resetModules();
   });
 });
 

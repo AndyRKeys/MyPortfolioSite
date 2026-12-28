@@ -2,7 +2,7 @@
  * The vendored airport table (#731, #766): IATA code → name, place, map point
  * and IANA zone, from mwgg/Airports (backend/data/airports.json).
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { lookupAirport } from '../../utils/airports.js';
@@ -78,5 +78,31 @@ describe('the data file', () => {
     expect(source).toMatchObject({ source: 'https://github.com/mwgg/Airports', commit: expect.stringMatching(/^[0-9a-f]{40}$/) });
     expect(source.records).toBe(Object.keys(table).length);
     expect(readFileSync(dataFile('airports.LICENSE'), 'utf8')).toMatch(/MIT License[\s\S]*Copyright \(c\) 2014 mwgg/);
+  });
+});
+
+describe('a missing or broken table', () => {
+  it.each([
+    ['missing', null],
+    ['not JSON', 'not json {'],
+    ['not an object', '[1,2,3]'],
+  ])('%s: every lookup is null, with one warning and no second read', async (_, body) => {
+    vi.resetModules();
+    const read = vi.fn(() => {
+      if (body === null) throw Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' });
+      return body;
+    });
+    vi.doMock('node:fs', () => ({ readFileSync: read, default: { readFileSync: read } }));
+    const warn = vi.fn();
+    vi.doMock('../../utils/logger.js', () => ({ logger: { info: vi.fn(), warn, error: vi.fn(), debug: vi.fn() } }));
+    const { lookupAirport: lookup } = await import('../../utils/airports.js');
+    expect(lookup('LHR')).toBeNull();
+    expect(lookup('AUH')).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toMatch(/^\[airports\] table not loaded — err=\w+; flights keep the email\/model zones$/);
+    vi.doUnmock('node:fs');
+    vi.doUnmock('../../utils/logger.js');
+    vi.resetModules();
   });
 });

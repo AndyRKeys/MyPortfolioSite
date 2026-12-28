@@ -3590,6 +3590,26 @@ try {
           await db.query('DELETE FROM trip_mail_log WHERE id = $1', [id]);
         }
       } catch {}
+      // A check that threw midway may leave E2E drafts unfiled (no id recorded):
+      // sweep them by their title prefix, log rows (and their sends) first, as
+      // deleting a booking only nulls its trip_mail_log.booking_id
+      try {
+        if (db) {
+          const { rows: leftover } = await db.query(
+            `SELECT id FROM trip_bookings WHERE status = 'draft' AND source = 'email'
+               AND (title LIKE 'E2E mail event %' OR title LIKE 'E2E unfiled %')`);
+          const ids = leftover.map((r) => r.id);
+          if (ids.length) {
+            await db.query(`DELETE FROM notification_sends WHERE kind = 'trip-mail'
+              AND item_id IN (SELECT id FROM trip_mail_log WHERE booking_id = ANY($1::uuid[]))`, [ids]);
+            await db.query('DELETE FROM trip_mail_log WHERE booking_id = ANY($1::uuid[])', [ids]);
+            await db.query('DELETE FROM trip_bookings WHERE id = ANY($1::uuid[])', [ids]);
+            console.log(`  🧹 swept ${ids.length} leftover E2E mail draft(s)`);
+          }
+        }
+      } catch (e) {
+        console.log(`  ⚠ E2E mail draft sweep failed — ${e.message}`);
+      }
       await db?.end().catch(() => {});
       await mailPage.close().catch(() => {});
     }

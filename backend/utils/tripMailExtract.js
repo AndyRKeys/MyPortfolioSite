@@ -399,8 +399,8 @@ Reply in this shape, leaving out any field the email doesn't state:
  "end_local": local date and time where it ends, as "YYYY-MM-DDTHH:MM", "end_tz": the IANA time zone there,
  "start_place": {"name": text, "address": text}, "end_place": {"name": text, "address": text},
  "details": for a flight {"airline", "flight_number", "seat", "terminal",
-   "departure_airport": the 3-letter IATA code of the airport it leaves from, such as "LHR",
-   "arrival_airport": the 3-letter IATA code of the airport it lands at},
+   "departure_airport": the 3-letter IATA airport code it leaves from, as printed in the email; leave it out if none is printed,
+   "arrival_airport": the 3-letter IATA airport code it lands at, as printed in the email; leave it out if none is printed},
   for a stay {"room_type"}}
 Time zones must be IANA names, such as "Asia/Dubai", never abbreviations or made-up names. If you are not sure of a zone, leave the zone out rather than guess.
 If the email is not a booking, reply {}.`;
@@ -467,9 +467,34 @@ const TIME_FIELDS = { start_local: 'start', end_local: 'end', 'details.checkin_o
 const REQUIRED = new Set(['type', 'start_local', 'start_tz', 'body']);
 const MAX_REPAIRS = 5;
 
+// The model's airport codes are trusted only when the email prints them as a
+// whole upper-case word: a small model may copy a code from elsewhere, and a
+// wrong one would move a leg. An untrusted code is removed (before
+// applyAirports); a value that isn't a code at all is left for the schema to
+// refuse. Returns the legs whose code was removed.
+function untrustedCodes(b, emailWords) {
+  if (b.type !== 'flight' || !isObject(b.details)) return [];
+  b.details = { ...b.details };
+  const ignored = [];
+  for (const [leg, key] of AIRPORT_LEGS) {
+    const code = airportCode(b.details[key]);
+    if (code && !emailWords.has(code)) {
+      delete b.details[key];
+      ignored.push(leg);
+    }
+  }
+  return ignored;
+}
+
+// Every whole upper-case three-letter word in the subject and the email text the model saw
+function codeWords(subject, text) {
+  return new Set(`${subject ?? ''}\n${String(text ?? '').slice(0, MAX_EMAIL_CHARS)}`.match(/(?<![\p{L}\p{N}])[A-Z]{3}(?![\p{L}\p{N}])/gu) ?? []);
+}
+
 // Picked model keys with airports applied, then times and title normalised
-function normalised(value, subject) {
+function normalised(value, subject, emailText) {
   const b = Object.fromEntries(BOOKING_KEYS.filter((k) => value[k] != null).map((k) => [k, value[k]]));
+  const airportsIgnored = untrustedCodes(b, codeWords(subject, emailText));
   applyAirports(b);
   const raw = { start_local: b.start_local, end_local: b.end_local };
   const start = modelTime(b.start_local, b.start_tz);
@@ -485,14 +510,14 @@ function normalised(value, subject) {
   }
   const title = typeof b.title === 'string' ? b.title.replace(/\0/g, '').trim().slice(0, TITLE_MAX).trim() : '';
   b.title = title || subjectTitle(subject);
-  return { booking: b, raw, titleFrom: title ? 'model' : 'subject' };
+  return { booking: b, raw, titleFrom: title ? 'model' : 'subject', airportsIgnored };
 }
 
 // A details key safe to name in a log line
 const logKey = (k) => (/^[a-z_]{1,40}$/.test(String(k)) ? String(k) : '?');
 
 // The model's answer as a valid booking (with the optional fields it lost), or { reason } why not
-function fromModelOutput(raw, subject) {
+function fromModelOutput(raw, subject, emailText) {
   let value;
   try {
     value = JSON.parse(raw);
@@ -500,13 +525,13 @@ function fromModelOutput(raw, subject) {
     return { reason: 'model-not-json' };
   }
   if (!isObject(value)) return { reason: 'model-not-object' };
-  const { booking, raw: rawTimes, titleFrom: modelTitle } = normalised(value, subject);
+  const { booking, raw: rawTimes, titleFrom: modelTitle, airportsIgnored } = normalised(value, subject, emailText);
   let titleFrom = modelTitle;
   const dropped = [];
   const shapes = {};
   for (let pass = 0; pass <= MAX_REPAIRS; pass += 1) {
     const parsed = CreateBookingSchema.safeParse(booking);
-    if (parsed.success) return { booking: parsed.data, dropped, shapes, titleFrom };
+    if (parsed.success) return { booking: parsed.data, dropped, shapes, titleFrom, airportsIgnored };
     const paths = parsed.error.issues.map((i) => (i.path.length ? i.path.map(String) : ['body']));
     for (const path of paths) {
       const name = path[0] === 'details' && path[1] ? `details.${path[1]}` : path[0];
@@ -575,9 +600,11 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
   const emailText = (html ? htmlToText(html) : '') || String(text ?? '');
   let reason;
   try {
-    const result = fromModelOutput(await ollama(buildPrompt({ subject, text: emailText })), subject);
+    const result = fromModelOutput(await ollama(buildPrompt({ subject, text: emailText })), subject, emailText);
     if (result.booking) {
-      logger.info(`${LOG} method=model type=${result.booking.type}${airportNote(result.booking)}${repairNote(result)}`);
+      // airports_ignored: legs whose code the email never printed (never the codes)
+      const ignored = result.airportsIgnored?.length ? ` airports_ignored=${result.airportsIgnored.join(',')}` : '';
+      logger.info(`${LOG} method=model type=${result.booking.type}${airportNote(result.booking)}${ignored}${repairNote(result)}`);
       return { method: 'model', booking: result.booking, count: 1 };
     }
     reason = result.fields ? `${result.reason} fields=${result.fields}` : result.reason;

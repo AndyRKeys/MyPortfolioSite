@@ -6,6 +6,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { logger } from './logger.js';
 
 const DATA_FILE = fileURLToPath(new URL('../data/airports.json', import.meta.url));
 
@@ -13,8 +14,19 @@ let table = null;
 
 // ── Lookup
 
+// A missing or broken file is never fatal: the table is empty (every lookup
+// null, so flights keep the email's or the model's zones), with one warning,
+// and the file isn't read again until a restart
 function load() {
-  if (!table) table = new Map(Object.entries(JSON.parse(readFileSync(DATA_FILE, 'utf8'))));
+  if (table) return table;
+  try {
+    const data = JSON.parse(readFileSync(DATA_FILE, 'utf8'));
+    if (data === null || typeof data !== 'object' || Array.isArray(data)) throw new TypeError('not an object');
+    table = new Map(Object.entries(data));
+  } catch (err) {
+    table = new Map();
+    logger.warn(`[airports] table not loaded — err=${err?.name ?? 'Error'}; flights keep the email/model zones`);
+  }
   return table;
 }
 

@@ -116,7 +116,12 @@ export function initTripsList() {
         return select;
     }
 
-    function startTripFrom(draft) {
+    async function startTripFrom(draft) {
+        // A Check form with unsaved edits asks first, so they're never dropped silently
+        await editor?.settled();
+        const dirty = Boolean(editor?.isDirty());
+        if (!mayCloseEditor()) return;
+        if (dirty) { editor = null; render(); }   // the discarded edits go with their form
         clearMessages();
         forDraft = draft;
         const date = localDate(draft.start_local);

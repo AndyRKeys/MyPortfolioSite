@@ -399,10 +399,12 @@ npx vitest run tests/utils/tripMailJob.test.js          # expect: 30 passed
 npx vitest run --config vitest.db.config.js tests/db/tripMail.db.test.js         # expect: 24 passed
 # Reading an email: markup, the model and its repair, the prompt, logs; flight airports from the
 # table (an invented arrival zone like Asia/Abu_Dhabi replaced by Asia/Dubai so the arrival is kept,
-# no zones but both codes, markup iataCode, an unknown code unchanged, logs name legs, never codes)
-npx vitest run tests/utils/tripMailExtract.test.js      # expect: 57 passed
-# The airport table: AUH/DXB Asia/Dubai, LHR, JFK, NRT, SIN; bad codes null; every entry's zone valid
-npx vitest run tests/utils/airports.test.js             # expect: 23 passed
+# no zones but both codes, markup iataCode, an unknown code unchanged, a model code the email never
+# prints removed, logs name legs, never codes; with the table missing, extraction as before)
+npx vitest run tests/utils/tripMailExtract.test.js      # expect: 61 passed
+# The airport table: AUH/DXB Asia/Dubai, LHR, JFK, NRT, SIN; bad codes null; every entry's zone valid;
+# a missing or broken file gives an empty table with one warning
+npx vitest run tests/utils/airports.test.js             # expect: 26 passed
 ```
 
 `tests/routes/push.test.js`, `tests/db/push.db.test.js` cover the nine trip settings (defaults on prod and dev, ranges, refusals); `tests/utils/reminders.test.js`, `remindersJob.test.js` and `tests/db/reminders.db.test.js` cover the morning summary and task reminders following the current zone, and the summary carrying the trip lines (a trip failure never costs the task summary); `tests/db/schema.db.test.js` covers migration 011. Admin E2E I20 (below) drives the Trips pages and the trip settings in a browser, and the admin CSP E2E's Interaction 4 checks the Trips pages and the trip map's tiles. For the mail check (part B), `tests/utils/dataRetention.test.js` and `tests/db/dataRetention.db.test.js` cover the 90-day `trip_mail_log` clean-up, `tests/utils/jobStatus.test.js` the Stats **Trips mail** row (ok, failed, token-refused, stale after 20 minutes, off when not configured), the `tripMailSender` and `tripMailExtract` tests the sender check and the reading of an email, and admin E2E **I20 (b)** saves a flight's airport codes upper-case with no lookup of their own, **I20 (j)** accepts an emailed draft on dev and **I20 (k)** opens an unfiled one with **Check** and saves a fix.
