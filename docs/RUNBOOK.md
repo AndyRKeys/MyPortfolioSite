@@ -1236,8 +1236,8 @@ docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB
 
 For each new message:
 
-1. **Sender check** (`utils/tripMailSender.js`). The From address must be `ADMIN_EMAIL` or one in `TRIPS_ALLOWED_SENDERS`, **and** Outlook's own `Authentication-Results` header (authserv-id `mx.microsoft.com`) must show DMARC pass, or DKIM pass aligned with the From domain. SPF is ignored: it fails after the forwarding hop. A message that fails is logged `rejected` with the reason and a masked sender and never read further, and you get the push "Trips email rejected · sender check failed" (no sender in it).
-2. **Reading it** (`utils/tripMailExtract.js`). First schema.org markup in the email, else the local Ollama model (never Anthropic), else an `other` draft titled with the subject at the received time (`unreadable`). If a booking with the same reference and start already exists, the message is a `duplicate` and makes no draft.
+1. **Sender check** (`utils/tripMailSender.js`). The From address must be `ADMIN_EMAIL` or one in `TRIPS_ALLOWED_SENDERS`, **and** Outlook's own `Authentication-Results` header (authserv-id `mx.microsoft.com`) must show DMARC pass, or DKIM pass aligned with the From domain. SPF is ignored: it fails after the forwarding hop. A message that fails is logged `rejected` with the reason and a masked sender and never read further, and you get the push "Trips email rejected · sender check failed" (no sender in it; one push per run, "3 Trips emails rejected" when there were several).
+2. **Reading it** (`utils/tripMailExtract.js`). First schema.org markup in the email, else the local Ollama model (never Anthropic), else an `other` draft titled with the subject at the received time (`unreadable`; its push says "Forwarded booking", never the subject). One booking per email: with several, the first is imported and the draft's notes say how many more there were (the push ends "(1 of N)"). If a booking with the same reference and start already exists, or this very message was imported before, the message is a `duplicate` and makes no draft.
 3. **Draft.** It is saved as a **draft** (`source = email`) on the trip whose dates cover its start date. A dev sample trip is never used: with no real trip covering it, it waits unfiled on the Trips page. You get "Booking to check · <title>, <date>" (switch: **Booking emails**). Open it, check it, and press **Check and accept**.
 
 Attachments (PDF e-tickets, hotel vouchers) are not read yet: only the email body. Reading PDF attachments is follow-up issue #760.
@@ -1262,11 +1262,14 @@ docker compose logs backend --since 1h | grep '\[trips/mail\]'
 | `[trips/mail] run — checked=N imported=N rejected=N unreadable=N duplicate=N ms=… result=ok` | One run: `checked` is new messages (not already in this server's `trip_mail_log`). At `debug` when not configured |
 | `[trips/mail] not configured — reason=no-mail-read` (warn, once per boot) | The refresh token has no `Mail.Read` (token refused, or Graph 403 / `ErrorAccessDenied`). No token is asked for again until a restart. Fix: setup step 3. `reason=no-outlook` means the `OUTLOOK_*` settings aren't set at all |
 | `[trips/mail] graph refused — status=403 code=ErrorAccessDenied` (info) | The detail behind that line (`status=token code=invalid_grant` when the token request itself was refused) |
-| `[trips/mail] graph failed — status=500 code=…` (error) | Graph or the network failed (`status=none code=token-request-failed`: the token endpoint couldn't be reached). Nothing was read; the next run tries again. Stats shows **Failed** |
+| `[trips/mail] token refused — status=token code=invalid_grant` (error) | A token that worked (an ok run this boot, or the last recorded run) is now refused: revoked or expired (`invalid_grant`, `interaction_required`, Graph 403). Not latched: it asks again each run. Stats shows **Failed** with "worked before and is now refused". Fix: setup step 3 |
+| `[trips/mail] graph failed — status=500 code=…` (error) | Graph or the network failed (`status=none code=token-request-failed`: the token endpoint couldn't be reached; `code=bad-next-link`: Graph's next-page link pointed off Graph, so it wasn't followed). Nothing was read; the next run tries again. Stats shows **Failed** |
 | `[trips/mail] folder not found — name=Trips parent=Inbox` (error) | No folder of that name inside Inbox: setup step 2, or fix `TRIPS_MAIL_FOLDER` |
 | `[trips/mail] rejected — reason=not-owner sender=ab***@example.com` (warn) | From isn't `ADMIN_EMAIL` or in `TRIPS_ALLOWED_SENDERS` (check the list on this server) |
 | `[trips/mail] rejected — reason=auth-failed sender=…` (warn) | From is allowed, but Outlook's own result shows no DMARC or aligned DKIM pass (see setup step 5); also a forged From |
 | `[trips/mail] extract — method=schema\|model\|none …` | How the booking was read; `none` gives an `other` draft (`reason=` says why the model didn't help, e.g. `model-error`) |
+| `[trips/mail] duplicate — reason=already-imported booking=<id>` (info) | The message's log row was deleted, but its draft (or accepted booking) is still here: logged `duplicate`, no second draft |
+| `[trips/mail] stopped paging — pages=40 reason=too-many-messages` (warn) | More than 2000 messages in 30 days: only the first 40 pages were read. Tidy the folder |
 | `[trips/mail] message failed — reason=…` (error) | Saving one message failed (database); it isn't marked read, so the next run tries it again |
 | `[trips/mail] refused — reason=test-source-outside-dev` (error) | Something ran the check with the test mail source on a server that isn't dev. Never expected on prod: report it |
 | `[trips/mail] skipped — count=N reason=no-message-id` (warn) | Messages without a Message-ID, ignored |
@@ -1277,7 +1280,7 @@ docker compose logs backend --since 1h | grep '\[trips/mail\]'
 docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT created_at, outcome, reason, sender_masked, booking_id FROM trip_mail_log ORDER BY created_at DESC LIMIT 20;"'
 ```
 
-To make a server read a message again (say, after fixing `TRIPS_ALLOWED_SENDERS` for a rejected one), delete its row there: `DELETE FROM trip_mail_log WHERE id = '<id>';`. Rows are kept 90 days (hourly `[retention]` job); the folder is only read 30 days back. The Stats page's **Trips mail** row shows the last run: **OK**, **Failed** (failed, or no run for 20 minutes), or **Off** (not configured).
+To make a server read a message again (say, after fixing `TRIPS_ALLOWED_SENDERS` for a rejected one), delete its row there: `DELETE FROM trip_mail_log WHERE id = '<id>';`. For an imported one, delete its draft first (on the Trips page): while the draft is held, a re-read is logged `duplicate` (`already-imported`) and makes nothing. Rows are kept 90 days (hourly `[retention]` job); the folder is only read 30 days back. The Stats page's **Trips mail** row shows the last run of the real check: **OK**, **Failed** (failed; a token that worked and is now refused, with its own reason; or no run for 20 minutes), or **Off** (not configured). The dev E2E's test-source check never changes it.
 
 ---
 

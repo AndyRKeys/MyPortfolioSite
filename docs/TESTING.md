@@ -381,18 +381,25 @@ node --test scripts/tests/test-trips-format.mjs   # expect: pass 6, fail 0
 # Lead times shown in hours or days and saved in minutes (PWA workflow)
 node --test scripts/tests/test-push-client.mjs    # expect: pass 8, fail 0
 # Mail check (part B), no DB: the Trips folder under Inbox (a quote doubled), paging, the message
-# shape; Graph 403 / a refused token → not-configured with one log line across runs and no second
-# token request; Graph 500 → failed and retried; the test mail source refused unless DEPLOY_ENV=dev
-# (prod, unset, 'Dev', staging), with nothing written; compose passes TRIPS_ALLOWED_SENDERS
-npx vitest run tests/utils/tripMailJob.test.js          # expect: 20 passed
+# shape; an @odata.nextLink off Graph (or a lookalike host) refused as bad-next-link and never
+# fetched; paging stops at 40 pages with a warning; Graph 403 / a refused token → not-configured
+# with one log line across runs and no second token request, but token-refused (failed, retried)
+# once the token has worked (an ok run this boot, or the last recorded run); Graph 500 → failed and
+# retried; the test mail source refused unless DEPLOY_ENV=dev (prod, unset, 'Dev', staging) and the
+# process isn't prod, with nothing written, and a test-source run never records the last run;
+# compose passes TRIPS_ALLOWED_SENDERS
+npx vitest run tests/utils/tripMailJob.test.js          # expect: 30 passed
 # Real PostgreSQL, the test mail source: imported once across runs; a second database imports it
 # once too; a reset database re-reading 30 days doesn't duplicate; rejected senders logged, pushed
-# without the sender and never re-checked; a duplicate by reference and start makes no draft; an
-# unreadable email is an `other` draft; never filed on a sample trip; no subject, From or reference logged
-npx vitest run --config vitest.db.config.js tests/db/tripMail.db.test.js         # expect: 17 passed
+# without the sender and never re-checked, one push per run with the count, the masked sender cut
+# to 120; a duplicate by reference and start makes no draft, nor does a message whose log row was
+# deleted while its draft is held (already-imported); an unreadable email is an `other` draft pushed
+# as "Forwarded booking"; two bookings in one email: the first, a note and "(1 of 2)"; never filed on
+# a sample trip; no subject, From or reference logged
+npx vitest run --config vitest.db.config.js tests/db/tripMail.db.test.js         # expect: 24 passed
 ```
 
-`tests/routes/push.test.js`, `tests/db/push.db.test.js` cover the nine trip settings (defaults on prod and dev, ranges, refusals); `tests/utils/reminders.test.js`, `remindersJob.test.js` and `tests/db/reminders.db.test.js` cover the morning summary and task reminders following the current zone, and the summary carrying the trip lines (a trip failure never costs the task summary); `tests/db/schema.db.test.js` covers migration 011. Admin E2E I20 (below) drives the Trips pages and the trip settings in a browser, and the admin CSP E2E's Interaction 4 checks the Trips pages and the trip map's tiles. For the mail check (part B), `tests/utils/dataRetention.test.js` and `tests/db/dataRetention.db.test.js` cover the 90-day `trip_mail_log` clean-up, `tests/utils/jobStatus.test.js` the Stats **Trips mail** row (ok, failed, stale after 20 minutes, off when not configured), the `tripMailSender` and `tripMailExtract` tests the sender check and the reading of an email, and admin E2E **I20 (j)** accepts an emailed draft on dev.
+`tests/routes/push.test.js`, `tests/db/push.db.test.js` cover the nine trip settings (defaults on prod and dev, ranges, refusals); `tests/utils/reminders.test.js`, `remindersJob.test.js` and `tests/db/reminders.db.test.js` cover the morning summary and task reminders following the current zone, and the summary carrying the trip lines (a trip failure never costs the task summary); `tests/db/schema.db.test.js` covers migration 011. Admin E2E I20 (below) drives the Trips pages and the trip settings in a browser, and the admin CSP E2E's Interaction 4 checks the Trips pages and the trip map's tiles. For the mail check (part B), `tests/utils/dataRetention.test.js` and `tests/db/dataRetention.db.test.js` cover the 90-day `trip_mail_log` clean-up, `tests/utils/jobStatus.test.js` the Stats **Trips mail** row (ok, failed, token-refused, stale after 20 minutes, off when not configured), the `tripMailSender` and `tripMailExtract` tests the sender check and the reading of an email, and admin E2E **I20 (j)** accepts an emailed draft on dev.
 
 `scripts/tests/Test-PR731B.ps1` (#731 part B) checks the mail check from Windows with `curl.exe`, read-only: `/api/stats/jobs` is 401 without a login; with `-Token`, the **Trips mail** row is present with a known state (`ok`, `fail`, `unknown` or `off`) and, once it has run, a last run under 20 minutes old (or Off with `mail-not-configured`), `/api/trips` is still `no-store` with its `drafts` list, and `GET /api/push/settings` has `tripMail` as a boolean. It prints counts and states only, never titles or senders. Expect `Passed: 1  Failed: 0` without `-Token`, `Passed: 6  Failed: 0` with it.
 

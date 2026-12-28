@@ -509,8 +509,8 @@ One row per forwarded booking email the mail check (`backend/utils/tripMailJob.j
 | `message_id` | `TEXT NOT NULL UNIQUE` | The email's Message-ID |
 | `received_at` | `TIMESTAMPTZ` | When the mailbox received it |
 | `outcome` | `TEXT NOT NULL` | `imported`, `rejected`, `unreadable` or `duplicate` (CHECK) |
-| `reason` | `TEXT` | Why: `not-owner` or `auth-failed` for `rejected`, `insert-refused` for an `unreadable` draft the database refused as read (kept as an `other` draft) |
-| `sender_masked` | `TEXT` | The sender with most of the address masked |
+| `reason` | `TEXT` | Why: `not-owner` or `auth-failed` for `rejected`, `insert-refused` for an `unreadable` draft the database refused as read (kept as an `other` draft), `already-imported` for a `duplicate` of a message imported before (its log row deleted by hand while its booking was still held) |
+| `sender_masked` | `TEXT` | The sender with most of the address masked, at most 120 characters |
 | `booking_id` | `UUID FK → trip_bookings(id)` | The draft made (`imported`, `unreadable`) or the booking it duplicates (`duplicate`). `ON DELETE SET NULL`: the log row outlives its booking |
 | `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
 
