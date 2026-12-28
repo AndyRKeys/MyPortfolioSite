@@ -18,7 +18,8 @@
  *                 the trip push settings and saves a lead time (I20); on
  *                 dev, one Trips mail check with the test mail source files
  *                 an emailed draft, which is then accepted (I20 j), and an
- *                 unfiled one, opened with Check and fixed (I20 k).
+ *                 unfiled one, opened with Check and fixed (I20 k); the
+ *                 Forwarded emails log, Read again and Check now (I20 l).
  *
  * Auth: mints a short-lived admin JWT from JWT_SECRET and injects it into
  * localStorage.adminToken — no passkey ceremony needed. This is a listed
@@ -3423,6 +3424,8 @@ try {
   // title fix is saved, and it stays an unfiled draft. Nothing may go to
   // Nominatim while it is open (#731 privacy rule). `finally` deletes it and
   // its trip_mail_log row by id.
+  // (l) Forwarded emails on the Trips page: the log lists (j)'s email, Read
+  // again on it shows Queued, and Check now answers with a result line.
   console.log('\n📨 I20 (j) — Trips mail: an emailed draft is checked and accepted');
   if (process.env.DEPLOY_ENV !== 'dev') {
     console.log(`  ⏭ skipped — reason=DEPLOY_ENV=${process.env.DEPLOY_ENV || 'unset'} (the test mail source runs on dev only)`);
@@ -3440,6 +3443,7 @@ try {
     let unfiledId = null;
     let unfiledLogId = null;
     const nominatimRequests = [];   // (k): every request to the Nominatim host
+    const mailDialogs = [];         // (l): confirm() questions, in order
     const BLANK_TILE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
     let mailTripId = null;
     let mailLogId = null;
@@ -3468,7 +3472,7 @@ try {
       });
       mailPage.on('console', (msg) => { if (msg.type() === 'error') mailErrors.push(msg.text()); });
       mailPage.on('pageerror', (err) => mailErrors.push(err.message));
-      mailPage.on('dialog', async (d) => { await d.accept(); });
+      mailPage.on('dialog', async (d) => { mailDialogs.push(d.message()); await d.accept(); });
 
       await mailPage.goto(`${baseUrl}/admin/trips.html`, { waitUntil: 'networkidle0', timeout: 20000 });
       const created = await api('POST', '/api/trips', { name: MAIL_TRIP, start_date: '2099-04-13', end_date: '2099-04-15' });
@@ -3571,6 +3575,50 @@ try {
         JSON.stringify({ status: patchRes.status(), title: unfiledAfter?.title, draft: unfiledAfter?.status, trip: unfiledAfter?.trip_id }));
       interact('Trips mail I20 (k) — nothing went to Nominatim while the draft was open or saved',
         nominatimRequests.length === lookupsBefore, JSON.stringify(nominatimRequests.slice(lookupsBefore)));
+
+      // (l) Forwarded emails: the log lists (j)'s email; Read again queues it (the
+      // fake message isn't in the real mailbox, so the server's check leaves it
+      // queued); Check now answers with a result line. Both run the server's
+      // real check (2 of its 6-a-minute run limit); finally deletes the row by id.
+      await mailPage.evaluate(() => { document.getElementById('trip-mail').open = true; });
+      const rowSel = `#trip-mail-log li[data-log-id="${mailLogId}"]`;
+      await mailPage.waitForSelector(rowSel, { timeout: 10000 });
+      const listed = await mailPage.$eval(rowSel, (li) => ({
+        link: li.querySelector('.trip-mail-what a')?.textContent || '',
+        href: li.querySelector('.trip-mail-what a')?.getAttribute('href') || '',
+        badge: li.querySelector('.activity-badge')?.textContent || '',
+        button: li.querySelector('.trip-mail-reread')?.textContent || '',
+      }));
+      interact('Trips mail I20 (l) — Forwarded emails lists the (j) email: its booking linked to its trip, Imported, Read again',
+        listed.link === MAIL_EVENT && listed.href === `/admin/trip.html?id=${mailTripId}` && listed.badge === 'Imported' && listed.button === 'Read again',
+        JSON.stringify(listed));
+      const dialogsBefore = mailDialogs.length;
+      const reread = mailPage.waitForResponse((r) => r.request().method() === 'POST'
+        && new URL(r.url()).pathname === `/api/trips/mail/log/${mailLogId}/reread`, { timeout: 60000 });
+      await mailPage.click(`${rowSel} .trip-mail-reread`);
+      const rereadRes = await reread;
+      await mailPage.waitForFunction((sel) => document.querySelector(`${sel} .trip-mail-queued`)?.textContent === 'Queued', { timeout: 15000 }, rowSel);
+      const queuedRow = (await db.query('SELECT outcome, booking_id FROM trip_mail_log WHERE id = $1', [mailLogId])).rows[0];
+      const stillHeld = (await api('GET', `/api/trips/${mailTripId}`)).json?.bookings?.some((b) => b.title === MAIL_EVENT);
+      interact('Trips mail I20 (l) — Read again asks first, then the row shows Queued; the old booking stays',
+        [200, 202].includes(rereadRes.status()) && mailDialogs[dialogsBefore] === 'Read this email again? A new draft is added; the existing one stays.'
+          && queuedRow?.outcome === 'requeued' && queuedRow?.booking_id === null && stillHeld === true,
+        JSON.stringify({ status: rereadRes.status(), dialog: mailDialogs[dialogsBefore], row: queuedRow, stillHeld }));
+      const checked = mailPage.waitForResponse((r) => r.request().method() === 'POST'
+        && new URL(r.url()).pathname === '/api/trips/mail/check-now', { timeout: 60000 });
+      await mailPage.click('#trip-mail-check');
+      const checkRes = await checked;
+      const checkBody = await checkRes.json().catch(() => ({}));
+      await mailPage.waitForFunction(() => {
+        const line = document.getElementById('trip-mail-status').textContent;
+        return (line && line !== 'Checking…') || document.getElementById('trip-mail-alert').textContent;
+      }, { timeout: 15000 });
+      const checkLine = await mailPage.$eval('#trip-mail-status', (p) => p.textContent);
+      const checkAlert = await mailPage.$eval('#trip-mail-alert', (p) => p.textContent);
+      interact('Trips mail I20 (l) — Check now answers with a result line (ok or not set up on dev; 409 while the timer runs)',
+        (checkRes.status() === 200 && ['ok', 'not-configured'].includes(checkBody.result) && /^(Checked|Mail isn't set up yet)/.test(checkLine))
+          || (checkRes.status() === 409 && checkAlert === 'A check is already running'),
+        JSON.stringify({ status: checkRes.status(), result: checkBody.result, line: checkLine, alert: checkAlert }));
 
       const realMailErrors = mailErrors.filter((e) => !e.includes('zlib'));
       interact('Trips mail I20 (j) — no console errors on these pages', realMailErrors.length === 0, realMailErrors.join('; '));

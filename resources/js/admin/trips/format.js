@@ -107,3 +107,38 @@ export function deleteTripQuestion(trip) {
         ? `Delete "${trip.name}" and its ${plural(n, 'booking')}? This can't be undone.`
         : `Delete "${trip.name}"? It has no bookings. This can't be undone.`;
 }
+
+// ── Forwarded emails (Check now, the mail log, Read again)
+
+const MAIL_OUTCOMES = {
+    imported:   { label: 'Imported',   tone: 'success' },
+    unreadable: { label: 'Unreadable', tone: 'warn' },
+    duplicate:  { label: 'Duplicate',  tone: 'info' },
+    rejected:   { label: 'Rejected',   tone: 'danger' },
+    requeued:   { label: 'Queued',     tone: 'info' },
+};
+
+// A log outcome's label and its activity-badge tone
+export const mailOutcome = outcome => MAIL_OUTCOMES[outcome] || { label: String(outcome), tone: 'info' };
+
+const MAIL_REASONS = {
+    'not-owner': 'not an allowed sender',
+    'auth-failed': "didn't pass Outlook's sender check",
+};
+export const mailReasonText = reason => (reason ? MAIL_REASONS[reason] || reason : '');
+
+// "Checked 2: 1 imported, 1 unreadable", "Checked: no new emails", "Mail isn't set up yet"
+export function mailCheckText(r) {
+    if (r.result === 'not-configured') return "Mail isn't set up yet";
+    const parts = ['imported', 'unreadable', 'duplicate', 'rejected'].filter(k => r[k]).map(k => `${r[k]} ${k}`);
+    const found = r.checked ? `Checked ${r.checked}: ${parts.join(', ') || 'nothing new'}` : 'Checked: no new emails';
+    if (r.result === 'failed') return `${r.checked ? `${found}. ` : ''}The check failed. Try again in a few minutes`;
+    return found;
+}
+
+// "1 Jul 2027, 10:05" in the browser's zone (or the one given)
+export function mailReceivedText(iso, timeZone) {
+    if (!iso) return '';
+    return new Intl.DateTimeFormat('en-GB', { timeZone, day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+        .format(new Date(iso));
+}

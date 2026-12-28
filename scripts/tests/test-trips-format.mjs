@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     dayLabel, dateRangeText, zoneLabel, placePoint, directionsLinks, tripCountText, bookingCountText, deleteTripQuestion,
+    mailCheckText, mailOutcome, mailReasonText, mailReceivedText,
 } from '../../resources/js/admin/trips/format.js';
 import { groupByLocalDay } from '../../resources/js/admin/trips/timeline.js';
 
@@ -66,4 +67,34 @@ test('counts for the dashboard, a trip row and the delete question', () => {
         'Delete "Lisbon" and its 3 bookings? This can\'t be undone.');
     assert.equal(deleteTripQuestion({ name: 'Lisbon', booking_count: 0, draft_count: 0 }),
         'Delete "Lisbon"? It has no bookings. This can\'t be undone.');
+});
+
+test('mailCheckText says what Check now found, or why it could not look', () => {
+    const counts = (over) => ({ result: 'ok', checked: 0, imported: 0, rejected: 0, unreadable: 0, duplicate: 0, ...over });
+    assert.equal(mailCheckText(counts({ checked: 2, imported: 1, unreadable: 1 })), 'Checked 2: 1 imported, 1 unreadable');
+    assert.equal(mailCheckText(counts({ checked: 3, duplicate: 2, rejected: 1 })), 'Checked 3: 2 duplicate, 1 rejected');
+    assert.equal(mailCheckText(counts({})), 'Checked: no new emails');
+    assert.equal(mailCheckText(counts({ result: 'not-configured' })), "Mail isn't set up yet");
+    assert.equal(mailCheckText(counts({ result: 'failed' })), "The check failed. Try again in a few minutes");
+    assert.equal(mailCheckText(counts({ result: 'failed', checked: 2, imported: 1 })), 'Checked 2: 1 imported. The check failed. Try again in a few minutes');
+});
+
+test('mailOutcome labels each log outcome with an activity-badge tone; requeued shows as Queued', () => {
+    assert.deepEqual(mailOutcome('imported'), { label: 'Imported', tone: 'success' });
+    assert.deepEqual(mailOutcome('unreadable'), { label: 'Unreadable', tone: 'warn' });
+    assert.deepEqual(mailOutcome('duplicate'), { label: 'Duplicate', tone: 'info' });
+    assert.deepEqual(mailOutcome('rejected'), { label: 'Rejected', tone: 'danger' });
+    assert.deepEqual(mailOutcome('requeued'), { label: 'Queued', tone: 'info' });
+    assert.deepEqual(mailOutcome('something-new'), { label: 'something-new', tone: 'info' });
+});
+
+test('mailReasonText and mailReceivedText', () => {
+    assert.equal(mailReasonText('not-owner'), 'not an allowed sender');
+    assert.equal(mailReasonText('auth-failed'), "didn't pass Outlook's sender check");
+    assert.equal(mailReasonText('insert-refused'), 'insert-refused');
+    assert.equal(mailReasonText(null), '');
+    // Local time in the given zone (the browser's own on the page)
+    assert.equal(mailReceivedText('2027-07-01T09:05:00Z', 'Europe/London'), '1 Jul 2027, 10:05');
+    assert.equal(mailReceivedText('2027-01-15T09:05:00Z', 'Europe/London'), '15 Jan 2027, 09:05');
+    assert.equal(mailReceivedText(null), '');
 });

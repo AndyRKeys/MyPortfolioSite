@@ -62,6 +62,17 @@
                     <ul id="draft-list" class="trip-draft-list"></ul>
                 </section>
 
+                <details id="trip-mail" class="task-more trip-mail">
+                    <summary>Forwarded emails</summary>
+                    <p class="item-hint">Emails forwarded to the trips address in the last 30 days. They are checked every 5 minutes; Check now checks at once. Read again reads an email once more and adds a new draft; any draft it made before stays.</p>
+                    <div class="trip-mail-actions">
+                        <button type="button" id="trip-mail-check" class="btn-small">Check now</button>
+                        <p id="trip-mail-status" class="form-status" role="status"></p>
+                    </div>
+                    <p id="trip-mail-alert" class="form-error" role="alert"></p>
+                    <ul id="trip-mail-log" class="trip-mail-list"><li class="task-empty">Loading…</li></ul>
+                </details>
+
                 <div id="trip-list"><p class="task-empty">Loading…</p></div>
             </div>
         </section>

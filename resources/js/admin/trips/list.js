@@ -68,6 +68,7 @@ export async function showTripCounts(box) {
 
 // ── The page
 
+// Returns { reload } so the Forwarded emails section can refresh the drafts after a check
 export function initTripsList() {
     const alertBox = byId('trips-alert');
     const status = byId('trips-status');
@@ -278,4 +279,5 @@ export function initTripsList() {
     newForm.addEventListener('reset', () => { forDraft = null; newNote.textContent = ''; fields.fill({}); });
 
     load();
+    return { reload: load };
 }

@@ -1,13 +1,17 @@
 <#
 .SYNOPSIS
     Smoke tests for #731 part B: the Trips mail check (forwarded booking
-    emails become drafts) as seen from outside.
+    emails become drafts) and its Forwarded emails routes (Check now, the
+    mail log, Read again; #763 pulled into #764) as seen from outside.
 
 .DESCRIPTION
-    Read-only: GETs only. Nothing is created, changed, sent or pushed, and no
-    mail is read by this script (the server reads the mailbox on its own every
-    5 minutes). After this branch is deployed to the target, checks:
+    Read-only. Nothing is created, changed, sent or pushed, and no mail is
+    read by this script (the server reads the mailbox on its own every 5
+    minutes): its only POST is sent without a login and refused. After this
+    branch is deployed to the target, checks:
       1. /api/stats/jobs without a login answers 401
+      5. POST /api/trips/mail/check-now and GET /api/trips/mail/log without a
+         login answer 401
     With -Token (an admin JWT), also:
       2. GET /api/stats/jobs has a "trips-mail" row with a known state, and:
          ok    -> its last run is under 20 minutes old
@@ -15,7 +19,10 @@
          fail / unknown -> printed with its reason, counted as a failure
       3. GET /api/trips answers 200, Cache-Control: no-store, with a `drafts` list
       4. GET /api/push/settings has tripMail (the Booking emails switch) as true/false
-    It prints states, reasons and counts only, never titles or senders.
+      6. GET /api/trips/mail/log answers 200, Cache-Control: no-store, with a
+         `log` list (its rows counted by outcome)
+    Check now and Read again run the real check, so they are tried from the
+    Trips page (Forwarded emails), not here. It prints states, reasons and counts only, never titles or senders.
 
         .\scripts\tests\Test-PR764.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure
         .\scripts\tests\Test-PR764.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure -Token $token
@@ -50,13 +57,13 @@ function Fail($msg) { Write-Host "  [FAIL] $msg" -ForegroundColor Red;   $script
 $curlBase = @('-s', '--max-time', '30')
 if ($Insecure) { $curlBase += '-k' }
 
-# One GET with curl.exe: returns @{ Status; Headers; Body }. -D writes the
-# response headers to a temp file so the body stays clean JSON.
-function Invoke-Curl([string]$Path, [switch]$Auth) {
+# One request with curl.exe (GET unless -Method): returns @{ Status; Headers; Body }.
+# -D writes the response headers to a temp file so the body stays clean JSON.
+function Invoke-Curl([string]$Path, [switch]$Auth, [string]$Method = 'GET') {
     $headerFile = [System.IO.Path]::GetTempFileName()
     $bodyFile   = [System.IO.Path]::GetTempFileName()
     try {
-        $curlArgs = $curlBase + @('-D', $headerFile, '-o', $bodyFile, '-w', '%{http_code}')
+        $curlArgs = $curlBase + @('-X', $Method, '-D', $headerFile, '-o', $bodyFile, '-w', '%{http_code}')
         if ($Auth) { $curlArgs += @('-H', "Authorization: Bearer $Token") }
         $curlArgs += "$BaseUrl$Path"
         $status = & curl.exe @curlArgs
@@ -81,8 +88,17 @@ Write-Host "--- 1. /api/stats/jobs without a login ---"
 $r = Invoke-Curl '/api/stats/jobs'
 if ($r.Status -eq 401) { Pass "GET /api/stats/jobs -> 401" } else { Fail "GET /api/stats/jobs -> $($r.Status) (expected 401)" }
 
+# ── 5. Check now and the mail log need a login
+# Expected: 401 for both. A 404 means the backend running is older than this
+# branch; a 200 from check-now would mean it ran without a login.
+Write-Host "--- 5. Forwarded emails routes without a login ---"
+$r = Invoke-Curl '/api/trips/mail/check-now' -Method 'POST'
+if ($r.Status -eq 401) { Pass "POST /api/trips/mail/check-now -> 401" } else { Fail "POST /api/trips/mail/check-now -> $($r.Status) (expected 401)" }
+$r = Invoke-Curl '/api/trips/mail/log'
+if ($r.Status -eq 401) { Pass "GET /api/trips/mail/log -> 401" } else { Fail "GET /api/trips/mail/log -> $($r.Status) (expected 401)" }
+
 if (-not $Token) {
-    Write-Host "  Skipped 2-4: pass -Token for the logged-in checks" -ForegroundColor Yellow
+    Write-Host "  Skipped 2-4 and 6: pass -Token for the logged-in checks" -ForegroundColor Yellow
 } else {
     # ── 2. The Trips mail row on the Stats page
     # Expected: present; ok with a run in the last 20 minutes, or off with
@@ -132,6 +148,21 @@ if (-not $Token) {
     $r = Invoke-Curl '/api/push/settings' -Auth
     $s = if ($r.Status -eq 200) { $r.Body | ConvertFrom-Json } else { $null }
     if ($s -and $s.tripMail -is [bool]) { Pass "tripMail = $($s.tripMail)" } else { Fail "tripMail is missing or not true/false (HTTP $($r.Status))" }
+
+    # ── 6. The Forwarded emails log, never cached
+    # Expected: 200, Cache-Control: no-store, and a log list (may be empty).
+    # Only outcomes are counted here: rows carry booking titles.
+    Write-Host "--- 6. GET /api/trips/mail/log ---"
+    $r = Invoke-Curl '/api/trips/mail/log' -Auth
+    if ($r.Status -eq 200 -and $r.Headers -match '(?im)^cache-control:.*no-store') { Pass "GET /api/trips/mail/log -> 200, no-store" }
+    else { Fail "GET /api/trips/mail/log -> $($r.Status) (expected 200 with Cache-Control: no-store)" }
+    if ($r.Status -eq 200) {
+        $data = $r.Body | ConvertFrom-Json
+        if (@($data.PSObject.Properties.Name) -contains 'log') {
+            $byOutcome = (@($data.log) | Group-Object outcome | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' '
+            Pass "$(@($data.log).Count) emails in the last $($data.lookback_days) days $byOutcome"
+        } else { Fail "the answer has no log list" }
+    }
 }
 
 Write-Host ""

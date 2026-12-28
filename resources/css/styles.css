@@ -4057,6 +4057,16 @@ a.travel-card:visited {
 .trip-draft-on { margin: 0.25rem 0 0; font-size: 0.9rem; }
 .trip-draft-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.5rem; }
 .workspace .trip-draft-actions select { width: auto; max-width: 100%; margin: 0; padding-right: 2.2rem; }
+/* Forwarded emails (#731): Check now, the mail log and Read again */
+.trip-mail { margin-top: 1rem; }
+.trip-mail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.trip-mail-actions .form-status { margin: 0; }
+.trip-mail-list { list-style: none; margin: 0.5rem 0 0; padding: 0; }
+.trip-mail-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; padding: 0.5rem 0; border-bottom: 1px solid var(--color-border); }
+.trip-mail-row:last-child { border-bottom: 0; }
+.trip-mail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; font-size: 0.9rem; }
+.trip-mail-what { flex: 1 1 12rem; margin: 0; overflow-wrap: anywhere; }
+.trip-mail-note, .trip-mail-queued { color: var(--color-text-muted); font-size: 0.9rem; }
 
 /* The timeline: a heading per local day, then the bookings */
 .trip-timeline { margin-top: 0.5rem; }
