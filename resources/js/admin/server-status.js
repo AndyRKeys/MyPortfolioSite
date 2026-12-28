@@ -40,6 +40,9 @@ const REASON_TEXT = {
     'webhook-invalid':    'SECURITY_WEBHOOK_URL is not usable (must be https, or http for a LAN host)',
     'no-channel':         'No way to send login alerts: set SECURITY_WEBHOOK_URL or email',
     'audit-unreadable':   'Could not read the audit log',
+    // Trips mail check (#731)
+    'stale-mail':         'Last run over 20 minutes ago',
+    'mail-not-configured': 'Not configured: the Outlook token has no Mail.Read yet (RUNBOOK §16)',
 };
 
 const SECURITY_ACTION_TEXT = { 'auth.login_failed': 'failed login', 'auth.login_blocked': 'blocked link request', 'auth.rate_limited': 'rate limit hit' };
@@ -79,6 +82,12 @@ function jobDetails(job) {
             if (d.error) parts.push(String(d.error));
             if (typeof d.time === 'string') parts.push(`Daily at ${d.time} UK`);
             if (d.source === 'invalid') parts.push('WORKSPACE_ROUTINE_SCHEDULE not understood, using the default');
+            break;
+        case 'trips-mail':
+            if (Number.isInteger(d.checked)) {
+                const n = (v) => (Number.isInteger(v) ? v : 0);
+                parts.push(`${n(d.checked)} new: ${n(d.imported)} imported, ${n(d.unreadable)} unreadable, ${n(d.duplicate)} duplicate, ${n(d.rejected)} rejected`);
+            }
             break;
         case 'tls-cert':
         case 'dev-cert':

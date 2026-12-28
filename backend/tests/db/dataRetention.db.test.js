@@ -10,7 +10,7 @@ import { runRetentionJob } from '../../utils/dataRetention.js';
 
 beforeEach(async () => {
   await resetWorkspace();
-  await pool.query('TRUNCATE rate_limits, client_errors');
+  await pool.query('TRUNCATE rate_limits, client_errors, trip_mail_log');
 });
 afterAll(() => pool.end());
 
@@ -48,10 +48,20 @@ describe('runRetentionJob on real PostgreSQL', () => {
     expect(await count('client_errors')).toBe(1);
   });
 
+  it('deletes trips mail log rows older than 90 days (#731), keeps newer ones', async () => {
+    await pool.query(`INSERT INTO trip_mail_log (message_id, outcome, created_at) VALUES
+      ('<old@x>', 'rejected', NOW() - INTERVAL '91 days'),
+      ('<new@x>', 'imported', NOW() - INTERVAL '89 days')`);
+    const result = await runRetentionJob({ trigger: 'test' });
+    expect(result.deleted.trip_mail_log).toBe(1);
+    const { rows } = await pool.query('SELECT message_id FROM trip_mail_log');
+    expect(rows).toEqual([{ message_id: '<new@x>' }]);
+  });
+
   it('a second run deletes nothing more', async () => {
     await pool.query(`INSERT INTO audit_log (action, created_at) VALUES ('x', NOW() - INTERVAL '100 days')`);
     await runRetentionJob({ trigger: 'test' });
     const again = await runRetentionJob({ trigger: 'test' });
-    expect(again).toMatchObject({ result: 'ok', deleted: { audit_log: 0, rate_limits: 0, client_errors: 0 } });
+    expect(again).toMatchObject({ result: 'ok', deleted: { audit_log: 0, rate_limits: 0, client_errors: 0, trip_mail_log: 0 } });
   });
 });

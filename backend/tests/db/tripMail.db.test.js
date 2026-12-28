@@ -1,0 +1,238 @@
+/**
+ * The trips mail check (#731) on real PostgreSQL, with the test mail source
+ * (DEPLOY_ENV=dev) and a stub push sender: each forwarded email is read once
+ * per database (dev and prod both import it; a reset database re-reading 30
+ * days doesn't duplicate), rejected senders are logged and never read again,
+ * a booking already held (same reference and start) is a duplicate, an
+ * unreadable email is still an `other` draft, an emailed draft never lands on
+ * a dev sample trip, and no log line carries the subject, From or reference.
+ */
+import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { pool, resetWorkspace } from './helpers.js';
+import { logger } from '../../utils/logger.js';
+import { loggedText } from '../helpers/loggedText.js';
+import { matchTrip } from '../../utils/trips.js';
+import { runTripMailCheck, fakeMailSource, resetTripMailJobForTests, TRIPS_MAIL_LAST_RUN_KEY } from '../../utils/tripMailJob.js';
+
+const fixture = (name) => readFileSync(new URL(`../fixtures/trip-mail/${name}`, import.meta.url), 'utf8');
+const FLIGHT_HTML = fixture('flight-jsonld.html');   // EX123 LGW→BCN, 2027-03-12 14:05 Europe/London, reference TEST01
+
+const NOW = new Date('2027-03-01T10:00:00Z');
+const OWNER = 'owner@example.com';
+const ENV = { DEPLOY_ENV: 'dev', ADMIN_EMAIL: 'admin@example.net', TRIPS_ALLOWED_SENDERS: OWNER };
+const SUBJECT = 'Secret subject words';
+const PASS_HEADERS = [
+  { name: 'Authentication-Results', value: 'mx.microsoft.com 1; spf=fail smtp.mailfrom=forwarder.example; dkim=pass (signature was verified) header.d=example.com;dmarc=pass action=none header.from=example.com;compauth=pass reason=100' },
+  { name: 'Received', value: 'from relay.example' },
+];
+
+const message = (over = {}) => ({
+  internetMessageId: '<flight-1@example.com>', receivedDateTime: '2027-02-28T09:00:00Z',
+  from: OWNER, subject: SUBJECT, html: FLIGHT_HTML, text: null, headers: PASS_HEADERS, ...over,
+});
+
+let send;
+let ollama;
+let spies;
+const settingsOn = async () => ({ tripMail: true });
+const run = (msgs, over = {}) => runTripMailCheck({
+  now: NOW, db: pool, env: ENV, source: fakeMailSource(msgs), send, ollama, readSettings: settingsOn, ...over,
+});
+
+const bookings = async () => (await pool.query(
+  `SELECT id, trip_id, type, status, source, source_message_id, title, reference,
+          to_char(start_local, 'YYYY-MM-DD"T"HH24:MI') AS start_local FROM trip_bookings ORDER BY created_at`)).rows;
+const mailLog = async () => (await pool.query(
+  'SELECT id, message_id, outcome, reason, sender_masked, booking_id, received_at FROM trip_mail_log ORDER BY created_at')).rows;
+const mailSends = async () => (await pool.query(
+  "SELECT item_id, state, for_date::text FROM notification_sends WHERE kind = 'trip-mail'")).rows;
+const addTrip = async (name, start, end, { sample = false } = {}) => (await pool.query(
+  'INSERT INTO trips (name, start_date, end_date, is_sample) VALUES ($1, $2, $3, $4) RETURNING id', [name, start, end, sample])).rows[0].id;
+
+beforeEach(async () => {
+  await resetWorkspace();
+  await pool.query("TRUNCATE trip_mail_log, notification_sends; DELETE FROM app_settings WHERE key = 'trips_mail_last_run'");
+  resetTripMailJobForTests();
+  send = vi.fn(async () => ({ status: 'sent' }));
+  ollama = vi.fn(async () => { throw new Error('no model here'); });
+  spies = ['debug', 'info', 'warn', 'error'].map((l) => vi.spyOn(logger, l));
+});
+afterAll(async () => { vi.restoreAllMocks(); await pool.end(); });
+
+describe('importing a forwarded booking', () => {
+  it('files a draft on the matching trip, logs it imported, pushes "Booking to check" once', async () => {
+    const tripId = await addTrip('Barcelona', '2027-03-11', '2027-03-16');
+    const r = await run([message()]);
+    expect(r).toEqual({ result: 'ok', checked: 1, imported: 1, rejected: 0, unreadable: 0, duplicate: 0 });
+
+    const [b] = await bookings();
+    expect(b).toMatchObject({ trip_id: tripId, type: 'flight', status: 'draft', source: 'email',
+      source_message_id: '<flight-1@example.com>', reference: 'TEST01', start_local: '2027-03-12T14:05' });
+    const [log] = await mailLog();
+    expect(log).toMatchObject({ message_id: '<flight-1@example.com>', outcome: 'imported', booking_id: b.id, reason: null });
+    expect(log.received_at.toISOString()).toBe('2027-02-28T09:00:00.000Z');
+
+    expect(send).toHaveBeenCalledTimes(1);
+    const [msg] = send.mock.calls[0];
+    expect(msg).toMatchObject({ title: 'Booking to check', body: `${b.title}, 12 Mar`, url: `/admin/trip.html?id=${tripId}`, kind: 'trip-mail' });
+    expect(JSON.stringify(msg)).not.toContain('TEST01');
+    expect(await mailSends()).toEqual([{ item_id: log.id, state: 'sent', for_date: '2027-03-01' }]);
+
+    const { rows } = await pool.query('SELECT value FROM app_settings WHERE key = $1', [TRIPS_MAIL_LAST_RUN_KEY]);
+    expect(JSON.parse(rows[0].value)).toMatchObject({ at: NOW.toISOString(), result: 'ok', counts: { checked: 1, imported: 1 } });
+  });
+
+  it('is imported once across two runs', async () => {
+    await run([message()]);
+    const second = await run([message()]);
+    expect(second).toMatchObject({ result: 'ok', checked: 0, imported: 0 });
+    expect(await bookings()).toHaveLength(1);
+    expect(await mailLog()).toHaveLength(1);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('a second database (its own empty log and bookings) imports it once too: both environments get it', async () => {
+    await run([message()]);
+    // The other environment: same mailbox, its own database
+    await pool.query('TRUNCATE trip_mail_log, notification_sends; DELETE FROM trip_bookings');
+    const other = await run([message()]);
+    expect(other).toMatchObject({ checked: 1, imported: 1 });
+    await run([message()]);
+    expect(await bookings()).toHaveLength(1);
+    expect(await mailLog()).toHaveLength(1);
+  });
+
+  it('a reset database re-reading 30 days of mail imports each message once', async () => {
+    const msgs = [message(), message({ internetMessageId: '<flight-2@example.com>', html: fixture('hotel-microdata.html') })];
+    await run(msgs);
+    await pool.query('TRUNCATE trip_mail_log, notification_sends; DELETE FROM trip_bookings');
+    await run(msgs);
+    await run(msgs);
+    expect(await bookings()).toHaveLength(2);
+    expect((await mailLog()).map((l) => l.outcome)).toEqual(['imported', 'imported']);
+  });
+
+  it('with no trip covering the date, the draft is unfiled and the push opens the Trips page', async () => {
+    await run([message()]);
+    expect((await bookings())[0]).toMatchObject({ trip_id: null, status: 'draft' });
+    expect(send.mock.calls[0][0].url).toBe('/admin/trips.html');
+  });
+
+  it('never files an emailed draft onto a dev sample trip (Ruling 16)', async () => {
+    const sampleId = await addTrip('Sample trip', '2027-03-10', '2027-03-20', { sample: true });
+    expect(await matchTrip(pool, '2027-03-12T14:05', 'Europe/London')).toBeNull();
+    await run([message()]);
+    expect((await bookings())[0].trip_id).toBeNull();
+    const realId = await addTrip('Real trip', '2027-03-11', '2027-03-13');
+    expect(await matchTrip(pool, '2027-03-12T14:05', 'Europe/London')).toBe(realId);
+    expect(realId).not.toBe(sampleId);
+  });
+
+  it('a model-read booking counts as imported', async () => {
+    ollama = vi.fn(async () => JSON.stringify({ type: 'activity', title: 'Museum tour', start_local: '2027-03-13T10:00', start_tz: 'Europe/Madrid' }));
+    const r = await run([message({ html: '<p>Your museum tour is booked.</p>' })]);
+    expect(r).toMatchObject({ imported: 1, unreadable: 0 });
+    expect((await bookings())[0]).toMatchObject({ type: 'activity', status: 'draft' });
+  });
+
+  it('no push, and nothing claimed, when Trips email pushes are off', async () => {
+    await run([message()], { readSettings: async () => ({ tripMail: false }) });
+    expect(send).not.toHaveBeenCalled();
+    expect(await mailSends()).toEqual([]);
+    expect(await bookings()).toHaveLength(1);
+  });
+
+  it('a push that throws does not undo the import', async () => {
+    send = vi.fn(async () => { throw new Error('push down'); });
+    const r = await run([message()]);
+    expect(r).toMatchObject({ result: 'ok', imported: 1 });
+    expect(await mailSends()).toEqual([expect.objectContaining({ state: 'failed' })]);
+  });
+});
+
+describe('unreadable and duplicate emails', () => {
+  it('an unreadable email becomes an `other` draft titled with the subject, logged unreadable', async () => {
+    const r = await run([message({ html: '<p>Thanks for booking.</p>' })]);
+    expect(r).toMatchObject({ checked: 1, imported: 0, unreadable: 1 });
+    const [b] = await bookings();
+    expect(b).toMatchObject({ type: 'other', status: 'draft', title: SUBJECT, source: 'email' });
+    expect((await mailLog())[0]).toMatchObject({ outcome: 'unreadable', booking_id: b.id });
+    expect(send.mock.calls[0][0]).toMatchObject({ title: 'Booking to check', body: `${SUBJECT}, 28 Feb` });
+  });
+
+  it('a booking the site already has (same reference and start) is a duplicate: no draft, no push', async () => {
+    const tripId = await addTrip('Barcelona', '2027-03-11', '2027-03-16');
+    const { rows } = await pool.query(
+      `INSERT INTO trip_bookings (trip_id, type, title, reference, start_local, start_tz)
+       VALUES ($1, 'flight', 'By hand', 'TEST01', '2027-03-12 14:05', 'Europe/London') RETURNING id`, [tripId]);
+    const r = await run([message()]);
+    expect(r).toMatchObject({ checked: 1, imported: 0, duplicate: 1 });
+    expect(await bookings()).toHaveLength(1);
+    expect((await mailLog())[0]).toMatchObject({ outcome: 'duplicate', booking_id: rows[0].id });
+    expect(send).not.toHaveBeenCalled();
+    expect((await run([message()])).checked).toBe(0);
+  });
+
+  it('the same reference on another start is not a duplicate', async () => {
+    await pool.query(`INSERT INTO trip_bookings (type, status, title, reference, start_local, start_tz)
+      VALUES ('flight', 'draft', 'Earlier', 'TEST01', '2027-01-02 08:00', 'Europe/London')`);
+    expect((await run([message()])).imported).toBe(1);
+  });
+
+  it('a booking the database refuses (ends before it starts) is kept as an `other` draft, logged unreadable', async () => {
+    ollama = vi.fn(async () => JSON.stringify({ type: 'flight', title: 'Odd flight', start_local: '2027-03-13T10:00', start_tz: 'Europe/London',
+      end_local: '2027-03-13T09:00', end_tz: 'Europe/London' }));
+    const r = await run([message({ html: '<p>odd</p>' })]);
+    expect(r).toMatchObject({ result: 'ok', unreadable: 1 });
+    expect((await bookings())[0]).toMatchObject({ type: 'other', title: SUBJECT });
+    expect((await mailLog())[0]).toMatchObject({ outcome: 'unreadable', reason: 'insert-refused' });
+  });
+});
+
+describe('rejected senders', () => {
+  it('a sender who is not the owner is logged rejected with a masked sender, pushed without it, never read', async () => {
+    const r = await run([message({ from: 'stranger@example.org', html: '<p>no markup</p>' })]);
+    expect(r).toMatchObject({ checked: 1, rejected: 1, imported: 0 });
+    expect(ollama).not.toHaveBeenCalled();
+    expect(await bookings()).toEqual([]);
+    const [log] = await mailLog();
+    expect(log).toMatchObject({ outcome: 'rejected', reason: 'not-owner', sender_masked: 'st***@example.org', booking_id: null });
+    expect(send).toHaveBeenCalledTimes(1);
+    const [msg] = send.mock.calls[0];
+    expect(msg).toMatchObject({ title: 'Trips email rejected', body: 'sender check failed', url: '/admin/trips.html', kind: 'trip-mail' });
+    expect(JSON.stringify(msg)).not.toMatch(/stranger|example\.org/);
+    expect(loggedText(spies)).toMatch(/\[trips\/mail\] rejected — reason=not-owner sender=st\*\*\*@example\.org/);
+  });
+
+  it('a rejected message is not checked again', async () => {
+    await run([message({ from: 'stranger@example.org' })]);
+    const again = await run([message({ from: 'stranger@example.org' })]);
+    expect(again).toMatchObject({ checked: 0, rejected: 0 });
+    expect(await mailLog()).toHaveLength(1);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('the owner address without a passing Outlook result is auth-failed', async () => {
+    const headers = [{ name: 'Authentication-Results', value: 'mx.microsoft.com 1; dkim=fail header.d=example.com;dmarc=fail header.from=example.com' }];
+    const r = await run([message({ headers })]);
+    expect(r.rejected).toBe(1);
+    expect((await mailLog())[0]).toMatchObject({ outcome: 'rejected', reason: 'auth-failed', sender_masked: 'ow***@example.com' });
+  });
+});
+
+describe('what the logs never carry', () => {
+  it('no subject, From address or reference in any log line, across every outcome', async () => {
+    await pool.query(`INSERT INTO trip_bookings (type, status, title, reference, start_local, start_tz)
+      VALUES ('stay', 'draft', 'Held', 'TEST02', '2027-03-12 15:00', 'Europe/Madrid')`);
+    await run([
+      message(),
+      message({ internetMessageId: '<dup@x>', html: fixture('hotel-microdata.html') }),
+      message({ internetMessageId: '<none@x>', html: '<p>nothing</p>' }),
+      message({ internetMessageId: '<rej@x>', from: 'stranger@example.org' }),
+    ]);
+    const text = loggedText(spies);
+    expect(text).toMatch(/\[trips\/mail\] run — checked=4 imported=1 rejected=1 unreadable=1 duplicate=1 ms=\d+/);
+    for (const secret of [SUBJECT, OWNER, 'stranger@example.org', 'TEST01', 'TEST02']) expect(text).not.toContain(secret);
+  });
+});

@@ -369,7 +369,9 @@ function fromModelOutput(raw) {
 
 // ── Extract
 
-function noneBooking(subject, receivedAt) {
+// The fallback draft: type other, titled with the subject, at the received
+// time in London. The mail check also uses it when the database refuses a booking.
+export function noneBooking(subject, receivedAt) {
   const title = String(subject ?? '').replace(/\0/g, '').trim().slice(0, 200).trim() || NONE_TITLE;
   const body = { type: 'other', title, start_local: londonLocal(receivedAt), start_tz: NONE_ZONE };
   const parsed = CreateBookingSchema.safeParse(body);

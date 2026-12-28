@@ -79,6 +79,9 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
       ADMIN_EMAIL: ${ADMIN_EMAIL}
+      # Trips mail check (#731): other addresses the owner forwards bookings from; the Outlook folder (under Inbox)
+      TRIPS_ALLOWED_SENDERS: ${TRIPS_ALLOWED_SENDERS:-}
+      TRIPS_MAIL_FOLDER: ${TRIPS_MAIL_FOLDER:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       SERVICE_KEY: ${SERVICE_KEY:-}
       UPLOADS_DIR: /app/uploads

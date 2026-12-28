@@ -71,11 +71,14 @@ export async function insertTrip(client, { name, start_date, end_date, note }, {
 // The trip whose dates cover the booking's local start date; if several, the
 // shortest, then the earliest created. The local date is the date in the
 // booking's own zone, so startTz isn't needed to find it; it is part of the
-// signature so the mail check passes the booking as it has it.
+// signature so the mail check passes the booking as it has it. A dev sample
+// trip (is_sample) never matches: Remove samples would delete an emailed
+// draft with it, so such a draft stays unfiled instead.
 export async function matchTrip(db, startLocal, startTz) {
   const { rows } = await db.query(
     `SELECT id FROM trips
      WHERE start_date <= $1::timestamp::date AND end_date >= $1::timestamp::date
+       AND NOT is_sample
      ORDER BY end_date - start_date, created_at, id
      LIMIT 1`,
     [startLocal],

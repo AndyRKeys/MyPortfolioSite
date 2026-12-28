@@ -53,6 +53,8 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      TRIPS_ALLOWED_SENDERS: ${TRIPS_ALLOWED_SENDERS:-}
+      TRIPS_MAIL_FOLDER: ${TRIPS_MAIL_FOLDER:-}
       UPLOADS_DIR: /app/uploads
     ports:
       - "${PORT:-8080}:${PORT:-8080}"

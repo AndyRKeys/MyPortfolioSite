@@ -15,7 +15,9 @@
  *                 moves on), pause, resume and delete it; add a trip with a
  *                 flight across zones and a stay, edit a booking, check the
  *                 timeline and map, and delete the trip; Settings shows
- *                 the trip push settings and saves a lead time (I20).
+ *                 the trip push settings and saves a lead time (I20); on
+ *                 dev, one Trips mail check with the test mail source files
+ *                 an emailed draft, which is then accepted (I20 j).
  *
  * Auth: mints a short-lived admin JWT from JWT_SECRET and injects it into
  * localStorage.adminToken — no passkey ceremony needed. This is a listed
@@ -1216,7 +1218,7 @@ try {
     const realSystem = await page.$eval('#system-cpu', n => n.textContent);
     interact('Server card (real) — CPU, memory meter and the rest fill from /api/stats/system', /cores/.test(realSystem), realSystem);
     const realRows = await page.$$eval('#jobs-table tr[data-job]', rows => rows.map(r => r.dataset.job));
-    interact('Scheduled jobs (real) — every job has a row', ['backup', 'ai-drafts', 'routines', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'security', 'settings'].every(id => realRows.includes(id)), JSON.stringify(realRows));
+    interact('Scheduled jobs (real) — every job has a row', ['backup', 'ai-drafts', 'routines', 'trips-mail', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'security', 'settings'].every(id => realRows.includes(id)), JSON.stringify(realRows));
     const realSecurity = await page.$eval('#jobs-table tr[data-job="security"]', tr => tr.textContent).catch(() => '');
     interact('Security row (real, #684) — shows the 24-hour counts', /Last 24 h: \d+ failed, \d+ blocked, \d+ rate limited/.test(realSecurity), realSecurity);
 
@@ -1224,6 +1226,7 @@ try {
       jobRow('backup', 'Prod backup', 'fail', 'failed', { failedParts: 'db', note: 'Covers prod only' }, new Date().toISOString()),
       jobRow('ai-drafts', 'AI blog drafts', 'off', 'off'),
       jobRow('routines', 'Workspace routines', 'ok', 'ok', { time: '00:05', source: 'default', created: 2, checked: 5 }, new Date().toISOString()),
+      jobRow('trips-mail', 'Trips mail', 'fail', 'stale-mail', { checked: 3, imported: 1, rejected: 1, unreadable: 0, duplicate: 1 }, new Date().toISOString()),
       jobRow('tls-cert', '<img src=x onerror=alert(1)>', 'ok', 'ok', { daysLeft: 74 }),
       jobRow('deploy-daemon', 'Deploy daemon', 'ok', 'ok', { heartbeatAgeSeconds: 8, queued: 0, oldestQueuedSeconds: null }),
       jobRow('containers', 'Containers', 'fail', 'containers-down', { total: 7, running: 6, problems: 'ollama:exited' }, new Date().toISOString()),
@@ -1262,6 +1265,9 @@ try {
     interact('Scheduled jobs — Workspace routines shows OK, what the last run did and its time (#552)',
       rows.routines?.badge === 'OK' && /2 tasks created/.test(rows.routines.text) && /5 active routines checked/.test(rows.routines.text)
         && /Daily at 00:05 UK/.test(rows.routines.text), JSON.stringify(rows.routines));
+    interact('Scheduled jobs — Trips mail stale shows Failed, over 20 minutes, with its counts (#731)',
+      rows['trips-mail']?.badge === 'Failed' && /Last run over 20 minutes ago/.test(rows['trips-mail'].text)
+        && /3 new: 1 imported, 0 unreadable, 1 duplicate, 1 rejected/.test(rows['trips-mail'].text), JSON.stringify(rows['trips-mail']));
     const imgs = await page.$$eval('#jobs-card img', els => els.length);
     smoke('Scheduled jobs — a hostile label renders as text (no <img> in the card)', imgs === 0 && /<img src=x/.test(rows['tls-cert']?.text || ''));
     const storage = await page.evaluate(() => ({
@@ -3394,6 +3400,123 @@ try {
         if (tripId) await api('DELETE', `/api/trips/${tripId}`);
       } catch {}
       await tripPage.close().catch(() => {});
+    }
+  }
+
+  // ── I20 (j) (#731): an emailed booking becomes a draft, and is accepted ────
+  // The mail check runs once here, in this process, against the site's own
+  // database, with the test mail source (no mailbox) and a sender allowed only
+  // in the env passed to it. The job refuses the test source unless
+  // DEPLOY_ENV=dev, so on prod this block is skipped (not failed). Nothing is
+  // pushed: `send` is a no-op. Its trip "E2E trip I20 mail" is in 2099, so no
+  // other trip matches; `finally` deletes the trip (and the draft with it) and
+  // this run's trip_mail_log row by id.
+  console.log('\n📨 I20 (j) — Trips mail: an emailed draft is checked and accepted');
+  if (process.env.DEPLOY_ENV !== 'dev') {
+    console.log(`  ⏭ skipped — reason=DEPLOY_ENV=${process.env.DEPLOY_ENV || 'unset'} (the test mail source runs on dev only)`);
+  } else {
+    const mailPage = await browser.newPage();
+    const mailErrors = [];
+    const runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const MAIL_TRIP = `${TEST_TRIP_PREFIX}I20 mail`;
+    const MAIL_EVENT = `E2E mail event ${runId}`;
+    const MAIL_SENDER = 'e2e-sender@example.com';
+    const messageId = `<e2e-${runId}@e2e.invalid>`;
+    const BLANK_TILE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
+    let mailTripId = null;
+    let mailLogId = null;
+    let db = null;
+    const api = (method, path, body) => mailPage.evaluate(async ({ method, path, body, token }) => {
+      const res = await fetch(path, {
+        method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      let json = null;
+      try { json = await res.json(); } catch {}
+      return { status: res.status, json };
+    }, { method, path, body, token: testToken });
+    try {
+      await mailPage.setRequestInterception(true);
+      mailPage.on('request', (req) => {
+        const url = new URL(req.url());
+        if (url.pathname === '/api/debug/errors') return req.respond({ status: 204, body: '' });
+        if (url.hostname.endsWith('.tile.openstreetmap.org')) return req.respond({ status: 200, contentType: 'image/png', body: BLANK_TILE });
+        // The draft has no address, so accepting looks nothing up; answer anything that tries
+        if (url.hostname === 'nominatim.openstreetmap.org') {
+          return req.respond({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' }, body: '[]' });
+        }
+        req.continue();
+      });
+      mailPage.on('console', (msg) => { if (msg.type() === 'error') mailErrors.push(msg.text()); });
+      mailPage.on('pageerror', (err) => mailErrors.push(err.message));
+      mailPage.on('dialog', async (d) => { await d.accept(); });
+
+      await mailPage.goto(`${baseUrl}/admin/trips.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      const created = await api('POST', '/api/trips', { name: MAIL_TRIP, start_date: '2099-04-13', end_date: '2099-04-15' });
+      if (created.status !== 201) throw new Error(`create trip failed: HTTP ${created.status}`);
+      mailTripId = created.json.id;
+
+      // One mail check with a schema.org booking that passes the sender check
+      const { runTripMailCheck, fakeMailSource } = await import('../../utils/tripMailJob.js');
+      ({ pool: db } = await import('../../db/pool.js'));
+      const html = `<html><head><script type="application/ld+json">${JSON.stringify({
+        '@context': 'http://schema.org', '@type': 'EventReservation', reservationNumber: `E2E-${runId}`,
+        reservationFor: { '@type': 'Event', name: MAIL_EVENT, startDate: '2099-04-14T10:00:00+01:00',
+          location: { '@type': 'Place', name: 'E2E Hall', timeZone: 'Europe/London' } },
+      })}</script></head><body><p>Booked.</p></body></html>`;
+      const message = {
+        internetMessageId: messageId, receivedDateTime: new Date().toISOString(), from: MAIL_SENDER,
+        subject: 'E2E booking', html, text: null,
+        headers: [{ name: 'Authentication-Results',
+          value: 'mx.microsoft.com 1; spf=fail smtp.mailfrom=forwarder.example; dkim=pass (signature was verified) header.d=example.com;dmarc=pass action=none header.from=example.com' }],
+      };
+      const result = await runTripMailCheck({
+        source: fakeMailSource([message]),
+        env: { DEPLOY_ENV: process.env.DEPLOY_ENV, TRIPS_ALLOWED_SENDERS: MAIL_SENDER },
+        send: async () => ({ status: 'skipped' }),
+      });
+      const logRow = (await db.query('SELECT id, outcome, booking_id FROM trip_mail_log WHERE message_id = $1', [messageId])).rows[0];
+      mailLogId = logRow?.id ?? null;
+      const filed = (await api('GET', `/api/trips/${mailTripId}`)).json?.bookings?.find((b) => b.title === MAIL_EVENT);
+      interact('Trips mail I20 (j) — one check files the emailed booking as a draft on its trip',
+        result.result === 'ok' && result.imported === 1 && logRow?.outcome === 'imported'
+          && filed?.status === 'draft' && filed?.source === 'email' && filed?.id === logRow?.booking_id,
+        JSON.stringify({ result, outcome: logRow?.outcome, status: filed?.status, source: filed?.source }));
+
+      // The trip page lists it under To check; Check and accept, then Save and accept
+      await mailPage.goto(`${baseUrl}/admin/trip.html?id=${mailTripId}`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await mailPage.waitForFunction((t) => [...document.querySelectorAll('#trip-draft-list .trip-booking-title')].some((el) => el.textContent === t),
+        { timeout: 10000 }, MAIL_EVENT);
+      interact('Trips mail I20 (j) — the draft shows under To check', true);
+      await mailPage.click('#trip-draft-list .trip-draft .trip-draft-actions .btn-primary');
+      await mailPage.waitForSelector('#trip-draft-list .trip-editor form button[type=submit]', { timeout: 5000 });
+      await mailPage.waitForFunction(() => !document.querySelector('#trip-draft-list .trip-editor form button[type=submit]').disabled, { timeout: 8000 });
+      const accepted = mailPage.waitForResponse((r) => r.request().method() === 'POST' && /\/api\/trips\/bookings\/[^/]+\/accept$/.test(new URL(r.url()).pathname), { timeout: 10000 });
+      await mailPage.click('#trip-draft-list .trip-editor form button[type=submit]');
+      const acceptRes = await accepted;
+      await mailPage.waitForFunction((t) => [...document.querySelectorAll('#trip-timeline .trip-booking-title')].some((el) => el.textContent === t)
+        && document.getElementById('trip-draft-section').hidden, { timeout: 10000 }, MAIL_EVENT);
+      const after = (await api('GET', `/api/trips/${mailTripId}`)).json?.bookings?.find((b) => b.title === MAIL_EVENT);
+      interact('Trips mail I20 (j) — accepted: confirmed on the timeline and gone from To check',
+        acceptRes.status() === 200 && after?.status === 'confirmed' && after?.source === 'email',
+        JSON.stringify({ status: acceptRes.status(), booking: after?.status }));
+
+      const realMailErrors = mailErrors.filter((e) => !e.includes('zlib'));
+      interact('Trips mail I20 (j) — no console errors on these pages', realMailErrors.length === 0, realMailErrors.join('; '));
+    } catch (e) {
+      interact('Trips mail (I20 j)', false, e.message);
+    } finally {
+      try {
+        if (mailTripId) await api('DELETE', `/api/trips/${mailTripId}`);
+      } catch {}
+      try {
+        if (db && mailLogId) {
+          await db.query("DELETE FROM notification_sends WHERE kind = 'trip-mail' AND item_id = $1", [mailLogId]);
+          await db.query('DELETE FROM trip_mail_log WHERE id = $1', [mailLogId]);
+        }
+      } catch {}
+      await db?.end().catch(() => {});
+      await mailPage.close().catch(() => {});
     }
   }
 
