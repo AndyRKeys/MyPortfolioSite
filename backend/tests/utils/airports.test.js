@@ -266,7 +266,10 @@ describe('the data file', () => {
     expect(bad).toEqual([]);
   });
 
-  it('every zone is one of its country\'s (tzdata zone.tab), except the airports the refresh listed as kept', () => {
+  // scripts/ is outside backend/: the deploy runs this suite in the backend
+  // container, where it is absent, so these two skip there (they run in CI
+  // and in a full checkout)
+  it.skipIf(!scriptFile('zone.tab'))('every zone is one of its country\'s (tzdata zone.tab), except the airports the refresh listed as kept', () => {
     const zoneTab = scriptFile('zone.tab');
     expect(zoneTab).toBeTruthy();
     const own = new Map();
@@ -283,7 +286,7 @@ describe('the data file', () => {
     expect(source.zones).toMatchObject({ zone_tab: 'scripts/data/zone.tab', tzdata: expect.stringMatching(/^\d{4}[a-z]$/), moved: expect.any(Number) });
   });
 
-  it('every correction in scripts/data/airport-overrides.json is applied, each with a valid zone and a reason', () => {
+  it.skipIf(!scriptFile('airport-overrides.json'))('every correction in scripts/data/airport-overrides.json is applied, each with a valid zone and a reason', () => {
     const overrides = JSON.parse(readFileSync(scriptFile('airport-overrides.json'), 'utf8'));
     const table = JSON.parse(readFileSync(dataFile('airports.json'), 'utf8'));
     const source = JSON.parse(readFileSync(dataFile('airports.source.json'), 'utf8'));
