@@ -151,19 +151,30 @@ check_trip_model_smoke() {
   printf '%s\n' "$out" | _log_cmd
   sline=$(printf '%s\n' "$out" | grep -E '^\[trip-model-smoke\] status=' | tail -1 || true)
   passed=$(_kv_num "$sline" passed); total=$(_kv_num "$sline" total); reason=$(_kv_str "$sline" reason)
-  case "$rc" in
+  # A timeout first; then anything that isn't the script's own answer (an exit
+  # code it never uses, or no status line: it crashed or never started) is a crash
+  local kind="$rc"
+  if [ "$rc" -eq 124 ]; then kind='timeout'
+  elif [ -z "$sline" ] || { [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ] && [ "$rc" -ne 2 ]; }; then kind='crash'
+  fi
+  case "$kind" in
     0)
       dstatus trip-model-smoke engine=ollama status=ok passed="${passed:-0}" total="${total:-0}"
       dok "Trips model smoke check passed — ${passed:-0}/${total:-0} test emails read right ✓" ;;
     2)
       dstatus trip-model-smoke engine=ollama status=skipped reason="${reason:-unavailable}"
       dwarn "Trips model smoke check not run: Ollama ${reason:-unavailable} (see RUNBOOK §16). Emailed bookings become plain drafts until it is back" ;;
+    timeout)
+      dstatus trip-model-smoke engine=ollama status=warn passed="${passed:-0}" total="${total:-2}" reason=timeout
+      dwarn "Trips model smoke check timed out after 240 s. The deploy stands; see RUNBOOK §16" ;;
+    crash)
+      dstatus trip-model-smoke engine=ollama status=warn reason=crash exit="$rc"
+      dwarn "Trips model smoke check crashed (exit $rc, no result; its output is in the deploy log). The deploy stands; see RUNBOOK §16" ;;
     *)
       # field names only: the script never prints a value
       misses=$(printf '%s\n' "$out" | sed -n 's/^\[trip-model-smoke\] \([a-z]*\) miss .*missing=\([^ ]*\).*/\1:\2/p' | paste -sd ' ' -)
-      if [ "$rc" -eq 124 ]; then reason='timeout'; fi
-      dstatus trip-model-smoke engine=ollama status=warn passed="${passed:-0}" total="${total:-2}" ${reason:+reason=$reason}
-      dwarn "Trips model smoke check: the local model misread a test email (${misses:-${reason:-exit $rc}}). The deploy stands; see RUNBOOK §16" ;;
+      dstatus trip-model-smoke engine=ollama status=warn passed="${passed:-0}" total="${total:-2}"
+      dwarn "Trips model smoke check: the local model misread a test email (${misses:-no field named}). The deploy stands; see RUNBOOK §16" ;;
   esac
   return 0
 }

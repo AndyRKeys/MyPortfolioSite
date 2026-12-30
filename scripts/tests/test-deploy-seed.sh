@@ -152,6 +152,15 @@ assert "Ollama unreachable: skipped with the reason, a warning, still 0" '[[ "$O
 SMOKE_OUT='' SMOKE_RC=124 DEPLOY_ENV=dev smoke
 assert "a hung exec (timeout) warns as a timeout" '[[ "$OUT" == *"status=warn passed=0 total=2 reason=timeout"* ]] && [[ "$OUT" == *"RC=0"* ]]'
 
+SMOKE_OUT='node:internal/modules/esm/resolve:1\nError [ERR_MODULE_NOT_FOUND]: Cannot find module' SMOKE_RC=1 DEPLOY_ENV=dev smoke
+assert "a crash (exit 1 but no status line) warns reason=crash with the exit code, still 0" '[[ "$OUT" == *"STATUS trip-model-smoke engine=ollama status=warn reason=crash exit=1"* ]] && [[ "$OUT" == *"WARN Trips model smoke check crashed (exit 1"* ]] && [[ "$OUT" == *"RC=0"* ]]'
+
+SMOKE_OUT='[trip-model-smoke] model=m\n[trip-model-smoke] status=ok passed=2 total=2' SMOKE_RC=137 DEPLOY_ENV=dev smoke
+assert "an unexpected exit code (137) is a crash even with a status line" '[[ "$OUT" == *"status=warn reason=crash exit=137"* ]] && [[ "$OUT" != *"status=ok"* ]] && [[ "$OUT" == *"RC=0"* ]]'
+
+SMOKE_OUT='' SMOKE_RC=0 DEPLOY_ENV=dev smoke
+assert "exit 0 with no status line is a crash, not a pass" '[[ "$OUT" == *"status=warn reason=crash exit=0"* ]] && [[ "$OUT" != *"status=ok"* ]]'
+
 SMOKE_OUT='x' SMOKE_RC=0 DEPLOY_ENV=dev SKIP_VITEST=1 smoke
 assert "--skip-vitest leaves it out, said so" '[ ! -e "$SMOKE_ARGS" ] && [[ "$OUT" == *"STATUS trip-model-smoke engine=ollama status=skipped reason=skip-flag"* ]]'
 
