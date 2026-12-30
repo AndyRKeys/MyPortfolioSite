@@ -6,5 +6,32 @@
   "downloaded": "2026-12-28",
   "records": 7917,
   "filter": "three-letter IATA code and an IANA zone the runtime knows, stored by its current IANA name; iata, name, city, country, lat, lon (4 decimals), tz",
+  "zones": {
+    "rule": "an airport filed under a zone that isn't one of its country's (tzdata zone.tab) gets the country's zone on the same clock all year; else kept and listed",
+    "zone_tab": "scripts/data/zone.tab",
+    "tzdata": "2026f",
+    "moved": 51,
+    "kept": [
+      "MLN",
+      "NDB",
+      "HUL",
+      "ETM",
+      "ETH",
+      "EIY",
+      "MTZ",
+      "DAZ",
+      "KWH",
+      "SGA",
+      "ARI",
+      "TNM",
+      "BJO",
+      "WSO",
+      "PYH",
+      "SVZ",
+      "UDJ",
+      "IXH",
+      "IXN"
+    ]
+  },
   "update": "node scripts/data/update-airports.mjs"
 }
