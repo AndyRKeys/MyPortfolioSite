@@ -1,0 +1,102 @@
+/**
+ * backend/scripts/tests/trip-model-smoke.js (#731): the pass/miss logic, with
+ * an injected extractor and probe in place of Ollama. The real model is the
+ * point of the script itself (run on the dev deploy, warning only); here only
+ * how it judges an answer, what it prints and its exit code.
+ */
+import { describe, it, expect } from 'vitest';
+import { CASES, missingFields, runSmoke } from '../../scripts/tests/trip-model-smoke.js';
+
+const flightCase = CASES.find((c) => c.name === 'flight');
+const hotelCase = CASES.find((c) => c.name === 'hotel');
+
+const GOOD = {
+  flight: {
+    method: 'model',
+    booking: { type: 'flight', reference: 'qz7k4m', start_local: '2027-03-14T09:40', details: { departure_airport: 'LHR', arrival_airport: 'LIS', seat: '14C' } },
+    flags: [],
+  },
+  hotel: {
+    method: 'model',
+    booking: { type: 'stay', reference: 'HV 58213', start_local: '2027-03-15T15:00', end_local: '2027-03-18T11:00' },
+    flags: [{ field: 'start_local', reason: 'time-assumed' }, { field: 'end_local', reason: 'time-assumed' }],
+  },
+};
+
+function harness({ answers = GOOD, probe = async () => ({ ok: true }), timeoutMs } = {}) {
+  const lines = [];
+  const seen = [];
+  const extract = async (email) => {
+    const c = CASES.find((x) => x.email === email);
+    seen.push(c.name);
+    const a = answers[c.name];
+    return typeof a === 'function' ? a() : a;
+  };
+  return { lines, seen, run: () => runSmoke({ extract, probe, log: (l) => lines.push(l), timeoutMs, model: 'test-model' }) };
+}
+
+describe('trip-model-smoke: judging an answer', () => {
+  it('two made-up emails: a flight with codes, terminal and seat, and a hotel with dates only', () => {
+    expect(CASES.map((c) => c.name)).toEqual(['flight', 'hotel']);
+    expect(flightCase.email.text).toMatch(/\(LHR\)/);
+    expect(flightCase.email.text).toMatch(/Terminal 5/);
+    expect(flightCase.email.text).toMatch(/Seat/);
+    expect(hotelCase.email.text).not.toMatch(/\d{1,2}:\d{2}/);
+  });
+
+  it('a right answer misses nothing (reference compared without case, spaces or dashes)', () => {
+    expect(missingFields(flightCase, GOOD.flight)).toEqual([]);
+    expect(missingFields(hotelCase, GOOD.hotel)).toEqual([]);
+  });
+
+  it('names each wrong field, never its value', () => {
+    const wrong = { method: 'model', booking: { type: 'flight', reference: 'NOPE', start_local: '2027-03-15T09:40', details: { departure_airport: 'LGW' } }, flags: [] };
+    expect(missingFields(flightCase, wrong)).toEqual(['reference', 'start_local', 'departure_airport', 'arrival_airport']);
+  });
+
+  it('the hotel: the type, the assumed 15:00 and 11:00, and both time-assumed flags', () => {
+    const wrong = { method: 'model', booking: { type: 'other', reference: 'HV58213', start_local: '2027-03-15T09:00', end_local: '2027-03-18T18:00' }, flags: [] };
+    expect(missingFields(hotelCase, wrong)).toEqual(['type', 'start_local', 'end_local', 'flags']);
+  });
+
+  it('a plain draft (the model gave nothing usable) is a miss on method', () => {
+    expect(missingFields(flightCase, { method: 'none', booking: { type: 'other' }, flags: [] })).toEqual(['method']);
+  });
+});
+
+describe('trip-model-smoke: lines and exit code', () => {
+  it('all pass → one ok line per email and exit 0', async () => {
+    const h = harness();
+    expect(await h.run()).toBe(0);
+    expect(h.lines[0]).toBe('[trip-model-smoke] model=test-model');
+    expect(h.lines[1]).toMatch(/^\[trip-model-smoke\] flight ok ms=\d+$/);
+    expect(h.lines[2]).toMatch(/^\[trip-model-smoke\] hotel ok ms=\d+$/);
+    expect(h.lines.at(-1)).toBe('[trip-model-smoke] status=ok passed=2 total=2');
+  });
+
+  it('a miss → its field names, the other email still runs, exit 1', async () => {
+    const h = harness({ answers: { ...GOOD, flight: { ...GOOD.flight, booking: { ...GOOD.flight.booking, reference: 'X9' } } } });
+    expect(await h.run()).toBe(1);
+    expect(h.seen).toEqual(['flight', 'hotel']);
+    expect(h.lines[1]).toMatch(/^\[trip-model-smoke\] flight miss ms=\d+ missing=reference$/);
+    expect(h.lines.at(-1)).toBe('[trip-model-smoke] status=miss passed=1 total=2');
+    expect(h.lines.join('\n')).not.toMatch(/X9|QZ7K4M/i);
+  });
+
+  it('an extractor that throws or runs past the timeout is a miss, not a crash', async () => {
+    const h = harness({ timeoutMs: 20, answers: { flight: () => { throw new Error('boom QZ7K4M'); }, hotel: () => new Promise(() => {}) } });
+    expect(await h.run()).toBe(1);
+    expect(h.lines[1]).toMatch(/flight miss ms=\d+ missing=error$/);
+    expect(h.lines[2]).toMatch(/hotel miss ms=\d+ missing=timeout$/);
+    expect(h.lines.join('\n')).not.toMatch(/boom|QZ7K4M/);
+  });
+
+  it('Ollama unreachable or the model not there → exit 2 and no email is tried', async () => {
+    for (const reason of ['unreachable', 'model-missing']) {
+      const h = harness({ probe: async () => ({ ok: false, reason }) });
+      expect(await h.run()).toBe(2);
+      expect(h.seen).toEqual([]);
+      expect(h.lines.at(-1)).toBe(`[trip-model-smoke] status=unavailable reason=${reason}`);
+    }
+  });
+});
