@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # test-deploy-seed.sh — seeding dev from the deploy (--seed), and seeding without duplicates;
-# also the public pages check's status line (#672, #726), the other deploy-lib-tests.sh step that needs only bash
+# also the public pages check's status line (#672, #726) and the Trips model
+# smoke check's (#731), the other deploy-lib-tests.sh steps that need only bash
 #
 # Runs the real deploy.sh argument checks, run_dev_seed, seed-dev-data.sh and
 # check_public_page_js. `docker compose` is a stub: nothing is deployed and no
@@ -117,6 +118,42 @@ assert "an error outside any test is counted, so a failed step never shows only 
 
 PW_OUT='Error: Cannot find module @playwright/test' PW_RC=1 pages
 assert "no Playwright summary: failed, with the counts marked unknown" '[[ "$OUT" == *"status=failed tests=0 passed=0 failed=0 skipped=0 pages=0 pages_failed=0 reason=no-playwright-summary"* ]]'
+
+echo "── check_trip_model_smoke: dev only, warning only (#731)"
+# docker is a fake on PATH (the step runs it under timeout, so a function won't
+# do): it records its arguments and prints SMOKE_OUT, exiting SMOKE_RC.
+mkdir -p "$WORK/bin"
+cat > "$WORK/bin/docker" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > "$SMOKE_ARGS"
+printf '%b\n' "$SMOKE_OUT"
+exit "${SMOKE_RC:-0}"
+FAKE
+chmod +x "$WORK/bin/docker"
+eval "$(grep -E '^_kv_str\(\)' "$ROOT/scripts/deploy/deploy-lib.sh")"
+_log_cmd() { cat >> "$LOG_FILE"; }
+export -f _kv_str _log_cmd
+export SMOKE_ARGS="$WORK/smoke-args" COMPOSE_FILE=docker-compose.yml
+smoke() { : > "$LOG_FILE"; rm -f "$SMOKE_ARGS"; OUT=$(PATH="$WORK/bin:$PATH" bash -c 'set -euo pipefail; source "$1"; check_trip_model_smoke backend; echo "RC=$?"' _ "$ROOT/scripts/deploy/deploy-lib-tests.sh" 2>&1); }
+
+SMOKE_OUT='[trip-model-smoke] model=m\n[trip-model-smoke] flight ok ms=9\n[trip-model-smoke] hotel ok ms=7\n[trip-model-smoke] status=ok passed=2 total=2' SMOKE_RC=0 DEPLOY_ENV=prod smoke
+assert "prod: not run, no line" '[ ! -e "$SMOKE_ARGS" ] && [[ "$OUT" != *trip-model-smoke* ]] && [[ "$OUT" == *"RC=0"* ]]'
+
+SMOKE_OUT='[trip-model-smoke] model=m\n[trip-model-smoke] flight ok ms=9\n[trip-model-smoke] hotel ok ms=7\n[trip-model-smoke] status=ok passed=2 total=2' SMOKE_RC=0 DEPLOY_ENV=dev smoke
+assert "dev: runs the script in the backend container" '[ "$(cat "$SMOKE_ARGS")" = "compose -f docker-compose.yml exec -T backend node scripts/tests/trip-model-smoke.js" ]'
+assert "a pass reports ok with its counts, no warning, and its lines go to the deploy log" '[[ "$OUT" == *"STATUS trip-model-smoke engine=ollama status=ok passed=2 total=2"* ]] && [[ "$OUT" != *WARN* ]] && grep -q "hotel ok" "$LOG_FILE"'
+
+SMOKE_OUT='[trip-model-smoke] model=m\n[trip-model-smoke] flight ok ms=9\n[trip-model-smoke] hotel miss ms=7 missing=end_local,flags\n[trip-model-smoke] status=miss passed=1 total=2' SMOKE_RC=1 DEPLOY_ENV=dev smoke
+assert "a miss warns with the field names, and the step still returns 0" '[[ "$OUT" == *"STATUS trip-model-smoke engine=ollama status=warn passed=1 total=2"* ]] && [[ "$OUT" == *"WARN Trips model smoke check: the local model misread a test email (hotel:end_local,flags)"* ]] && [[ "$OUT" == *"RC=0"* ]]'
+
+SMOKE_OUT='[trip-model-smoke] model=m\n[trip-model-smoke] status=unavailable reason=unreachable' SMOKE_RC=2 DEPLOY_ENV=dev smoke
+assert "Ollama unreachable: skipped with the reason, a warning, still 0" '[[ "$OUT" == *"STATUS trip-model-smoke engine=ollama status=skipped reason=unreachable"* ]] && [[ "$OUT" == *"WARN Trips model smoke check not run: Ollama unreachable"* ]] && [[ "$OUT" == *"RC=0"* ]]'
+
+SMOKE_OUT='' SMOKE_RC=124 DEPLOY_ENV=dev smoke
+assert "a hung exec (timeout) warns as a timeout" '[[ "$OUT" == *"status=warn passed=0 total=2 reason=timeout"* ]] && [[ "$OUT" == *"RC=0"* ]]'
+
+SMOKE_OUT='x' SMOKE_RC=0 DEPLOY_ENV=dev SKIP_VITEST=1 smoke
+assert "--skip-vitest leaves it out, said so" '[ ! -e "$SMOKE_ARGS" ] && [[ "$OUT" == *"STATUS trip-model-smoke engine=ollama status=skipped reason=skip-flag"* ]]'
 
 echo
 test_summary

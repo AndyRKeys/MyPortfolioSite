@@ -127,7 +127,45 @@ run_post_deploy_tests() {
     if [ "$RUN_ADMIN_E2E"    = "1" ]; then check_admin_e2e; fi
   fi
 
+  check_trip_model_smoke "$1"
   test_csp_reporting
+}
+
+# check_trip_model_smoke <backend_service>
+# Dev only, warning only (#731): the local model reads two made-up booking
+# emails through the real extractBooking (backend/scripts/tests/trip-model-smoke.js).
+# Its lines go to the deploy log; one [deploy:trip-model-smoke] line goes to the
+# report, and a miss or an unreachable Ollama adds a warning. Never rolls back,
+# never fails the deploy. Left out with --skip-vitest. Always returns 0.
+check_trip_model_smoke() {
+  if [ "${DEPLOY_ENV:-}" != "dev" ]; then return 0; fi
+  if [ "${SKIP_VITEST:-0}" = "1" ]; then
+    dstatus trip-model-smoke engine=ollama status=skipped reason=skip-flag
+    return 0
+  fi
+  dsection "Trips model smoke check — the local model reads two test emails (warning only)"
+
+  local out rc sline passed total reason misses
+  # 90 s an email inside the script; 240 s here in case the exec itself hangs
+  if out=$(timeout 240 docker compose -f "$COMPOSE_FILE" exec -T "$1" node scripts/tests/trip-model-smoke.js 2>&1); then rc=0; else rc=$?; fi
+  printf '%s\n' "$out" | _log_cmd
+  sline=$(printf '%s\n' "$out" | grep -E '^\[trip-model-smoke\] status=' | tail -1 || true)
+  passed=$(_kv_num "$sline" passed); total=$(_kv_num "$sline" total); reason=$(_kv_str "$sline" reason)
+  case "$rc" in
+    0)
+      dstatus trip-model-smoke engine=ollama status=ok passed="${passed:-0}" total="${total:-0}"
+      dok "Trips model smoke check passed — ${passed:-0}/${total:-0} test emails read right ✓" ;;
+    2)
+      dstatus trip-model-smoke engine=ollama status=skipped reason="${reason:-unavailable}"
+      dwarn "Trips model smoke check not run: Ollama ${reason:-unavailable} (see RUNBOOK §16). Emailed bookings become plain drafts until it is back" ;;
+    *)
+      # field names only: the script never prints a value
+      misses=$(printf '%s\n' "$out" | sed -n 's/^\[trip-model-smoke\] \([a-z]*\) miss .*missing=\([^ ]*\).*/\1:\2/p' | paste -sd ' ' -)
+      if [ "$rc" -eq 124 ]; then reason='timeout'; fi
+      dstatus trip-model-smoke engine=ollama status=warn passed="${passed:-0}" total="${total:-2}" ${reason:+reason=$reason}
+      dwarn "Trips model smoke check: the local model misread a test email (${misses:-${reason:-exit $rc}}). The deploy stands; see RUNBOOK §16" ;;
+  esac
+  return 0
 }
 
 test_error_logger_all_pages() {
