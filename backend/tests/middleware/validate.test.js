@@ -20,6 +20,7 @@ import {
   ReviewFlagsSchema,
   UpdateBookingSchema,
   REVIEW_REASONS,
+  flagFitsType,
 } from '../../middleware/validate.js';
 
 // Helper: run validate() middleware synchronously against a mock req.body
@@ -269,7 +270,11 @@ describe('review flags (#731, migration 014)', () => {
     ['an extra key', [{ field: 'title', reason: 'dropped', note: 'x' }]],
     ['a field over 64 characters', [{ field: 'x'.repeat(65), reason: 'dropped' }]],
     ['an empty field', [{ field: ' ', reason: 'dropped' }]],
-    ['more than 40 flags', Array.from({ length: 41 }, (_, i) => ({ field: `f${i}`, reason: 'dropped' }))],
+    ['more than 40 flags', Array.from({ length: 41 }, (_, i) => ({ field: i % 2 ? 'title' : 'notes', reason: REVIEW_REASONS[i % 9] }))],
+    // the page can mark only its own fields: a flag it can't show is never stored
+    ['a field the page has no box for', [{ field: 'colour', reason: 'dropped' }]],
+    ['the bare details object', [{ field: 'details', reason: 'dropped' }]],
+    ['an unknown details key', [{ field: 'details.colour', reason: 'dropped' }]],
     ['not a list', { field: 'title', reason: 'dropped' }],
   ])('refuses %s', (_name, flags) => {
     expect(ReviewFlagsSchema.safeParse(flags).success).toBe(false);
@@ -279,5 +284,18 @@ describe('review flags (#731, migration 014)', () => {
     expect(UpdateBookingSchema.parse({ clear_flags: ['title', '*'] })).toEqual({ clear_flags: ['title', '*'] });
     expect(UpdateBookingSchema.parse({ notes: 'x', review_flags: [{ field: 'title', reason: 'dropped' }] })).toEqual({ notes: 'x' });
     expect(UpdateBookingSchema.safeParse({ clear_flags: 'title' }).success).toBe(false);
+    expect(UpdateBookingSchema.safeParse({ clear_flags: [] }).success).toBe(false);
+  });
+
+  it('time-unknown is a known reason', () => {
+    expect(REVIEW_REASONS).toContain('time-unknown');
+  });
+
+  it('flagFitsType: a details flag fits only a type with that key', () => {
+    expect(flagFitsType('details.seat', 'flight')).toBe(true);
+    expect(flagFitsType('details.seat', 'stay')).toBe(false);
+    expect(flagFitsType('details.room_type', 'stay')).toBe(true);
+    expect(flagFitsType('start_tz', 'other')).toBe(true);
+    expect(flagFitsType('details', 'flight')).toBe(false);
   });
 });

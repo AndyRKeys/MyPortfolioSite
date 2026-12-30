@@ -30,7 +30,7 @@
 import { logger } from './logger.js';
 import { isValidZone, zoneOffsetMs, localInstant } from './tripTime.js';
 import { airportCode, lookupAirport, zoneForCity, zoneForCountry, countryCode } from './airports.js';
-import { CreateBookingSchema, REVIEW_FLAGS_MAX } from '../middleware/validate.js';
+import { CreateBookingSchema, REVIEW_FLAGS_MAX, flagFitsType } from '../middleware/validate.js';
 
 const LOG = '[trips/mail] extract —';
 const OLLAMA_TIMEOUT_MS = 60_000;
@@ -719,16 +719,19 @@ function reviewFlags({ booking, zones, assumed, titleFrom, airportsIgnored, drop
     if (assumed.includes(end)) flags.push({ field: `${end}_local`, reason: 'time-assumed' });
   }
   for (const leg of airportsIgnored) flags.push({ field: `details.${LEG_KEYS[leg]}`, reason: 'code-unprinted' });
-  // details.? is a key not safe to name: no field on the page to mark
-  for (const field of dropped) if (field !== 'details.?') flags.push({ field, reason: 'dropped' });
-  return uniqueFlags(flags);
+  for (const field of dropped) flags.push({ field, reason: 'dropped' });
+  // Only fields the form can mark for this type: never the bare details
+  // object (a reply whose details weren't an object), details.? (a key not
+  // safe to name) or a key the type lacks
+  return uniqueFlags(flags.filter((f) => flagFitsType(f.field, booking.type)));
 }
 
-// The plain draft's flags: its title (the subject, or the default) and its
-// placeholder zone. Exported for the mail check, which also files a plain
-// draft when the database refuses a booking.
+// The plain draft's flags: its title (the subject, or the default), its start
+// (when the email arrived, not a booked time) and its placeholder zone.
+// Exported for the mail check, which also files a plain draft when the
+// database refuses a booking.
 export function noneFlags(booking) {
-  return [titleFlag(booking.title), { field: 'start_tz', reason: 'zone-fallback' }];
+  return [titleFlag(booking.title), { field: 'start_local', reason: 'time-unknown' }, { field: 'start_tz', reason: 'zone-fallback' }];
 }
 
 // A details key safe to name in a log line

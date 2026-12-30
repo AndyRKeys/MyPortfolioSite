@@ -7,7 +7,7 @@
  */
 import { pool } from '../db/pool.js';
 import { ukDate } from './ukDate.js';
-import { ReviewFlagsSchema } from '../middleware/validate.js';
+import { ReviewFlagsSchema, flagFitsType } from '../middleware/validate.js';
 
 // ── Errors
 
@@ -141,9 +141,11 @@ const END_BEFORE_START = "The end can't be before the start";
 // ── Review flags (migration 014)
 
 // Validated flags as stored: null when there are none. Throws on an unknown
-// reason or a bad shape (a bug in the mail check, never a client's input).
-function storedFlags(flags) {
-  const parsed = ReviewFlagsSchema.parse(flags ?? []);
+// field or reason, or a bad shape (a bug in the mail check, never a client's
+// input). A details flag for a key the booking's type lacks is left out: the
+// form couldn't show it, so it would be counted but never cleared.
+function storedFlags(flags, type) {
+  const parsed = ReviewFlagsSchema.parse(flags ?? []).filter((f) => flagFitsType(f.field, type));
   return parsed.length ? JSON.stringify(parsed) : null;
 }
 
@@ -166,12 +168,15 @@ function fieldChanged(field, before, after) {
 }
 
 // The flags left after an edit: a field whose value changed loses its flags,
-// and so does each field named in clearFlags (['*']: every field). before and
-// after are full column sets (lockBooking's row, merged with the changes).
+// and so does each field named in clearFlags (['*']: every field), and each
+// details flag the new type has no box for. before and after are full column
+// sets (lockBooking's row, merged with the changes).
 export function flagsAfterEdit(flags, before, after, clearFlags = []) {
   if (clearFlags.includes('*')) return [];
   const cleared = new Set(clearFlags);
-  return (Array.isArray(flags) ? flags : []).filter((f) => !cleared.has(f.field) && !fieldChanged(f.field, before, after));
+  const type = after.type ?? before.type;
+  return (Array.isArray(flags) ? flags : []).filter((f) =>
+    !cleared.has(f.field) && !fieldChanged(f.field, before, after) && flagFitsType(f.field, type));
 }
 
 // Inserts one booking inside the caller's transaction; returns its id. body is
@@ -184,7 +189,7 @@ export async function insertBooking(client, tripId, body, {
 } = {}) {
   if (tripId === null && status !== 'draft') throw new TripRequestError(400, 'A confirmed booking must be on a trip');
   const c = { ...placeColumns('start', null), ...placeColumns('end', null), ...bookingColumns(body) };
-  const flags = source === 'email' ? storedFlags(reviewFlags) : null;
+  const flags = source === 'email' ? storedFlags(reviewFlags, c.type) : null;
   const { rows } = await client.query(
     `INSERT INTO trip_bookings (trip_id, type, status, title, provider, reference, start_local, start_tz, end_local, end_tz,
        start_place_name, start_address, start_lat, start_lng, end_place_name, end_address, end_lat, end_lng,

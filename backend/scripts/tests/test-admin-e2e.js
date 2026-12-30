@@ -19,7 +19,7 @@
  *                 dev, one Trips mail check with the test mail source files
  *                 an emailed draft, which is then accepted (I20 j), and an
  *                 unfiled one, opened with Check, its review flag shown and
- *                 cleared with Looks right, and fixed (I20 k); the
+ *                 cleared with Looks right (the badge goes on Cancel), and fixed (I20 k); the
  *                 Forwarded emails log, Read again and Check now (I20 l).
  *
  * Auth: mints a short-lived admin JWT from JWT_SECRET and injects it into
@@ -3601,6 +3601,15 @@ try {
         clearRes.status() === 200 && JSON.stringify(clearBody) === JSON.stringify({ clear_flags: ['start_tz'] })
           && Array.isArray(flagsAfter) && flagsAfter.length === 0,
         JSON.stringify({ status: clearRes.status(), body: clearBody, flags: flagsAfter }));
+      // Cancel after Looks right: the drafts list redraws with no badge, then Check opens it again
+      await mailPage.$$eval(`${formSel} button.btn-secondary`, (buttons) => buttons.find((b) => b.textContent === 'Cancel').click());
+      await mailPage.waitForFunction(() => !document.querySelector('#draft-list .trip-editor'), { timeout: 5000 });
+      const badgeAfter = await mailPage.evaluate((t) => [...document.querySelectorAll('#draft-list .trip-draft')]
+        .find((row) => row.querySelector('.trip-booking-title')?.textContent === t)?.querySelector('.trip-flag-badge')?.textContent ?? 'no row', UNFILED_EVENT);
+      interact('Trips mail I20 (k) — after Looks right and Cancel the drafts list shows no "to check" badge', badgeAfter === '',
+        JSON.stringify(badgeAfter));
+      await mailPage.click(`#draft-list button[aria-label="Check ${UNFILED_EVENT}"]`);
+      await mailPage.waitForSelector(`${formSel} button[type=submit]`, { timeout: 5000 });
       await mailPage.$eval(`${formSel} [name="title"]`, (input, v) => {
         input.value = v;
         input.dispatchEvent(new Event('input', { bubbles: true }));

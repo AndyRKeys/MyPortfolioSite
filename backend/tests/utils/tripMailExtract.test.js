@@ -780,9 +780,17 @@ describe('review flags', () => {
   it('the plain draft when nothing could be read: its title and placeholder zone', async () => {
     const none = await extractBooking({ subject: 'Fwd: something', text: 'x' }, { ollama: async () => 'no' });
     expect(none.method).toBe('none');
-    expect(none.flags).toEqual([flag('title', 'title-subject'), flag('start_tz', 'zone-fallback')]);
+    expect(none.flags).toEqual([flag('title', 'title-subject'), flag('start_local', 'time-unknown'), flag('start_tz', 'zone-fallback')]);
     const untitled = await extractBooking({ subject: '', text: 'x' }, { ollama: async () => 'no' });
-    expect(untitled.flags).toEqual([flag('title', 'title-default'), flag('start_tz', 'zone-fallback')]);
+    expect(untitled.flags).toEqual([flag('title', 'title-default'), flag('start_local', 'time-unknown'), flag('start_tz', 'zone-fallback')]);
+  });
+
+  it('a details value that is not an object is dropped with no flag: the page has no box for it', async () => {
+    const { booking, flags } = await run({ ...ACTIVITY, type: 'flight', start_place: { city: 'Bangkok', country: 'TH' },
+      end_tz: 'Asia/Bangkok', details: 'seat 12A' });
+    expect(booking).not.toHaveProperty('details');
+    expect(flags.map((f) => f.field)).not.toContain('details');
+    expect(flags).toEqual([flag('end_tz', 'zone-model')]);
   });
 
   it('logs stay markers only: no flag list in the extract line', async () => {

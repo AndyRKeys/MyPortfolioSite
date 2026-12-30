@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     dayLabel, dateRangeText, zoneLabel, placePoint, directionsLinks, tripCountText, bookingCountText, deleteTripQuestion,
-    mailCheckText, mailOutcome, mailReasonText, mailReceivedText, flagText, flagsByField, flagSummaryText, flagBadgeText,
+    mailCheckText, mailOutcome, mailReasonText, mailReceivedText, flagText, flagsByField, flagSummaryText, flagBadgeText, zoneKey,
 } from '../../resources/js/admin/trips/format.js';
 import { groupByLocalDay } from '../../resources/js/admin/trips/timeline.js';
 
@@ -103,6 +103,7 @@ test('review flags: reason texts, grouped by field, summary and badge counts (#7
     assert.equal(flagText('zone-fallback'), 'Time zone not found: check the times');
     assert.equal(flagText('dropped'), "Couldn't read this: please fill it in");
     assert.equal(flagText('from-the-future'), 'Check this');
+    assert.equal(flagText('time-unknown'), 'No time found: this is when the email arrived');
     const flags = [
         { field: 'start_tz', reason: 'zone-country' }, { field: 'title', reason: 'title-subject' },
         { field: 'start_tz', reason: 'zone-model' }, { field: 'start_tz', reason: 'zone-country' },
@@ -115,4 +116,13 @@ test('review flags: reason texts, grouped by field, summary and badge counts (#7
     assert.equal(flagBadgeText({ review_flags: flags }), '2 to check');
     assert.equal(flagBadgeText({ review_flags: [] }), '');
     assert.equal(flagBadgeText({}), '');
+});
+
+test('zoneKey: one zone in any spelling compares equal, as the server stores it (#731)', () => {
+    assert.equal(zoneKey(' europe/london '), zoneKey('Europe/London'));
+    assert.equal(zoneKey('Asia/Saigon'), zoneKey('Asia/Ho_Chi_Minh'));
+    assert.notEqual(zoneKey('Europe/London'), zoneKey('Europe/Paris'));
+    // not a zone: compared as typed, so a change still shows
+    assert.equal(zoneKey(' Not/AZone '), 'Not/AZone');
+    assert.equal(zoneKey(''), '');
 });

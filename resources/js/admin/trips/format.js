@@ -64,6 +64,19 @@ export function browserZone() {
     }
 }
 
+// A zone as one key whatever its spelling ('europe/london', 'Asia/Saigon'),
+// like the server's canonicalZone (tripTime.js), so retyping the same zone is
+// not an edit. Not a zone: the trimmed text, so any change still counts.
+export function zoneKey(zone) {
+    const text = String(zone ?? '').trim();
+    if (!text) return '';
+    try {
+        return new Intl.DateTimeFormat('en-GB', { timeZone: text }).resolvedOptions().timeZone;
+    } catch {
+        return text;
+    }
+}
+
 // ── Places
 
 const isCoord = v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
@@ -152,6 +165,7 @@ const FLAG_TEXT = {
     'zone-model':     'Time zone guessed: check it',
     'zone-offset':    'Time zone from the UTC offset: check it',
     'time-assumed':   'Assumed: the email gave a date only',
+    'time-unknown':   'No time found: this is when the email arrived',
     'title-subject':  'Taken from the email subject',
     'title-default':  'No title found',
     'code-unprinted': 'Airport code not printed in the email: not used',

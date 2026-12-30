@@ -5,7 +5,7 @@
 import { el } from '../../utils/dom.js';
 import { NOMINATIM_URL } from '../../config.js';
 import { tripsApi, showError } from './api.js';
-import { BOOKING_TYPES, browserZone, flagSummaryText, flagText, flagsByField, placePoint, typeInfo } from './format.js';
+import { BOOKING_TYPES, browserZone, flagSummaryText, flagText, flagsByField, placePoint, typeInfo, zoneKey } from './format.js';
 
 const ZONE_LIST_ID = 'trip-zones';
 const SEARCH_RESULTS = 5;
@@ -392,6 +392,8 @@ export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 
         flags = buildFlagMarks(booking.review_flags, looksRight);
         form.append(flags.summary);
         const text = input => () => input.value.trim();
+        // a zone retyped in another case or spelling is the same zone: no edit, mark stays
+        const zone = input => () => zoneKey(input.value);
         const marks = {
             title: [labels.title, title, 'Title'], provider: [labels.provider, provider, 'Provider'],
             reference: [labels.reference, reference, 'Booking reference'], notes: [labels.notes, notes, 'Notes'],
@@ -399,7 +401,8 @@ export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 
             end_local: [labels.end, end, () => captions.end.textContent], end_tz: [labels.endTz, endTz, () => captions.endTz.textContent],
         };
         for (const [fieldKey, [box, input, name]] of Object.entries(marks)) {
-            flags.mark(fieldKey, { box, inputs: [input], name: typeof name === 'function' ? name() : name, value: text(input) });
+            const value = fieldKey.endsWith('_tz') ? zone(input) : text(input);
+            flags.mark(fieldKey, { box, inputs: [input], name: typeof name === 'function' ? name() : name, value });
         }
         for (const [fieldKey, place] of [['start_place', startPlace], ['end_place', endPlace]]) {
             flags.mark(fieldKey, { box: place.root, inputs: place.inputs, name: place.root.querySelector('legend').textContent,

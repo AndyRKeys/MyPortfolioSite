@@ -399,6 +399,7 @@ export const REVIEW_REASONS = [
   'zone-model',     // the zone is the model's own guess
   'zone-offset',    // the zone came from a UTC offset printed with the time
   'time-assumed',   // the email gave a date only
+  'time-unknown',   // no time found: the start is when the email arrived
   'title-subject',  // the title came from the email subject
   'title-default',  // a default title was used
   'code-unprinted', // the model's airport code isn't printed in the email: not used
@@ -407,14 +408,30 @@ export const REVIEW_REASONS = [
 export const REVIEW_FLAGS_MAX = 40;
 const reviewField = z.string('Must be a field name').trim().min(1, 'Must be a field name').max(64, 'Must be 64 characters or fewer');
 
-// [{ field, reason }], known reasons only, deduplicated by field and reason
-export const ReviewFlagsSchema = z.array(z.strictObject({ field: reviewField, reason: z.enum(REVIEW_REASONS) }))
+// The fields the booking form can mark: a flag on anything else (the bare
+// details object, an unknown key) could be counted but never shown or cleared
+const REVIEW_FIELDS = new Set(['title', 'provider', 'reference', 'notes', 'start_local', 'start_tz', 'end_local', 'end_tz',
+  'start_place', 'end_place', ...Object.keys(anyBookingDetails.shape).map(key => `details.${key}`)]);
+
+// Whether the form can mark this field on a booking of this type: a details
+// key only on a type that has it (details.seat on a flight, not a stay)
+export function flagFitsType(field, type) {
+  if (!REVIEW_FIELDS.has(field)) return false;
+  if (!field.startsWith('details.')) return true;
+  return Object.hasOwn(BookingDetailsSchemas[type]?.shape ?? {}, field.slice('details.'.length));
+}
+
+// [{ field, reason }], known fields and reasons only, deduplicated by field and reason
+export const ReviewFlagsSchema = z.array(z.strictObject({
+  field: reviewField.refine(field => REVIEW_FIELDS.has(field), 'Must be a field the booking form shows'),
+  reason: z.enum(REVIEW_REASONS),
+}))
   .max(REVIEW_FLAGS_MAX, `At most ${REVIEW_FLAGS_MAX} flags`)
   .transform(flags => flags.filter((f, i) => flags.findIndex(g => g.field === f.field && g.reason === f.reason) === i));
 
 // clear_flags: the fields whose flags go without changing their value ("Looks right"), or ['*'] for all
 const clearFlags = z.array(reviewField, 'Must be a list of field names')
-  .max(REVIEW_FLAGS_MAX, `At most ${REVIEW_FLAGS_MAX} fields`).optional();
+  .min(1, 'Name at least one field').max(REVIEW_FLAGS_MAX, `At most ${REVIEW_FLAGS_MAX} fields`).optional();
 
 export const UpdateBookingSchema = bookingFields.partial()
   .extend({ trip_id: z.guid('Must be a trip id').nullable().optional(), clear_flags: clearFlags })

@@ -507,6 +507,10 @@ describe('/trips API', () => {
       .rejects.toThrow();
     const none = await addFlaggedDraft(null, []);
     expect(await storedFlags(none)).toBeNull();
+    // a details flag for a key the booking's type doesn't have is never stored: the page couldn't show it
+    const stay = await insertBooking(pool, null, { ...DRAFT, type: 'stay', details: {} },
+      { status: 'draft', source: 'email', reviewFlags: [{ field: 'details.seat', reason: 'dropped' }, { field: 'title', reason: 'title-subject' }] });
+    expect(await storedFlags(stay)).toEqual([{ field: 'title', reason: 'title-subject' }]);
   });
 
   it('reads include review_flags: the drafts list, the trip and one booking ([] when none)', async () => {
@@ -539,6 +543,12 @@ describe('/trips API', () => {
     expect(await storedFlags(draft)).toBeNull();
   });
 
+  it('a new type drops the details flags it has no box for, so the badge never counts what the form can\'t show', async () => {
+    const draft = await addFlaggedDraft(null, [{ field: 'details.seat', reason: 'dropped' }, { field: 'start_tz', reason: 'zone-fallback' }]);
+    const b = (await api('patch', `/trips/bookings/${draft}`).send({ type: 'stay' }).expect(200)).body;
+    expect(b.review_flags).toEqual([{ field: 'start_tz', reason: 'zone-fallback' }]);
+  });
+
   it('clear_flags clears one field\'s flags, or all with *, without changing a value', async () => {
     const draft = await addFlaggedDraft(null, [...FLAGS, { field: 'start_tz', reason: 'zone-country' }]);
     let b = (await api('patch', `/trips/bookings/${draft}`).send({ clear_flags: ['start_tz'] }).expect(200)).body;
@@ -558,7 +568,7 @@ describe('/trips API', () => {
     const draft = await addFlaggedDraft(null, FLAGS.slice(0, 1));
     const b = (await api('patch', `/trips/bookings/${draft}`).send({ review_flags: FLAGS, notes: 'x' }).expect(200)).body;
     expect(b.review_flags).toEqual(FLAGS.slice(0, 1));
-    for (const bad of [['x'.repeat(65)], 'title', [{ field: 'title' }], Array(41).fill('title')]) {
+    for (const bad of [['x'.repeat(65)], 'title', [{ field: 'title' }], Array(41).fill('title'), []]) {
       expect((await api('patch', `/trips/bookings/${draft}`).send({ clear_flags: bad })).status).toBe(400);
     }
   });

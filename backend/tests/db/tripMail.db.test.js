@@ -184,7 +184,7 @@ describe('unreadable and duplicate emails', () => {
     const [b] = await bookings();
     expect(b).toMatchObject({ type: 'other', status: 'draft', title: SUBJECT, source: 'email' });
     expect((await mailLog())[0]).toMatchObject({ outcome: 'unreadable', booking_id: b.id });
-    expect(await storedFlags()).toEqual([[{ field: 'title', reason: 'title-subject' }, { field: 'start_tz', reason: 'zone-fallback' }]]);
+    expect(await storedFlags()).toEqual([[{ field: 'title', reason: 'title-subject' }, { field: 'start_local', reason: 'time-unknown' }, { field: 'start_tz', reason: 'zone-fallback' }]]);
     // The subject (which can carry a booking reference) stays off the lock screen
     expect(send.mock.calls[0][0]).toMatchObject({ title: 'Booking to check', body: 'Forwarded booking, 28 Feb' });
     expect(JSON.stringify(send.mock.calls[0][0])).not.toContain(SUBJECT);
@@ -246,7 +246,7 @@ describe('unreadable and duplicate emails', () => {
     expect(r).toMatchObject({ result: 'ok', unreadable: 1 });
     expect((await bookings())[0]).toMatchObject({ type: 'other', title: SUBJECT });
     expect((await mailLog())[0]).toMatchObject({ outcome: 'unreadable', reason: 'insert-refused' });
-    expect(await storedFlags()).toEqual([[{ field: 'title', reason: 'title-subject' }, { field: 'start_tz', reason: 'zone-fallback' }]]);
+    expect(await storedFlags()).toEqual([[{ field: 'title', reason: 'title-subject' }, { field: 'start_local', reason: 'time-unknown' }, { field: 'start_tz', reason: 'zone-fallback' }]]);
   });
 
   it('a model reply that ends before it starts loses only its end, and is imported', async () => {
