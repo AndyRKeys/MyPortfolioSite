@@ -28,8 +28,11 @@
  *               followed by an upper-case word (To: JOE BLOGGS is a name).
  * A bare code with no pattern is not used. Words that are also codes
  * (CODE_STOPLIST: THE, PAY, MON, GMT, MRS…) count only in brackets, with a
- * terminal or beside an arrow; passenger types and currencies (NEVER_CODES:
- * ADT, INF, GBP, QAR…) never count.
+ * terminal or beside an arrow; passenger types, currencies and clock words
+ * that are minor airports (NEVER_CODES: ADT, INF, GBP, QAR, GMT, EST…) never
+ * count. A clock word straight after a time ('18:40 IST', '6:00 pm EST') is
+ * the time zone, never a code, even Istanbul (IST), Maastricht (MST) or
+ * Phuket (HKT), which count elsewhere ('Istanbul (IST)').
  *
  * The ends: the first pair, a bracketed or arrow pair before any dash or
  * 'to' pair (departure, arrival); else the first code labelled for each end,
@@ -54,8 +57,10 @@ export const CODE_STOPLIST = new Set([
   // fare families, cabins and other booking words that collide with the table
   'STD', 'FLX', 'PLS', 'BAS', 'LIT', 'GRP', 'PRM', 'YES', 'AGE', 'KID', 'SAV', 'CLS', 'FLY', 'PER', 'VIP', 'BOX',
   'FAR', 'CAB', 'GBR', 'UAE', 'ECO', 'BIZ',
-  // clocks, times, titles, totals and the like (review, PR #764)
-  'GMT', 'BST', 'CET', 'EST', 'AST', 'GST', 'MST', 'JST', 'WET', 'ETD', 'ETA', 'STA', 'ATD', 'ATA', 'MRS', 'DUE',
+  // clocks, times, titles, totals and the like (review, PR #764); the clock
+  // words that are minor airports are NEVER_CODES, and Istanbul (IST),
+  // Maastricht (MST) and Phuket (HKT) are kept as codes except after a time
+  'AST', 'GST', 'MST', 'HKT', 'ETD', 'ETA', 'STA', 'ATD', 'ATA', 'MRS', 'DUE',
   'TOT', 'AMT', 'INC', 'LTD', 'PDF', 'COM', 'ORG', 'FAQ', 'HRS', 'DAY', 'APT', 'TER', 'RES', 'SEG', 'BKG',
   'KGS',   // kilograms, but also Kos: '(KGS)' still counts
 ]);
@@ -66,7 +71,18 @@ const NEVER_CODES = new Set([
   'ADT', 'CHD', 'INF', 'PAX', 'PNR', 'TKT',
   'USD', 'EUR', 'GBP', 'AED', 'THB', 'VND', 'QAR', 'SAR', 'AUD', 'CAD', 'CHF', 'SGD', 'HKD', 'ZAR', 'CNY', 'BHD',
   'OMR', 'NOK', 'DKK', 'PLN', 'TRY', 'MYR', 'IDR', 'PHP', 'MXN', 'BRL', 'ARS', 'CLP',
+  // clock words that are only minor airports (round 5)
+  'GMT', 'BST', 'CET', 'EST', 'EDT', 'CST', 'PST', 'PDT', 'JST', 'WET', 'SGT', 'ICT',
 ]);
+
+// Clock words: straight after a time ('18:40 IST', '6:00 pm EST') they are
+// the time zone, never a code, whatever the pattern
+const CLOCK_WORDS = new Set([
+  'GMT', 'BST', 'CET', 'EST', 'EDT', 'CST', 'PST', 'PDT', 'JST', 'WET', 'SGT', 'ICT', 'IST', 'MST', 'HKT', 'AST', 'GST',
+  'UTC', 'MSK', 'WIB', 'PHT', 'KST', 'EET', 'AET',
+]);
+const AFTER_TIME_RE = /\d{1,2}[:.]\d{2}\s*(?:[ap]\.?m\.?)?\s*$/i;
+const clockAfterTime = (code, line, index) => CLOCK_WORDS.has(code) && AFTER_TIME_RE.test(line.slice(Math.max(0, index - 14), index));
 
 const W = String.raw`(?![\p{L}\p{N}])`;
 const TIME = String.raw`(?:\d{1,2}[:.]\d{2}\s*)?`;
@@ -110,18 +126,19 @@ function notAPartner(rest) {
 // The pair a code starts, as { to, rank } (rank 2: an arrow or a bracketed
 // code; 1: a dash or 'to'), or null. bracketed: the first code is in brackets.
 function pairFrom(code, after, bracketed) {
+  const clock = (to, end) => clockAfterTime(to, after, end - 3);
   const plain = !CODE_STOPLIST.has(code);
   const b = BRACKET_PAIR_RE.exec(after);
-  if (b && isCode(b[3]) && b[3] !== code) {
+  if (b && isCode(b[3]) && b[3] !== code && !clock(b[3], b[0].lastIndexOf(b[3]) + 3)) {
     // a code in the skipped text is fine only as part of a city name (ABU DHABI)
     const skipped = [...b[2].matchAll(TOKEN_RE)].some((t) => isPlainCode(t[0]) && !notAPartner(b[2].slice(t.index + 3)));
     const arrow = ARROW_ONLY_RE.test(b[1]);
     if (!skipped && (arrow || plain)) return { to: b[3], rank: 2, direct: !b[2].trim() };
   }
   const a = ARROW_PAIR_RE.exec(after);
-  if (a && isCode(a[1]) && a[1] !== code && !notAPartner(after.slice(a[0].length))) return { to: a[1], rank: 2, direct: true };
+  if (a && isCode(a[1]) && a[1] !== code && !clock(a[1], a[0].length) && !notAPartner(after.slice(a[0].length))) return { to: a[1], rank: 2, direct: true };
   const w = a ? null : WORD_PAIR_RE.exec(after);
-  if (w && plain && isPlainCode(w[1]) && w[1] !== code && !notAPartner(after.slice(w[0].length))) {
+  if (w && plain && isPlainCode(w[1]) && w[1] !== code && !clock(w[1], w[0].length) && !notAPartner(after.slice(w[0].length))) {
     return { to: w[1], rank: bracketed ? 2 : 1, direct: true };
   }
   return null;
@@ -157,7 +174,7 @@ function scan(text) {
       const code = m[0];
       const tail = pairTail === code;
       pairTail = null;
-      if (!isCode(code)) continue;
+      if (!isCode(code) || clockAfterTime(code, line, m.index)) continue;
       const plain = !CODE_STOPLIST.has(code);
       const before = line.slice(Math.max(0, m.index - BACK), m.index);
       const after = line.slice(m.index + 3, m.index + 3 + AHEAD);

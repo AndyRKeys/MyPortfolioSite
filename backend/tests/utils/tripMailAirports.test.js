@@ -101,7 +101,7 @@ describe('emailAirportCodes: labels and single codes', () => {
 
 describe('emailAirportCodes: the stoplist', () => {
   it('lists upper-case words that are also codes in the table', () => {
-    for (const word of ['THE', 'PAY', 'TAX', 'FEE', 'VAT', 'MAX', 'SEA', 'MON', 'JAN', 'GMT', 'ETD', 'MRS', 'DUE', 'PDF', 'KGS']) {
+    for (const word of ['THE', 'PAY', 'TAX', 'FEE', 'VAT', 'MAX', 'SEA', 'MON', 'JAN', 'GST', 'ETD', 'MRS', 'DUE', 'PDF', 'KGS']) {
       expect(CODE_STOPLIST.has(word)).toBe(true);
     }
     expect(lookupAirport('PAY')).not.toBeNull();   // the reason it is listed
@@ -151,7 +151,7 @@ describe('emailAirportCodes: the review\'s probes', () => {
     ['welcomeTo', 'Welcome to Emirates, MRS JANE DOE\nYour flight EK 5 departs 10:35', none],
     ['toJoe', 'To: JOE BLOGGS\nFrom: ANN SMITH', none],
     ['etd', 'Departure ETD 10:35 Thu\nArrival ETA 18:40', none],
-    ['tz', 'Departs 10:35 GMT London Heathrow\nArrives 18:40 IST Istanbul', { start: null, end: 'IST' }],   // IST is Istanbul's code
+    ['tz', 'Departs 10:35 GMT London Heathrow\nArrives 18:40 IST Istanbul', none],   // IST after a time is the clock (round 5)
     ['returnLeg', 'Outbound: LHR → AUH 12 Jan\nReturn: AUH → LHR 20 Jan', { start: 'LHR', end: 'AUH', legsSeen: 2 }],
     ['headerThenReturn', 'Subject line\nLHR - AUH - LHR\nOutbound LHR 21:30 → 08:35 AUH\nReturn AUH 02:10 → 06:30 LHR', { start: 'LHR', end: 'AUH', legsSeen: 2 }],
     // the first pair in the email wins (the reconcile step keeps a model code printed strongly)
@@ -206,5 +206,36 @@ describe('emailAirportCodes: long input stays fast (probe p2)', () => {
     const t = performance.now();
     emailAirportCodes('', text);
     expect(performance.now() - t).toBeLessThan(400);
+  });
+});
+
+// ── Round 5: clock words after a time are time zones, never codes
+
+describe('emailAirportCodes: time zones after a time', () => {
+  it.each([
+    ['Arrives 18:40 IST', 'Arrives 18:40 IST'],
+    ['Departs 10:35 GMT', 'Departs 10:35 GMT'],
+    ['6:00 pm EST', 'Departure: 6:00 pm EST'],
+    ['a pair partner', 'LHR 21:30 → 08:35 IST'],
+    ['Maastricht after a time', 'Arrival 14:05 MST'],
+  ])('%s: not a code', (_, text) => {
+    expect(read(text)).toMatchObject({ start: null, end: null });
+  });
+
+  it('Istanbul (IST) and Maastricht (MST) in brackets are codes', () => {
+    expect(read('Istanbul (IST)\nMaastricht (MST)')).toMatchObject({ start: 'IST', end: 'MST' });
+  });
+
+  it('clock words that are minor airports are never codes, even in brackets', () => {
+    expect(read('Departs 10:35 (EST)\nArrives (GMT) [CET] (BST) (JST) (WET) (SGT) (ICT) (PDT)')).toMatchObject({ start: null, end: null });
+  });
+
+  it('Phuket (HKT) is still a code in brackets, but not after a time', () => {
+    expect(read('Phuket (HKT)\nLondon (LHR)')).toMatchObject({ start: 'HKT', end: 'LHR' });
+    expect(read('Departs 09:00 HKT')).toMatchObject({ start: null });
+  });
+
+  it('a code after a time that is not a clock word is still read', () => {
+    expect(read('EY 12 LHR 21:30 - 08:35 AUH')).toMatchObject({ start: 'LHR', end: 'AUH' });
   });
 });
