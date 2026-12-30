@@ -156,6 +156,26 @@ export function mailReceivedText(iso, timeZone) {
         .format(new Date(iso));
 }
 
+// ── The link to a forwarded email (#767 pulled into #764)
+
+// Outlook on the web's hosts: the same allow-list as the server's (backend/utils/tripMailLink.js)
+const OUTLOOK_HOSTS = ['outlook.live.com', 'outlook.office.com', 'outlook.office365.com', 'outlook.office365.us'];
+
+// The email's Outlook link when it is Outlook's own (https, an allowed host,
+// no user or port, at most 2,048 characters), else null. The server already
+// checked it; the page checks again before it makes a link.
+export function outlookLink(value) {
+    if (typeof value !== 'string' || !value || value.length > 2048) return null;
+    let url;
+    try {
+        url = new URL(value);
+    } catch {
+        return null;
+    }
+    if (url.protocol !== 'https:' || !OUTLOOK_HOSTS.includes(url.hostname) || url.username || url.password || url.port) return null;
+    return url.href.length > 2048 ? null : url.href;
+}
+
 // ── Review flags (#731, migration 014)
 
 // What each reason asks the owner to check, under the flagged field

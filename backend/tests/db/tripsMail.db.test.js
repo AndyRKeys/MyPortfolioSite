@@ -44,6 +44,15 @@ describe('GET /trips/mail/log', () => {
     expect(res.body.log[2].booking).toMatchObject({ id: filed, trip_id: tripId });
   });
 
+  it('returns each row\'s Outlook link (migration 015), null when there is none', async () => {
+    const link = 'https://outlook.office.com/mail/inbox/id/AAMk%2Bsample';
+    const withLink = await addLog({ messageId: '<l@x>', receivedDaysAgo: 1 });
+    await pool.query('UPDATE trip_mail_log SET web_link = $1 WHERE id = $2', [link, withLink]);
+    const without = await addLog({ messageId: '<n@x>', receivedDaysAgo: 2 });
+    const { log } = (await api('get', '/trips/mail/log')).body;
+    expect(log.map((r) => [r.id, r.web_link])).toEqual([[withLink, link], [without, null]]);
+  });
+
   it('a deleted booking leaves its row with booking null', async () => {
     const id = await addDraft('Gone');
     await addLog({ messageId: '<g@x>', bookingId: id });

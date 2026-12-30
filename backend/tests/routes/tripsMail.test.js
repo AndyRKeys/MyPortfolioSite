@@ -126,12 +126,13 @@ describe('GET /trips/mail/log', () => {
   const row = (over = {}) => ({
     id: ID, received_at: '2027-02-28T09:00:00.000Z', created_at: '2027-02-28T09:05:00.000Z', outcome: 'imported',
     reason: null, sender_masked: null, booking_id: BOOKING_ID, booking_title: SECRET_TITLE, booking_type: 'flight',
-    booking_status: 'draft', booking_trip_id: null, ...over,
+    booking_status: 'draft', booking_trip_id: null, web_link: LINK, ...over,
   });
+  const LINK = 'https://outlook.live.com/owa/?ItemID=AAMk%2Bsample&exvsurl=1&viewmodel=ReadMessageItem';
 
   it('lists the last 30 days, newest first, at most 200, with the booking or null; no-store', async () => {
     answer((sql) => (/FROM trip_mail_log/.test(sql)
-      ? { rows: [row(), row({ id: BOOKING_ID, outcome: 'rejected', reason: 'not-owner', sender_masked: 'st***@example.org', booking_id: null, booking_title: null, booking_type: null, booking_status: null })] }
+      ? { rows: [row(), row({ id: BOOKING_ID, outcome: 'rejected', reason: 'not-owner', sender_masked: 'st***@example.org', booking_id: null, booking_title: null, booking_type: null, booking_status: null, web_link: null })] }
       : null));
     const res = await call('get', '/trips/mail/log');
     expect(res.status).toBe(200);
@@ -140,19 +141,21 @@ describe('GET /trips/mail/log', () => {
       lookback_days: 30,
       log: [
         { id: ID, received_at: '2027-02-28T09:00:00.000Z', created_at: '2027-02-28T09:05:00.000Z', outcome: 'imported', reason: null,
-          sender_masked: null, booking: { id: BOOKING_ID, title: SECRET_TITLE, type: 'flight', status: 'draft', trip_id: null } },
+          sender_masked: null, web_link: LINK, booking: { id: BOOKING_ID, title: SECRET_TITLE, type: 'flight', status: 'draft', trip_id: null } },
         { id: BOOKING_ID, received_at: '2027-02-28T09:00:00.000Z', created_at: '2027-02-28T09:05:00.000Z', outcome: 'rejected', reason: 'not-owner',
-          sender_masked: 'st***@example.org', booking: null },
+          sender_masked: 'st***@example.org', web_link: null, booking: null },
       ],
     });
     const [sql, params] = mockQuery.mock.calls.find(([s]) => /FROM trip_mail_log/.test(String(s)));
     expect(sql).toMatch(/LEFT JOIN trip_bookings/);
+    expect(sql).toMatch(/l\.web_link/);
     expect(sql).toMatch(/COALESCE\(l\.received_at, l\.created_at\) >= now\(\) - make_interval\(days => \$1\)/);
     expect(sql).toMatch(/ORDER BY COALESCE\(l\.received_at, l\.created_at\) DESC/);
     expect(sql).toMatch(/LIMIT \$2/);
     expect(params).toEqual([30, 200]);
     // The owner's own page shows the title; no log line carries it
     expect(loggedText(spies)).not.toContain(SECRET_TITLE);
+    expect(loggedText(spies)).not.toContain('outlook.live.com');   // the link goes to the page only
   });
 });
 

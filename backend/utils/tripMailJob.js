@@ -57,6 +57,7 @@
  *   [trips/mail] duplicate — reason=already-imported
  *   [trips/mail] reread — log=<id>
  *   [trips/mail] reread taken — log=<id> (another run finished it first)
+ *   [trips/mail] link dropped — web_link=dropped reason=…   (debug; never the URL)
  */
 import cron from 'node-cron';
 import { pool } from '../db/pool.js';
@@ -64,6 +65,7 @@ import { logger } from './logger.js';
 import { isOAuth2Configured, redactEmail } from './email.js';
 import { graphMailSource, MAIL_READ_SCOPE, MailCheckError } from './tripMailGraph.js';
 import { checkSender } from './tripMailSender.js';
+import { outlookWebLink } from './tripMailLink.js';
 import { extractBooking, noneBooking, noneFlags } from './tripMailExtract.js';
 import { insertBooking, matchTrip, TripRequestError } from './trips.js';
 import { sendToAllDevices } from './push.js';
@@ -115,20 +117,22 @@ const localDay = (localIso) => shortDate.format(new Date(`${String(localIso).sli
 // The email's log row: a new one (another run may have it: ON CONFLICT DO
 // NOTHING), or on a re-read its `requeued` row turned into the outcome, only
 // while it is still requeued. The row's id, or null when another run had it.
+// msg.webLink is already checked (checkMessage): Outlook's own link or null;
+// a re-read sets it again, so an older row gets its link.
 async function logRow(client, msg, { outcome, reason = null, sender = null, bookingId = null }, rereadLogId = null) {
   if (rereadLogId) {
     const { rows } = await client.query(
-      `UPDATE trip_mail_log SET outcome = $1, reason = $2, sender_masked = $3, booking_id = $4
+      `UPDATE trip_mail_log SET outcome = $1, reason = $2, sender_masked = $3, booking_id = $4, web_link = $6
        WHERE id = $5 AND outcome = '${REQUEUED}' RETURNING id`,
-      [outcome, reason, sender, bookingId, rereadLogId],
+      [outcome, reason, sender, bookingId, rereadLogId, msg.webLink ?? null],
     );
     if (!rows.length) logger.info(`${LOG} reread taken — log=${rereadLogId} (another run finished it first)`);
     return rows[0]?.id ?? null;
   }
   const { rows } = await client.query(
-    `INSERT INTO trip_mail_log (message_id, received_at, outcome, reason, sender_masked, booking_id)
-     VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (message_id) DO NOTHING RETURNING id`,
-    [msg.internetMessageId, Date.parse(msg.receivedDateTime) ? msg.receivedDateTime : null, outcome, reason, sender, bookingId],
+    `INSERT INTO trip_mail_log (message_id, received_at, outcome, reason, sender_masked, booking_id, web_link)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (message_id) DO NOTHING RETURNING id`,
+    [msg.internetMessageId, Date.parse(msg.receivedDateTime) ? msg.receivedDateTime : null, outcome, reason, sender, bookingId, msg.webLink ?? null],
   );
   return rows[0]?.id ?? null;
 }
@@ -220,9 +224,13 @@ async function pushOnce(message, logId, { db, env, send, settings, now }) {
 const mailMessage = (title, body, url, logId) => ({ title, body, url, tag: `trip-mail-${logId}`, kind: NOTIFY_KINDS.tripMail });
 
 // rereadLogId: the `requeued` log row when this is a Read again, else null
-async function checkMessage(msg, counts, deps, rereadLogId = null) {
+async function checkMessage(raw, counts, deps, rereadLogId = null) {
   const { db, env, ollama } = deps;
   if (rereadLogId) logger.info(`${LOG} reread — log=${rereadLogId}`);
+  // Only Outlook's own link to the email is kept (utils/tripMailLink.js); never the URL in a log line
+  const { link, dropped } = outlookWebLink(raw.webLink);
+  if (dropped) logger.debug(`${LOG} link dropped — web_link=dropped reason=${dropped}`);
+  const msg = { ...raw, webLink: link };
   const sender = checkSender({ from: msg.from, headers: msg.headers }, { env });
   if (!sender.ok) {
     const masked = redactEmail(String(msg.from ?? '')).slice(0, SENDER_MAX);

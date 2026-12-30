@@ -55,6 +55,7 @@ const graphMessage = (over = {}) => ({
   subject: 'Your booking',
   body: { contentType: 'html', content: '<p>hi</p>' },
   internetMessageHeaders: [{ name: 'Authentication-Results', value: 'mx.microsoft.com 1; dmarc=pass header.from=example.com' }, { name: 'X-Other', value: 'y' }],
+  webLink: 'https://outlook.live.com/owa/?ItemID=AAMk%2Bsample&exvsurl=1&viewmodel=ReadMessageItem',
   ...over,
 });
 
@@ -104,13 +105,14 @@ describe('graphMailSource', () => {
     const mu = new URL(fetchImpl.mock.calls[1][0]);
     expect(mu.pathname).toBe(`/v1.0/me/mailFolders/${FOLDER_ID}/messages`);
     expect(mu.searchParams.get('$filter')).toBe('receivedDateTime ge 2027-01-30T10:00:00Z');
-    expect(mu.searchParams.get('$select')).toBe('internetMessageId,receivedDateTime,from,subject,body,internetMessageHeaders');
+    expect(mu.searchParams.get('$select')).toBe('internetMessageId,receivedDateTime,from,subject,body,internetMessageHeaders,webLink');
     expect(mu.searchParams.get('$top')).toBe('50');
 
     expect(list[0]).toEqual({
       internetMessageId: '<m1@example.com>', receivedDateTime: '2027-02-28T09:00:00Z', from: 'owner@example.com',
       subject: 'Your booking', html: '<p>hi</p>', text: null,
       headers: [{ name: 'Authentication-Results', value: 'mx.microsoft.com 1; dmarc=pass header.from=example.com' }, { name: 'X-Other', value: 'y' }],
+      webLink: 'https://outlook.live.com/owa/?ItemID=AAMk%2Bsample&exvsurl=1&viewmodel=ReadMessageItem',
     });
     expect(list[1]).toMatchObject({ html: null, text: 'plain' });
   });

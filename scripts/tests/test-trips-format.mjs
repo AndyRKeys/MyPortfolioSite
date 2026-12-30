@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {
     dayLabel, dateRangeText, zoneLabel, placePoint, directionsLinks, tripCountText, bookingCountText, deleteTripQuestion,
     mailCheckText, mailOutcome, mailReasonText, mailReceivedText, flagText, flagsByField, flagSummaryText, flagBadgeText, zoneKey,
+    outlookLink,
 } from '../../resources/js/admin/trips/format.js';
 import { groupByLocalDay } from '../../resources/js/admin/trips/timeline.js';
 
@@ -126,4 +127,15 @@ test('zoneKey: one zone in any spelling compares equal, as the server stores it 
     // not a zone: compared as typed, so a change still shows
     assert.equal(zoneKey(' Not/AZone '), 'Not/AZone');
     assert.equal(zoneKey(''), '');
+});
+
+test('outlookLink: only Outlook\'s own https links, checked again on the page (#767 pulled into #764)', () => {
+    for (const host of ['outlook.live.com', 'outlook.office.com', 'outlook.office365.com', 'outlook.office365.us']) {
+        assert.equal(outlookLink(`https://${host}/owa/?ItemID=AAMk%2Bsample`), `https://${host}/owa/?ItemID=AAMk%2Bsample`);
+    }
+    for (const bad of [null, undefined, '', 42, 'javascript:alert(1)', 'http://outlook.live.com/owa/', 'https://evil.example/owa/',
+        'https://outlook.live.com.evil.example/', 'https://x.outlook.live.com/', 'https://outlook.live.com@evil.example/',
+        'https://u:p@outlook.live.com/', 'https://outlook.live.com:8443/', 'outlook.live.com/owa', `https://outlook.live.com/${'a'.repeat(2048)}`]) {
+        assert.equal(outlookLink(bad), null, String(bad).slice(0, 60));
+    }
 });

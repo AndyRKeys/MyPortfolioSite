@@ -4075,6 +4075,7 @@ a.travel-card:visited {
 .trip-mail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; font-size: 0.9rem; }
 .trip-mail-what { flex: 1 1 12rem; margin: 0; overflow-wrap: anywhere; }
 .trip-mail-note, .trip-mail-queued { color: var(--color-text-muted); font-size: 0.9rem; }
+.trip-mail-open { font-size: 0.9rem; white-space: nowrap; }
 
 /* The timeline: a heading per local day, then the bookings */
 .trip-timeline { margin-top: 0.5rem; }

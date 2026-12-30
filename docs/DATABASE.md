@@ -39,6 +39,7 @@ Schema changes are managed by a lightweight migration runner (`backend/db/migrat
 - `backend/db/migrations/012_trips_sample.sql` — `trips.is_sample`, so trips join the dev sample data (#616, #731).
 - `backend/db/migrations/013_trips_mail_reread.sql` — Read again (#731, #763): drops the UNIQUE on `trip_bookings.source_message_id` (`trip_bookings_source_message_id_key`, replaced by the plain index `trip_bookings_source_message_id`) and re-adds `trip_mail_log_outcome_check` with `requeued`. Re-runnable; `schema.sql` does the same after its `CREATE TABLE`s, so a database made before 013 converges when it is re-applied.
 - `backend/db/migrations/014_trips_review_flags.sql` — review flags (#731): the nullable `trip_bookings.review_flags` JSONB. Re-runnable; `schema.sql` adds it the same way (`ADD COLUMN IF NOT EXISTS`).
+- `backend/db/migrations/015_trips_mail_web_link.sql` — the link to each forwarded email (#731, #767 pulled into #764): the nullable `trip_mail_log.web_link` TEXT. Re-runnable; `schema.sql` adds it the same way (`ADD COLUMN IF NOT EXISTS`).
 - `backend/db/migrate.js` — migration runner; call `runMigrations(pool)` on startup.
 - `backend/tests/utils/migrate.test.js` — Vitest suite for the runner.
 
@@ -515,6 +516,7 @@ One row per forwarded booking email the mail check (`backend/utils/tripMailJob.j
 | `reason` | `TEXT` | Why: `not-owner` or `auth-failed` for `rejected`, `insert-refused` for an `unreadable` draft the database refused as read (kept as an `other` draft), `already-imported` for a `duplicate` of a message imported before (its log row deleted by hand while its booking was still held) |
 | `sender_masked` | `TEXT` | The sender with most of the address masked, at most 120 characters |
 | `booking_id` | `UUID FK → trip_bookings(id)` | The draft made (`imported`, `unreadable`) or the booking it duplicates (`duplicate`); `NULL` while `requeued` (the old draft is kept, just no longer pointed to). `ON DELETE SET NULL`: the log row outlives its booking |
+| `web_link` | `TEXT` | Migration 015. The email's link in Outlook on the web (Graph's `webLink`), for **Open email ↗** in Forwarded emails. Kept only when it is Outlook's own: https, host exactly `outlook.live.com`, `outlook.office.com`, `outlook.office365.com` or `outlook.office365.us`, no user or port, at most 2,048 characters (`utils/tripMailLink.js`); anything else is `NULL`, as are rows read before 015. Set on every outcome when the row is written, and again on a re-read (so Read again fills it in for an older row). Never logged, audited or pushed |
 | `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
 
 Index on `created_at` (for the 90-day clean-up).

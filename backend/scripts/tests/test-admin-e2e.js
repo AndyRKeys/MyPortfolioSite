@@ -3431,7 +3431,10 @@ try {
   // while it is open (#731 privacy rule). `finally` deletes it and its
   // trip_mail_log row by id.
   // (l) Forwarded emails on the Trips page: the log lists (j)'s email, Read
-  // again on it shows Queued, and Check now answers with a result line.
+  // again on it shows Queued, and Check now answers with a result line. (j)'s
+  // fake message carries an Outlook link, so its row has "Open email ↗" (new
+  // tab, noopener noreferrer); (k)'s carries a non-Outlook one, which the job
+  // stores as null, so its row (which must be there) has no link (#767).
   console.log('\n📨 I20 (j) — Trips mail: an emailed draft is checked and accepted');
   if (process.env.DEPLOY_ENV !== 'dev') {
     console.log(`  ⏭ skipped — reason=DEPLOY_ENV=${process.env.DEPLOY_ENV || 'unset'} (the test mail source runs on dev only)`);
@@ -3449,6 +3452,8 @@ try {
     const UNFILED_EVENT = `Activity · ${UNFILED_NAME}`;
     const UNFILED_FIXED = `E2E unfiled fixed ${runId}`;
     const unfiledMessageId = `<e2e-unfiled-${runId}@e2e.invalid>`;
+    const MAIL_LINK = `https://outlook.live.com/owa/?ItemID=E2E-${runId}&exvsurl=1&viewmodel=ReadMessageItem`;
+    const BAD_LINK = `https://e2e.invalid/owa/?ItemID=E2E-${runId}`;
     let unfiledId = null;
     let unfiledLogId = null;
     const nominatimRequests = [];   // (k): every request to the Nominatim host
@@ -3500,11 +3505,11 @@ try {
         value: 'mx.microsoft.com 1; spf=fail smtp.mailfrom=forwarder.example; dkim=pass (signature was verified) header.d=example.com;dmarc=pass action=none header.from=example.com' }];
       const message = {
         internetMessageId: messageId, receivedDateTime: new Date().toISOString(), from: MAIL_SENDER,
-        subject: 'E2E booking', html, text: null, headers: authHeaders,
+        subject: 'E2E booking', html, text: null, headers: authHeaders, webLink: MAIL_LINK,
       };
       // (k) No markup, so the model path reads it; dated in 2097, where no trip is, so it stays unfiled
       const unfiledHtml = '<html><body><p>Your E2E event on 14 July 2097 at 10:00, E2E Unfiled Hall.</p></body></html>';
-      const unfiledMessage = { ...message, internetMessageId: unfiledMessageId, subject: 'E2E unfiled booking', html: unfiledHtml };
+      const unfiledMessage = { ...message, internetMessageId: unfiledMessageId, subject: 'E2E unfiled booking', html: unfiledHtml, webLink: BAD_LINK };
       const modelReply = JSON.stringify({ type: 'activity', title: UNFILED_NAME, reference: `E2E-U-${runId}`, start_local: '2097-07-14T10:00',
         start_place: { name: 'E2E Unfiled Hall', address: 'E2E Unfiled Street, London' } });
       const result = await runTripMailCheck({
@@ -3650,6 +3655,25 @@ try {
       interact('Trips mail I20 (l) — Forwarded emails lists the (j) email: its booking linked to its trip, Imported, Read again',
         listed.link === MAIL_EVENT && listed.href === `/admin/trip.html?id=${mailTripId}` && listed.badge === 'Imported' && listed.button === 'Read again',
         JSON.stringify(listed));
+      // Open email: null means the row has no link element at all (told apart from a link with the wrong values)
+      const opener = await mailPage.$eval(rowSel, (li) => {
+        const a = li.querySelector('a.trip-mail-open');
+        return a ? { text: a.textContent, href: a.getAttribute('href'), target: a.getAttribute('target'), rel: a.getAttribute('rel') } : null;
+      });
+      interact('Trips mail I20 (l) — the (j) row has "Open email ↗" to its Outlook link, in a new tab with noopener noreferrer',
+        opener !== null && opener.text === 'Open email ↗' && opener.href === MAIL_LINK && opener.target === '_blank' && opener.rel === 'noopener noreferrer',
+        JSON.stringify(opener));
+      // The (k) row must be listed first, so a missing row is never read as a row without a link
+      if (!unfiledLogId) throw new Error('the (k) email has no trip_mail_log row');
+      const badRowSel = `#trip-mail-log li[data-log-id="${unfiledLogId}"]`;
+      await mailPage.waitForSelector(badRowSel, { timeout: 10000 });
+      const badRow = await mailPage.$eval(badRowSel, (li) => ({
+        listed: true, links: li.querySelectorAll('a.trip-mail-open').length, anyOutside: [...li.querySelectorAll('a')].some((a) => /e2e\.invalid/.test(a.href)),
+      }));
+      const storedBad = (await db.query('SELECT web_link FROM trip_mail_log WHERE id = $1', [unfiledLogId])).rows[0];
+      interact('Trips mail I20 (l) — the (k) row, whose link is not Outlook\'s, is listed with no Open email link (stored null)',
+        badRow.listed === true && badRow.links === 0 && badRow.anyOutside === false && storedBad !== undefined && storedBad.web_link === null,
+        JSON.stringify({ badRow, storedBad }));
       const dialogsBefore = mailDialogs.length;
       const reread = mailPage.waitForResponse((r) => r.request().method() === 'POST'
         && new URL(r.url()).pathname === `/api/trips/mail/log/${mailLogId}/reread`, { timeout: 60000 });

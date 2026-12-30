@@ -441,3 +441,61 @@ describe('Read again: a requeued email', () => {
     expect(await bookings()).toEqual([]);
   });
 });
+
+// ── The link to the original email (migration 015; #767 pulled into #764)
+
+describe('web_link: the email in Outlook on the web', () => {
+  const LINK = 'https://outlook.live.com/owa/?ItemID=AAMk%2Bsample&exvsurl=1&viewmodel=ReadMessageItem';
+  const BAD = 'https://evil.example/owa/?ItemID=AAMk%2Bsample';
+  const links = async () => (await pool.query('SELECT message_id, web_link FROM trip_mail_log ORDER BY message_id')).rows;
+
+  it('is a nullable TEXT column on trip_mail_log', async () => {
+    const { rows } = await pool.query(
+      `SELECT data_type, is_nullable FROM information_schema.columns
+       WHERE table_schema = current_schema() AND table_name = 'trip_mail_log' AND column_name = 'web_link'`);
+    expect(rows).toEqual([{ data_type: 'text', is_nullable: 'YES' }]);
+  });
+
+  it('migration 015 is re-runnable and keeps the rows', async () => {
+    await run([message({ webLink: LINK })]);
+    const sql = readFileSync(new URL('../../db/migrations/015_trips_mail_web_link.sql', import.meta.url), 'utf8');
+    await pool.query(sql);
+    await pool.query(sql);
+    expect(await links()).toEqual([{ message_id: '<flight-1@example.com>', web_link: LINK }]);
+  });
+
+  it('an Outlook link is saved with the row; any other is stored null with a debug marker, never the URL', async () => {
+    await run([
+      message({ webLink: LINK }),
+      message({ internetMessageId: '<flight-2@example.com>', webLink: BAD, html: fixture('hotel-microdata.html') }),
+      message({ internetMessageId: '<flight-3@example.com>', from: 'stranger@example.org', webLink: LINK }),
+    ]);
+    expect(await links()).toEqual([
+      { message_id: '<flight-1@example.com>', web_link: LINK },
+      { message_id: '<flight-2@example.com>', web_link: null },
+      { message_id: '<flight-3@example.com>', web_link: LINK },   // a rejected email keeps its link too
+    ]);
+    const debug = spies[0].mock.calls.flat().map(String).join('\n');
+    expect(debug).toMatch(/\[trips\/mail\] link dropped — web_link=dropped reason=not-outlook/);
+    const text = loggedText(spies);
+    expect(text).not.toContain('evil.example');
+    expect(text).not.toContain('outlook.live.com');
+    expect(text).not.toContain('AAMk');
+  });
+
+  it('never goes into a push', async () => {
+    await run([message({ webLink: LINK })]);
+    expect(JSON.stringify(send.mock.calls)).not.toContain('outlook');
+  });
+
+  it('a re-read updates it: an older row with no link gets one, and a dropped one clears it', async () => {
+    await run([message()]);
+    expect(await links()).toEqual([{ message_id: '<flight-1@example.com>', web_link: null }]);
+    await pool.query("UPDATE trip_mail_log SET outcome = 'requeued', booking_id = NULL");
+    await run([message({ webLink: LINK })], { now: new Date('2027-03-02T10:00:00Z') });
+    expect(await links()).toEqual([{ message_id: '<flight-1@example.com>', web_link: LINK }]);
+    await pool.query("UPDATE trip_mail_log SET outcome = 'requeued', booking_id = NULL");
+    await run([message({ webLink: BAD })], { now: new Date('2027-03-03T10:00:00Z') });
+    expect(await links()).toEqual([{ message_id: '<flight-1@example.com>', web_link: null }]);
+  });
+});

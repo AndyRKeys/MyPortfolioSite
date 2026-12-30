@@ -1,10 +1,11 @@
 // Forwarded emails on the Trips page (#731; #763 pulled into #764): Check now,
 // the last 30 days of forwarded emails, and Read again on any of them. Read
-// again keeps the email's old draft and adds another. Text only: every value
+// again keeps the email's old draft and adds another. Each row with an
+// Outlook link has Open email ↗ (#767 pulled into #764), in a new tab. Text only: every value
 // goes in through el()/textContent.
 import { el } from '../../utils/dom.js';
 import { tripsApi, showError } from './api.js';
-import { mailCheckText, mailOutcome, mailReasonText, mailReceivedText } from './format.js';
+import { mailCheckText, mailOutcome, mailReasonText, mailReceivedText, outlookLink } from './format.js';
 import { tripUrl } from './list.js';
 
 const byId = id => document.getElementById(id);
@@ -69,6 +70,14 @@ export function initMailLog({ onChecked } = {}) {
             el('span', { className: `activity-badge activity-${outcome.tone}`, textContent: outcome.label }),
         );
         item.append(head, describe(row));
+        // The original email in Outlook on the web, only when the link is Outlook's own (checked again here)
+        const href = outlookLink(row.web_link);
+        if (href) {
+            const openLink = el('a', { className: 'trip-mail-open', target: '_blank', rel: 'noopener noreferrer', textContent: 'Open email ↗' });
+            openLink.href = href;
+            openLink.setAttribute('aria-label', `Open email in Outlook (new tab): the email received ${when}`);
+            item.append(openLink);
+        }
         if (row.outcome === 'requeued') {
             item.append(el('span', { className: 'trip-mail-queued', textContent: 'Queued' }));
         } else {

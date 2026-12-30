@@ -3,7 +3,8 @@
  * /api/trips/mail (before /api/trips):
  *   POST /check-now           run the mail check now (utils/tripMailJob.js),
  *                             trying the token again if it was "not configured"
- *   GET  /log                 the last 30 days of trip_mail_log, newest first
+ *   GET  /log                 the last 30 days of trip_mail_log, newest first,
+ *                             each with its Outlook link (web_link) or null
  *   POST /log/:id/reread      Read again: the row becomes `requeued` (its old
  *                             draft is kept), then the check runs; the check
  *                             reads it once more and adds a new draft
@@ -12,8 +13,9 @@
  * authenticate). One run at a time: 409 from Check now while one is going;
  * Read again is still queued then (202) and that run or the next one reads it.
  *
- * The log carries booking titles to the owner's own page only: never into log
- * lines, audit rows or search. Logs and audit rows carry ids, outcomes and
+ * The log carries booking titles and each email's Outlook link (web_link,
+ * migration 015) to the owner's own page only: never into log lines, audit
+ * rows, pushes or search. Logs and audit rows carry ids, outcomes and
  * counts only.
  */
 import { Router } from 'express';
@@ -91,7 +93,7 @@ router.post('/check-now', tripsRateLimit, tripsMailRunLimit, resolveUser, authen
 router.get('/log', tripsRateLimit, resolveUser, authenticate, noStore, async (req, res, next) => {
   try {
     const { rows } = await pool.query(
-      `SELECT l.id, l.received_at, l.created_at, l.outcome, l.reason, l.sender_masked, l.booking_id,
+      `SELECT l.id, l.received_at, l.created_at, l.outcome, l.reason, l.sender_masked, l.booking_id, l.web_link,
               b.title AS booking_title, b.type AS booking_type, b.status AS booking_status, b.trip_id AS booking_trip_id
        FROM trip_mail_log l
        LEFT JOIN trip_bookings b ON b.id = l.booking_id
@@ -105,6 +107,8 @@ router.get('/log', tripsRateLimit, resolveUser, authenticate, noStore, async (re
       log: rows.map((r) => ({
         id: r.id, received_at: r.received_at, created_at: r.created_at, outcome: r.outcome, reason: r.reason,
         sender_masked: r.sender_masked,
+        // Outlook's own link to the email (migration 015), or null; checked again by the page
+        web_link: r.web_link ?? null,
         // booking_id is cleared when its booking is deleted (ON DELETE SET NULL)
         booking: r.booking_id
           ? { id: r.booking_id, title: r.booking_title, type: r.booking_type, status: r.booking_status, trip_id: r.booking_trip_id }

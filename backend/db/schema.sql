@@ -496,6 +496,9 @@ CREATE TABLE IF NOT EXISTS trip_mail_log (
   created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS trip_mail_log_created_at ON trip_mail_log (created_at);
+-- web_link (migration 015): the email's Outlook on the web link, Outlook's own
+-- hosts only (utils/tripMailLink.js), else NULL; never logged
+ALTER TABLE trip_mail_log ADD COLUMN IF NOT EXISTS web_link TEXT;
 -- `requeued` (Read again, migration 013): re-added so a database made before
 -- 013 allows it when this file is re-applied (the inline CHECK keeps its name)
 ALTER TABLE trip_mail_log DROP CONSTRAINT IF EXISTS trip_mail_log_outcome_check;

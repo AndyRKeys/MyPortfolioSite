@@ -1,0 +1,12 @@
+-- 015_trips_mail_web_link.sql
+-- The link to each forwarded email in Outlook on the web (#731, #767 pulled
+-- into PR #764), so the Forwarded emails list can open the original.
+--
+-- web_link is Graph's message webLink, kept only when it is Outlook's own
+-- (https, host outlook.live.com, outlook.office.com, outlook.office365.com or
+-- outlook.office365.us, at most 2,048 characters: utils/tripMailLink.js);
+-- anything else, and rows read before this migration, hold NULL. Set when a
+-- message is first logged and again on a re-read (Read again), so a re-read
+-- fills it in for an older row. Never logged, audited or pushed.
+-- Re-runnable.
+ALTER TABLE trip_mail_log ADD COLUMN IF NOT EXISTS web_link TEXT;

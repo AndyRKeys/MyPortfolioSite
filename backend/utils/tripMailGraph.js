@@ -6,7 +6,8 @@
  * outcomes; this file logs only a paging cut-off.
  *
  * A Message is { internetMessageId, receivedDateTime, from (bare address),
- * subject, html | text, headers ([{ name, value }] in Graph's order) }.
+ * subject, html | text, headers ([{ name, value }] in Graph's order), webLink
+ * (Outlook on the web's link to it, unchecked: the job keeps only Outlook's own) }.
  * Failures throw MailCheckError: code (Graph's error code, folder-not-found,
  * token-request-failed or the token error), status, and notConfigured when
  * the token can't read mail (no Mail.Read consent, or Graph 403 / 401
@@ -61,6 +62,7 @@ function toMessage(m) {
     html: type === 'html' ? (m.body?.content ?? '') : null,
     text: type === 'text' ? (m.body?.content ?? '') : null,
     headers: Array.isArray(m.internetMessageHeaders) ? m.internetMessageHeaders : [],
+    webLink: m.webLink ?? null,
   };
 }
 
@@ -82,7 +84,7 @@ export const graphMailSource = Object.freeze({
 
     const params = [
       `$filter=${encodeURIComponent(`receivedDateTime ge ${since.toISOString().replace(/\.\d{3}Z$/, 'Z')}`)}`,
-      `$select=${['internetMessageId', 'receivedDateTime', 'from', 'subject', 'body', 'internetMessageHeaders'].join(',')}`,
+      `$select=${['internetMessageId', 'receivedDateTime', 'from', 'subject', 'body', 'internetMessageHeaders', 'webLink'].join(',')}`,
       `$top=${PAGE_SIZE}`,
     ].join('&');
     let url = `${GRAPH}/me/mailFolders/${encodeURIComponent(folderId)}/messages?${params}`;
