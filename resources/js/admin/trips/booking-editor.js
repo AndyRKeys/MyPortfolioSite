@@ -11,9 +11,10 @@ const ZONE_LIST_ID = 'trip-zones';
 const SEARCH_RESULTS = 5;
 
 // Type-specific fields, saved in details: [key, label, kind]. The airport
-// codes are only saved here: typing one looks nothing up (#766).
+// codes are only saved here: typing one looks nothing up (#766). Fare: the
+// fare type or cabin, often read from a forwarded email (PR #764).
 const DETAIL_FIELDS = {
-    flight: [['airline', 'Airline'], ['flight_number', 'Flight number'], ['terminal', 'Terminal'], ['seat', 'Seat'],
+    flight: [['airline', 'Airline'], ['flight_number', 'Flight number'], ['terminal', 'Terminal'], ['seat', 'Seat'], ['fare', 'Fare', 'fare'],
         ['departure_airport', 'Departure airport code (like LHR)', 'code'], ['arrival_airport', 'Arrival airport code', 'code'],
         ['checkin_opens', 'Check-in opens (departure time zone)', 'datetime']],
     stay: [['room_type', 'Room type']],
@@ -182,6 +183,8 @@ function buildDetails(booking) {
                 input = textInput(kept[key], 3, `detail_${key}`);
                 input.setAttribute('autocapitalize', 'characters');
                 input.spellcheck = false;
+            } else if (kind === 'fare') {
+                input = textInput(kept[key], 60, `detail_${key}`);   // the fare type or cabin: 60 at most (validate.js)
             } else {
                 input = textInput(kept[key], 200, `detail_${key}`);
             }

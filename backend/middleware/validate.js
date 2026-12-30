@@ -318,6 +318,7 @@ const flightDetails = z.object({
   checkin_opens:     localDateTime.optional(),
   departure_airport: airportCode,
   arrival_airport:   airportCode,
+  fare:              text.trim().max(60, 'Must be 60 characters or fewer').optional(),   // the fare type or cabin ("Economy Smart")
 });
 const stayDetails = z.object({ room_type: detailText });
 const carDetails = z.object({ pickup_instructions: text.trim().max(2000, 'Must be 2,000 characters or fewer').optional() });
@@ -404,6 +405,7 @@ export const REVIEW_REASONS = [
   'title-subject',  // the title came from the email subject
   'title-default',  // a default title was used
   'code-unprinted', // the model's airport code isn't printed in the email: not used
+  'code-mismatch',  // the email prints another airport code than the model's: the email's is used
   'dropped',        // the model's value failed the checks: the field is empty
 ];
 export const REVIEW_FLAGS_MAX = 40;

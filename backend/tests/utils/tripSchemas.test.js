@@ -198,6 +198,15 @@ describe('CreateBookingSchema', () => {
     }
   });
 
+  it('takes a flight\'s fare (PR #764), trimmed, up to 60 characters, flights only', () => {
+    const r = CreateBookingSchema.safeParse(booking({ details: { fare: ' Economy Smart ' } }));
+    expect(r.data.details).toEqual({ fare: 'Economy Smart' });
+    const long = CreateBookingSchema.safeParse(booking({ details: { fare: 'x'.repeat(61) } }));
+    expect(long.success).toBe(false);
+    expect(long.error.issues[0].path).toEqual(['details', 'fare']);
+    expect(CreateBookingSchema.safeParse(booking({ type: 'stay', details: { fare: 'Smart' } })).data.details).toEqual({});
+  });
+
   it('keeps airport codes for flights only', () => {
     const r = CreateBookingSchema.safeParse(booking({ type: 'stay', details: { departure_airport: 'LIS' } }));
     expect(r.data.details).toEqual({});

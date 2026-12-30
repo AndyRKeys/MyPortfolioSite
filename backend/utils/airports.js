@@ -273,3 +273,106 @@ export function zoneForCountry(country) {
   const zones = [...counts].sort((x, y) => y[1] - x[1]);
   return new Set(zones.map(([tz]) => clockOf(tz))).size === 1 ? zones[0][0] : null;
 }
+
+// ── Names and cities to codes
+//
+// For a flight email the model read with an airport's name but no code we can
+// trust (PR #764, the airport-code part of #770). Only an exact match is used,
+// never a guess between airports: the code then gives the zone and the point
+// through lookupAirport, like any other.
+
+let names = null;
+
+// An airport name compared without case, accents, '(…)', 'the' or 'Airport',
+// with 'Intl' read as 'International': 'Abu Dhabi Intl' is 'abu dhabi international'
+function fullKey(text) {
+  return fold(text.replace(/\([^)]*\)/g, ' ')).replace(/\bintl\b/g, 'international')
+    .replace(/\b(?:the|airport)\b/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+// The same without 'International': 'Abu Dhabi Intl' is 'abu dhabi'
+const nameKey = (text) => fullKey(text).replace(/\binternational\b/g, ' ').replace(/\s+/g, ' ').trim();
+
+const addTo = (map, key, code) => {
+  if (!map.has(key)) map.set(key, new Set());
+  map.get(key).add(code);
+};
+
+// Built once, on first use: name keys → codes, 'CC|city key' → codes and city key → codes
+function nameIndex() {
+  if (names) return names;
+  const byName = new Map();
+  const byFullName = new Map();
+  const byCity = new Map();
+  const byCityAnywhere = new Map();
+  for (const [code, airport] of load()) {
+    if (typeof airport.name === 'string') {
+      if (nameKey(airport.name)) addTo(byName, nameKey(airport.name), code);
+      if (fullKey(airport.name)) addTo(byFullName, fullKey(airport.name), code);
+    }
+    if (typeof airport.city !== 'string') continue;
+    for (const city of labelKeys(airport.city)) {
+      addTo(byCity, `${airport.country}|${city}`, code);
+      addTo(byCityAnywhere, city, code);
+    }
+  }
+  names = { byName, byFullName, byCity, byCityAnywhere };
+  return names;
+}
+
+// The one code left, of those in the country when one is given
+function onlyOne(codes, country) {
+  const list = [...(codes ?? [])].filter((c) => !country || load().get(c)?.country === country);
+  return list.length === 1 ? list[0] : null;
+}
+
+// The code of the one airport the table names so, within the country when
+// one is given (an ISO code or an English name): the name as given, then with
+// the city in front ('Heathrow' in London is 'London Heathrow'). A name that
+// is a city's plus International ('Abu Dhabi Intl') must be the airport's
+// whole name; one that is only a city's ('London', 'London Airport', the
+// table's name for London, Ontario) needs the country too: the city alone is
+// never read as its airport. null when no airport, or more than one, matches.
+export function airportCodeForName(name, city, country) {
+  if (typeof name !== 'string') return null;
+  const code = country == null ? null : countryCode(country);
+  if (country != null && !code) return null;
+  const { byName, byFullName, byCityAnywhere } = nameIndex();
+  const tries = [name];
+  if (typeof city === 'string' && city.trim()) tries.push(`${city.split(',')[0]} ${name}`);
+  for (const text of tries) {
+    const key = nameKey(text);
+    if (!key) continue;
+    const full = fullKey(text);
+    let found;
+    if (byCityAnywhere.has(full)) found = code ? onlyOne(byFullName.get(full), code) : null;
+    else found = onlyOne((byCityAnywhere.has(key) ? byFullName.get(full) : byName.get(key)), code);
+    if (found) return found;
+  }
+  return null;
+}
+
+// The code of a city's only airport in the table, within the country given
+// (an ISO code or an English name); with no country, the city's only airport
+// anywhere. City names are matched as zoneForCity matches them. null for a
+// city with several airports (London), none, or a country not recognised.
+export function airportCodeForCity(city, country) {
+  if (typeof city !== 'string' || !city.trim()) return null;
+  const code = country == null ? null : countryCode(country);
+  if (country != null && !code) return null;
+  const { byCity, byCityAnywhere } = nameIndex();
+  for (const key of queryKeys(city, code)) {
+    const codes = code ? byCity.get(`${code}|${key}`) : byCityAnywhere.get(key);
+    if (codes) return onlyOne(codes, null);
+  }
+  return null;
+}
+
+// Whether the table's full name for a code ('Abu Dhabi International
+// Airport') is printed in the text, as whole words, without case or accents
+export function airportNamePrinted(code, text) {
+  const airport = lookupAirport(code);
+  if (!airport || typeof airport.name !== 'string' || typeof text !== 'string') return false;
+  const name = fold(airport.name);
+  return Boolean(name) && ` ${fold(text)} `.includes(` ${name} `);
+}

@@ -107,6 +107,7 @@ test('review flags: reason texts, grouped by field, summary and badge counts (#7
     assert.equal(flagText('from-the-future'), 'Check this');
     assert.equal(flagText('time-unknown'), 'No time found: this is when the email arrived');
     assert.equal(flagText('date-check'), 'Check the date: the weekday or year may be wrong');
+    assert.equal(flagText('code-mismatch'), 'The model read a different airport: check it');
     const flags = [
         { field: 'start_tz', reason: 'zone-country' }, { field: 'title', reason: 'title-subject' },
         { field: 'start_tz', reason: 'zone-model' }, { field: 'start_tz', reason: 'zone-country' },

@@ -11,6 +11,8 @@
  * fixed prompt; the model's answer is only parsed as JSON, tidied (time format,
  * title) and validated, never followed: an optional field that fails is
  * dropped, and an answer without a valid type and start time is dropped.
+ * A flight's airport codes are reconciled with the codes the email itself
+ * prints (utils/tripMailAirports.js) and the airport's name (reconcileCodes).
  * The model is not asked for time zones (small models invent them): each end's
  * zone comes from, in order, a flight's trusted airport code (the airport
  * table, utils/airports.js), the place's city and country, the country alone,
@@ -18,18 +20,22 @@
  * booking is never lost for want of a zone. A date with no time gets a usual
  * time for its type.
  * Review flags: every value the owner should check (a zone not from an airport
- * or city, an assumed time, a title from the subject, a code not used, a value
+ * or city, an assumed time, a title from the subject, a code not used or
+ * overruled by the email's, a value
  * dropped) comes back as { field, reason }, saved on the draft so the page can
  * mark the field (migration 014). Nothing from markup is flagged.
  * No Anthropic call: callOllama talks to Ollama directly, never through generateWithAI.
  * Logs carry the method, type, reason, dropped field names, masked time shapes,
- * which flight legs matched an airport, where each zone came from and which
- * times were assumed only: never the subject, body, references, names,
+ * which flight legs matched an airport, where each code and zone came from
+ * and which times were assumed only: never the subject, body, references, names,
  * addresses, cities, countries, zones or airport codes.
  */
 import { logger } from './logger.js';
 import { isValidZone, zoneOffsetMs, localInstant } from './tripTime.js';
-import { airportCode, lookupAirport, zoneForCity, zoneForCountry, countryCode } from './airports.js';
+import {
+  airportCode, lookupAirport, zoneForCity, zoneForCountry, countryCode, airportCodeForName, airportCodeForCity, airportNamePrinted,
+} from './airports.js';
+import { emailAirportCodes } from './tripMailAirports.js';
 import { parseHumanDate } from './tripMailDates.js';
 import { titleFromFields, TITLE_MAX } from './tripMailTitle.js';
 import { CreateBookingSchema, REVIEW_FLAGS_MAX, flagFitsType } from '../middleware/validate.js';
@@ -419,7 +425,8 @@ Reply in this shape, leaving out any field the email doesn't state:
  "end_place": where it ends, in the same shape,
  "details": for a flight {"airline", "flight_number", "seat", "terminal",
    "departure_airport": the 3-letter IATA airport code it leaves from, as printed in the email; leave it out if none is printed,
-   "arrival_airport": the 3-letter IATA airport code it lands at, as printed in the email; leave it out if none is printed},
+   "arrival_airport": the 3-letter IATA airport code it lands at, as printed in the email; leave it out if none is printed,
+   "fare": the fare type or cabin, such as "Economy Light"},
   for a stay {"room_type"}}
 Give each place's city and country whenever the email shows them: the country as a two-letter ISO code, such as "PT", if you know it, else its English name. Write times exactly as the email shows them, in local time; do not convert them.
 If the email is not a booking, reply {}.`;
@@ -513,23 +520,85 @@ const TIME_FIELDS = { start_local: 'start', end_local: 'end', 'details.checkin_o
 const REQUIRED = new Set(['type', 'start_local', 'start_tz', 'body']);
 const MAX_REPAIRS = 5;
 
-// The model's airport codes are trusted only when the email prints them as a
-// whole upper-case word: a small model may copy a code from elsewhere, and a
-// wrong one would move a leg. An untrusted code is removed (before
-// applyAirports); a value that isn't a code at all is left for the schema to
-// refuse. Returns the legs whose code was removed.
-function untrustedCodes(b, emailWords) {
-  if (b.type !== 'flight' || !isObject(b.details)) return [];
-  b.details = { ...b.details };
-  const ignored = [];
-  for (const [leg, key] of AIRPORT_LEGS) {
-    const code = airportCode(b.details[key]);
-    if (code && !emailWords.has(code)) {
-      delete b.details[key];
-      ignored.push(leg);
-    }
+// ── Airport codes: the email's and the model's
+//
+// For each end of a flight (PR #764, the airport-code part of #770):
+//   1. the model's code, when the email prints it as a whole upper-case word
+//      and it agrees with the code the email shows for that end (or the
+//      email shows none: utils/tripMailAirports.js);
+//   2. else the email's code for that end, even over the model's;
+//   3. else a code from the airport's name: the model's code when the email
+//      prints that airport's full table name, else the table airport the
+//      model's place name (or a non-code value in the code field) names, else
+//      the place city's only airport (utils/airports.js);
+//   4. else none, and the zones come from the city and country as before.
+// A value in a code field that isn't three letters ("Smart") is removed
+// quietly, never counted as dropped; a fare or cabin word moves to
+// details.fare (unless the model gave one). The model's own valid code that
+// isn't used is flagged: code-mismatch when another code took its place,
+// code-unprinted when none did. Changes b in place, before applyAirports.
+
+const FARE_WORD_RE = /\b(?:economy|business|first|premium|basic|standard|light|lite|flex|flexi|plus|saver|smart|classic|comfort|value|essential|cabin|fare|class)\b/i;
+const FARE_MAX = 60;
+
+// The model's place for an end, as names and a city and country to look up
+function placeHints(place) {
+  if (!isObject(place)) return { name: null, city: null, country: null };
+  const textOf = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+  return { name: textOf(place.name), city: textOf(place.city), country: textOf(place.country) };
+}
+
+// A code for an end from the airport's name (step 3), or null
+function codeFromName(place, hint, modelCode, emailText) {
+  if (modelCode && airportNamePrinted(modelCode, emailText)) return modelCode;
+  const { name, city, country } = placeHints(place);
+  const known = country && countryCode(country) ? country : null;
+  for (const n of [name, hint]) {
+    const code = n && airportCodeForName(n, city, known);
+    if (code) return code;
   }
-  return ignored;
+  return city ? airportCodeForCity(city, known) : null;
+}
+
+// Returns { sources: [start, end] (model, email, name or none), legsSeen,
+// ignored: legs whose model code wasn't used, mismatched: those replaced }
+function reconcileCodes(b, subject, emailText) {
+  const result = { sources: [], legsSeen: 0, ignored: [], mismatched: [] };
+  if (b.type !== 'flight' || (b.details !== undefined && !isObject(b.details))) return result;
+  const details = { ...(b.details ?? {}) };
+  const words = codeWords(subject, emailText);
+  const email = emailAirportCodes(subject, emailText);
+  const text = `${subject ?? ''}\n${emailText ?? ''}`;
+  result.legsSeen = email.legsSeen;
+  for (const [leg, key] of AIRPORT_LEGS) {
+    const given = details[key];
+    const modelCode = airportCode(given);
+    let hint = null;
+    if (given !== undefined && !modelCode) {
+      delete details[key];
+      if (typeof given === 'string' && FARE_WORD_RE.test(given)) {
+        if (details.fare == null) details.fare = given.trim().slice(0, FARE_MAX);
+      } else if (typeof given === 'string') hint = given;
+    }
+    const emailCode = email[leg];
+    let code = null;
+    let source = 'none';
+    if (modelCode && words.has(modelCode) && (!emailCode || emailCode === modelCode)) [code, source] = [modelCode, 'model'];
+    else if (emailCode) [code, source] = [emailCode, 'email'];
+    else {
+      const named = codeFromName(b[`${leg}_place`], hint, modelCode, text);
+      // never the departure's airport again (two names in one city)
+      if (named && !(leg === 'end' && named === details.departure_airport)) [code, source] = [named, 'name'];
+    }
+    if (code) details[key] = code; else delete details[key];
+    if (modelCode && code !== modelCode) {
+      result.ignored.push(leg);
+      if (code) result.mismatched.push(leg);
+    }
+    result.sources.push(source);
+  }
+  if (b.details !== undefined || Object.keys(details).length) b.details = details;
+  return result;
 }
 
 // Every whole upper-case three-letter word in the subject and the email text the model saw
@@ -546,7 +615,7 @@ function codeWords(subject, text) {
 
 const TEXT_KEYS = ['provider', 'reference', 'notes'];
 const PLACE_TEXT = ['name', 'address', 'city', 'country'];
-const DETAIL_TEXT = ['airline', 'flight_number', 'seat', 'terminal', 'room_type', 'pickup_instructions'];
+const DETAIL_TEXT = ['airline', 'flight_number', 'seat', 'terminal', 'room_type', 'pickup_instructions', 'fare'];
 const blank = (v) => v === null || (typeof v === 'string' && v.trim() === '');
 const asText = (v) => (typeof v === 'number' && Number.isFinite(v) ? String(v) : v);
 
@@ -688,7 +757,8 @@ function endBeforeStart(b, zones) {
 function normalised(value, subject, emailText, receivedAt) {
   const b = Object.fromEntries(BOOKING_KEYS.filter((k) => value[k] != null).map((k) => [k, value[k]]));
   tidyEmpty(b);
-  const airportsIgnored = untrustedCodes(b, codeWords(subject, emailText));
+  const codes = reconcileCodes(b, subject, emailText);
+  const airportsIgnored = codes.ignored;
   const facts = placeFacts(b);
   applyAirports(b);
   const raw = { start_local: b.start_local, end_local: b.end_local };
@@ -734,7 +804,7 @@ function normalised(value, subject, emailText, receivedAt) {
   // the provider, else the subject: the same kind of title for every email of a kind
   const named = titleFromFields(b, { modelTitle: b.title, cities: { start: facts.start.city, end: facts.end.city }, subject: subjectTitle(subject) });
   b.title = named.title ?? subjectTitle(subject);
-  return { booking: b, raw, titleFrom: named.from ?? 'subject', airportsIgnored, zones, assumed, dropped, dates, facts };
+  return { booking: b, raw, titleFrom: named.from ?? 'subject', airportsIgnored, codes, zones, assumed, dropped, dates, facts };
 }
 
 // ── Review flags
@@ -758,7 +828,7 @@ function uniqueFlags(flags) {
 }
 
 // The model booking's flags, for the fields it still has (and the ones it lost)
-function reviewFlags({ booking, zones, assumed, titleFrom, airportsIgnored, dropped, dateChecks = [] }) {
+function reviewFlags({ booking, zones, assumed, titleFrom, airportsIgnored, mismatched = [], dropped, dateChecks = [] }) {
   // a title from the fields, the model or the provider is not flagged; the subject or the default is
   const flags = ['subject', 'default'].includes(titleFrom) ? [titleFlag(booking.title)] : [];
   for (const end of booking.end_local != null ? ENDS : ['start']) {
@@ -770,7 +840,9 @@ function reviewFlags({ booking, zones, assumed, titleFrom, airportsIgnored, drop
     const [top, key] = field.split('.');
     if (key ? booking.details?.[key] != null : booking[top] != null) flags.push({ field, reason: 'date-check' });
   }
-  for (const leg of airportsIgnored) flags.push({ field: `details.${LEG_KEYS[leg]}`, reason: 'code-unprinted' });
+  for (const leg of airportsIgnored) {
+    flags.push({ field: `details.${LEG_KEYS[leg]}`, reason: mismatched.includes(leg) ? 'code-mismatch' : 'code-unprinted' });
+  }
   for (const field of dropped) flags.push({ field, reason: 'dropped' });
   // Only fields the form can mark for this type: never the bare details
   // object (a reply whose details weren't an object), details.? (a key not
@@ -798,15 +870,15 @@ function fromModelOutput(raw, subject, emailText, receivedAt) {
     return { reason: 'model-not-json' };
   }
   if (!isObject(value)) return { reason: 'model-not-object' };
-  const { booking, raw: rawTimes, titleFrom: modelTitle, airportsIgnored, zones, assumed, dropped, dates, facts } = normalised(value, subject, emailText, receivedAt);
+  const { booking, raw: rawTimes, titleFrom: modelTitle, airportsIgnored, codes, zones, assumed, dropped, dates, facts } = normalised(value, subject, emailText, receivedAt);
   let titleFrom = modelTitle;
   const shapes = {};
   for (let pass = 0; pass <= MAX_REPAIRS; pass += 1) {
     const parsed = CreateBookingSchema.safeParse(booking);
     if (parsed.success) {
       const final = parsed.data;
-      const flags = reviewFlags({ booking: final, zones, assumed, titleFrom, airportsIgnored, dropped, dateChecks: dates.check });
-      return { booking: final, flags, dropped, shapes, titleFrom, airportsIgnored, dates, ...zoneMarkers(final, zones, assumed, facts) };
+      const flags = reviewFlags({ booking: final, zones, assumed, titleFrom, airportsIgnored, mismatched: codes.mismatched, dropped, dateChecks: dates.check });
+      return { booking: final, flags, dropped, shapes, titleFrom, airportsIgnored, codes, dates, ...zoneMarkers(final, zones, assumed, facts) };
     }
     const paths = parsed.error.issues.map((i) => (i.path.length ? i.path.map(String) : ['body']));
     for (const path of paths) {
@@ -883,6 +955,14 @@ function repairNote({ dropped = [], shapes = {}, titleFrom, zoneSources = [], zo
   return parts.length ? ` ${parts.join(' ')}` : '';
 }
 
+// ' codes=email,model legs_seen=2' for a model flight: where each end's code
+// came from (model, email, name or none) and how many legs the email shows.
+// Sources and counts only, never the codes.
+function codesNote({ booking, codes }) {
+  if (booking?.type !== 'flight' || !codes?.sources.length) return '';
+  return ` codes=${codes.sources.join(',')}${codes.legsSeen ? ` legs_seen=${codes.legsSeen}` : ''}`;
+}
+
 // ── Extract
 
 // The fallback draft: type other, titled with the subject, at the received
@@ -915,9 +995,9 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
   try {
     const result = fromModelOutput(await ollama(buildPrompt({ subject, text: emailText })), subject, emailText, receivedAt);
     if (result.booking) {
-      // airports_ignored: legs whose code the email never printed (never the codes)
+      // airports_ignored: legs whose model code wasn't used (never the codes)
       const ignored = result.airportsIgnored?.length ? ` airports_ignored=${result.airportsIgnored.join(',')}` : '';
-      logger.info(`${LOG} method=model type=${result.booking.type}${airportNote(result.booking)}${ignored}${repairNote(result)}`);
+      logger.info(`${LOG} method=model type=${result.booking.type}${airportNote(result.booking)}${ignored}${codesNote(result)}${repairNote(result)}`);
       return { method: 'model', booking: result.booking, count: 1, flags: result.flags };
     }
     reason = result.fields ? `${result.reason} fields=${result.fields}` : result.reason;

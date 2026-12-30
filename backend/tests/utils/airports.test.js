@@ -5,7 +5,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { lookupAirport, zoneForCity, zoneForCountry, countryCode } from '../../utils/airports.js';
+import { lookupAirport, zoneForCity, zoneForCountry, countryCode, airportCodeForName, airportCodeForCity, airportNamePrinted } from '../../utils/airports.js';
 import { isValidZone, canonicalZone } from '../../utils/tripTime.js';
 
 const dataFile = (name) => fileURLToPath(new URL(`../../data/${name}`, import.meta.url));
@@ -79,6 +79,80 @@ describe('lookupAirport', () => {
 });
 
 // ── Places to zones
+
+// ── Names and cities to codes (PR #764: the airport-code part of #770)
+
+describe('airportCodeForName', () => {
+  it.each([
+    ['Abu Dhabi International Airport', 'AUH'],
+    ['abu dhabi international', 'AUH'],
+    ['Abu Dhabi Intl', 'AUH'],
+    ['ABU DHABI INTERNATIONAL AIRPORT (AUH)', 'AUH'],
+    ['London Heathrow Airport', 'LHR'],
+    ['London Heathrow', 'LHR'],
+  ])('%s → %s', (name, code) => {
+    expect(airportCodeForName(name)).toBe(code);
+  });
+
+  it('a short name is tried with the city in front: Heathrow in London', () => {
+    expect(airportCodeForName('Heathrow', 'London')).toBe('LHR');
+    expect(airportCodeForName('Heathrow Airport', 'London, UK')).toBe('LHR');
+  });
+
+  it('two airports of one name: only within the country given', () => {
+    expect(airportCodeForName('Faro Airport')).toBeNull();            // Portugal and Yukon
+    expect(airportCodeForName('Faro Airport', null, 'PT')).toBe('FAO');
+    expect(airportCodeForName('Faro Airport', null, 'Portugal')).toBe('FAO');
+  });
+
+  it('a name that is only a city\'s needs the airport\'s whole name, never a guess', () => {
+    expect(airportCodeForName('London Airport')).toBeNull();          // the table's name for London, Ontario
+    expect(airportCodeForName('London Airport', null, 'GB')).toBeNull();
+    expect(airportCodeForName('London Airport', null, 'CA')).toBe('YXU');
+    expect(airportCodeForName('Abu Dhabi')).toBeNull();
+  });
+
+  it.each([
+    ['a city alone', 'London'], ['a word only', 'Airport'], ['a made-up airport', 'Sampleville Airport'],
+    ['empty', ''], ['null', null], ['a number', 7],
+  ])('%s → null', (_, name) => {
+    expect(airportCodeForName(name)).toBeNull();
+  });
+});
+
+describe('airportCodeForCity', () => {
+  it('a city with one airport in its country gives it', () => {
+    expect(airportCodeForCity('Hanoi', 'VN')).toBe('HAN');
+    expect(airportCodeForCity('Funchal', 'Portugal')).toBe('FNC');
+    expect(airportCodeForCity('Faro', 'PT')).toBe('FAO');   // Faro, Yukon is in Canada
+  });
+
+  it('never guesses between several airports', () => {
+    expect(airportCodeForCity('London', 'GB')).toBeNull();
+    expect(airportCodeForCity('Abu Dhabi', 'AE')).toBeNull();
+    expect(airportCodeForCity('Bangkok', 'TH')).toBeNull();
+  });
+
+  it('with no country, only a city with one airport anywhere', () => {
+    expect(airportCodeForCity('Hanoi')).toBe('HAN');
+    expect(airportCodeForCity('Faro')).toBeNull();          // Portugal and Canada
+  });
+
+  it.each([
+    ['an unknown city', 'Sampleville', 'GB'], ['an unknown country', 'Hanoi', 'Narnia'], ['no city', null, 'VN'], ['empty', '', 'VN'],
+  ])('%s → null', (_, city, country) => {
+    expect(airportCodeForCity(city, country)).toBeNull();
+  });
+});
+
+describe('airportNamePrinted', () => {
+  it('whether the table name of a code is printed in the text, without case or accents', () => {
+    expect(airportNamePrinted('AUH', 'Arriving at ABU DHABI INTERNATIONAL AIRPORT, Terminal A')).toBe(true);
+    expect(airportNamePrinted('AUH', 'Arriving in Abu Dhabi')).toBe(false);
+    expect(airportNamePrinted('QQQ', 'QQQ')).toBe(false);
+    expect(airportNamePrinted('LHR', null)).toBe(false);
+  });
+});
 
 describe('countryCode', () => {
   it.each([

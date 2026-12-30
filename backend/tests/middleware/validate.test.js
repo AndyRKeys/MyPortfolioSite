@@ -287,8 +287,14 @@ describe('review flags (#731, migration 014)', () => {
     expect(UpdateBookingSchema.safeParse({ clear_flags: [] }).success).toBe(false);
   });
 
-  it('time-unknown is a known reason', () => {
+  it('time-unknown and code-mismatch are known reasons', () => {
     expect(REVIEW_REASONS).toContain('time-unknown');
+    expect(REVIEW_REASONS).toContain('code-mismatch');
+  });
+
+  it('a flight\'s fare can be flagged, a stay\'s cannot', () => {
+    expect(flagFitsType('details.fare', 'flight')).toBe(true);
+    expect(flagFitsType('details.fare', 'stay')).toBe(false);
   });
 
   it('flagFitsType: a details flag fits only a type with that key', () => {

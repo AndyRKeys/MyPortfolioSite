@@ -3237,6 +3237,7 @@ try {
         await setField(scope, 'detail_seat', '12A');
         await setField(scope, 'detail_departure_airport', 'lhr');
         await setField(scope, 'detail_arrival_airport', 'JFK');
+        await setField(scope, 'detail_fare', 'Economy Smart');
         await findPlace(scope, 'start', 'Heathrow Airport, London');
         await findPlace(scope, 'end', 'JFK Airport, New York');
       });
@@ -3254,6 +3255,8 @@ try {
       interact('Trips I20 (b) — the airport codes are saved upper-case in details, with no lookup of their own',
         flight.details?.departure_airport === 'LHR' && flight.details?.arrival_airport === 'JFK' && placeQueries.length === 3,
         JSON.stringify({ details: flight.details, placeQueries }));
+      interact('Trips I20 (b) — the flight\'s Fare box saves details.fare (PR #764)',
+        flight.details?.fare === 'Economy Smart', JSON.stringify({ fare: flight.details?.fare ?? '(missing)' }));
       interact('Trips I20 (b) — the flight was saved in two zones, with both map points',
         flight.start_tz === 'Europe/London' && flight.end_tz === 'America/New_York' && flight.end_local === '2099-03-15T01:10'
           && Number(flight.start_lat) === 51.47 && Number(flight.end_lng) === -73.7781 && flight.status === 'confirmed',
