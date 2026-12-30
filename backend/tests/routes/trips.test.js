@@ -276,6 +276,25 @@ describe('audit', () => {
     expectAudit('trips.booking.update', 'trip_booking', ID, { type: 'flight' });
   });
 
+  it('trips.booking.update after Looks right: the usual audit, and only a count of cleared flags logged', async () => {
+    const flags = [{ field: 'start_tz', reason: 'zone-fallback' }, { field: 'title', reason: 'title-subject' }];
+    clientAnswers((sql) => {
+      if (/^\s*UPDATE trip_bookings/.test(sql)) return { rows: [{ id: ID }] };
+      if (sql.includes('FROM trip_bookings')) return { rows: [storedBooking({ status: 'draft', source: 'email', review_flags: flags })] };
+      return null;
+    });
+    const info = vi.spyOn(logger, 'info');
+    const res = await call('patch', `/trips/bookings/${ID}`).send({ clear_flags: ['start_tz'] });
+    expect(res.status).toBe(200);
+    expectAudit('trips.booking.update', 'trip_booking', ID, { type: 'flight' });
+    const update = mockClientQuery.mock.calls.find(([sql]) => /^\s*UPDATE trip_bookings/.test(sql));
+    expect(JSON.parse(update[1][20])).toEqual([{ field: 'title', reason: 'title-subject' }]);
+    const line = info.mock.calls.map((c) => c[1]).find((m) => String(m).startsWith('[trips] updated'));
+    expect(line).toBe(`[trips] updated — trip=${TRIP_ID} booking=${ID} type=flight flags_cleared=1`);
+    expect(loggedText([info])).not.toMatch(/zone-fallback|title-subject/);
+    info.mockRestore();
+  });
+
   it('trips.booking.delete', async () => {
     mockQuery.mockResolvedValue({ rows: [{ type: 'stay' }] });
     const res = await call('delete', `/trips/bookings/${ID}`);

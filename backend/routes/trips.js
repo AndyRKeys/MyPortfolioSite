@@ -164,6 +164,7 @@ router.post('/:id/bookings', tripsRateLimit, resolveUser, authenticate, requireU
 // (["*"] for all) clears fields without changing them. Flags are never set here.
 router.patch('/bookings/:bookingId', tripsRateLimit, resolveUser, authenticate, requireUuid('bookingId'), validate(UpdateBookingSchema), async (req, res, next) => {
   const { bookingId } = req.params;
+  let flagsCleared = 0;
   try {
     const booking = await withTransaction(async (client) => {
       const stored = await lockBooking(client, bookingId);
@@ -176,12 +177,14 @@ router.patch('/bookings/:bookingId', tripsRateLimit, resolveUser, authenticate, 
       if (!parsed.success) throw new TripRequestError(400, `details: ${parsed.error.issues[0].message}`);
       after.details = parsed.data;
       after.review_flags = flagsAfterEdit(stored.review_flags, stored, after, req.body.clear_flags);
+      flagsCleared = (stored.review_flags?.length ?? 0) - after.review_flags.length;
       await updateBooking(client, bookingId, after);
       return getBooking(bookingId, client);
     });
     if (!booking) return res.status(404).json({ error: 'Booking not found' });
-    logger.info({ tripId: booking.trip_id, bookingId, type: booking.type },
-      `[trips] updated — trip=${booking.trip_id} booking=${bookingId} type=${booking.type}`);
+    // flags_cleared: how many review flags this edit or clear_flags removed (a count, never their content)
+    logger.info({ tripId: booking.trip_id, bookingId, type: booking.type, flagsCleared },
+      `[trips] updated — trip=${booking.trip_id} booking=${bookingId} type=${booking.type}${flagsCleared ? ` flags_cleared=${flagsCleared}` : ''}`);
     await logAudit(req, 'trips.booking.update', 'trip_booking', bookingId, { type: booking.type });
     res.json(booking);
   } catch (err) {
