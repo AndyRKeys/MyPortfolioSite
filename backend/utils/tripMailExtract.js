@@ -31,6 +31,7 @@ import { logger } from './logger.js';
 import { isValidZone, zoneOffsetMs, localInstant } from './tripTime.js';
 import { airportCode, lookupAirport, zoneForCity, zoneForCountry, countryCode } from './airports.js';
 import { parseHumanDate } from './tripMailDates.js';
+import { titleFromFields, TITLE_MAX } from './tripMailTitle.js';
 import { CreateBookingSchema, REVIEW_FLAGS_MAX, flagFitsType } from '../middleware/validate.js';
 
 const LOG = '[trips/mail] extract —';
@@ -38,7 +39,6 @@ const OLLAMA_TIMEOUT_MS = 60_000;
 const MAX_EMAIL_CHARS = 12_000;
 const NONE_TITLE = 'Forwarded booking';
 const NONE_ZONE = 'Europe/London';
-const TITLE_MAX = 200;
 
 export const EMAIL_START = '<<<EMAIL_START>>>';
 export const EMAIL_END = '<<<EMAIL_END>>>';
@@ -258,7 +258,7 @@ function fieldsFor(kind, r) {
     case 'car': {
       const name = str(r.provider) || str(f.rentalCompany) || str(f);
       return {
-        title: `Car hire${name ? `: ${name}` : ''}`,
+        title: `Car hire${name ? ` · ${name}` : ''}`,
         start: timeAt(r.pickupTime, r.pickupLocation), end: timeAt(r.dropoffTime, r.dropoffLocation),
         start_place: placeOf(r.pickupLocation), end_place: placeOf(r.dropoffLocation),
       };
@@ -266,7 +266,7 @@ function fieldsFor(kind, r) {
     default: {
       const where = f.location ?? f;
       return {
-        title: str(f.name) || 'Booking',
+        title: str(f.name) || 'Booking', given: str(f.name),
         start: timeAt(f.startDate ?? r.startTime, where), end: timeAt(f.endDate ?? r.endTime, where),
         start_place: placeOf(where),
       };
@@ -274,14 +274,17 @@ function fieldsFor(kind, r) {
   }
 }
 
-// A reservation as a booking body, or null when it has no start we can place
+// A reservation as a booking body, or null when it has no start we can place.
+// The title is built from the fields (utils/tripMailTitle.js) as for the
+// model, so a markup email and a model-read one of a kind look alike; the
+// markup's own title is the fallback.
 function markupBooking(r) {
   const kind = typeName(r['@type']);
   const f = first(r.reservationFor);
   const fields = fieldsFor(kind, r);
   if (!fields.start) return null;
   const details = Object.fromEntries(Object.entries(fields.details ?? {}).filter(([, v]) => v != null).map(([k, v]) => [k, clip(v, 200)]));
-  return applyAirports({
+  const booking = applyAirports({
     type: TYPES[kind],
     title: clip(fields.title, 200),
     provider: clip(str(r.provider) || str(r.broker) || str(isObject(f) ? f.airline : null), 200),
@@ -292,6 +295,12 @@ function markupBooking(r) {
     ...(fields.end_place && { end_place: fields.end_place }),
     ...(Object.keys(details).length && { details }),
   });
+  const named = titleFromFields(booking, {
+    modelTitle: 'given' in fields ? fields.given : fields.title,
+    mode: booking.type === 'transport' ? fields.title : null,
+  });
+  booking.title = clip(named.title ?? fields.title, TITLE_MAX);
+  return booking;
 }
 
 // Every *Reservation in a JSON-LD value (arrays and @graph included)
@@ -721,9 +730,11 @@ function normalised(value, subject, emailText, receivedAt) {
       b.details.checkin_opens = t.local;
     }
   }
-  const title = typeof b.title === 'string' ? b.title.replace(/\0/g, '').trim().slice(0, TITLE_MAX).trim() : '';
-  b.title = title || subjectTitle(subject);
-  return { booking: b, raw, titleFrom: title ? 'model' : 'subject', airportsIgnored, zones, assumed, dropped, dates };
+  // The title from the fields (utils/tripMailTitle.js), else the model's, else
+  // the provider, else the subject: the same kind of title for every email of a kind
+  const named = titleFromFields(b, { modelTitle: b.title, cities: { start: facts.start.city, end: facts.end.city } });
+  b.title = named.title ?? subjectTitle(subject);
+  return { booking: b, raw, titleFrom: named.from ?? 'subject', airportsIgnored, zones, assumed, dropped, dates };
 }
 
 // ── Review flags
@@ -748,7 +759,8 @@ function uniqueFlags(flags) {
 
 // The model booking's flags, for the fields it still has (and the ones it lost)
 function reviewFlags({ booking, zones, assumed, titleFrom, airportsIgnored, dropped, dateChecks = [] }) {
-  const flags = titleFrom === 'model' ? [] : [titleFlag(booking.title)];
+  // a title from the fields, the model or the provider is not flagged; the subject or the default is
+  const flags = ['subject', 'default'].includes(titleFrom) ? [titleFlag(booking.title)] : [];
   for (const end of booking.end_local != null ? ENDS : ['start']) {
     if (ZONE_REASONS[zones[end]]) flags.push({ field: `${end}_tz`, reason: ZONE_REASONS[zones[end]] });
     if (assumed.includes(end)) flags.push({ field: `${end}_local`, reason: 'time-assumed' });

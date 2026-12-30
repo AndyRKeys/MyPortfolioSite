@@ -3440,10 +3440,13 @@ try {
     const mailErrors = [];
     const runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const MAIL_TRIP = `${TEST_TRIP_PREFIX}I20 mail`;
-    const MAIL_EVENT = `E2E mail event ${runId}`;
+    // The events' own names; the drafts' titles are built from the fields: "Activity · <name>" (round 3)
+    const MAIL_NAME = `E2E mail event ${runId}`;
+    const MAIL_EVENT = `Activity · ${MAIL_NAME}`;
     const MAIL_SENDER = 'e2e-sender@example.com';
     const messageId = `<e2e-${runId}@e2e.invalid>`;
-    const UNFILED_EVENT = `E2E unfiled event ${runId}`;
+    const UNFILED_NAME = `E2E unfiled event ${runId}`;
+    const UNFILED_EVENT = `Activity · ${UNFILED_NAME}`;
     const UNFILED_FIXED = `E2E unfiled fixed ${runId}`;
     const unfiledMessageId = `<e2e-unfiled-${runId}@e2e.invalid>`;
     let unfiledId = null;
@@ -3490,7 +3493,7 @@ try {
       ({ pool: db } = await import('../../db/pool.js'));
       const html = `<html><head><script type="application/ld+json">${JSON.stringify({
         '@context': 'http://schema.org', '@type': 'EventReservation', reservationNumber: `E2E-${runId}`,
-        reservationFor: { '@type': 'Event', name: MAIL_EVENT, startDate: '2099-04-14T10:00:00+01:00',
+        reservationFor: { '@type': 'Event', name: MAIL_NAME, startDate: '2099-04-14T10:00:00+01:00',
           location: { '@type': 'Place', name: 'E2E Hall', timeZone: 'Europe/London' } },
       })}</script></head><body><p>Booked.</p></body></html>`;
       const authHeaders = [{ name: 'Authentication-Results',
@@ -3502,7 +3505,7 @@ try {
       // (k) No markup, so the model path reads it; dated in 2097, where no trip is, so it stays unfiled
       const unfiledHtml = '<html><body><p>Your E2E event on 14 July 2097 at 10:00, E2E Unfiled Hall.</p></body></html>';
       const unfiledMessage = { ...message, internetMessageId: unfiledMessageId, subject: 'E2E unfiled booking', html: unfiledHtml };
-      const modelReply = JSON.stringify({ type: 'activity', title: UNFILED_EVENT, reference: `E2E-U-${runId}`, start_local: '2097-07-14T10:00',
+      const modelReply = JSON.stringify({ type: 'activity', title: UNFILED_NAME, reference: `E2E-U-${runId}`, start_local: '2097-07-14T10:00',
         start_place: { name: 'E2E Unfiled Hall', address: 'E2E Unfiled Street, London' } });
       const result = await runTripMailCheck({
         source: fakeMailSource([message, unfiledMessage]),
@@ -3700,7 +3703,8 @@ try {
         if (db) {
           const { rows: leftover } = await db.query(
             `SELECT id FROM trip_bookings WHERE status = 'draft' AND source = 'email'
-               AND (title LIKE 'E2E mail event %' OR title LIKE 'E2E unfiled %')`);
+               AND (title LIKE 'E2E mail event %' OR title LIKE 'E2E unfiled %'
+                    OR title LIKE 'Activity · E2E mail event %' OR title LIKE 'Activity · E2E unfiled %')`);
           const ids = leftover.map((r) => r.id);
           if (ids.length) {
             await db.query(`DELETE FROM notification_sends WHERE kind = 'trip-mail'

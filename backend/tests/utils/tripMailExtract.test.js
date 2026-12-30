@@ -40,7 +40,7 @@ describe('schema.org JSON-LD', () => {
     valid(result.booking);
     expect(result.booking).toMatchObject({
       type: 'flight',
-      title: 'Flight EX123 LGW to BCN',
+      title: 'Flight LGW → BCN',          // built from the fields (round 3)
       provider: 'Example Air',
       reference: 'TEST01',
       start_local: '2027-03-12T14:05',
@@ -195,7 +195,7 @@ describe('schema.org microdata', () => {
     expect(method).toBe('schema');
     valid(booking);
     expect(booking).toMatchObject({
-      type: 'activity', title: 'Sample Museum Tour', reference: 'TEST05',
+      type: 'activity', title: 'Activity · Sample Museum Tour', reference: 'TEST05',
       start_local: '2027-03-13T10:30', start_tz: 'Europe/Madrid', start_place: { name: 'Sample Museum' },
     });
   });
@@ -362,11 +362,12 @@ describe("repairing the model's reply", () => {
   });
 
   it('an empty or missing title becomes the subject (cut to 200), else "Forwarded booking"', async () => {
-    expect((await run({ title: '   ' }, 'Fwd: Flight to Barcelona')).booking.title).toBe('Fwd: Flight to Barcelona');
+    // no provider either, and a flight with no codes, airline, number or end city: nothing to build from
+    expect((await run({ title: '   ', provider: null }, 'Fwd: Flight to Barcelona')).booking.title).toBe('Fwd: Flight to Barcelona');
     expect(extractLog()).toMatch(/method=model type=flight title=subject/);
     expect(extractLog()).not.toContain('Barcelona');
-    expect((await run({ title: undefined }, `S${'s'.repeat(300)}`)).booking.title).toHaveLength(200);
-    const { method, booking } = await run({ title: 42 }, '');
+    expect((await run({ title: undefined, provider: null }, `S${'s'.repeat(300)}`)).booking.title).toHaveLength(200);
+    const { method, booking } = await run({ title: 42, provider: null }, '');
     expect(method).toBe('model');
     expect(booking.title).toBe('Forwarded booking');
   });
@@ -440,7 +441,7 @@ describe('zones from places', () => {
     expect(booking.start_place).toEqual({ name: 'Sample Kitchen', address: 'Ho Chi Minh City, VN' });
     expect(booking.notes ?? '').not.toContain(FALLBACK_NOTE);
     expect(flags).toEqual([]);   // a city's zone, and the end inherits it: nothing to check
-    expect(extractLog()).toMatch(/method=model type=activity zones=city,start(\s|$)/);
+    expect(extractLog()).toMatch(/method=model type=activity title=fields zones=city,start(\s|$)/);
   });
 
   it('a city whose airports agree, with a country name: their zone', async () => {
@@ -1209,5 +1210,62 @@ describe('human-style dates from the model', () => {
     expect(method).toBe('none');
     expect(extractLog()).toMatch(/reason=model-invalid fields=start_local/);
     expect(extractLog()).not.toMatch(/dates=parsed/);
+  });
+});
+
+// ── Titles built from the fields (PR #764 round 3)
+
+describe('titles built from the fields', () => {
+  const run = (reply, subject = 'Fwd: Your booking') =>
+    extractBooking({ subject, html: '<p>Your booking LGW BCN</p>' }, { ollama: async () => JSON.stringify(reply) });
+  const extractLog = () => logger.info.mock.calls.flat().filter((l) => String(l).startsWith('[trips/mail] extract')).join('\n');
+  const STAY = {
+    type: 'stay', provider: 'Booking.com', reference: 'TEST31', start_local: '2027-05-10', end_local: '2027-05-12',
+    start_place: { name: 'Hotel Sample', city: 'Lisbon', country: 'PT' }, details: { room_type: 'Deluxe Double Room' },
+  };
+
+  it('two booking.com stays, one titled with the room type and one with the hotel: both get the hotel name, unflagged', async () => {
+    const a = await run({ ...STAY, title: 'Deluxe Double Room' });
+    const b = await run({ ...STAY, title: 'Hotel Sample' });
+    expect([a.booking.title, b.booking.title]).toEqual(['Hotel Sample', 'Hotel Sample']);
+    expect([...a.flags, ...b.flags].some((f) => f.field === 'title')).toBe(false);
+    expect(extractLog()).toMatch(/title=fields/);
+    expect(extractLog()).not.toContain('Hotel Sample');
+  });
+
+  it('a flight with both printed codes: Flight LGW → BCN, whatever the model called it', async () => {
+    const { booking } = await run({ type: 'flight', title: 'Your trip', start_local: '2027-05-10T09:00',
+      details: { departure_airport: 'LGW', arrival_airport: 'BCN', flight_number: 'EX1' } });
+    expect(booking.title).toBe('Flight LGW → BCN');
+  });
+
+  it('a flight code the email never prints is not used in the title', async () => {
+    const { booking } = await run({ type: 'flight', title: 'Your trip', start_local: '2027-05-10T09:00',
+      details: { departure_airport: 'LGW', arrival_airport: 'JFK', airline: 'Example Air', flight_number: 'EX1' } });
+    expect(booking.title).toBe('Flight Example Air EX1');
+  });
+
+  it('an activity: Activity · provider · name; with neither, the subject and its flag', async () => {
+    const { booking } = await run({ type: 'activity', title: 'Tickets for Sample Show', provider: 'Sample Tickets', start_local: '2027-05-10T19:00' });
+    expect(booking.title).toBe('Activity · Sample Tickets · Sample Show');
+    const none = await run({ type: 'activity', start_local: '2027-05-10T19:00' }, 'Fwd: tickets');
+    expect(none.booking.title).toBe('Fwd: tickets');
+    expect(none.flags).toContainEqual({ field: 'title', reason: 'title-subject' });
+  });
+
+  it('a car hire from the model: Car hire · provider · pick-up city', async () => {
+    const { booking } = await run({ type: 'car', title: 'Rental', provider: 'Sample Cars', start_local: '2027-05-10T10:00',
+      start_place: { name: 'Desk', city: 'Faro', country: 'PT' } });
+    expect(booking.title).toBe('Car hire · Sample Cars · Faro');
+  });
+
+  it('markup car hire uses the same separator', async () => {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      '@context': 'http://schema.org', '@type': 'RentalCarReservation', reservationNumber: 'TEST32', provider: { name: 'Sample Cars' },
+      pickupTime: '2027-05-10T10:00:00+01:00', pickupLocation: { name: 'Desk', timeZone: 'Europe/Lisbon' },
+    })}</script>`;
+    const { method, booking } = await extractBooking({ subject: 's', html }, { ollama: noModel });
+    expect(method).toBe('schema');
+    expect(booking.title).toBe('Car hire · Sample Cars');
   });
 });
