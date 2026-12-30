@@ -3604,9 +3604,14 @@ try {
       // Cancel after Looks right: the drafts list redraws with no badge, then Check opens it again
       await mailPage.$$eval(`${formSel} button.btn-secondary`, (buttons) => buttons.find((b) => b.textContent === 'Cancel').click());
       await mailPage.waitForFunction(() => !document.querySelector('#draft-list .trip-editor'), { timeout: 5000 });
-      const badgeAfter = await mailPage.evaluate((t) => [...document.querySelectorAll('#draft-list .trip-draft')]
-        .find((row) => row.querySelector('.trip-booking-title')?.textContent === t)?.querySelector('.trip-flag-badge')?.textContent ?? 'no row', UNFILED_EVENT);
-      interact('Trips mail I20 (k) — after Looks right and Cancel the drafts list shows no "to check" badge', badgeAfter === '',
+      // A draft with no flags left has no badge at all: 'none' passes; 'no row' (draft missing) and badge text fail
+      const badgeAfter = await mailPage.evaluate((t) => {
+        const row = [...document.querySelectorAll('#draft-list .trip-draft')]
+          .find((r) => r.querySelector('.trip-booking-title')?.textContent === t);
+        if (!row) return 'no row';
+        return row.querySelector('.trip-flag-badge')?.textContent ?? 'none';
+      }, UNFILED_EVENT);
+      interact('Trips mail I20 (k) — after Looks right and Cancel the drafts list shows no "to check" badge', badgeAfter === 'none',
         JSON.stringify(badgeAfter));
       await mailPage.click(`#draft-list button[aria-label="Check ${UNFILED_EVENT}"]`);
       await mailPage.waitForSelector(`${formSel} button[type=submit]`, { timeout: 5000 });
