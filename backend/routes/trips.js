@@ -20,7 +20,7 @@ import { logger } from '../utils/logger.js';
 import { requireUuid } from '../utils/uuid.js';
 import {
   TripRequestError, listTrips, getTrip, getTripRow, listDrafts, getBooking, insertTrip, insertBooking, lockBooking,
-  updateBooking, bookingColumns,
+  updateBooking, bookingColumns, flagsAfterEdit,
 } from '../utils/trips.js';
 import { TRIPS_RATE_WINDOW_MS, TRIPS_RATE_LIMIT } from '../utils/constants.js';
 
@@ -160,6 +160,8 @@ router.post('/:id/bookings', tripsRateLimit, resolveUser, authenticate, requireU
 // May move the booking to another trip, or to no trip if it is a draft. details
 // are re-parsed for the type it ends up with: sent details, or the stored ones
 // when only the type changes, so stored details always fit the stored type.
+// Review flags: a field whose value changes loses its flags, and clear_flags
+// (["*"] for all) clears fields without changing them. Flags are never set here.
 router.patch('/bookings/:bookingId', tripsRateLimit, resolveUser, authenticate, requireUuid('bookingId'), validate(UpdateBookingSchema), async (req, res, next) => {
   const { bookingId } = req.params;
   try {
@@ -173,6 +175,7 @@ router.patch('/bookings/:bookingId', tripsRateLimit, resolveUser, authenticate, 
       const parsed = BookingDetailsSchemas[after.type].safeParse(after.details ?? {});
       if (!parsed.success) throw new TripRequestError(400, `details: ${parsed.error.issues[0].message}`);
       after.details = parsed.data;
+      after.review_flags = flagsAfterEdit(stored.review_flags, stored, after, req.body.clear_flags);
       await updateBooking(client, bookingId, after);
       return getBooking(bookingId, client);
     });
@@ -200,7 +203,7 @@ router.delete('/bookings/:bookingId', tripsRateLimit, resolveUser, authenticate,
   }
 });
 
-// A draft becomes confirmed, once, and only on a trip
+// A draft becomes confirmed, once, and only on a trip; its review flags go
 router.post('/bookings/:bookingId/accept', tripsRateLimit, resolveUser, authenticate, requireUuid('bookingId'), async (req, res, next) => {
   const { bookingId } = req.params;
   try {
@@ -211,7 +214,7 @@ router.post('/bookings/:bookingId/accept', tripsRateLimit, resolveUser, authenti
       if (rows[0].status === 'confirmed') throw new TripRequestError(409, 'Already confirmed');
       if (rows[0].trip_id === null) throw new TripRequestError(409, 'Add it to a trip first');
       await client.query(
-        "UPDATE trip_bookings SET status = 'confirmed', updated_at = now() WHERE id = $1", [bookingId]);
+        "UPDATE trip_bookings SET status = 'confirmed', review_flags = NULL, updated_at = now() WHERE id = $1", [bookingId]);
       return getBooking(bookingId, client);
     });
     if (!booking) return res.status(404).json({ error: 'Booking not found' });

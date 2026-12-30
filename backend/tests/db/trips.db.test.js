@@ -5,6 +5,9 @@
  *   ON DELETE CASCADE from a trip and ON DELETE SET NULL from a booking.
  * - Migration 013 (Read again): source_message_id no longer unique (indexed),
  *   `requeued` allowed, on a clean database and on one at migration 012.
+ * - Migration 014 (field review flags): trip_bookings.review_flags, on a
+ *   clean database and on one at migration 013, then schema.sql re-applied;
+ *   stored only for email drafts, cleared by an edit, clear_flags or accept.
  * - notification_sends.kind widened with the five trip kinds, both on a
  *   database built from schema.sql and on one upgraded from migration 010.
  * - The local-time-plus-zone to UTC conversion the reminder code relies on.
@@ -266,6 +269,56 @@ describe('migration 013 on a database at migration 012', () => {
   });
 });
 
+// ── An existing database: migrations up to 013, then 014 (twice), then schema.sql as a deploy re-applies it
+describe('migration 014 on a database at migration 013', () => {
+  const SCHEMA = 'trips_upgrade_014';
+  let upgradePool;
+  const flagColumn = async (client) => (await client.query(
+    `SELECT data_type, is_nullable, column_default FROM information_schema.columns
+     WHERE table_schema = current_schema() AND table_name = 'trip_bookings' AND column_name = 'review_flags'`)).rows;
+
+  beforeAll(async () => {
+    await pool.query('CREATE EXTENSION IF NOT EXISTS pgcrypto SCHEMA public');
+    await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${SCHEMA}`);
+    upgradePool = new pg.Pool({
+      host:     process.env.DB_HOST || 'localhost',
+      port:     parseInt(process.env.DB_PORT || '5432'),
+      database: process.env.DB_NAME || 'portfolio_db',
+      user:     process.env.DB_USER || 'postgres',
+      password: process.env.DB_PASSWORD,
+      options:  `-c search_path=${SCHEMA}`,
+    });
+    const files = (await readdir(new URL('../../db/migrations/', import.meta.url)))
+      .filter((f) => f.endsWith('.sql') && f < '014').sort();
+    for (const f of files) await upgradePool.query(await sqlFile(`migrations/${f}`));
+  });
+
+  afterAll(async () => {
+    await upgradePool?.end();
+    await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
+  });
+
+  it('adds a nullable review_flags JSONB, keeping the rows, re-runnably', async () => {
+    expect(await flagColumn(upgradePool)).toEqual([]);
+    await upgradePool.query(
+      `INSERT INTO trip_bookings (type, status, title, start_local, start_tz, source)
+       VALUES ('flight', 'draft', 'Held', '2027-05-01 09:30', 'Europe/London', 'email')`);
+    const migration = await sqlFile('migrations/014_trips_review_flags.sql');
+    await upgradePool.query(migration);
+    await upgradePool.query(migration);
+    const expected = [{ data_type: 'jsonb', is_nullable: 'YES', column_default: null }];
+    expect(await flagColumn(upgradePool)).toEqual(expected);
+    await upgradePool.query(await sqlFile('schema.sql'));
+    expect(await flagColumn(upgradePool)).toEqual(expected);
+    expect((await upgradePool.query('SELECT title, review_flags FROM trip_bookings')).rows).toEqual([{ title: 'Held', review_flags: null }]);
+  });
+
+  it('a clean database from schema.sql has the same column', async () => {
+    expect(await flagColumn(pool)).toEqual([{ data_type: 'jsonb', is_nullable: 'YES', column_default: null }]);
+  });
+});
+
 // ── The /trips API
 describe('/trips API', () => {
   beforeEach(async () => {
@@ -428,5 +481,93 @@ describe('/trips API', () => {
     expect((await api('patch', `/trips/${trip.id}`).send({ end_date: '2027-05-01' })).status).toBe(400);
     expect((await api('patch', `/trips/${trip.id}`).send({ end_date: '2027-06-03' }).expect(200)).body)
       .toMatchObject({ start_date: '2027-06-01', end_date: '2027-06-03' });
+  });
+  // ── Review flags (migration 014)
+
+  const FLAGS = [
+    { field: 'title', reason: 'title-subject' },
+    { field: 'start_tz', reason: 'zone-fallback' },
+    { field: 'end_local', reason: 'time-assumed' },
+    { field: 'details.seat', reason: 'dropped' },
+  ];
+  const DRAFT = { type: 'flight', title: 'Fwd: your flight', start_local: '2027-06-02T10:00', start_tz: 'Europe/London',
+    end_local: '2027-06-02T18:00', end_tz: 'Europe/London', details: { flight_number: 'XX1' } };
+  async function addFlaggedDraft(tripId = null, flags = FLAGS) {
+    return insertBooking(pool, tripId, DRAFT, { status: 'draft', source: 'email', sourceMessageId: `<f${Math.random()}@mail.test>`, reviewFlags: flags });
+  }
+  const storedFlags = async (id) => (await pool.query('SELECT review_flags FROM trip_bookings WHERE id = $1', [id])).rows[0].review_flags;
+
+  it('insertBooking stores review flags only for an email draft, and refuses unknown reasons', async () => {
+    const trip = await createTrip(NYC);
+    const draft = await addFlaggedDraft();
+    expect(await storedFlags(draft)).toEqual(FLAGS);
+    const manual = await insertBooking(pool, trip.id, DRAFT, { reviewFlags: FLAGS });
+    expect(await storedFlags(manual)).toBeNull();
+    await expect(insertBooking(pool, null, DRAFT, { status: 'draft', source: 'email', reviewFlags: [{ field: 'title', reason: 'made-up' }] }))
+      .rejects.toThrow();
+    const none = await addFlaggedDraft(null, []);
+    expect(await storedFlags(none)).toBeNull();
+  });
+
+  it('reads include review_flags: the drafts list, the trip and one booking ([] when none)', async () => {
+    const trip = await createTrip(NYC);
+    const draft = await addFlaggedDraft(trip.id);
+    const plain = await createBooking(trip.id, { type: 'other', title: 'x', start_local: '2027-06-03T10:00', start_tz: 'Europe/London' });
+    const list = (await api('get', '/trips').expect(200)).body;
+    expect(list.drafts[0]).toMatchObject({ id: draft, review_flags: FLAGS });
+    const { bookings } = (await api('get', `/trips/${trip.id}`).expect(200)).body;
+    expect(bookings.map((b) => [b.id, b.review_flags])).toEqual([[draft, FLAGS], [plain.id, []]]);
+    expect(plain.review_flags).toEqual([]);
+  });
+
+  it('PATCH clears the flags of the fields whose value it changes, and keeps the rest', async () => {
+    const draft = await addFlaggedDraft();
+    // the same value is not a change: its flag stays
+    let b = (await api('patch', `/trips/bookings/${draft}`).send({ title: DRAFT.title, start_tz: 'Europe/London' }).expect(200)).body;
+    expect(b.review_flags).toEqual(FLAGS);
+    b = (await api('patch', `/trips/bookings/${draft}`).send({ title: 'Flight XX1' }).expect(200)).body;
+    expect(b.review_flags).toEqual(FLAGS.slice(1));
+    // details compare key by key: a new flight number leaves the seat's flag; a seat clears it
+    b = (await api('patch', `/trips/bookings/${draft}`).send({ details: { flight_number: 'XX2' } }).expect(200)).body;
+    expect(b.review_flags.map((f) => f.field)).toEqual(['start_tz', 'end_local', 'details.seat']);
+    b = (await api('patch', `/trips/bookings/${draft}`).send({ details: { flight_number: 'XX2', seat: '1A' } }).expect(200)).body;
+    expect(b.review_flags.map((f) => f.field)).toEqual(['start_tz', 'end_local']);
+    b = (await api('patch', `/trips/bookings/${draft}`).send({ end_local: '2027-06-02T19:00', end_tz: 'Europe/London' }).expect(200)).body;
+    expect(b.review_flags).toEqual([{ field: 'start_tz', reason: 'zone-fallback' }]);
+    b = (await api('patch', `/trips/bookings/${draft}`).send({ start_tz: 'Europe/Paris' }).expect(200)).body;
+    expect(b.review_flags).toEqual([]);
+    expect(await storedFlags(draft)).toBeNull();
+  });
+
+  it('clear_flags clears one field\'s flags, or all with *, without changing a value', async () => {
+    const draft = await addFlaggedDraft(null, [...FLAGS, { field: 'start_tz', reason: 'zone-country' }]);
+    let b = (await api('patch', `/trips/bookings/${draft}`).send({ clear_flags: ['start_tz'] }).expect(200)).body;
+    expect(b.review_flags.map((f) => f.field)).toEqual(['title', 'end_local', 'details.seat']);
+    expect(b).toMatchObject({ title: DRAFT.title, start_tz: 'Europe/London' });
+    b = (await api('patch', `/trips/bookings/${draft}`).send({ clear_flags: ['*'] }).expect(200)).body;
+    expect(b.review_flags).toEqual([]);
+    expect(await storedFlags(draft)).toBeNull();
+    expect((await auditRows()).filter((r) => r.action === 'trips.booking.update').map((r) => r.detail))
+      .toEqual([{ actor: 'db-test', type: 'flight' }, { actor: 'db-test', type: 'flight' }]);
+  });
+
+  it('a client cannot add flags, and clear_flags takes field names only', async () => {
+    const trip = await createTrip(NYC);
+    const made = await createBooking(trip.id, { ...DRAFT, review_flags: FLAGS });
+    expect(made.review_flags).toEqual([]);
+    const draft = await addFlaggedDraft(null, FLAGS.slice(0, 1));
+    const b = (await api('patch', `/trips/bookings/${draft}`).send({ review_flags: FLAGS, notes: 'x' }).expect(200)).body;
+    expect(b.review_flags).toEqual(FLAGS.slice(0, 1));
+    for (const bad of [['x'.repeat(65)], 'title', [{ field: 'title' }], Array(41).fill('title')]) {
+      expect((await api('patch', `/trips/bookings/${draft}`).send({ clear_flags: bad })).status).toBe(400);
+    }
+  });
+
+  it('accepting a draft clears all its flags', async () => {
+    const trip = await createTrip(NYC);
+    const draft = await addFlaggedDraft(trip.id);
+    const accepted = (await api('post', `/trips/bookings/${draft}/accept`).expect(200)).body;
+    expect(accepted).toMatchObject({ status: 'confirmed', review_flags: [] });
+    expect(await storedFlags(draft)).toBeNull();
   });
 });

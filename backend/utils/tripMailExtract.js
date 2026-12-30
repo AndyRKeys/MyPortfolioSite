@@ -14,9 +14,13 @@
  * The model is not asked for time zones (small models invent them): each end's
  * zone comes from, in order, a flight's trusted airport code (the airport
  * table, utils/airports.js), the place's city and country, the country alone,
- * the model's own zone if it gave a valid one, and else Europe/London with a
- * note to check the times. A booking is never lost for want of a zone.
- * A date with no time gets a usual time for its type, with a note.
+ * the model's own zone if it gave a valid one, and else Europe/London. A
+ * booking is never lost for want of a zone. A date with no time gets a usual
+ * time for its type.
+ * Review flags: every value the owner should check (a zone not from an airport
+ * or city, an assumed time, a title from the subject, a code not used, a value
+ * dropped) comes back as { field, reason }, saved on the draft so the page can
+ * mark the field (migration 014). Nothing from markup is flagged.
  * No Anthropic call: callOllama talks to Ollama directly, never through generateWithAI.
  * Logs carry the method, type, reason, dropped field names, masked time shapes,
  * which flight legs matched an airport, where each zone came from and which
@@ -26,8 +30,7 @@
 import { logger } from './logger.js';
 import { isValidZone, zoneOffsetMs, localInstant } from './tripTime.js';
 import { airportCode, lookupAirport, zoneForCity, zoneForCountry, countryCode } from './airports.js';
-import { TRIP_NOTES_MAX } from './constants.js';
-import { CreateBookingSchema } from '../middleware/validate.js';
+import { CreateBookingSchema, REVIEW_FLAGS_MAX } from '../middleware/validate.js';
 
 const LOG = '[trips/mail] extract —';
 const OLLAMA_TIMEOUT_MS = 60_000;
@@ -546,8 +549,6 @@ function tidyEmpty(b) {
 // ── Zones from places
 
 const ENDS = ['start', 'end'];
-const FALLBACK_NOTE = 'Time zone not found: check the times.';
-const ASSUMED_NOTE = 'Times assumed (the email gave dates only).';
 
 // Each end's city and country (helpers the schema doesn't know), taken out of
 // its place. A place with no address gets 'city, country' as its address; a
@@ -633,7 +634,7 @@ function assumeTimes(b, dateOnly) {
 // The fallback zone is only a placeholder, so when one end has it and the
 // order fails, that end is given the other end's zone and checked again
 // (09:00 to 10:30 in Los Angeles is not an arrival 9.5 hours early); it
-// keeps that zone, and its fallback note, when the order then holds.
+// keeps that zone, and its zone-fallback flag, when the order then holds.
 function endBeforeStart(b, zones) {
   const before = () => {
     const start = localInstant(b.start_local, b.start_tz);
@@ -690,17 +691,44 @@ function normalised(value, subject, emailText) {
   return { booking: b, raw, titleFrom: title ? 'model' : 'subject', airportsIgnored, zones, assumed, dropped };
 }
 
-// The booking's notes with the fallback and assumed-times lines added, for the
-// ends the booking still has
-function withNotes(booking, zones, assumed) {
-  const hasEnd = booking.end_local != null;
-  const lines = [];
-  if (zones.start === 'fallback' || (hasEnd && zones.end === 'fallback')) lines.push(FALLBACK_NOTE);
-  if (assumed.includes('start') || (hasEnd && assumed.includes('end'))) lines.push(ASSUMED_NOTE);
-  if (!lines.length) return booking;
-  const extra = lines.join('\n');
-  const own = booking.notes ? booking.notes.slice(0, TRIP_NOTES_MAX - extra.length - 1) : '';
-  return { ...booking, notes: own ? `${own}\n${extra}` : extra };
+// ── Review flags
+
+// A zone source the owner should check, and its reason. airport, city and
+// start (an end that takes the start's zone) are trusted: not flagged.
+const ZONE_REASONS = { fallback: 'zone-fallback', country: 'zone-country', model: 'zone-model', offset: 'zone-offset' };
+const LEG_KEYS = Object.fromEntries(AIRPORT_LEGS);
+
+const titleFlag = (title) => ({ field: 'title', reason: title === NONE_TITLE ? 'title-default' : 'title-subject' });
+
+// Each field and reason once, at most REVIEW_FLAGS_MAX
+function uniqueFlags(flags) {
+  const seen = new Set();
+  return flags.filter(({ field, reason }) => {
+    const key = `${field}\n${reason}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, REVIEW_FLAGS_MAX);
+}
+
+// The model booking's flags, for the fields it still has (and the ones it lost)
+function reviewFlags({ booking, zones, assumed, titleFrom, airportsIgnored, dropped }) {
+  const flags = titleFrom === 'model' ? [] : [titleFlag(booking.title)];
+  for (const end of booking.end_local != null ? ENDS : ['start']) {
+    if (ZONE_REASONS[zones[end]]) flags.push({ field: `${end}_tz`, reason: ZONE_REASONS[zones[end]] });
+    if (assumed.includes(end)) flags.push({ field: `${end}_local`, reason: 'time-assumed' });
+  }
+  for (const leg of airportsIgnored) flags.push({ field: `details.${LEG_KEYS[leg]}`, reason: 'code-unprinted' });
+  // details.? is a key not safe to name: no field on the page to mark
+  for (const field of dropped) if (field !== 'details.?') flags.push({ field, reason: 'dropped' });
+  return uniqueFlags(flags);
+}
+
+// The plain draft's flags: its title (the subject, or the default) and its
+// placeholder zone. Exported for the mail check, which also files a plain
+// draft when the database refuses a booking.
+export function noneFlags(booking) {
+  return [titleFlag(booking.title), { field: 'start_tz', reason: 'zone-fallback' }];
 }
 
 // A details key safe to name in a log line
@@ -721,8 +749,9 @@ function fromModelOutput(raw, subject, emailText) {
   for (let pass = 0; pass <= MAX_REPAIRS; pass += 1) {
     const parsed = CreateBookingSchema.safeParse(booking);
     if (parsed.success) {
-      const final = withNotes(parsed.data, zones, assumed);
-      return { booking: final, dropped, shapes, titleFrom, airportsIgnored, ...zoneMarkers(final, zones, assumed) };
+      const final = parsed.data;
+      const flags = reviewFlags({ booking: final, zones, assumed, titleFrom, airportsIgnored, dropped });
+      return { booking: final, flags, dropped, shapes, titleFrom, airportsIgnored, ...zoneMarkers(final, zones, assumed) };
     }
     const paths = parsed.error.issues.map((i) => (i.path.length ? i.path.map(String) : ['body']));
     for (const path of paths) {
@@ -789,15 +818,15 @@ export function noneBooking(subject, receivedAt) {
  * The booking has no status or source: the caller saves it as a draft from email.
  * One booking per email: count is how many valid bookings the markup held
  * (1 otherwise); with more than one, the first is returned and its notes say
- * how many there were.
- * @returns {Promise<{ method: 'schema'|'model'|'none', booking: object, count: number }>}
+ * how many there were. flags: the review flags for the draft ([] from markup).
+ * @returns {Promise<{ method: 'schema'|'model'|'none', booking: object, count: number, flags: object[] }>}
  */
 export async function extractBooking({ subject, html, text, receivedAt } = {}, { ollama = callOllama } = {}) {
   const markup = html ? fromMarkup(String(html)) : null;
   if (markup) {
     logger.info(`${LOG} method=schema source=${markup.source} type=${markup.booking.type} found=${markup.count}${airportNote(markup.booking)}`);
     const booking = markup.count > 1 ? { ...markup.booking, notes: manyNote(markup.count) } : markup.booking;
-    return { method: 'schema', booking, count: markup.count };
+    return { method: 'schema', booking, count: markup.count, flags: [] };
   }
 
   const emailText = (html ? htmlToText(html) : '') || String(text ?? '');
@@ -808,12 +837,13 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
       // airports_ignored: legs whose code the email never printed (never the codes)
       const ignored = result.airportsIgnored?.length ? ` airports_ignored=${result.airportsIgnored.join(',')}` : '';
       logger.info(`${LOG} method=model type=${result.booking.type}${airportNote(result.booking)}${ignored}${repairNote(result)}`);
-      return { method: 'model', booking: result.booking, count: 1 };
+      return { method: 'model', booking: result.booking, count: 1, flags: result.flags };
     }
     reason = result.fields ? `${result.reason} fields=${result.fields}` : result.reason;
     logger.info(`${LOG} method=none reason=${reason}${repairNote(result)}`);
   } catch (err) {
     logger.warn(`${LOG} method=none reason=model-error err=${err?.name ?? 'Error'}`);
   }
-  return { method: 'none', booking: noneBooking(subject, receivedAt), count: 1 };
+  const booking = noneBooking(subject, receivedAt);
+  return { method: 'none', booking, count: 1, flags: noneFlags(booking) };
 }

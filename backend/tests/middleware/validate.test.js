@@ -17,6 +17,9 @@ import {
   CreateTaskSchema,
   UpdateTaskSchema,
   CreateRoutineSchema,
+  ReviewFlagsSchema,
+  UpdateBookingSchema,
+  REVIEW_REASONS,
 } from '../../middleware/validate.js';
 
 // Helper: run validate() middleware synchronously against a mock req.body
@@ -251,5 +254,30 @@ describe('reminder_time', () => {
     expect(CreateTaskSchema.safeParse({ title: 'x', reminder_time: v }).success).toBe(true);
     expect(UpdateTaskSchema.safeParse({ reminder_time: v }).success).toBe(true);
     expect(CreateRoutineSchema.safeParse({ ...ROUTINE, reminder_time: v }).success).toBe(true);
+  });
+});
+
+describe('review flags (#731, migration 014)', () => {
+  it('accepts every known reason and deduplicates by field and reason', () => {
+    const flags = REVIEW_REASONS.map((reason) => ({ field: 'start_tz', reason }));
+    const parsed = ReviewFlagsSchema.parse([...flags, flags[0], { field: 'details.seat', reason: 'dropped' }]);
+    expect(parsed).toEqual([...flags, { field: 'details.seat', reason: 'dropped' }]);
+  });
+
+  it.each([
+    ['an unknown reason', [{ field: 'title', reason: 'looks-odd' }]],
+    ['an extra key', [{ field: 'title', reason: 'dropped', note: 'x' }]],
+    ['a field over 64 characters', [{ field: 'x'.repeat(65), reason: 'dropped' }]],
+    ['an empty field', [{ field: ' ', reason: 'dropped' }]],
+    ['more than 40 flags', Array.from({ length: 41 }, (_, i) => ({ field: `f${i}`, reason: 'dropped' }))],
+    ['not a list', { field: 'title', reason: 'dropped' }],
+  ])('refuses %s', (_name, flags) => {
+    expect(ReviewFlagsSchema.safeParse(flags).success).toBe(false);
+  });
+
+  it('an update takes clear_flags as field names, and never review_flags', () => {
+    expect(UpdateBookingSchema.parse({ clear_flags: ['title', '*'] })).toEqual({ clear_flags: ['title', '*'] });
+    expect(UpdateBookingSchema.parse({ notes: 'x', review_flags: [{ field: 'title', reason: 'dropped' }] })).toEqual({ notes: 'x' });
+    expect(UpdateBookingSchema.safeParse({ clear_flags: 'title' }).success).toBe(false);
   });
 });

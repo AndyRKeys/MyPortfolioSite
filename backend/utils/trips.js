@@ -7,6 +7,7 @@
  */
 import { pool } from '../db/pool.js';
 import { ukDate } from './ukDate.js';
+import { ReviewFlagsSchema } from '../middleware/validate.js';
 
 // ── Errors
 
@@ -96,7 +97,8 @@ const SELECT_BOOKING = `
          (b.end_local AT TIME ZONE b.end_tz) AS end_utc,
          b.start_place_name, b.start_address, b.start_lat, b.start_lng,
          b.end_place_name, b.end_address, b.end_lat, b.end_lng,
-         b.notes, b.details, b.source, b.source_message_id, b.created_at, b.updated_at,
+         b.notes, b.details, COALESCE(b.review_flags, '[]'::jsonb) AS review_flags,
+         b.source, b.source_message_id, b.created_at, b.updated_at,
          (SELECT t.name FROM trips t WHERE t.id = b.trip_id) AS trip_name
   FROM trip_bookings b`;
 
@@ -136,26 +138,67 @@ export function bookingColumns(body) {
 
 const END_BEFORE_START = "The end can't be before the start";
 
+// ── Review flags (migration 014)
+
+// Validated flags as stored: null when there are none. Throws on an unknown
+// reason or a bad shape (a bug in the mail check, never a client's input).
+function storedFlags(flags) {
+  const parsed = ReviewFlagsSchema.parse(flags ?? []);
+  return parsed.length ? JSON.stringify(parsed) : null;
+}
+
+const PLACE_FIELDS = ['place_name', 'address', 'lat', 'lng'];
+const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+// Whether a flagged field's value differs between two full column sets:
+// 'start_place' and 'end_place' by their four columns, 'details.<key>' by
+// that key alone, anything else by its column
+function fieldChanged(field, before, after) {
+  if (field === 'start_place' || field === 'end_place') {
+    const prefix = field.slice(0, -'_place'.length);
+    return PLACE_FIELDS.some((col) => !same(before[`${prefix}_${col}`], after[`${prefix}_${col}`]));
+  }
+  if (field.startsWith('details.')) {
+    const key = field.slice('details.'.length);
+    return !same(before.details?.[key], after.details?.[key]);
+  }
+  return Object.hasOwn(after, field) && !same(before[field], after[field]);
+}
+
+// The flags left after an edit: a field whose value changed loses its flags,
+// and so does each field named in clearFlags (['*']: every field). before and
+// after are full column sets (lockBooking's row, merged with the changes).
+export function flagsAfterEdit(flags, before, after, clearFlags = []) {
+  if (clearFlags.includes('*')) return [];
+  const cleared = new Set(clearFlags);
+  return (Array.isArray(flags) ? flags : []).filter((f) => !cleared.has(f.field) && !fieldChanged(f.field, before, after));
+}
+
 // Inserts one booking inside the caller's transaction; returns its id. body is
 // CreateBookingSchema's output; tripId null only for a draft. The statement refuses an end before the start
 // in real time, and evaluates the start zone so PostgreSQL checks it.
-export async function insertBooking(client, tripId, body, { status = 'confirmed', source = 'manual', sourceMessageId = null } = {}) {
+// reviewFlags ([{ field, reason }], from the mail check) are kept only for an
+// email booking, and must pass ReviewFlagsSchema.
+export async function insertBooking(client, tripId, body, {
+  status = 'confirmed', source = 'manual', sourceMessageId = null, reviewFlags = null,
+} = {}) {
   if (tripId === null && status !== 'draft') throw new TripRequestError(400, 'A confirmed booking must be on a trip');
   const c = { ...placeColumns('start', null), ...placeColumns('end', null), ...bookingColumns(body) };
+  const flags = source === 'email' ? storedFlags(reviewFlags) : null;
   const { rows } = await client.query(
     `INSERT INTO trip_bookings (trip_id, type, status, title, provider, reference, start_local, start_tz, end_local, end_tz,
        start_place_name, start_address, start_lat, start_lng, end_place_name, end_address, end_lat, end_lng,
-       notes, details, source, source_message_id)
+       notes, details, source, source_message_id, review_flags)
      SELECT $1::uuid, $2::text, $3::text, $4::text, $5::text, $6::text, $7::timestamp, $8::text, $9::timestamp, $10::text,
             $11::text, $12::text, $13::float8, $14::float8, $15::text, $16::text, $17::float8, $18::float8,
-            $19::text, $20::jsonb, $21::text, $22::text
+            $19::text, $20::jsonb, $21::text, $22::text, $23::jsonb
      WHERE ($7::timestamp AT TIME ZONE $8::text) IS NOT NULL
        AND ($9::timestamp IS NULL OR ($9::timestamp AT TIME ZONE $10::text) >= ($7::timestamp AT TIME ZONE $8::text))
      RETURNING id`,
     [tripId, c.type, status, c.title, c.provider ?? null, c.reference ?? null, c.start_local, c.start_tz,
       c.end_local ?? null, c.end_tz ?? null,
       c.start_place_name, c.start_address, c.start_lat, c.start_lng, c.end_place_name, c.end_address, c.end_lat, c.end_lng,
-      c.notes ?? null, JSON.stringify(c.details ?? {}), source, sourceMessageId],
+      c.notes ?? null, JSON.stringify(c.details ?? {}), source, sourceMessageId, flags],
   );
   if (!rows.length) throw new TripRequestError(400, END_BEFORE_START);
   return rows[0].id;
@@ -168,15 +211,15 @@ export async function lockBooking(client, id) {
             to_char(start_local, 'YYYY-MM-DD"T"HH24:MI') AS start_local, start_tz,
             to_char(end_local, 'YYYY-MM-DD"T"HH24:MI') AS end_local, end_tz,
             start_place_name, start_address, start_lat, start_lng,
-            end_place_name, end_address, end_lat, end_lng, notes, details
+            end_place_name, end_address, end_lat, end_lng, notes, details, review_flags
      FROM trip_bookings WHERE id = $1 FOR UPDATE`,
     [id],
   );
   return rows[0] ?? null;
 }
 
-// Writes every column of `c` (a full set, stored merged with changes) to the
-// booking. Same real-time end check as insertBooking; the row is locked, so
+// Writes every column of `c` (a full set, stored merged with changes, and
+// review_flags: what flagsAfterEdit left) to the booking. Same real-time end check as insertBooking; the row is locked, so
 // no row back means the end is before the start.
 export async function updateBooking(client, id, c) {
   const { rows } = await client.query(
@@ -185,14 +228,14 @@ export async function updateBooking(client, id, c) {
          start_local = $7::timestamp, start_tz = $8::text, end_local = $9::timestamp, end_tz = $10::text,
          start_place_name = $11::text, start_address = $12::text, start_lat = $13::float8, start_lng = $14::float8,
          end_place_name = $15::text, end_address = $16::text, end_lat = $17::float8, end_lng = $18::float8,
-         notes = $19::text, details = $20::jsonb, updated_at = now()
+         notes = $19::text, details = $20::jsonb, review_flags = $21::jsonb, updated_at = now()
      WHERE id = $1
        AND ($7::timestamp AT TIME ZONE $8::text) IS NOT NULL
        AND ($9::timestamp IS NULL OR ($9::timestamp AT TIME ZONE $10::text) >= ($7::timestamp AT TIME ZONE $8::text))
      RETURNING id`,
     [id, c.trip_id, c.type, c.title, c.provider, c.reference, c.start_local, c.start_tz, c.end_local, c.end_tz,
       c.start_place_name, c.start_address, c.start_lat, c.start_lng, c.end_place_name, c.end_address, c.end_lat, c.end_lng,
-      c.notes, JSON.stringify(c.details ?? {})],
+      c.notes, JSON.stringify(c.details ?? {}), c.review_flags?.length ? JSON.stringify(c.review_flags) : null],
   );
   if (!rows.length) throw new TripRequestError(400, END_BEFORE_START);
 }

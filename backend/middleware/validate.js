@@ -389,8 +389,35 @@ export const CreateBookingSchema = bookingFields
   .superRefine(endHasZone)
   .transform(parseDetails);
 
+// ── Review flags (#731, migration 014)
+//
+// The values read from a forwarded email that the owner should check, each on
+// its field. Set only by the mail check; a request can only clear them.
+export const REVIEW_REASONS = [
+  'zone-fallback',  // a placeholder zone: nothing matched
+  'zone-country',   // the zone came from the country only
+  'zone-model',     // the zone is the model's own guess
+  'zone-offset',    // the zone came from a UTC offset printed with the time
+  'time-assumed',   // the email gave a date only
+  'title-subject',  // the title came from the email subject
+  'title-default',  // a default title was used
+  'code-unprinted', // the model's airport code isn't printed in the email: not used
+  'dropped',        // the model's value failed the checks: the field is empty
+];
+export const REVIEW_FLAGS_MAX = 40;
+const reviewField = z.string('Must be a field name').trim().min(1, 'Must be a field name').max(64, 'Must be 64 characters or fewer');
+
+// [{ field, reason }], known reasons only, deduplicated by field and reason
+export const ReviewFlagsSchema = z.array(z.strictObject({ field: reviewField, reason: z.enum(REVIEW_REASONS) }))
+  .max(REVIEW_FLAGS_MAX, `At most ${REVIEW_FLAGS_MAX} flags`)
+  .transform(flags => flags.filter((f, i) => flags.findIndex(g => g.field === f.field && g.reason === f.reason) === i));
+
+// clear_flags: the fields whose flags go without changing their value ("Looks right"), or ['*'] for all
+const clearFlags = z.array(reviewField, 'Must be a list of field names')
+  .max(REVIEW_FLAGS_MAX, `At most ${REVIEW_FLAGS_MAX} fields`).optional();
+
 export const UpdateBookingSchema = bookingFields.partial()
-  .extend({ trip_id: z.guid('Must be a trip id').nullable().optional() })
+  .extend({ trip_id: z.guid('Must be a trip id').nullable().optional(), clear_flags: clearFlags })
   .refine(changes => Object.keys(changes).length > 0, 'Nothing to change')
   .superRefine((changes, ctx) => {
     if (('end_local' in changes) !== ('end_tz' in changes)) {

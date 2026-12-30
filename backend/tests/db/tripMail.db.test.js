@@ -43,6 +43,7 @@ const run = (msgs, over = {}) => runTripMailCheck({
 const bookings = async () => (await pool.query(
   `SELECT id, trip_id, type, status, source, source_message_id, title, reference,
           to_char(start_local, 'YYYY-MM-DD"T"HH24:MI') AS start_local FROM trip_bookings ORDER BY created_at`)).rows;
+const storedFlags = async () => (await pool.query('SELECT review_flags FROM trip_bookings ORDER BY created_at')).rows.map((r) => r.review_flags);
 const mailLog = async () => (await pool.query(
   'SELECT id, message_id, outcome, reason, sender_masked, booking_id, received_at FROM trip_mail_log ORDER BY created_at')).rows;
 const mailSends = async () => (await pool.query(
@@ -135,6 +136,13 @@ describe('importing a forwarded booking', () => {
     const r = await run([message({ html: '<p>Your museum tour is booked.</p>' })]);
     expect(r).toMatchObject({ imported: 1, unreadable: 0 });
     expect((await bookings())[0]).toMatchObject({ type: 'activity', status: 'draft' });
+    // the model's own zone is saved as a review flag on the field (migration 014), not as a note
+    expect(await storedFlags()).toEqual([[{ field: 'start_tz', reason: 'zone-model' }]]);
+  });
+
+  it('a draft from markup has no review flags', async () => {
+    await run([message()]);
+    expect(await storedFlags()).toEqual([null]);
   });
 
   it('no push, and nothing claimed, when Trips email pushes are off', async () => {
@@ -176,6 +184,7 @@ describe('unreadable and duplicate emails', () => {
     const [b] = await bookings();
     expect(b).toMatchObject({ type: 'other', status: 'draft', title: SUBJECT, source: 'email' });
     expect((await mailLog())[0]).toMatchObject({ outcome: 'unreadable', booking_id: b.id });
+    expect(await storedFlags()).toEqual([[{ field: 'title', reason: 'title-subject' }, { field: 'start_tz', reason: 'zone-fallback' }]]);
     // The subject (which can carry a booking reference) stays off the lock screen
     expect(send.mock.calls[0][0]).toMatchObject({ title: 'Booking to check', body: 'Forwarded booking, 28 Feb' });
     expect(JSON.stringify(send.mock.calls[0][0])).not.toContain(SUBJECT);
@@ -237,6 +246,7 @@ describe('unreadable and duplicate emails', () => {
     expect(r).toMatchObject({ result: 'ok', unreadable: 1 });
     expect((await bookings())[0]).toMatchObject({ type: 'other', title: SUBJECT });
     expect((await mailLog())[0]).toMatchObject({ outcome: 'unreadable', reason: 'insert-refused' });
+    expect(await storedFlags()).toEqual([[{ field: 'title', reason: 'title-subject' }, { field: 'start_tz', reason: 'zone-fallback' }]]);
   });
 
   it('a model reply that ends before it starts loses only its end, and is imported', async () => {
@@ -246,6 +256,8 @@ describe('unreadable and duplicate emails', () => {
     expect(r).toMatchObject({ result: 'ok', imported: 1, unreadable: 0 });
     expect((await bookings())[0]).toMatchObject({ type: 'flight', title: 'Odd flight', start_local: '2027-03-13T10:00' });
     expect((await pool.query('SELECT end_local, end_tz FROM trip_bookings')).rows[0]).toEqual({ end_local: null, end_tz: null });
+    expect(await storedFlags()).toEqual([[
+      { field: 'start_tz', reason: 'zone-model' }, { field: 'end_local', reason: 'dropped' }, { field: 'end_tz', reason: 'dropped' }]]);
   });
 });
 

@@ -64,7 +64,7 @@ import { logger } from './logger.js';
 import { isOAuth2Configured, redactEmail } from './email.js';
 import { graphMailSource, MAIL_READ_SCOPE, MailCheckError } from './tripMailGraph.js';
 import { checkSender } from './tripMailSender.js';
-import { extractBooking, noneBooking } from './tripMailExtract.js';
+import { extractBooking, noneBooking, noneFlags } from './tripMailExtract.js';
 import { insertBooking, matchTrip, TripRequestError } from './trips.js';
 import { sendToAllDevices } from './push.js';
 import { readPushSettings } from './pushSettings.js';
@@ -176,7 +176,7 @@ async function fileMessage(db, msg, extracted, rereadLogId) {
     let bookingId;
     await client.query('SAVEPOINT booking');
     try {
-      bookingId = await insertBooking(client, tripId, booking, opts);
+      bookingId = await insertBooking(client, tripId, booking, { ...opts, reviewFlags: extracted.flags ?? [] });
     } catch (err) {
       if (!(err instanceof TripRequestError)) throw err;
       // The database refused what was read (it ends before it starts): keep the email as an `other` draft
@@ -185,7 +185,8 @@ async function fileMessage(db, msg, extracted, rereadLogId) {
       count = 1;
       outcome = 'unreadable';
       reason = 'insert-refused';
-      bookingId = await insertBooking(client, await matchTrip(client, booking.start_local, booking.start_tz), booking, opts);
+      bookingId = await insertBooking(client, await matchTrip(client, booking.start_local, booking.start_tz), booking,
+        { ...opts, reviewFlags: noneFlags(booking) });
     }
     const filedTrip = (await client.query('SELECT trip_id FROM trip_bookings WHERE id = $1', [bookingId])).rows[0].trip_id;
     const logId = await logRow(client, msg, { outcome, reason, bookingId }, rereadLogId);
