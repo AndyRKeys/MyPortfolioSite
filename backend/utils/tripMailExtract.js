@@ -580,9 +580,9 @@ function placeFacts(b) {
 
 // Sets start_tz and end_tz (the end only with an end time) and returns where
 // each came from: airport, city, country, model, offset, start or fallback
-// (Europe/London). The end of a stay, car hire, activity or other with no
-// city or country of its own takes the start's zone (start) before any zone
-// the model wrote; a flight's or transport's end never does.
+// (Europe/London). The end of a stay, car hire, activity or other whose own
+// place gives no zone (none given, or nothing matched) takes the start's zone
+// (start) before any zone the model wrote; a flight's or transport's end never does.
 function resolveZones(b, facts, offsets) {
   const sources = {};
   const travel = b.type === 'flight' || b.type === 'transport';
