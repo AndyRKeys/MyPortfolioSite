@@ -161,10 +161,10 @@ The #642 smoke test is `scripts/tests/Test-PR643.ps1`; add `-Wake` to really que
 
 `scripts/tests/Test-PR662.ps1` (#654) checks the deployed route from Windows: `GET /api/ai-lab/github` is 401 without a login; with `-Token` it is 200 with `issues` and `pulls` arrays, a boolean `authenticated` and `Cache-Control: no-store`, and a second call straight after is `cached: true`. A 502 (GitHub unreachable or rate limited) is reported as a failure with the server's message. It only reads. Expect 6 passes with `-Token` (1 without).
 
-`scripts/tests/test-deploy-seed.sh` (#548, #616) checks that `deploy.sh --seed` is refused on prod, that seeding runs only after a clean deploy and never rolls one back, and that `seed-dev-data.sh` runs `node scripts/seed-dev.js` in the backend container (compose file and service from `.env` or the environment), passes its lines through to `run_dev_seed` and fails when it fails. What adding does (skipping what's there, the read-back, `is_sample`) is tested on real PostgreSQL in `backend/tests/db/devSeed.db.test.js`. It also runs `check_public_page_js` against stubbed Playwright output (#672): a clean run is `status=ok`; a run that hit Playwright's `Test timeout` with no failed page is `status=timeout` with a "timed out" warning, not "JS runtime errors detected"; a page that threw is still `status=failed`, even when the run also timed out. Since #726 the counts are Playwright's own summary for the whole set: a failure in another spec file (`pwa.spec.js`) with every page passing is `status=failed … failed=1` with the run's totals and a "test(s) failed, no page threw" warning; a timeout plus a real failure is `failed`, not `timeout`; colour codes don't change the counts; an error outside any test adds `errors=N`; and output with no Playwright summary adds `reason=no-playwright-summary`. Same workflow; it needs only bash.
+`scripts/tests/test-deploy-seed.sh` (#548, #616) checks that `deploy.sh --seed` is refused on prod, that seeding runs only after a clean deploy and never rolls one back, and that `seed-dev-data.sh` runs `node scripts/seed-dev.js` in the backend container (compose file and service from `.env` or the environment), passes its lines through to `run_dev_seed` and fails when it fails. What adding does (skipping what's there, the read-back, `is_sample`) is tested on real PostgreSQL in `backend/tests/db/devSeed.db.test.js`. It also runs `check_public_page_js` against stubbed Playwright output (#672): a clean run is `status=ok`; a run that hit Playwright's `Test timeout` with no failed page is `status=timeout` with a "timed out" warning, not "JS runtime errors detected"; a page that threw is still `status=failed`, even when the run also timed out. Since #726 the counts are Playwright's own summary for the whole set: a failure in another spec file (`pwa.spec.js`) with every page passing is `status=failed … failed=1` with the run's totals and a "test(s) failed, no page threw" warning; a timeout plus a real failure is `failed`, not `timeout`; colour codes don't change the counts; an error outside any test adds `errors=N`; and output with no Playwright summary adds `reason=no-playwright-summary`. It also runs `check_trip_model_smoke` (#731) with a fake `docker` on PATH: prod never runs it; dev runs `node scripts/tests/trip-model-smoke.js` in the backend container, a pass is `status=ok`, a miss is `status=warn` with a warning naming the fields, an unreachable Ollama is `status=skipped reason=unreachable` with a warning, a hung exec is `reason=timeout`, `--skip-vitest` leaves it out, and the step always returns 0. Same workflow; it needs only bash.
 
 ```bash
-bash scripts/tests/test-deploy-seed.sh   # expect: Passed: 24  Failed: 0
+bash scripts/tests/test-deploy-seed.sh   # expect: Passed: 31  Failed: 0
 ```
 
 `scripts/tests/Test-PR677.ps1` (#615) checks the deployed routes from Windows: no token or a junk one is 401; with `-RunnerToken` (minted on the server with `docker compose exec -T backend node scripts/mint-test-token.js`, see the script's help) the posts and travel lists are 200 and `POST /api/posts` without a title is 400, while stats, deploy, `auth/me`, passkeys, Workspace, the activity log, CV history and AI Blog answer 403; with `-ExpectRunnerOff` (prod) the token gets 403 `not enabled`; with `-Token` the admin JWT still reads posts, stats and deploy status. It saves nothing. Expect 17 passes on dev with both tokens (3 with none).
@@ -371,16 +371,17 @@ npx vitest run tests/utils/tripZone.test.js             # expect: 6 passed
 npx vitest run tests/utils/tripReminders.test.js        # expect: 14 passed
 # Real PostgreSQL: trips and bookings end to end, cascade delete, drafts, migrations 011, 013, 014;
 # review flags: stored only for email drafts (unknown reasons refused), in every read ([] when none),
-# a PATCH clears the changed fields' flags only, clear_flags (one field or *), accept clears all,
-# a client can't add flags
-npx vitest run --config vitest.db.config.js tests/db/trips.db.test.js            # expect: 33 passed
+# a PATCH clears the changed fields' flags only, clear_flags (one field or *, never empty), accept
+# clears all, a client can't add flags, a detail flag the type has no box for is never stored and a
+# new type drops it
+npx vitest run --config vitest.db.config.js tests/db/trips.db.test.js            # expect: 34 passed
 # Real PostgreSQL: which zone wins (booking started, ended, first booking, default; drafts never count)
 npx vitest run --config vitest.db.config.js tests/db/tripZone.db.test.js         # expect: 15 passed
 # Real PostgreSQL: booking and check-in reminders exactly once, lead times, switches, a missed tick
 # sends late but never after the start, summary lines, trip-upcoming once per local date
 npx vitest run --config vitest.db.config.js tests/db/tripReminders.db.test.js    # expect: 36 passed
 # Trip pages' text, local times and timeline grouping (Workspace workflow, Node 22 or later)
-node --test scripts/tests/test-trips-format.mjs   # expect: pass 10, fail 0
+node --test scripts/tests/test-trips-format.mjs   # expect: pass 11, fail 0
 # Lead times shown in hours or days and saved in minutes (PWA workflow)
 node --test scripts/tests/test-push-client.mjs    # expect: pass 8, fail 0
 # Mail check (part B), no DB: the Trips folder under Inbox (a quote doubled), paging, the message
@@ -418,14 +419,25 @@ npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js       
 # table (an invented arrival zone like Asia/Abu_Dhabi replaced by Asia/Dubai so the arrival is kept,
 # no zones but both codes, markup iataCode, an unknown code unchanged, a model code the email never
 # prints removed, logs name legs, never codes; with the table missing, extraction as before);
-# review flags for each reason, none for airport, city or markup values, each field and reason once
-npx vitest run tests/utils/tripMailExtract.test.js      # expect: 98 passed
+# review flags for each reason, none for airport, city or markup values, each field and reason once,
+# none for a field the form can't show (a details value that isn't an object), time-unknown on the
+# plain draft; a model's 00:00 the email never prints read as a bare date
+npx vitest run tests/utils/tripMailExtract.test.js      # expect: 108 passed
+# The model smoke check's pass/miss logic, lines and exit codes, with an injected extractor (no model)
+npx vitest run tests/scripts/trip-model-smoke.test.js   # expect: 9 passed
 # The airport table: AUH/DXB Asia/Dubai, LHR, JFK, NRT, SIN; bad codes null; every entry's zone valid;
 # a missing or broken file gives an empty table with one warning
 npx vitest run tests/utils/airports.test.js             # expect: 77 passed
 ```
 
-`tests/routes/push.test.js`, `tests/db/push.db.test.js` cover the nine trip settings (defaults on prod and dev, ranges, refusals); `tests/utils/reminders.test.js`, `remindersJob.test.js` and `tests/db/reminders.db.test.js` cover the morning summary and task reminders following the current zone, and the summary carrying the trip lines (a trip failure never costs the task summary); `tests/db/schema.db.test.js` covers migrations 011, 013 and 014, and `tests/db/trips.db.test.js` migration 013 on a database at 012 (the unique dropped by name, the index, `requeued` allowed, then `schema.sql` re-applied) and migration 014 on a database at 013 (`review_flags` added, rows kept, `schema.sql` re-applied). `tests/middleware/validate.test.js` covers `ReviewFlagsSchema` (known reasons only, 64-character fields, at most 40, deduplicated) and `clear_flags`. Admin E2E I20 (below) drives the Trips pages and the trip settings in a browser, and the admin CSP E2E's Interaction 4 checks the Trips pages and the trip map's tiles. For the mail check (part B), `tests/utils/dataRetention.test.js` and `tests/db/dataRetention.db.test.js` cover the 90-day `trip_mail_log` clean-up, `tests/utils/jobStatus.test.js` the Stats **Trips mail** row (ok, failed, token-refused, stale after 20 minutes, off when not configured), the `tripMailSender` and `tripMailExtract` tests the sender check and the reading of an email, and admin E2E **I20 (b)** saves a flight's airport codes upper-case with no lookup of their own, **I20 (j)** accepts an emailed draft on dev, **I20 (k)** opens an unfiled one with **Check**, sees its review flag and clears it with **Looks right**, and saves a fix, and **I20 (l)** uses **Forwarded emails**: Read again and Check now.
+`tests/routes/push.test.js`, `tests/db/push.db.test.js` cover the nine trip settings (defaults on prod and dev, ranges, refusals); `tests/utils/reminders.test.js`, `remindersJob.test.js` and `tests/db/reminders.db.test.js` cover the morning summary and task reminders following the current zone, and the summary carrying the trip lines (a trip failure never costs the task summary); `tests/db/schema.db.test.js` covers migrations 011, 013 and 014, and `tests/db/trips.db.test.js` migration 013 on a database at 012 (the unique dropped by name, the index, `requeued` allowed, then `schema.sql` re-applied) and migration 014 on a database at 013 (`review_flags` added, rows kept, `schema.sql` re-applied). `tests/middleware/validate.test.js` covers `ReviewFlagsSchema` (known fields and reasons only, 64-character fields, at most 40, deduplicated), `flagFitsType` and `clear_flags` (one to 40 names). Admin E2E I20 (below) drives the Trips pages and the trip settings in a browser, and the admin CSP E2E's Interaction 4 checks the Trips pages and the trip map's tiles. For the mail check (part B), `tests/utils/dataRetention.test.js` and `tests/db/dataRetention.db.test.js` cover the 90-day `trip_mail_log` clean-up, `tests/utils/jobStatus.test.js` the Stats **Trips mail** row (ok, failed, token-refused, stale after 20 minutes, off when not configured), the `tripMailSender` and `tripMailExtract` tests the sender check and the reading of an email, and admin E2E **I20 (b)** saves a flight's airport codes upper-case with no lookup of their own, **I20 (j)** accepts an emailed draft on dev, **I20 (k)** opens an unfiled one with **Check**, sees its review flag and clears it with **Looks right** (Cancel then shows no badge on the drafts list), and saves a fix, and **I20 (l)** uses **Forwarded emails**: Read again and Check now.
+
+**Trips model smoke check (#731).** `backend/scripts/tests/trip-model-smoke.js` asks the real local model (`TRIPS_OLLAMA_MODEL`, else `OLLAMA_MODEL`) to read two made-up emails through the real `extractBooking`: a flight with printed airport codes, terminal and seat (type, reference, start date, both codes), and a hotel with dates only (type, reference, the assumed 15:00 check-in and 11:00 check-out and their two `time-assumed` flags). 90 s an email. It prints one line per email with field names only (`[trip-model-smoke] flight ok ms=9357`, `hotel miss ms=7143 missing=end_local,flags`) and `status=ok|miss|unavailable`; exit 0 all pass, 1 a miss, 2 Ollama unreachable or the model not pulled. It is the only test that proves the model still reads email: the Vitest suites and the admin E2E use canned model replies. Dev deploys run it after their tests, warning only (`[deploy:trip-model-smoke]`; RUNBOOK §16 says what a warning means). By hand, inside the backend container on the server:
+
+```bash
+# Expect two "ok" lines and status=ok passed=2 total=2 (about 20 s on granite4.2:3b, 50 s on llama3.1:8b)
+docker compose exec backend node scripts/tests/trip-model-smoke.js
+```
 
 `scripts/tests/Test-PR764.ps1` (#731 part B) checks the mail check from Windows with `curl.exe`, read-only: `/api/stats/jobs` is 401 without a login; with `-Token`, the **Trips mail** row is present with a known state (`ok`, `fail`, `unknown` or `off`) and, once it has run, a last run under 20 minutes old (or Off with `mail-not-configured`), `/api/trips` is still `no-store` with its `drafts` list, every booking read (the drafts, else the first trip's bookings) carries `review_flags` as a list (counted; `[SKIP]` with no bookings), and `GET /api/push/settings` has `tripMail` as a boolean. For Forwarded emails (#763 pulled into #764): `POST /api/trips/mail/check-now` and `GET /api/trips/mail/log` are 401 without a login, and with `-Token` the log is 200, `no-store`, with a `log` list (counted by outcome). Check now and Read again run the real check, so they are tried on the Trips page, not by the script. It prints counts and states only, never titles or senders. Expect `Passed: 3  Failed: 0` without `-Token`, `Passed: 11  Failed: 0` with it (10 when there are no bookings to read).
 
@@ -438,13 +450,13 @@ The main backend tests fake the database, so they can't check ordering, dates or
 ```bash
 # Tables and API on a throwaway PostgreSQL. Needs its server programs, and `npm ci` in backend/.
 # Never uses a real site database.
-bash scripts/tests/test-workspace-db.sh            # expect: 22 test files passed, 0 failed (every file in backend/tests/db, trips included)
+bash scripts/tests/test-workspace-db.sh            # expect: 23 test files passed, 0 failed (every file in backend/tests/db, trips included)
 
 # Text and grouping used by the Workspace pages. Needs Node 22 or later.
 node --test scripts/tests/test-workspace-format.mjs   # expect: pass 14, fail 0
 
 # Trip pages' text and timeline grouping (#731). Needs Node 22 or later.
-node --test scripts/tests/test-trips-format.mjs       # expect: pass 10, fail 0
+node --test scripts/tests/test-trips-format.mjs       # expect: pass 11, fail 0
 
 # Markdown rendering in Chromium (#707): needs `npx playwright install chromium` in
 # backend/ and the repo served at NGINX_URL (the workflow uses python3 -m http.server).
