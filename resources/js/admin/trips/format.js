@@ -192,6 +192,7 @@ const FLAG_TEXT = {
     'title-default':  'No title found',
     'code-unprinted': 'Airport code not printed in the email: not used',
     'code-mismatch':  'The model read a different airport: check it',
+    'code-from-city': 'Airport guessed from the city: check it',
     'dropped':        "Couldn't read this: please fill it in",
 };
 export const flagText = reason => FLAG_TEXT[reason] || 'Check this';

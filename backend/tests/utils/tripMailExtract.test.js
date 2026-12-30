@@ -991,7 +991,8 @@ describe('flight airports from the airport table', () => {
   });
 
   it('a value that is not a code is removed quietly (not dropped), and the email\'s code is used', async () => {
-    const { method, booking, flags } = await run({ ...FLIGHT, details: { departure_airport: 'Heathrow', arrival_airport: 'AUH' } });
+    const { method, booking, flags } = await run({ ...FLIGHT, details: { departure_airport: 'Heathrow', arrival_airport: 'AUH' } },
+      '<p>Your flight EY20 London (LHR) to Abu Dhabi (AUH)</p>');
     expect(method).toBe('model');
     expect(booking).toMatchObject({ start_tz: 'Europe/London', end_tz: 'Asia/Dubai', details: { departure_airport: 'LHR', arrival_airport: 'AUH' } });
     expect(flags).toEqual([]);
@@ -1459,5 +1460,63 @@ describe('airport codes read from the email in code (PR #764: the airport-code p
     const { booking } = await run({ ...FLIGHT, type: 'transport' }, '<p>LHR → AUH</p>');
     expect(codes(booking)).toEqual([undefined, undefined]);
     expect(extractLog()).not.toContain('codes=');
+  });
+});
+
+// ── The review's end-to-end probes (scratchpad probe/p3.mjs)
+
+describe('airport codes: the review\'s end-to-end probes', () => {
+  const base = { type: 'flight', title: 'x', start_local: '2027-01-12T21:30', end_local: '2027-01-13T08:35', provider: 'Etihad' };
+  const run = (text, model) => extractBooking({ subject: 'Your booking', text, receivedAt: '2027-01-01T10:00:00Z' }, { ollama: async () => JSON.stringify(model) });
+  const extractLog = () => logger.info.mock.calls.flat().filter((l) => String(l).startsWith('[trips/mail] extract')).join('\n');
+
+  it('etihadCaps: an upper-case city after the arrow never overrules the model\'s printed AUH', async () => {
+    const { booking, flags } = await run('LONDON HEATHROW (LHR) → ABU DHABI (AUH)\nEY 12 21:30 - 08:35',
+      { ...base, details: { departure_airport: 'LHR', arrival_airport: 'AUH', fare: 'Smart' } });
+    expect(booking.details).toMatchObject({ departure_airport: 'LHR', arrival_airport: 'AUH', fare: 'Smart' });
+    expect([booking.start_tz, booking.end_tz]).toEqual(['Europe/London', 'Asia/Dubai']);
+    expect(flags).toEqual([]);
+  });
+
+  it('nameSlash: a SURNAME/GIVEN passenger is not a route', async () => {
+    const { booking, flags } = await run('Passenger: LEE/ANN MRS\nDubai (DXB) → Manchester (MAN)',
+      { ...base, details: { departure_airport: 'DXB', arrival_airport: 'MAN' } });
+    expect(booking.details).toMatchObject({ departure_airport: 'DXB', arrival_airport: 'MAN' });
+    expect([booking.start_tz, booking.end_tz]).toEqual(['Asia/Dubai', 'Europe/London']);
+    expect(flags).toEqual([]);
+  });
+
+  it('welcomeTo: "Welcome to Emirates, MRS …" gives no code; the model\'s named airport stands', async () => {
+    const { booking, flags } = await run('Welcome to Emirates, MRS JANE DOE\nFlight EK 17 Dubai DXB 10:35',
+      { ...base, details: { departure_airport: 'DXB', arrival_airport: 'MAN' }, end_place: { name: 'Manchester Airport', city: 'Manchester', country: 'GB' } });
+    expect(booking.details).toMatchObject({ departure_airport: 'DXB', arrival_airport: 'MAN' });
+    expect(flags).toEqual([]);
+  });
+
+  it('cityOnly: a code from the city\'s only airport is flagged code-from-city', async () => {
+    const { booking, flags } = await run('Flight to Lisbon',
+      { ...base, end_place: { city: 'Lisbon', country: 'PT' }, start_place: { city: 'Guernsey', country: 'GG' } });
+    expect(booking.details).toEqual({ arrival_airport: 'LIS' });
+    expect(booking.end_tz).toBe('Europe/Lisbon');
+    expect(flags).toContainEqual({ field: 'details.arrival_airport', reason: 'code-from-city' });
+    expect(extractLog()).toMatch(/codes=none,city/);
+  });
+
+  it('longFare: the model\'s fare over 60 characters is cut to 60, not dropped', async () => {
+    const { booking, flags } = await run('LHR → AUH', { ...base, details: { fare: 'x'.repeat(70) } });
+    expect(booking.details.fare).toBe('x'.repeat(60));
+    expect(flags).not.toContainEqual(expect.objectContaining({ field: 'details.fare' }));
+  });
+
+  it('a model code printed strongly is kept even when the email\'s first pair says otherwise (a return listed first)', async () => {
+    const { booking, flags } = await run('Your return flight AUH → LHR\nOutbound: LHR → AUH 12 Jan',
+      { ...base, details: { departure_airport: 'LHR', arrival_airport: 'AUH' } });
+    expect(booking.details).toMatchObject({ departure_airport: 'LHR', arrival_airport: 'AUH' });
+    expect(flags).toEqual([]);
+  });
+
+  it('the scanner reads no further than the model\'s 12,000 characters', async () => {
+    const { booking } = await run(`${'x '.repeat(6100)}\nLHR → AUH`, base);
+    expect(booking.details?.departure_airport).toBeUndefined();
   });
 });
