@@ -428,12 +428,14 @@ npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js       
 # deadline like "until midnight" isn't a printed midnight; 24:00, 12am, 00h00 are). Round 3: human
 # dates from the model read in code (dates=parsed, year=inferred, date-check), titles built from the
 # fields (two booking.com stays both get the hotel; Activity · provider · name), and zone_miss reasons
-npx vitest run tests/utils/tripMailExtract.test.js      # expect: 144 passed
+npx vitest run tests/utils/tripMailExtract.test.js      # expect: 147 passed
 # Human-style dates: each style, 2- and 4-digit years, 12 am/pm, day-first numeric dates, the year
-# from the received date across a year end, a weekday that moves it a year or sets dateCheck, nonsense refused
-npx vitest run tests/utils/tripMailDates.test.js        # expect: 36 passed
-# Titles from the fields for each type, their fallbacks, the room type never a stay's title
-npx vitest run tests/utils/tripMailTitle.test.js        # expect: 17 passed
+# from the received date across a year end (this year or next only; 29 Feb), never moved: a weekday
+# mismatch, an inferred date 330+ days out or a printed date before receipt sets dateCheck; nonsense refused
+npx vitest run tests/utils/tripMailDates.test.js        # expect: 38 passed
+# Titles from the fields for each type, their fallbacks, the room type never a stay's title, a booking
+# site (OTA_PROVIDERS) never a title or part of one, provider prefixes stripped from activity names
+npx vitest run tests/utils/tripMailTitle.test.js        # expect: 47 passed
 # The Outlook link allow-list: the four hosts kept; http, other hosts, look-alikes, user, port, too long dropped
 npx vitest run tests/utils/tripMailLink.test.js         # expect: 17 passed
 # The model smoke check's pass/miss logic, lines and exit codes, with an injected extractor (no model)
