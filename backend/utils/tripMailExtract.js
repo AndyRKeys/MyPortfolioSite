@@ -429,7 +429,9 @@ export async function callOllama(prompt) {
   const res = await fetch(`${host}/api/generate`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ model, prompt, format: 'json', stream: false }),
+    // think: false: a thinking model (granite4.2) would otherwise reason for
+    // minutes, past the timeout; temperature 0: the same email reads the same
+    body: JSON.stringify({ model, prompt, format: 'json', stream: false, think: false, options: { temperature: 0 } }),
     signal: AbortSignal.timeout(OLLAMA_TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`Ollama answered HTTP ${res.status}`);
@@ -549,7 +551,9 @@ const ASSUMED_NOTE = 'Times assumed (the email gave dates only).';
 
 // Each end's city and country (helpers the schema doesn't know), taken out of
 // its place. A place with no address gets 'city, country' as its address; a
-// place left empty is removed. A city that is only the country's name is no city.
+// place left empty is removed. A city that is a country's name (and no other
+// or the same country is given) is kept as cityCountry, for when the city
+// matches nothing; a two-letter city is never read as a country code.
 function placeFacts(b) {
   const facts = {};
   for (const end of ENDS) {
@@ -566,22 +570,19 @@ function placeFacts(b) {
       if (rest.address === undefined && city) rest.address = clip([city, country].filter(Boolean).join(', '), 500);
       if (Object.keys(rest).length) b[key] = rest; else delete b[key];
     }
+    // an unrecognised country is ignored: the city is then matched in any country
     const code = country ? countryCode(country) : null;
-    const cityAsCountry = city ? countryCode(city) : null;
-    if (cityAsCountry && (!country || cityAsCountry === code)) {
-      facts[end] = { city: null, country: cityAsCountry };
-    } else {
-      // an unrecognised country is ignored: the city is then matched in any country
-      facts[end] = { city, country: code };
-    }
+    const asCountry = city && !/^[A-Za-z]{2}$/.test(city) ? countryCode(city) : null;
+    facts[end] = { city, country: code, cityCountry: asCountry && (!code || asCountry === code) ? asCountry : null };
   }
   return facts;
 }
 
 // Sets start_tz and end_tz (the end only with an end time) and returns where
-// each came from: airport, city, country, model, offset, start (an end of a
-// stay, car hire, activity or other with nothing of its own takes the start's
-// zone) or fallback (Europe/London).
+// each came from: airport, city, country, model, offset, start or fallback
+// (Europe/London). The end of a stay, car hire, activity or other with no
+// city or country of its own takes the start's zone (start) before any zone
+// the model wrote; a flight's or transport's end never does.
 function resolveZones(b, facts, offsets) {
   const sources = {};
   const travel = b.type === 'flight' || b.type === 'transport';
@@ -590,14 +591,15 @@ function resolveZones(b, facts, offsets) {
     if (end === 'end' && b.end_local == null) { delete b.end_tz; continue; }
     const airport = b.type === 'flight' && isObject(b.details)
       ? lookupAirport(b.details[end === 'start' ? 'departure_airport' : 'arrival_airport']) : null;
-    const { city, country } = facts[end];
+    const { city, country, cityCountry } = facts[end];
+    const fromStart = ['start', () => (end === 'end' && !travel && sources.start !== 'fallback' ? b.start_tz : null)];
     const pick = [
       ['airport', () => airport?.tz],
       ['city', () => city && zoneForCity(city, country ?? undefined)],
-      ['country', () => country && zoneForCountry(country)],
+      ['country', () => (country ?? cityCountry) && zoneForCountry(country ?? cityCountry)],
+      fromStart,
       ['model', () => (isValidZone(b[key]) ? b[key] : null)],
       ['offset', () => offsets[end]],
-      ['start', () => (end === 'end' && !travel && sources.start !== 'fallback' ? b.start_tz : null)],
       ['fallback', () => NONE_ZONE],
     ].find(([, zone]) => zone());
     b[key] = pick[1]();
@@ -627,11 +629,26 @@ function assumeTimes(b, dateOnly) {
   return assumed;
 }
 
-// Drops an end before the start (in real time, across zones); true if it did
-function endBeforeStart(b) {
-  const start = localInstant(b.start_local, b.start_tz);
-  const end = localInstant(b.end_local, b.end_tz);
-  if (start === null || end === null || end >= start) return false;
+// Drops an end before the start (in real time, across zones); true if it did.
+// The fallback zone is only a placeholder, so when one end has it and the
+// order fails, that end is given the other end's zone and checked again
+// (09:00 to 10:30 in Los Angeles is not an arrival 9.5 hours early); it
+// keeps that zone, and its fallback note, when the order then holds.
+function endBeforeStart(b, zones) {
+  const before = () => {
+    const start = localInstant(b.start_local, b.start_tz);
+    const end = localInstant(b.end_local, b.end_tz);
+    return start !== null && end !== null && end < start;
+  };
+  if (!before()) return false;
+  const [placeholder, other] = zones.end === 'fallback' && zones.start !== 'fallback' ? ['end', 'start']
+    : zones.start === 'fallback' && zones.end !== 'fallback' ? ['start', 'end'] : [null, null];
+  if (placeholder) {
+    const was = b[`${placeholder}_tz`];
+    b[`${placeholder}_tz`] = b[`${other}_tz`];
+    if (!before()) return false;
+    b[`${placeholder}_tz`] = was;
+  }
   delete b.end_local;
   delete b.end_tz;
   return true;
@@ -659,7 +676,7 @@ function normalised(value, subject, emailText) {
   const zones = resolveZones(b, facts, offsets);
   let assumed = assumeTimes(b, dateOnly);
   const dropped = [];
-  if (endBeforeStart(b)) {
+  if (endBeforeStart(b, zones)) {
     dropped.push('end_local', 'end_tz');
     assumed = assumed.filter((e) => e !== 'end');
   }

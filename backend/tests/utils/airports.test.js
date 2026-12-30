@@ -3,12 +3,15 @@
  * and IANA zone, from mwgg/Airports (backend/data/airports.json).
  */
 import { describe, it, expect, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { lookupAirport, zoneForCity, zoneForCountry, countryCode } from '../../utils/airports.js';
 import { isValidZone, canonicalZone } from '../../utils/tripTime.js';
 
 const dataFile = (name) => fileURLToPath(new URL(`../../data/${name}`, import.meta.url));
+// scripts/ sits beside backend/ in a clone, and is mounted at /app/scripts in the container
+const scriptFile = (name) => [`../../../scripts/data/${name}`, `../../scripts/data/${name}`]
+  .map((rel) => fileURLToPath(new URL(rel, import.meta.url))).find((f) => existsSync(f));
 
 describe('lookupAirport', () => {
   it.each([
@@ -20,6 +23,9 @@ describe('lookupAirport', () => {
     ['SIN', 'Asia/Singapore'],
     ['SGN', 'Asia/Ho_Chi_Minh'],   // upstream says Asia/Saigon: stored by its current IANA name
     ['VTE', 'Asia/Vientiane'],
+    ['HAN', 'Asia/Ho_Chi_Minh'],   // upstream files it under Asia/Bangkok (same clock): stored under its country's zone
+    ['HPH', 'Asia/Ho_Chi_Minh'],
+    ['OUI', 'Asia/Vientiane'],
   ])('%s is in %s', (code, tz) => {
     expect(lookupAirport(code)).toMatchObject({ iata: code, tz });
   });
@@ -83,6 +89,11 @@ describe('zoneForCity', () => {
     expect(zoneForCity('Castellon', 'ES')).toBe('Europe/Madrid');           // the table spells it Castellón
     expect(zoneForCity('Van Don', 'VN')).toBe(zoneForCity('Vân Đồn', 'VN'));
     expect(zoneForCity('Van Don', 'VN')).not.toBeNull();
+  });
+
+  it('a city and its airport code give the same zone', () => {
+    expect(zoneForCity('Hanoi', 'VN')).toBe(lookupAirport('HAN').tz);
+    expect(zoneForCity('Hanoi', 'VN')).toBe('Asia/Ho_Chi_Minh');
   });
 
   it('several airports that agree → their zone', () => {
@@ -159,6 +170,23 @@ describe('the data file', () => {
     expect(bad).toEqual([]);
   });
 
+  it('every zone is one of its country\'s (tzdata zone.tab), except the airports the refresh listed as kept', () => {
+    const zoneTab = scriptFile('zone.tab');
+    expect(zoneTab).toBeTruthy();
+    const own = new Map();
+    for (const line of readFileSync(zoneTab, 'utf8').split('\n')) {
+      const [country, , tz] = line.split('\t');
+      if (line.startsWith('#') || !tz || !isValidZone(tz)) continue;
+      if (!own.has(country)) own.set(country, new Set());
+      own.get(country).add(canonicalZone(tz));
+    }
+    const table = JSON.parse(readFileSync(dataFile('airports.json'), 'utf8'));
+    const source = JSON.parse(readFileSync(dataFile('airports.source.json'), 'utf8'));
+    const odd = Object.entries(table).filter(([, a]) => own.has(a.country) && !own.get(a.country).has(a.tz)).map(([code]) => code);
+    expect(odd.sort()).toEqual([...source.zones.kept].sort());
+    expect(source.zones).toMatchObject({ zone_tab: 'scripts/data/zone.tab', tzdata: expect.stringMatching(/^\d{4}[a-z]$/), moved: expect.any(Number) });
+  });
+
   it('records its source, commit and count', () => {
     const source = JSON.parse(readFileSync(dataFile('airports.source.json'), 'utf8'));
     const table = JSON.parse(readFileSync(dataFile('airports.json'), 'utf8'));
@@ -182,6 +210,42 @@ describe('an old zone name in the file', () => {
     expect(mod.zoneForCountry('VN')).toBe('Asia/Ho_Chi_Minh');
     vi.doUnmock('node:fs');
     vi.resetModules();
+  });
+});
+
+describe('a city whose airports are on one clock under several names', () => {
+  it('counts clocks, not names, then takes the most used name', async () => {
+    vi.resetModules();
+    const at = (tz) => ({ name: 'Sample Airport', city: 'Sampletown', country: 'VN', lat: 10, lon: 106, tz });
+    // two in Ho Chi Minh time, one in Bangkok time (the same clock), one in Tokyo time
+    const body = JSON.stringify({ QQA: at('Asia/Ho_Chi_Minh'), QQB: at('Asia/Ho_Chi_Minh'), QQC: at('Asia/Bangkok'), QQD: at('Asia/Tokyo') });
+    const read = vi.fn(() => body);
+    vi.doMock('node:fs', () => ({ readFileSync: read, default: { readFileSync: read } }));
+    const mod = await import('../../utils/airports.js');
+    expect(mod.zoneForCity('Sampletown', 'VN')).toBe('Asia/Ho_Chi_Minh');
+    vi.doUnmock('node:fs');
+    vi.resetModules();
+  });
+});
+
+describe('the refresh script files airports under their country\'s zones', () => {
+  const script = scriptFile('update-airports.mjs');
+  it.skipIf(!script)('moves a same-clock neighbour zone to the country\'s, keeps a different clock', async () => {
+    const { parseZoneTab, fileUnderCountryZones } = await import(script);
+    const zones = parseZoneTab('# sample\nVN\t+1045+10640\tAsia/Ho_Chi_Minh\nIL\t+314650+0351326\tAsia/Jerusalem\nUS\t+404251-0740023\tAmerica/New_York\nUS\t+421953-0830245\tAmerica/Detroit\n');
+    const entry = (country, tz) => ({ name: 'Sample Airport', city: 'Sampletown', country, lat: 1, lon: 1, tz });
+    const table = new Map([
+      ['QQA', entry('VN', 'Asia/Bangkok')], ['QQB', entry('IL', 'Asia/Amman')],
+      ['QQC', entry('US', 'America/Toronto')], ['QQD', entry('US', 'America/New_York')],
+      ['QQE', entry('VN', 'Asia/Ho_Chi_Minh')], ['QQF', entry('ZZ', 'Asia/Tokyo')],
+    ]);
+    const { moved, kept } = fileUnderCountryZones(table, zones);
+    expect(table.get('QQA').tz).toBe('Asia/Ho_Chi_Minh');
+    expect(table.get('QQC').tz).toBe('America/New_York');   // Detroit is on the same clock too, but has no airports here
+    expect(table.get('QQB').tz).toBe('Asia/Amman');         // Jordan's clock isn't Israel's: kept, listed
+    expect(table.get('QQF').tz).toBe('Asia/Tokyo');         // a country zone.tab doesn't list: left alone
+    expect(moved.map((m) => m.iata).sort()).toEqual(['QQA', 'QQC']);
+    expect(kept).toEqual([{ iata: 'QQB', country: 'IL', tz: 'Asia/Amman', reason: 'no-zone-on-that-clock' }]);
   });
 });
 

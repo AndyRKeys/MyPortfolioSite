@@ -140,15 +140,25 @@ function placeIndex() {
   return places;
 }
 
-// The zone most airports use when it is a clear majority: every airport, or
-// more than half and at least twice the next zone; else null
+// The zone of a clear majority of a city's airports, counting clocks rather
+// than names (the table may file one clock under two names): every airport on
+// one clock, or more than half and at least twice the next clock. Of that
+// clock, the name most airports use. Else null.
 function majorityZone(counts) {
-  const ranked = [...counts].sort((x, y) => y[1] - x[1]);
+  const clocks = new Map();
+  for (const [tz, n] of counts) {
+    const clock = clockOf(tz);
+    const group = clocks.get(clock) ?? { total: 0, zones: [] };
+    group.total += n;
+    group.zones.push([tz, n]);
+    clocks.set(clock, group);
+  }
+  const ranked = [...clocks.values()].sort((x, y) => y.total - x.total);
   if (!ranked.length) return null;
-  const total = ranked.reduce((n, [, c]) => n + c, 0);
-  const [[tz, top], second] = ranked;
-  if (ranked.length === 1) return tz;
-  return top * 2 > total && top >= 2 * second[1] ? tz : null;
+  const all = ranked.reduce((n, g) => n + g.total, 0);
+  const [top, second] = ranked;
+  if (second && !(top.total * 2 > all && top.total >= 2 * second.total)) return null;
+  return top.zones.sort((x, y) => y[1] - x[1])[0][0];
 }
 
 // The zone of a city, by the airports the table places in it: matched without
