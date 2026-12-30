@@ -457,6 +457,20 @@ describe('zones from places', () => {
     expect(zoneFlags(flags)).toEqual([{ field: 'start_tz', reason: 'zone-country' }]);
   });
 
+  it('an old city name or St. spelling, with an everyday country name: the city\'s zone', async () => {
+    const kiev = await run({ ...ACTIVITY, start_place: { city: 'Kiev', country: 'Ukraine' } });
+    expect(kiev.booking.start_tz).toBe('Europe/Kyiv');
+    const spb = await run({ ...ACTIVITY, start_place: { city: 'St. Petersburg', country: 'Russian Federation' } });
+    expect(spb.booking.start_tz).toBe('Europe/Moscow');
+    expect(extractLog()).toMatch(/zones=city,start/);
+  });
+
+  it('a country the runtime names differently (Myanmar (Burma)): the country\'s zone', async () => {
+    const { booking } = await run({ ...ACTIVITY, start_place: { city: 'Sampleville', country: 'Myanmar' } });
+    expect(booking.start_tz).toBe('Asia/Yangon');
+    expect(extractLog()).toMatch(/zones=country,start/);
+  });
+
   it('a city that is also a country is tried as a city first', async () => {
     const { booking } = await run({ ...ACTIVITY, start_place: { city: 'Singapore', country: 'SG' } });
     expect(booking.start_tz).toBe('Asia/Singapore');

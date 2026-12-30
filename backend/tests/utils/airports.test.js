@@ -85,6 +85,15 @@ describe('countryCode', () => {
     ['VN', 'VN'], [' vn ', 'VN'], ['Vietnam', 'VN'], ['Viet Nam', 'VN'], ['viet nam', 'VN'],
     ['Laos', 'LA'], ['United Kingdom', 'GB'], ['UK', 'GB'], ['England', 'GB'], ['USA', 'US'],
     ['United States of America', 'US'], ['Thailand', 'TH'], ['Côte d’Ivoire', 'CI'], ['Czech Republic', 'CZ'],
+    // everyday names (the audit's list) and the runtime's '&', 'St.' and '(…)' spellings
+    ['Hong Kong', 'HK'], ['Macau', 'MO'], ['Macao', 'MO'], ['Myanmar', 'MM'], ['Burma', 'MM'], ['Myanmar (Burma)', 'MM'],
+    ['DR Congo', 'CD'], ['DRC', 'CD'], ['Democratic Republic of the Congo', 'CD'], ['Congo', 'CG'], ['Republic of the Congo', 'CG'],
+    ['Cabo Verde', 'CV'], ['East Timor', 'TL'], ['Kosovo', 'XK'], ['Korea', 'KR'], ['US Virgin Islands', 'VI'], ['St Barts', 'BL'],
+    ['Bosnia and Herzegovina', 'BA'], ['Bosnia & Herzegovina', 'BA'], ['Trinidad and Tobago', 'TT'], ['Antigua & Barbuda', 'AG'],
+    ['Saint Lucia', 'LC'], ['St. Lucia', 'LC'], ['St Kitts and Nevis', 'KN'], ['Saint Vincent and the Grenadines', 'VC'],
+    ['Sao Tome and Principe', 'ST'], ['Turks and Caicos Islands', 'TC'],
+    ['The Bahamas', 'BS'], ['the Gambia', 'GM'], ['The Netherlands', 'NL'], ['Republic of Ireland', 'IE'],
+    ['Brunei Darussalam', 'BN'], ['Russian Federation', 'RU'], ['Syrian Arab Republic', 'SY'],
   ])('%j → %s', (input, want) => {
     expect(countryCode(input)).toBe(want);
   });
@@ -141,7 +150,49 @@ describe('zoneForCity', () => {
     expect(zoneForCity('London')).toBeNull();                // London in GB, CA and the US
   });
 
-  it.each([['Nowhere Town', 'GB'], ['', 'GB'], [null, 'GB'], [42, 'GB'], ['London', 'Narnia']])('%j, %j → null', (city, country) => {
+  it('reads St. and St as Saint, and drops a trailing City, on both sides', () => {
+    expect(zoneForCity('St. Petersburg', 'RU')).toBe('Europe/Moscow');
+    expect(zoneForCity('Saint Petersburg', 'RU')).toBe('Europe/Moscow');
+    expect(zoneForCity('St Petersburg', 'Russia')).toBe('Europe/Moscow');
+    expect(zoneForCity('New York City', 'US')).toBe('America/New_York');
+    expect(zoneForCity('Ho Chi Minh', 'VN')).toBe('Asia/Ho_Chi_Minh');
+  });
+
+  it('a name without City finds that town first: Boulder is Colorado, not Boulder City, Nevada', () => {
+    expect(zoneForCity('Boulder', 'US')).toBe('America/Denver');
+    expect(zoneForCity('Boulder City', 'US')).toBe('America/Los_Angeles');
+    expect(zoneForCity('Atlantic City', 'US')).toBe('America/New_York');   // not Atlantic, Iowa
+  });
+
+  it('knows common old names and exonyms, both ways', () => {
+    expect(zoneForCity('Kiev', 'UA')).toBe('Europe/Kyiv');
+    expect(zoneForCity('Kyiv', 'UA')).toBe('Europe/Kyiv');
+    expect(zoneForCity('Bangalore', 'IN')).toBe('Asia/Kolkata');
+    expect(zoneForCity('Bengaluru', 'IN')).toBe('Asia/Kolkata');
+    expect(zoneForCity('Bombay', 'IN')).toBe('Asia/Kolkata');
+    expect(zoneForCity('Delhi', 'IN')).toBe('Asia/Kolkata');
+    expect(zoneForCity('Saigon', 'VN')).toBe('Asia/Ho_Chi_Minh');
+    expect(zoneForCity('Peking', 'CN')).toBe('Asia/Shanghai');
+    expect(zoneForCity('Chattogram', 'BD')).toBe('Asia/Dhaka');
+    expect(zoneForCity('Nagpur', 'IN')).toBe('Asia/Kolkata');   // the table's label was 'Naqpur'
+  });
+
+  it('matches a label written "Town-Some Island", and a query with an island suffix', () => {
+    expect(zoneForCity('Bandung', 'ID')).toBe('Asia/Jakarta');             // the table: 'Bandung-Java Island'
+    expect(zoneForCity('Bandung-Java Island', 'ID')).toBe('Asia/Jakarta');
+    expect(zoneForCity('Palembang', 'Indonesia')).toBe('Asia/Jakarta');    // 'Palembang-Sumatra Island'
+    expect(zoneForCity('Semarang Island', 'ID')).toBe('Asia/Jakarta');
+  });
+
+  it('splits a label on " / "', () => {
+    expect(zoneForCity('La Paz', 'BO')).toBe('America/La_Paz');             // the table: 'La Paz / El Alto'
+    expect(zoneForCity('El Alto', 'BO')).toBe('America/La_Paz');
+    expect(zoneForCity('La Paz / El Alto', 'BO')).toBe('America/La_Paz');   // the whole label still works
+    expect(zoneForCity('La Paz')).toBeNull();                               // two clocks: Bolivia and Mexico
+    expect(zoneForCity('La Paz', 'MX')).toBe('America/Mazatlan');           // La Paz, Baja California Sur
+  });
+
+  it.each([['Nowhere Town', 'GB'], ['', 'GB'], [null, 'GB'], [42, 'GB'], ['London', 'Narnia'], ['Island', 'ID'], ['St.', 'GB']])('%j, %j → null', (city, country) => {
     expect(zoneForCity(city, country)).toBeNull();
   });
 });
@@ -161,6 +212,15 @@ describe('zoneForCountry', () => {
   it('a country with several clocks → null', () => {
     expect(zoneForCountry('US')).toBeNull();
     expect(zoneForCountry('AU')).toBeNull();
+  });
+
+  it('Antarctica → null: the table only has airports on Chilean bases, but its stations keep many clocks', () => {
+    expect(zoneForCountry('AQ')).toBeNull();
+    expect(zoneForCountry('Antarctica')).toBeNull();
+  });
+
+  it('China → Asia/Shanghai: Xinjiang\'s airports, tickets and timetables keep Beijing time', () => {
+    expect(zoneForCountry('CN')).toBe('Asia/Shanghai');
   });
 
   it.each([
