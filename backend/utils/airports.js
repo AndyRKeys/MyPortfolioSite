@@ -1,8 +1,10 @@
 /**
  * The airport table (#731, #766): IATA code → name, city, country, map point
  * and IANA zone. Vendored from mwgg/Airports (MIT) in backend/data/airports.json
- * and refreshed with scripts/data/update-airports.mjs; the source commit is in
- * backend/data/airports.source.json. Read from disk once, on first use.
+ * and refreshed with scripts/data/update-airports.mjs, which applies the
+ * audited corrections in scripts/data/airport-overrides.json; the source
+ * commit is in backend/data/airports.source.json. Read from disk once, on
+ * first use.
  *
  * It also places a city or a country in a zone (zoneForCity, zoneForCountry),
  * for an email that names the town but no airport. Every zone handed out is
