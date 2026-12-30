@@ -498,4 +498,64 @@ describe('web_link: the email in Outlook on the web', () => {
     await run([message({ webLink: BAD })], { now: new Date('2027-03-03T10:00:00Z') });
     expect(await links()).toEqual([{ message_id: '<flight-1@example.com>', web_link: null }]);
   });
+  // Round 5: rows logged before links were saved get theirs from the next check's listing
+  describe('links filled on rows already logged', () => {
+    const OTHER = 'https://outlook.office.com/mail/id/AAMk%2Bother';
+    const filled = () => spies[1].mock.calls.flat().map(String).filter((l) => l.startsWith('[trips/mail] links filled'));
+
+    it('a row without a link is filled; one with a link, a non-Outlook link and a requeued row are left alone; nothing new is imported', async () => {
+      await run([
+        message(),
+        message({ internetMessageId: '<flight-2@example.com>', webLink: OTHER, html: fixture('hotel-microdata.html') }),
+        message({ internetMessageId: '<flight-3@example.com>', from: 'stranger@example.org' }),
+      ]);
+      await pool.query("INSERT INTO trip_mail_log (message_id, outcome) VALUES ('<flight-4@example.com>', 'requeued')");
+      const before = (await bookings()).length;
+      spies.forEach((s) => s.mockClear());
+      send.mockClear();
+      const later = new Date('2027-03-02T10:00:00Z');
+      const r = await run([
+        message({ webLink: LINK }),                                                  // filled
+        message({ internetMessageId: '<flight-2@example.com>', webLink: LINK }),     // has one already: kept
+        message({ internetMessageId: '<flight-3@example.com>', from: 'stranger@example.org', webLink: BAD }),   // not Outlook: ignored
+      ], { now: later });
+      expect(r).toMatchObject({ result: 'ok', checked: 0, imported: 0 });
+      expect(await links()).toEqual([
+        { message_id: '<flight-1@example.com>', web_link: LINK },
+        { message_id: '<flight-2@example.com>', web_link: OTHER },
+        { message_id: '<flight-3@example.com>', web_link: null },
+        { message_id: '<flight-4@example.com>', web_link: null },
+      ]);
+      expect((await bookings()).length).toBe(before);
+      expect(send).not.toHaveBeenCalled();
+      expect(filled()).toEqual(['[trips/mail] links filled — n=1']);
+      expect(loggedText(spies)).not.toContain('outlook');
+    });
+
+    it('a requeued row is never filled by the listing: the re-read sets it, and one UPDATE per run at most', async () => {
+      await pool.query("INSERT INTO trip_mail_log (message_id, outcome) VALUES ('<flight-1@example.com>', 'requeued'), ('<a@example.com>', 'imported'), ('<b@example.com>', 'imported')");
+      const sql = [];
+      const db = { query: (text, params) => { sql.push(text); return pool.query(text, params); }, connect: () => pool.connect() };
+      await run([
+        message({ webLink: LINK }),
+        message({ internetMessageId: '<a@example.com>', webLink: LINK }),
+        message({ internetMessageId: '<b@example.com>', webLink: OTHER }),
+      ], { db });
+      const backfills = sql.filter((q) => /UPDATE trip_mail_log\s+SET web_link/i.test(q));
+      expect(backfills).toHaveLength(1);
+      expect(await links()).toEqual([
+        { message_id: '<a@example.com>', web_link: LINK },
+        { message_id: '<b@example.com>', web_link: OTHER },
+        { message_id: '<flight-1@example.com>', web_link: LINK },   // from the re-read itself
+      ]);
+      expect(filled()).toEqual(['[trips/mail] links filled — n=2']);
+    });
+
+    it('nothing to fill: no UPDATE and no log line', async () => {
+      await run([message({ webLink: LINK })]);
+      spies.forEach((s) => s.mockClear());
+      await run([message({ webLink: LINK })], { now: new Date('2027-03-02T10:00:00Z') });
+      expect(filled()).toEqual([]);
+    });
+  });
 });

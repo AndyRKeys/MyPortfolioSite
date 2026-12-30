@@ -58,6 +58,8 @@
  *   [trips/mail] reread — log=<id>
  *   [trips/mail] reread taken — log=<id> (another run finished it first)
  *   [trips/mail] link dropped — web_link=dropped reason=…   (debug; never the URL)
+ *   [trips/mail] links filled — n=N        (rows already logged given their link; only when N > 0)
+ *   [trips/mail] links not filled — err=…  (warn; the next run tries again)
  */
 import cron from 'node-cron';
 import { pool } from '../db/pool.js';
@@ -256,6 +258,37 @@ async function checkMessage(raw, counts, deps, rereadLogId = null) {
 }
 
 // One "Trips email rejected" push per run, claimed on the run's first rejected log row
+// Rows logged before links were saved (or whose link Graph gave later) get
+// the link from this run's listing: one parameterised UPDATE, only Outlook's
+// own links (utils/tripMailLink.js), never over a link already there, never
+// on a `requeued` row (its re-read sets it). Nothing is re-read or filed.
+// Logs the count only, and only when some were filled.
+async function fillLinks(db, messages, logged) {
+  const ids = [];
+  const links = [];
+  for (const m of messages) {
+    const row = logged.get(m.internetMessageId);
+    if (!row || row.outcome === REQUEUED || row.web_link != null) continue;
+    const { link } = outlookWebLink(m.webLink);
+    if (!link || ids.includes(m.internetMessageId)) continue;
+    ids.push(m.internetMessageId);
+    links.push(link);
+  }
+  if (!ids.length) return;
+  try {
+    const { rowCount } = await db.query(
+      `UPDATE trip_mail_log SET web_link = v.link
+         FROM unnest($1::text[], $2::text[]) AS v(message_id, link)
+        WHERE trip_mail_log.message_id = v.message_id AND trip_mail_log.web_link IS NULL AND trip_mail_log.outcome <> $3`,
+      [ids, links, REQUEUED],
+    );
+    if (rowCount > 0) logger.info(`${LOG} links filled — n=${rowCount}`);
+  } catch (err) {
+    // Never fails the run: the next one tries again
+    logger.warn(`${LOG} links not filled — err=${err?.code ?? err?.name ?? 'error'}`);
+  }
+}
+
 async function pushRejects(ids, deps) {
   if (!ids.length) return;
   const title = ids.length === 1 ? 'Trips email rejected' : `${ids.length} Trips emails rejected`;
@@ -361,12 +394,13 @@ export async function runTripMailCheck({
     if (skipped) logger.warn(`${LOG} skipped — count=${skipped} reason=no-message-id`);
     // Already logged → skipped, unless its row is `requeued` (Read again)
     const { rows } = ids.length
-      ? await db.query('SELECT id, message_id, outcome FROM trip_mail_log WHERE message_id = ANY($1::text[])', [ids])
+      ? await db.query('SELECT id, message_id, outcome, web_link FROM trip_mail_log WHERE message_id = ANY($1::text[])', [ids])
       : { rows: [] };
     const logged = new Map(rows.map((r) => [r.message_id, r]));
     const rereadOf = (m) => (logged.get(m.internetMessageId)?.outcome === REQUEUED ? logged.get(m.internetMessageId).id : null);
     const fresh = messages.filter((m) => ids.includes(m.internetMessageId) && (!logged.has(m.internetMessageId) || rereadOf(m)));
     counts.checked = fresh.length;
+    await fillLinks(db, messages, logged);
     if (!fresh.length) return { result, ...counts };
 
     const settings = await readSettings({ env, db }).catch((err) => {
