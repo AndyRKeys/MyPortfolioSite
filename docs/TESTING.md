@@ -405,16 +405,19 @@ npx vitest run tests/utils/tripMailJob.test.js          # expect: 34 passed
 # reference; two runs at once import it once, and a row another run finished first rolls back; a
 # requeued rejected email is sender-checked again (imported once allowed); other rows still skipped.
 # Review flags saved with the draft: the model's zone, a dropped end, the unreadable draft's title
-# and zone (also when the database refuses a booking); none from markup
-npx vitest run --config vitest.db.config.js tests/db/tripMail.db.test.js         # expect: 33 passed
+# and zone (also when the database refuses a booking); none from markup. The Outlook link
+# (migration 015, #767): the column, saved on insert (rejected too), a non-Outlook link stored null
+# with only a debug marker, never in a log line or push, and updated on a re-read
+npx vitest run --config vitest.db.config.js tests/db/tripMail.db.test.js         # expect: 38 passed
 # Forwarded emails routes (#763 pulled into #764), DB faked: login, Check now (counts, the real
 # source, the latch cleared, 409 while running or busy, 429 on the 7th in a minute even for the
 # admin JWT), the log (shape, 30 days, newest first, 200, no-store, no title logged), Read again
-# (400, 404, 409 old, 409 queued, requeued with booking_id cleared and audited by id, 202 while running)
+# (400, 404, 409 old, 409 queued, requeued with booking_id cleared and audited by id, 202 while running);
+# the log returns each row's web_link (never logged)
 npx vitest run tests/routes/tripsMail.test.js           # expect: 17 passed
 # The same routes on real PostgreSQL: the 30-day window, order and booking join; Read again keeps
-# the old draft untouched; Check now runs the real check (not-configured here)
-npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js        # expect: 5 passed
+# the old draft untouched; Check now runs the real check (not-configured here); web_link or null
+npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js        # expect: 6 passed
 # Reading an email: markup, the model and its repair, the prompt, logs; flight airports from the
 # table (an invented arrival zone like Asia/Abu_Dhabi replaced by Asia/Dubai so the arrival is kept,
 # no zones but both codes, markup iataCode, an unknown code unchanged, a model code the email never
@@ -422,8 +425,17 @@ npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js       
 # review flags for each reason, none for airport, city or markup values, each field and reason once,
 # none for a field the form can't show (a details value that isn't an object), time-unknown on the
 # plain draft; a model's 00:00 the email never prints read as a bare date (a price, an offset or a
-# deadline like "until midnight" isn't a printed midnight; 24:00, 12am, 00h00 are)
-npx vitest run tests/utils/tripMailExtract.test.js      # expect: 123 passed
+# deadline like "until midnight" isn't a printed midnight; 24:00, 12am, 00h00 are). Round 3: human
+# dates from the model read in code (dates=parsed, year=inferred, date-check), titles built from the
+# fields (two booking.com stays both get the hotel; Activity · provider · name), and zone_miss reasons
+npx vitest run tests/utils/tripMailExtract.test.js      # expect: 144 passed
+# Human-style dates: each style, 2- and 4-digit years, 12 am/pm, day-first numeric dates, the year
+# from the received date across a year end, a weekday that moves it a year or sets dateCheck, nonsense refused
+npx vitest run tests/utils/tripMailDates.test.js        # expect: 36 passed
+# Titles from the fields for each type, their fallbacks, the room type never a stay's title
+npx vitest run tests/utils/tripMailTitle.test.js        # expect: 17 passed
+# The Outlook link allow-list: the four hosts kept; http, other hosts, look-alikes, user, port, too long dropped
+npx vitest run tests/utils/tripMailLink.test.js         # expect: 17 passed
 # The model smoke check's pass/miss logic, lines and exit codes, with an injected extractor (no model)
 npx vitest run tests/scripts/trip-model-smoke.test.js   # expect: 9 passed
 # The airport table: AUH/DXB Asia/Dubai, LHR, JFK, NRT, SIN; bad codes null; every entry's zone valid;
@@ -431,7 +443,7 @@ npx vitest run tests/scripts/trip-model-smoke.test.js   # expect: 9 passed
 npx vitest run tests/utils/airports.test.js             # expect: 77 passed
 ```
 
-`tests/routes/push.test.js`, `tests/db/push.db.test.js` cover the nine trip settings (defaults on prod and dev, ranges, refusals); `tests/utils/reminders.test.js`, `remindersJob.test.js` and `tests/db/reminders.db.test.js` cover the morning summary and task reminders following the current zone, and the summary carrying the trip lines (a trip failure never costs the task summary); `tests/db/schema.db.test.js` covers migrations 011, 013 and 014, and `tests/db/trips.db.test.js` migration 013 on a database at 012 (the unique dropped by name, the index, `requeued` allowed, then `schema.sql` re-applied) and migration 014 on a database at 013 (`review_flags` added, rows kept, `schema.sql` re-applied). `tests/middleware/validate.test.js` covers `ReviewFlagsSchema` (known fields and reasons only, 64-character fields, at most 40, deduplicated), `flagFitsType` and `clear_flags` (one to 40 names). Admin E2E I20 (below) drives the Trips pages and the trip settings in a browser, and the admin CSP E2E's Interaction 4 checks the Trips pages and the trip map's tiles. For the mail check (part B), `tests/utils/dataRetention.test.js` and `tests/db/dataRetention.db.test.js` cover the 90-day `trip_mail_log` clean-up, `tests/utils/jobStatus.test.js` the Stats **Trips mail** row (ok, failed, token-refused, stale after 20 minutes, off when not configured), the `tripMailSender` and `tripMailExtract` tests the sender check and the reading of an email, and admin E2E **I20 (b)** saves a flight's airport codes upper-case with no lookup of their own, **I20 (j)** accepts an emailed draft on dev, **I20 (k)** opens an unfiled one with **Check**, sees its review flag and clears it with **Looks right** (Cancel then shows no badge on the drafts list), and saves a fix, and **I20 (l)** uses **Forwarded emails**: Read again and Check now.
+`tests/routes/push.test.js`, `tests/db/push.db.test.js` cover the nine trip settings (defaults on prod and dev, ranges, refusals); `tests/utils/reminders.test.js`, `remindersJob.test.js` and `tests/db/reminders.db.test.js` cover the morning summary and task reminders following the current zone, and the summary carrying the trip lines (a trip failure never costs the task summary); `tests/db/schema.db.test.js` covers migrations 011, 013, 014 and 015, and `tests/db/trips.db.test.js` migration 013 on a database at 012 (the unique dropped by name, the index, `requeued` allowed, then `schema.sql` re-applied) and migration 014 on a database at 013 (`review_flags` added, rows kept, `schema.sql` re-applied). `tests/middleware/validate.test.js` covers `ReviewFlagsSchema` (known fields and reasons only, 64-character fields, at most 40, deduplicated), `flagFitsType` and `clear_flags` (one to 40 names). Admin E2E I20 (below) drives the Trips pages and the trip settings in a browser, and the admin CSP E2E's Interaction 4 checks the Trips pages and the trip map's tiles. For the mail check (part B), `tests/utils/dataRetention.test.js` and `tests/db/dataRetention.db.test.js` cover the 90-day `trip_mail_log` clean-up, `tests/utils/jobStatus.test.js` the Stats **Trips mail** row (ok, failed, token-refused, stale after 20 minutes, off when not configured), the `tripMailSender` and `tripMailExtract` tests the sender check and the reading of an email, and admin E2E **I20 (b)** saves a flight's airport codes upper-case with no lookup of their own, **I20 (j)** accepts an emailed draft on dev, **I20 (k)** opens an unfiled one with **Check**, sees its review flag and clears it with **Looks right** (Cancel then shows no badge on the drafts list), and saves a fix, and **I20 (l)** uses **Forwarded emails**: the (j) row's **Open email ↗** (its Outlook link, new tab, `noopener noreferrer`), the (k) row with a non-Outlook link listed with none, Read again and Check now.
 
 **Trips model smoke check (#731).** `backend/scripts/tests/trip-model-smoke.js` asks the real local model (`TRIPS_OLLAMA_MODEL`, else `OLLAMA_MODEL`) to read two made-up emails through the real `extractBooking`: a flight with printed airport codes, terminal and seat (type, reference, start date, both codes), and a hotel with dates only (type, reference, the assumed 15:00 check-in and 11:00 check-out and their two `time-assumed` flags). 90 s an email. It prints one line per email with field names only (`[trip-model-smoke] flight ok ms=9357`, `hotel miss ms=7143 missing=end_local,flags`) and `status=ok|miss|unavailable`; exit 0 all pass, 1 a miss, 2 Ollama unreachable or the model not pulled. It is the only test that proves the model still reads email: the Vitest suites and the admin E2E use canned model replies. Dev deploys run it after their tests, warning only (`[deploy:trip-model-smoke]`; RUNBOOK §16 says what a warning means). By hand, inside the backend container on the server:
 
