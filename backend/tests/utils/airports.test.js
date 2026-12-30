@@ -150,7 +150,7 @@ describe('zoneForCity', () => {
     expect(zoneForCity('London')).toBeNull();                // London in GB, CA and the US
   });
 
-  it('reads St. and St as Saint, and drops a trailing City, on both sides', () => {
+  it('reads St. and St as Saint; New York City and Ho Chi Minh by alias', () => {
     expect(zoneForCity('St. Petersburg', 'RU')).toBe('Europe/Moscow');
     expect(zoneForCity('Saint Petersburg', 'RU')).toBe('Europe/Moscow');
     expect(zoneForCity('St Petersburg', 'Russia')).toBe('Europe/Moscow');
@@ -158,10 +158,16 @@ describe('zoneForCity', () => {
     expect(zoneForCity('Ho Chi Minh', 'VN')).toBe('Asia/Ho_Chi_Minh');
   });
 
-  it('a name without City finds that town first: Boulder is Colorado, not Boulder City, Nevada', () => {
+  it('never drops a trailing City: Boulder City is not Boulder, Haines City is not Haines', () => {
     expect(zoneForCity('Boulder', 'US')).toBe('America/Denver');
     expect(zoneForCity('Boulder City', 'US')).toBe('America/Los_Angeles');
     expect(zoneForCity('Atlantic City', 'US')).toBe('America/New_York');   // not Atlantic, Iowa
+    // Haines City, Florida and Temple City, California have no airport of their own:
+    // never Haines, Alaska or Temple, Texas
+    expect(['America/Juneau', 'America/Anchorage', 'America/Chicago']).not.toContain(zoneForCity('Haines City', 'US'));
+    expect(['America/Juneau', 'America/Anchorage', 'America/Chicago']).not.toContain(zoneForCity('Temple City', 'US'));
+    expect(zoneForCity('Haines City', 'US')).toBeNull();
+    expect(zoneForCity('Temple City', 'US')).toBeNull();
   });
 
   it('knows common old names and exonyms, both ways', () => {
@@ -177,11 +183,19 @@ describe('zoneForCity', () => {
     expect(zoneForCity('Nagpur', 'IN')).toBe('Asia/Kolkata');   // the table's label was 'Naqpur'
   });
 
-  it('matches a label written "Town-Some Island", and a query with an island suffix', () => {
+  it('matches a label written "Town-Some Island", never by dropping a plain " Island"', () => {
     expect(zoneForCity('Bandung', 'ID')).toBe('Asia/Jakarta');             // the table: 'Bandung-Java Island'
     expect(zoneForCity('Bandung-Java Island', 'ID')).toBe('Asia/Jakarta');
     expect(zoneForCity('Palembang', 'Indonesia')).toBe('Asia/Jakarta');    // 'Palembang-Sumatra Island'
-    expect(zoneForCity('Semarang Island', 'ID')).toBe('Asia/Jakarta');
+    expect(zoneForCity('Semarang-Java Island', 'ID')).toBe('Asia/Jakarta');
+    // Bainbridge Island, Washington is not Bainbridge, Georgia
+    expect(zoneForCity('Bainbridge Island', 'US')).not.toBe('America/New_York');
+  });
+
+  it('Kochi is Cochin only in India: Kōchi, Japan exists', () => {
+    expect(zoneForCity('Kochi', 'IN')).toBe('Asia/Kolkata');
+    expect(zoneForCity('Kochi')).not.toBe('Asia/Kolkata');
+    expect(zoneForCity('Kochi', 'JP')).not.toBe('Asia/Kolkata');
   });
 
   it('splits a label on " / "', () => {

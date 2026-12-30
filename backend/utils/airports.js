@@ -135,29 +135,32 @@ function clockOf(tz) {
 }
 
 // A city name folded, with 'St.' or 'St' read as 'Saint': 'St. Petersburg'
-// is 'saint petersburg'
+// is 'saint petersburg'. It can also match a same-name town in the same
+// country ('St Louis' and 'Saint Louis'), which is what a booking means.
 function cityFold(text) {
   return fold(text).replace(/\bst\b/g, 'saint');
 }
 
-// A folded name without a trailing 'City' ('new york city' → 'new york'), or null
-const withoutCity = (key) => (/. city$/.test(key) ? key.slice(0, -5) : null);
-
-// Old names and exonyms people still write, each group one city (keys as
-// cityFold gives them); the table may use either form
+// Old names, exonyms and long forms people still write, each group one city
+// (keys as cityFold gives them); the table may use any of them. A group with
+// a country applies only when that country is given: Kochi is Cochin in
+// India, but Kōchi is also a city in Japan. A trailing 'City' is never just
+// dropped (Haines City, Florida is not Haines, Alaska): only these groups
+// pair a name with and without it.
 const CITY_ALIAS_GROUPS = [
-  ['kyiv', 'kiev'], ['odesa', 'odessa'], ['lviv', 'lvov'], ['kharkiv', 'kharkov'],
-  ['bengaluru', 'bangalore'], ['mumbai', 'bombay'], ['kolkata', 'calcutta'], ['chennai', 'madras'],
-  ['delhi', 'new delhi'], ['kochi', 'cochin'], ['thiruvananthapuram', 'trivandrum'],
-  ['ho chi minh', 'saigon'], ['beijing', 'peking'], ['yangon', 'rangoon'], ['chattogram', 'chittagong'],
-  ['astana', 'nur sultan'],
+  [['kyiv', 'kiev']], [['odesa', 'odessa']], [['lviv', 'lvov']], [['kharkiv', 'kharkov']],
+  [['bengaluru', 'bangalore']], [['mumbai', 'bombay']], [['kolkata', 'calcutta']], [['chennai', 'madras']],
+  [['delhi', 'new delhi']], [['kochi', 'cochin'], 'IN'], [['thiruvananthapuram', 'trivandrum']],
+  [['ho chi minh city', 'ho chi minh', 'saigon']], [['beijing', 'peking']], [['yangon', 'rangoon']],
+  [['chattogram', 'chittagong']], [['astana', 'nur sultan']], [['new york city', 'new york']],
 ];
-const CITY_ALIASES = new Map(CITY_ALIAS_GROUPS.flatMap((group) => group.map((name) => [name, group.filter((n) => n !== name)])));
+const CITY_ALIASES = new Map();
+for (const [group, country] of CITY_ALIAS_GROUPS) {
+  for (const name of group) CITY_ALIASES.set(name, { others: group.filter((n) => n !== name), country });
+}
 
-// The keys a table label is filed under: each part of 'La Paz / El Alto',
-// and 'Bandung' as well as 'Bandung-Java Island'. bare holds the same
-// without a trailing 'City' ('Ho Chi Minh City' → 'ho chi minh'), tried
-// only after every name: 'Boulder' is Boulder, Colorado, not Boulder City
+// The keys a table label is filed under: the whole label, each part of
+// 'La Paz / El Alto', and 'Bandung' as well as 'Bandung-Java Island'
 const ISLAND_SUFFIX = /\s*-\s*[^-]*\bislands?\s*$/i;
 function labelKeys(label) {
   const names = new Set([cityFold(label)]);
@@ -166,49 +169,45 @@ function labelKeys(label) {
     names.add(cityFold(part.replace(ISLAND_SUFFIX, '')));
   }
   names.delete('');
-  const bare = new Set([...names].map(withoutCity).filter(Boolean));
-  return { names, bare };
+  return names;
 }
 
 // The keys a city given by a booking is tried under, in order: the whole
 // text, the part before a comma ('Vientiane, Laos'), each without a
-// '-… Island' or ' Island' suffix, each without a trailing 'City', then
-// their other names
-function queryKeys(city) {
+// '-… Island' suffix (never a plain ' Island': Bainbridge Island is not
+// Bainbridge), then their other names (a country-bound group only with that
+// country code)
+function queryKeys(city, code) {
   const keys = [];
-  for (const text of [city, city.split(',')[0]]) {
-    keys.push(cityFold(text), cityFold(text.replace(ISLAND_SUFFIX, '').replace(/\s+islands?\s*$/i, '')));
-  }
+  for (const text of [city, city.split(',')[0]]) keys.push(cityFold(text), cityFold(text.replace(ISLAND_SUFFIX, '')));
   const own = keys.filter(Boolean);
-  const all = [...own, ...own.map(withoutCity).filter(Boolean)];
-  return [...new Set([...all, ...all.flatMap((k) => CITY_ALIASES.get(k) ?? [])])];
+  const others = own.flatMap((k) => {
+    const alias = CITY_ALIASES.get(k);
+    return alias && (!alias.country || alias.country === code) ? alias.others : [];
+  });
+  return [...new Set([...own, ...others])];
 }
 
 // Built once, on first use: city key (labelKeys) → country → zone →
-// airports (cities, and bareCities for the keys without 'City'), and
-// country → zone → airports, every zone in its current spelling
+// airports, and country → zone → airports, every zone in its current spelling
 function placeIndex() {
   if (places) return places;
   const cities = new Map();
-  const bareCities = new Map();
   const countries = new Map();
   const add = (map, key, tz) => {
     if (!map.has(key)) map.set(key, new Map());
     map.get(key).set(tz, (map.get(key).get(tz) ?? 0) + 1);
   };
-  const addCity = (map, city, country, tz) => {
-    if (!map.has(city)) map.set(city, new Map());
-    add(map.get(city), country, tz);
-  };
   for (const airport of load().values()) {
     const tz = tableZone(airport.tz);
     add(countries, airport.country, tz);
     if (typeof airport.city !== 'string') continue;
-    const { names, bare } = labelKeys(airport.city);
-    for (const city of names) addCity(cities, city, airport.country, tz);
-    for (const city of bare) addCity(bareCities, city, airport.country, tz);
+    for (const city of labelKeys(airport.city)) {
+      if (!cities.has(city)) cities.set(city, new Map());
+      add(cities.get(city), airport.country, tz);
+    }
   }
-  places = { cities, bareCities, countries };
+  places = { cities, countries };
   return places;
 }
 
@@ -235,8 +234,8 @@ function majorityZone(counts) {
 
 // The zone of a city, by the airports the table places in it: matched without
 // case or accents, within the country given (an ISO code or an English name).
-// 'St.' reads as 'Saint', a trailing 'City' or island suffix is dropped, and
-// a few old names work ('Kiev', 'Bombay': CITY_ALIAS_GROUPS). Text with a
+// 'St.' reads as 'Saint', a '-… Island' suffix is dropped, and a few old
+// names work ('Kiev', 'Bombay': CITY_ALIAS_GROUPS). Text with a
 // comma is tried whole, then before the comma ('Vientiane, Laos'). With no
 // country, only when every airport of that name, anywhere, agrees. null when
 // the city isn't found or its airports disagree.
@@ -244,10 +243,9 @@ export function zoneForCity(city, country) {
   if (typeof city !== 'string') return null;
   const code = country == null ? null : countryCode(country);
   if (country != null && !code) return null;
-  const { cities, bareCities } = placeIndex();
-  const keys = queryKeys(city);
-  const tries = [...keys.map((name) => cities.get(name)), ...keys.map((name) => bareCities.get(name))];
-  for (const byCountry of tries) {
+  const { cities } = placeIndex();
+  for (const name of queryKeys(city, code)) {
+    const byCountry = cities.get(name);
     if (!byCountry) continue;
     if (code) {
       const counts = byCountry.get(code);
