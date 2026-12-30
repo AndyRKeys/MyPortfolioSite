@@ -480,6 +480,10 @@ CREATE INDEX IF NOT EXISTS trip_bookings_status  ON trip_bookings (status);
 -- A database made before 013 has the old inline UNIQUE; drop it by its name.
 ALTER TABLE trip_bookings DROP CONSTRAINT IF EXISTS trip_bookings_source_message_id_key;
 CREATE INDEX IF NOT EXISTS trip_bookings_source_message_id ON trip_bookings (source_message_id);
+-- Field review flags (migration 014): [{ field, reason }] for the values an
+-- emailed draft's owner should check; NULL or [] when there are none. Set
+-- only by the mail check for email drafts; requests can only clear them.
+ALTER TABLE trip_bookings ADD COLUMN IF NOT EXISTS review_flags JSONB;
 
 CREATE TABLE IF NOT EXISTS trip_mail_log (
   id            UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
