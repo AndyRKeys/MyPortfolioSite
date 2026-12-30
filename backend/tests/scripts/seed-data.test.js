@@ -3,12 +3,12 @@
  * schema (what devSeed.js checks before saving), and titles — how "already
  * there" is decided — are unique within each type.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   BLOG_POSTS, TRAVEL_MEMORIES, WORKSPACE_TASKS, WORKSPACE_NOTES, WORKSPACE_SNIPPETS, WORKSPACE_BOOKMARKS,
   WORKSPACE_ROUTINES, TRIP_SAMPLES,
 } from '../../scripts/seed-data.js';
-import { SAMPLE_KINDS, SAMPLE_TYPES, sampleBookingBodies } from '../../utils/devSeed.js';
+import { SAMPLE_KINDS, SAMPLE_TYPES, sampleBookingBodies, day } from '../../utils/devSeed.js';
 import { CreateBookingSchema, BookingDetailsSchemas } from '../../middleware/validate.js';
 import { ukDate } from '../../utils/ukDate.js';
 
@@ -135,5 +135,33 @@ describe('sample trips', () => {
     for (const { sample } of trips) {
       for (const b of sample.bookings) if (b.reference) expect(b.reference, b.title).toMatch(/^SAMPLE\d+$/);
     }
+  });
+});
+
+// The dev deploy of 2026-12-30 rolled back at 23:03 UK time: 70 days of
+// 24-hour blocks back from then crossed the October clock change and landed
+// on the wrong UK date, so the Lisbon sample came out a day short (#731)
+describe('sample dates count calendar days from today\'s UK date', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('late in the evening across a clock change', () => {
+    vi.useFakeTimers({ now: new Date('2026-12-30T23:03:00Z'), toFake: ['Date'] });
+    expect(day(0)).toBe('2026-12-30');
+    expect(day(-70)).toBe('2026-10-21');
+    expect(day(-66)).toBe('2026-10-25');
+    for (const sample of TRIP_SAMPLES) {
+      const body = SAMPLE_KINDS.trip.toBody(sample);
+      for (const b of sampleBookingBodies(sample, body.start_date)) {
+        for (const local of [b.start_local, b.end_local].filter(Boolean)) {
+          expect(local.slice(0, 10) >= body.start_date && local.slice(0, 10) <= body.end_date, `${b.title} ${local}`).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('just after midnight in summer time', () => {
+    vi.useFakeTimers({ now: new Date('2026-07-01T23:30:00Z'), toFake: ['Date'] });
+    expect(day(0)).toBe('2026-07-02');
+    expect(day(-70)).toBe('2026-04-23');
   });
 });
