@@ -73,12 +73,16 @@ export function sampleBookingBodies(sample, tripStart) {
 }
 
 // Validates every booking first, then saves the trip and its bookings in one
-// transaction, so a sample trip is never left half added
+// transaction, so a sample trip is never left half added. A sample with
+// `draft` is saved as an emailed draft with its review flags (#731).
 async function saveSampleTrip(body, sample) {
   const bookings = sampleBookingBodies(sample, body.start_date).map((b) => CreateBookingSchema.parse(b));
+  const options = sample.bookings.map(({ draft }) => (draft
+    ? { status: 'draft', source: 'email', reviewFlags: draft.flags }
+    : {}));
   return withTransaction(async (client) => {
     const id = await insertTrip(client, body, { isSample: true });
-    for (const booking of bookings) await insertBooking(client, id, booking);
+    for (const [i, booking] of bookings.entries()) await insertBooking(client, id, booking, options[i]);
     return id;
   });
 }

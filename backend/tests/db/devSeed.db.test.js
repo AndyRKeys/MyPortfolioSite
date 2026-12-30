@@ -112,12 +112,20 @@ describe('adding', () => {
     expect(await count('SELECT count(*)::int AS n FROM workspace_notes WHERE pinned')).toBe(2);
   });
 
-  it('adds each sample trip once, flagged, with its bookings confirmed and manual (#731)', async () => {
+  it('adds each sample trip once, flagged, with its bookings confirmed and manual but for the sample draft (#731)', async () => {
     await addSampleData();
     const trips = (await pool.query(`SELECT t.name, t.is_sample, count(b.id)::int AS bookings,
-        bool_and(b.status = 'confirmed' AND b.source = 'manual') AS confirmed_manual
+        count(*) FILTER (WHERE b.status = 'draft' AND b.source = 'email')::int AS drafts,
+        bool_and(b.status = 'draft' OR (b.status = 'confirmed' AND b.source = 'manual' AND b.review_flags IS NULL)) AS confirmed_manual
       FROM trips t LEFT JOIN trip_bookings b ON b.trip_id = t.id GROUP BY t.id ORDER BY t.start_date`)).rows;
-    expect(trips).toEqual(TRIP_SAMPLES.map((t) => ({ name: t.title, is_sample: true, bookings: t.bookings.length, confirmed_manual: true })));
+    expect(trips).toEqual(TRIP_SAMPLES.map((t) => ({
+      name: t.title, is_sample: true, bookings: t.bookings.length, drafts: t.bookings.filter((b) => b.draft).length, confirmed_manual: true,
+    })));
+    // The sample draft carries its review flags (migration 014), so the page's flagged look can be checked on dev
+    const sampleDraft = TRIP_SAMPLES.flatMap((t) => t.bookings).find((b) => b.draft);
+    const { drafts } = (await api('get', '/trips')).body;
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0]).toMatchObject({ title: sampleDraft.title, status: 'draft', source: 'email', review_flags: sampleDraft.draft.flags });
     // Read back through the app: the flight keeps its zones and check-in time as given
     const future = await one('SELECT id FROM trips ORDER BY start_date DESC LIMIT 1');
     const { body } = await api('get', `/trips/${future.id}`);

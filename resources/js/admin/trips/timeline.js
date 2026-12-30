@@ -2,7 +2,7 @@
 // groupByLocalDay has no DOM, so Node can test it (scripts/tests/test-trips-format.mjs).
 // Every text from a booking goes in through textContent, never as HTML.
 import { el } from '../../utils/dom.js';
-import { dayLabel, directionsLinks, localDate, localTime, placePoint, typeInfo, zoneLabel } from './format.js';
+import { dayLabel, directionsLinks, flagBadgeText, localDate, localTime, placePoint, typeInfo, zoneLabel } from './format.js';
 
 // ── Grouping
 
@@ -28,6 +28,15 @@ function text(tag, className, content) {
 
 function zoneTag(zone, instant) {
     return text('span', 'trip-zone', zoneLabel(zone, instant));
+}
+
+// "⚠ 3 to check" on a booking with review flags (#731), or null
+function flagBadge(booking) {
+    const words = flagBadgeText(booking);
+    if (!words) return null;
+    const badge = el('span', { className: 'trip-flag-badge' });
+    badge.append(el('span', { 'aria-hidden': 'true', textContent: '⚠ ' }), words);
+    return badge;
 }
 
 // "Airline · BA123 · Seat 12A …": the type's details, then provider and reference
@@ -81,6 +90,8 @@ export function buildBookingRow(booking, { prevZone, onEdit } = {}) {
         text('span', 'trip-booking-title', booking.title));
     body.append(title);
     body.append(text('p', 'trip-booking-type', info.label));
+    const badge = flagBadge(booking);
+    if (badge) body.append(badge);
 
     if (booking.end_local) {
         const when = el('p', { className: 'trip-booking-when' });
@@ -140,5 +151,7 @@ export function buildDraftSummary(booking) {
     const when = [info.label, `${dayLabel(localDate(booking.start_local))} ${localTime(booking.start_local)}`];
     if (booking.start_place_name) when.push(booking.start_place_name);
     box.append(title, text('p', 'trip-booking-meta', when.join(' · ')));
+    const badge = flagBadge(booking);
+    if (badge) box.append(badge);
     return box;
 }

@@ -846,6 +846,9 @@ export const WORKSPACE_ROUTINES = [
 // is either past or over 30 days ahead — beyond the longest lead time (7 days)
 // and upcoming window (30) — so no trip push, reminder or zone change fires by
 // itself. References are SAMPLE1, SAMPLE2 …; places are public ones.
+// A booking with `draft` is saved as an emailed draft (status draft, source
+// email) with `draft.flags` as its review flags (migration 014), so the
+// flagged fields can be seen on dev; drafts never fire a push or reminder.
 export const TRIP_SAMPLES = [
   {
     title: 'Long weekend in Lisbon', start: -70, end: -66,
@@ -892,6 +895,14 @@ export const TRIP_SAMPLES = [
           place: { name: 'Sensō-ji', address: '2-3-1 Asakusa, Taito City, Tokyo, Japan', lat: 35.7148, lng: 139.7967 } },
         end:   { day: 3, time: '12:00', tz: 'Asia/Tokyo' },
         notes: 'Go early, before the crowds.' },
+      { type: 'activity', title: 'Fwd: Your tea ceremony booking', reference: 'SAMPLE12',
+        start: { day: 4, time: '09:00', tz: 'Asia/Tokyo',
+          place: { name: 'Sample tea house', address: 'Asakusa, Taito City, Tokyo, Japan', lat: 35.7119, lng: 139.7983 } },
+        draft: { flags: [
+          { field: 'title', reason: 'title-subject' },
+          { field: 'start_local', reason: 'time-assumed' },
+          { field: 'start_tz', reason: 'zone-country' },
+        ] } },
       { type: 'transport', title: 'Shinkansen to Kyoto', provider: 'Sample Rail', reference: 'SAMPLE8',
         start: { day: 6, time: '11:33', tz: 'Asia/Tokyo', place: { name: 'Tokyo Station', lat: 35.6812, lng: 139.7671 } },
         end:   { day: 6, time: '13:48', tz: 'Asia/Tokyo', place: { name: 'Kyoto Station', lat: 34.9858, lng: 135.7588 } },

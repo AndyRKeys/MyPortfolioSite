@@ -142,3 +142,38 @@ export function mailReceivedText(iso, timeZone) {
     return new Intl.DateTimeFormat('en-GB', { timeZone, day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
         .format(new Date(iso));
 }
+
+// ── Review flags (#731, migration 014)
+
+// What each reason asks the owner to check, under the flagged field
+const FLAG_TEXT = {
+    'zone-fallback':  'Time zone not found: check the times',
+    'zone-country':   'Time zone taken from the country: check it',
+    'zone-model':     'Time zone guessed: check it',
+    'zone-offset':    'Time zone from the UTC offset: check it',
+    'time-assumed':   'Assumed: the email gave a date only',
+    'title-subject':  'Taken from the email subject',
+    'title-default':  'No title found',
+    'code-unprinted': 'Airport code not printed in the email: not used',
+    'dropped':        "Couldn't read this: please fill it in",
+};
+export const flagText = reason => FLAG_TEXT[reason] || 'Check this';
+
+// The flagged fields as Map<field, reasons[]>, in the order they came
+export function flagsByField(flags) {
+    const byField = new Map();
+    for (const { field, reason } of Array.isArray(flags) ? flags : []) {
+        if (!byField.has(field)) byField.set(field, []);
+        if (!byField.get(field).includes(reason)) byField.get(field).push(reason);
+    }
+    return byField;
+}
+
+// "1 thing to check", "3 things to check"; '' for none
+export const flagSummaryText = n => (n ? `${plural(n, 'thing')} to check` : '');
+
+// "3 to check" for a booking's badge (fields, not reasons); '' for none
+export function flagBadgeText(booking) {
+    const n = flagsByField(booking?.review_flags).size;
+    return n ? `${n} to check` : '';
+}

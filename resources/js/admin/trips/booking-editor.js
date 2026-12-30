@@ -5,7 +5,7 @@
 import { el } from '../../utils/dom.js';
 import { NOMINATIM_URL } from '../../config.js';
 import { tripsApi, showError } from './api.js';
-import { BOOKING_TYPES, browserZone, placePoint, typeInfo } from './format.js';
+import { BOOKING_TYPES, browserZone, flagSummaryText, flagText, flagsByField, placePoint, typeInfo } from './format.js';
 
 const ZONE_LIST_ID = 'trip-zones';
 const SEARCH_RESULTS = 5;
@@ -97,12 +97,16 @@ function buildPlaceField(booking, which) {
         clear.hidden = !point;
     }
 
+    // A new or removed point is an edit too (a flagged place loses its mark)
+    const pointChanged = () => root.dispatchEvent(new Event('input', { bubbles: true }));
+
     function choose(result) {
         point = [result.lat, result.lng];
         if (!name.value.trim()) name.value = result.name;
         if (!address.value.trim()) address.value = result.address;
         results.replaceChildren();
         showPoint();
+        pointChanged();
     }
 
     find.addEventListener('click', async () => {
@@ -127,11 +131,12 @@ function buildPlaceField(booking, which) {
             find.disabled = false;
         }
     });
-    clear.addEventListener('click', () => { point = null; showPoint(); });
+    clear.addEventListener('click', () => { point = null; showPoint(); pointChanged(); });
     showPoint();
 
     return {
         root,
+        inputs: [name, address],
         setLegend: text => { legend.textContent = text; },
         // null when nothing is filled in
         read() {
@@ -147,6 +152,7 @@ function buildPlaceField(booking, which) {
             if (!match) return null;
             point = [match.lat, match.lng];
             showPoint();
+            pointChanged();
             return match;
         },
     };
@@ -157,12 +163,14 @@ function buildPlaceField(booking, which) {
 function buildDetails(booking) {
     const root = el('div', { className: 'trip-details full' });
     let inputs = {};
+    let labels = {};
     // Values typed for one type are kept if the type is switched back
     const kept = { ...(booking?.details || {}) };
 
     function show(type) {
         Object.entries(inputs).forEach(([key, input]) => { kept[key] = input.value; });
         inputs = {};
+        labels = {};
         const fields = (DETAIL_FIELDS[type] || []).map(([key, label, kind]) => {
             let input;
             if (kind === 'textarea') {
@@ -178,7 +186,8 @@ function buildDetails(booking) {
                 input = textInput(kept[key], 200, `detail_${key}`);
             }
             inputs[key] = input;
-            return field(label, input, kind === 'textarea' ? 'full' : '');
+            labels[key] = field(label, input, kind === 'textarea' ? 'full' : '');
+            return labels[key];
         });
         root.replaceChildren(...fields);
         root.hidden = !fields.length;
@@ -187,12 +196,114 @@ function buildDetails(booking) {
     return {
         root,
         show,
+        // The shown fields as [key, label, input], for review flags
+        shown: () => Object.keys(inputs).map(key => [key, labels[key], inputs[key]]),
         // A datetime-local box may add seconds; the API takes minutes, as for start and end
         read: () => Object.fromEntries(Object.entries(inputs)
             .map(([key, input]) => [key, input.type === 'datetime-local' ? input.value.slice(0, 16) : input.value.trim()])
             .map(([key, value]) => [key, key.endsWith('_airport') ? value.toUpperCase() : value])
             .filter(([, value]) => value)),
     };
+}
+
+// ── Review flags (#731, migration 014)
+//
+// An emailed draft's suspect values, each on its field: an amber outline, the
+// reason under it and a Looks right button that clears the flag on the server
+// (clear_flags). Editing the field hides its mark straight away (the server
+// clears the flag when the change is saved); putting the value back shows it
+// again. The summary ("3 things to check") is a live region.
+
+let flagIds = 0;
+
+// flags: the booking's review_flags. onLooksRight(field) clears one field's
+// flags on the server; it resolves once done, or throws.
+function buildFlagMarks(flags, onLooksRight) {
+    const byField = flagsByField(flags);
+    const summary = el('p', { className: 'field-flag-summary', role: 'status' });
+    const marks = new Map();   // field → { box, note, inputs, edited }
+
+    function count() {
+        summary.textContent = flagSummaryText([...marks.values()].filter(m => !m.edited).length);
+        summary.hidden = !summary.textContent;
+    }
+
+    function describe(inputs, id, on) {
+        for (const input of inputs) {
+            const ids = (input.getAttribute('aria-describedby') || '').split(' ').filter(x => x && x !== id);
+            if (on) ids.push(id);
+            if (ids.length) input.setAttribute('aria-describedby', ids.join(' '));
+            else input.removeAttribute('aria-describedby');
+        }
+    }
+
+    function show(mark, on) {
+        mark.box.classList.toggle('field-flagged', on);
+        mark.note.hidden = !on;
+        describe(mark.inputs, mark.note.id, on);
+    }
+
+    function unmark(fieldKey) {
+        const mark = marks.get(fieldKey);
+        if (!mark) return;
+        show(mark, false);
+        mark.note.remove();
+        marks.delete(fieldKey);
+    }
+
+    // box: the label (wrapped so the note stays out of its name) or a
+    // fieldset; name: the field's name for the button; value(): its value now
+    function mark(fieldKey, { box, inputs, name, value }) {
+        unmark(fieldKey);
+        const reasons = byField.get(fieldKey);
+        if (!reasons) return;
+        const note = el('p', { className: 'field-flag', id: `field-flag-${++flagIds}` });
+        const ok = el('button', { type: 'button', className: 'field-flag-ok', textContent: 'Looks right' });
+        ok.setAttribute('aria-label', `Looks right: ${name}`);
+        note.append(el('span', { className: 'field-flag-text', textContent: reasons.map(flagText).join('. ') }), ok);
+        let holder = box;
+        if (box.tagName === 'LABEL') {
+            holder = el('div', { className: `field-flag-wrap ${box.className}`.trim() });
+            box.replaceWith(holder);
+            holder.append(box);
+        }
+        holder.append(note);
+        const initial = value();
+        const entry = { box: holder, note, inputs, edited: false };
+        marks.set(fieldKey, entry);
+        show(entry, true);
+        const edited = () => {
+            if (!marks.has(fieldKey)) return;
+            entry.edited = value() !== initial;
+            show(entry, !entry.edited);
+            count();
+        };
+        holder.addEventListener('input', edited);
+        holder.addEventListener('change', edited);
+        ok.addEventListener('click', async () => {
+            ok.disabled = true;
+            try {
+                await onLooksRight(fieldKey);
+            } catch {
+                ok.disabled = false;
+                return;
+            }
+            byField.delete(fieldKey);
+            unmark(fieldKey);
+            count();
+            inputs[0]?.focus();
+        });
+        count();
+    }
+
+    // Before the details are shown for another type: their old marks go
+    function unmarkDetails() {
+        [...marks.keys()].filter(key => key.startsWith('details.')).forEach(unmark);
+        count();
+    }
+
+    count();
+    return { summary, mark, unmarkDetails, has: fieldKey => byField.has(fieldKey) };
 }
 
 // ── The form
@@ -232,6 +343,24 @@ export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 
         label.append(caption, input);
         return label;
     };
+    const labels = {
+        title: field('Title', title), provider: field('Provider', provider), reference: field('Booking reference', reference),
+        start: captioned(captions.start, start), startTz: captioned(captions.startTz, startTz),
+        end: captioned(captions.end, end), endTz: captioned(captions.endTz, endTz), notes: field('Notes', notes, 'full'),
+    };
+
+    // Review flags: only on a booking that has them (an emailed draft)
+    let flags = null;
+    const markDetails = () => {
+        if (!flags) return;
+        flags.unmarkDetails();
+        for (const [key, label, input] of details.shown()) {
+            const fieldKey = `details.${key}`;
+            if (flags.has(fieldKey)) {
+                flags.mark(fieldKey, { box: label, inputs: [input], name: label.firstChild.textContent, value: () => input.value.trim() });
+            }
+        }
+    };
 
     function showType() {
         const info = typeInfo(type.value);
@@ -242,6 +371,7 @@ export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 
         startPlace.setLegend(info.from);
         endPlace.setLegend(`${info.to} (optional)`);
         details.show(type.value);
+        markDetails();
     }
     type.addEventListener('change', showType);
     showType();
@@ -256,9 +386,27 @@ export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 
     if (booking) actions.append(remove);
 
     const fields = el('div', { className: 'task-fields' });
-    fields.append(field('Type', type), field('Title', title), field('Provider', provider), field('Booking reference', reference),
-        captioned(captions.start, start), captioned(captions.startTz, startTz),
-        captioned(captions.end, end), captioned(captions.endTz, endTz), details.root, startPlace.root, endPlace.root, field('Notes', notes, 'full'));
+    fields.append(field('Type', type), labels.title, labels.provider, labels.reference, labels.start, labels.startTz,
+        labels.end, labels.endTz, details.root, startPlace.root, endPlace.root, labels.notes);
+    if (booking?.review_flags?.length && mode !== 'add') {
+        flags = buildFlagMarks(booking.review_flags, looksRight);
+        form.append(flags.summary);
+        const text = input => () => input.value.trim();
+        const marks = {
+            title: [labels.title, title, 'Title'], provider: [labels.provider, provider, 'Provider'],
+            reference: [labels.reference, reference, 'Booking reference'], notes: [labels.notes, notes, 'Notes'],
+            start_local: [labels.start, start, () => captions.start.textContent], start_tz: [labels.startTz, startTz, () => captions.startTz.textContent],
+            end_local: [labels.end, end, () => captions.end.textContent], end_tz: [labels.endTz, endTz, () => captions.endTz.textContent],
+        };
+        for (const [fieldKey, [box, input, name]] of Object.entries(marks)) {
+            flags.mark(fieldKey, { box, inputs: [input], name: typeof name === 'function' ? name() : name, value: text(input) });
+        }
+        for (const [fieldKey, place] of [['start_place', startPlace], ['end_place', endPlace]]) {
+            flags.mark(fieldKey, { box: place.root, inputs: place.inputs, name: place.root.querySelector('legend').textContent,
+                value: () => JSON.stringify(place.read()) });
+        }
+        markDetails();
+    }
     form.append(fields);
     if (mode === 'check') form.append(el('p', { className: 'item-hint trip-editor-hint', textContent: 'Add it to a trip to accept it.' }));
     form.append(status, message, actions);
@@ -317,6 +465,19 @@ export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 
             return;
         }
         onDone(result);
+    }
+
+    // Looks right: clears one field's flags without changing its value; the
+    // booking the page holds is updated too, so a re-render doesn't bring it back
+    async function looksRight(fieldKey) {
+        message.textContent = '';
+        try {
+            const saved = await tripsApi('PATCH', `/bookings/${booking.id}`, { clear_flags: [fieldKey] });
+            booking.review_flags = saved.review_flags;
+        } catch (err) {
+            showError(message, err, 'booking');
+            throw err;
+        }
     }
 
     async function submit() {

@@ -18,7 +18,8 @@
  *                 the trip push settings and saves a lead time (I20); on
  *                 dev, one Trips mail check with the test mail source files
  *                 an emailed draft, which is then accepted (I20 j), and an
- *                 unfiled one, opened with Check and fixed (I20 k); the
+ *                 unfiled one, opened with Check, its review flag shown and
+ *                 cleared with Looks right, and fixed (I20 k); the
  *                 Forwarded emails log, Read again and Check now (I20 l).
  *
  * Auth: mints a short-lived admin JWT from JWT_SECRET and injects it into
@@ -3420,10 +3421,15 @@ try {
   // other trip matches; `finally` deletes the trip (and the draft with it) and
   // this run's trip_mail_log row by id.
   // (k) The same check files a second booking, dated 2097 where no trip is, as
-  // an unfiled draft: the Trips page's Check opens it in the booking form, a
-  // title fix is saved, and it stays an unfiled draft. Nothing may go to
-  // Nominatim while it is open (#731 privacy rule). `finally` deletes it and
-  // its trip_mail_log row by id.
+  // an unfiled draft. It has no markup, so it is read by the model path; the
+  // model's reply is fixed here (a real local model is slow and its words
+  // vary), and gives no city or zone, so the draft's start zone is the
+  // fallback and carries a review flag (migration 014). The Trips page shows
+  // "⚠ 1 to check" on it; Check opens it in the booking form with the summary
+  // and the zone outlined; Looks right clears the flag (clear_flags); a title
+  // fix is saved, and it stays an unfiled draft. Nothing may go to Nominatim
+  // while it is open (#731 privacy rule). `finally` deletes it and its
+  // trip_mail_log row by id.
   // (l) Forwarded emails on the Trips page: the log lists (j)'s email, Read
   // again on it shows Queued, and Check now answers with a result line.
   console.log('\n📨 I20 (j) — Trips mail: an emailed draft is checked and accepted');
@@ -3493,17 +3499,16 @@ try {
         internetMessageId: messageId, receivedDateTime: new Date().toISOString(), from: MAIL_SENDER,
         subject: 'E2E booking', html, text: null, headers: authHeaders,
       };
-      // (k) Dated in 2097, where no trip is, so it stays unfiled
-      const unfiledHtml = `<html><head><script type="application/ld+json">${JSON.stringify({
-        '@context': 'http://schema.org', '@type': 'EventReservation', reservationNumber: `E2E-U-${runId}`,
-        reservationFor: { '@type': 'Event', name: UNFILED_EVENT, startDate: '2097-07-14T10:00:00+01:00',
-          location: { '@type': 'Place', name: 'E2E Unfiled Hall', address: 'E2E Unfiled Street, London', timeZone: 'Europe/London' } },
-      })}</script></head><body><p>Booked.</p></body></html>`;
+      // (k) No markup, so the model path reads it; dated in 2097, where no trip is, so it stays unfiled
+      const unfiledHtml = '<html><body><p>Your E2E event on 14 July 2097 at 10:00, E2E Unfiled Hall.</p></body></html>';
       const unfiledMessage = { ...message, internetMessageId: unfiledMessageId, subject: 'E2E unfiled booking', html: unfiledHtml };
+      const modelReply = JSON.stringify({ type: 'activity', title: UNFILED_EVENT, reference: `E2E-U-${runId}`, start_local: '2097-07-14T10:00',
+        start_place: { name: 'E2E Unfiled Hall', address: 'E2E Unfiled Street, London' } });
       const result = await runTripMailCheck({
         source: fakeMailSource([message, unfiledMessage]),
         env: { DEPLOY_ENV: process.env.DEPLOY_ENV, TRIPS_ALLOWED_SENDERS: MAIL_SENDER },
         send: async () => ({ status: 'skipped' }),
+        ollama: async () => modelReply,
       });
       const logRow = (await db.query('SELECT id, outcome, booking_id FROM trip_mail_log WHERE message_id = $1', [messageId])).rows[0];
       mailLogId = logRow?.id ?? null;
@@ -3540,9 +3545,16 @@ try {
         unfiledLog?.outcome === 'imported' && unfiledBefore?.status === 'draft' && unfiledBefore?.trip_id === null
           && unfiledBefore?.title === UNFILED_EVENT,
         JSON.stringify({ outcome: unfiledLog?.outcome, status: unfiledBefore?.status, trip: unfiledBefore?.trip_id }));
+      interact('Trips mail I20 (k) — the model-read draft has a review flag on its fallback zone; the markup draft has none',
+        JSON.stringify(unfiledBefore?.review_flags) === JSON.stringify([{ field: 'start_tz', reason: 'zone-fallback' }])
+          && Array.isArray(filed?.review_flags) && filed.review_flags.length === 0,
+        JSON.stringify({ unfiled: unfiledBefore?.review_flags, filed: filed?.review_flags }));
       await mailPage.goto(`${baseUrl}/admin/trips.html`, { waitUntil: 'networkidle0', timeout: 20000 });
       await mailPage.waitForFunction((t) => [...document.querySelectorAll('#draft-list .trip-booking-title')].some((el) => el.textContent === t),
         { timeout: 10000 }, UNFILED_EVENT);
+      const badge = await mailPage.evaluate((t) => [...document.querySelectorAll('#draft-list .trip-draft')]
+        .find((row) => row.querySelector('.trip-booking-title')?.textContent === t)?.querySelector('.trip-flag-badge')?.textContent || '', UNFILED_EVENT);
+      interact('Trips mail I20 (k) — the drafts list shows "⚠ 1 to check" on it', badge === '⚠ 1 to check', JSON.stringify(badge));
       const lookupsBefore = nominatimRequests.length;
       await mailPage.click(`#draft-list button[aria-label="Check ${UNFILED_EVENT}"]`);
       const formSel = '#draft-list .trip-editor form';
@@ -3560,6 +3572,35 @@ try {
         shown.title === UNFILED_EVENT && shown.start === '2097-07-14T10:00' && shown.zone === 'Europe/London'
           && shown.address === 'E2E Unfiled Street, London' && shown.point === 'Not on the map' && shown.save === 'Save changes' && shown.hint === 'Add it to a trip to accept it.',
         JSON.stringify(shown));
+      // The flag: the summary, the zone's outline and reason (linked by aria-describedby); Looks right clears it
+      const flagShown = await mailPage.$eval(formSel, (form) => {
+        const zone = form.querySelector('[name="start_tz"]');
+        const box = zone.closest('.field-flag-wrap');
+        const note = box?.querySelector('.field-flag');
+        return {
+          summary: form.querySelector('.field-flag-summary')?.textContent || '',
+          live: form.querySelector('.field-flag-summary')?.getAttribute('role') || '',
+          outlined: Boolean(box?.classList.contains('field-flagged')),
+          reason: note?.querySelector('.field-flag-text')?.textContent || '',
+          described: Boolean(note?.id) && (zone.getAttribute('aria-describedby') || '').split(' ').includes(note.id),
+          others: form.querySelectorAll('.field-flagged').length,
+        };
+      });
+      interact('Trips mail I20 (k) — Check shows "1 thing to check" and the zone outlined with its reason',
+        flagShown.summary === '1 thing to check' && flagShown.live === 'status' && flagShown.outlined && flagShown.others === 1
+          && flagShown.reason === 'Time zone not found: check the times' && flagShown.described,
+        JSON.stringify(flagShown));
+      const cleared = mailPage.waitForResponse((r) => r.request().method() === 'PATCH' && new URL(r.url()).pathname === `/api/trips/bookings/${unfiledId}`, { timeout: 10000 });
+      await mailPage.click(`${formSel} .field-flag-ok`);
+      const clearRes = await cleared;
+      const clearBody = JSON.parse(clearRes.request().postData() || '{}');
+      await mailPage.waitForFunction((sel) => !document.querySelector(`${sel} .field-flagged`) && document.querySelector(`${sel} .field-flag-summary`).hidden,
+        { timeout: 5000 }, formSel);
+      const flagsAfter = (await api('GET', '/api/trips')).json?.drafts?.find((d) => d.id === unfiledId)?.review_flags;
+      interact('Trips mail I20 (k) — Looks right sends only clear_flags, removes the outline and summary, and the server has no flags left',
+        clearRes.status() === 200 && JSON.stringify(clearBody) === JSON.stringify({ clear_flags: ['start_tz'] })
+          && Array.isArray(flagsAfter) && flagsAfter.length === 0,
+        JSON.stringify({ status: clearRes.status(), body: clearBody, flags: flagsAfter }));
       await mailPage.$eval(`${formSel} [name="title"]`, (input, v) => {
         input.value = v;
         input.dispatchEvent(new Event('input', { bubbles: true }));

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     dayLabel, dateRangeText, zoneLabel, placePoint, directionsLinks, tripCountText, bookingCountText, deleteTripQuestion,
-    mailCheckText, mailOutcome, mailReasonText, mailReceivedText,
+    mailCheckText, mailOutcome, mailReasonText, mailReceivedText, flagText, flagsByField, flagSummaryText, flagBadgeText,
 } from '../../resources/js/admin/trips/format.js';
 import { groupByLocalDay } from '../../resources/js/admin/trips/timeline.js';
 
@@ -97,4 +97,22 @@ test('mailReasonText and mailReceivedText', () => {
     assert.equal(mailReceivedText('2027-07-01T09:05:00Z', 'Europe/London'), '1 Jul 2027, 10:05');
     assert.equal(mailReceivedText('2027-01-15T09:05:00Z', 'Europe/London'), '15 Jan 2027, 09:05');
     assert.equal(mailReceivedText(null), '');
+});
+
+test('review flags: reason texts, grouped by field, summary and badge counts (#731)', () => {
+    assert.equal(flagText('zone-fallback'), 'Time zone not found: check the times');
+    assert.equal(flagText('dropped'), "Couldn't read this: please fill it in");
+    assert.equal(flagText('from-the-future'), 'Check this');
+    const flags = [
+        { field: 'start_tz', reason: 'zone-country' }, { field: 'title', reason: 'title-subject' },
+        { field: 'start_tz', reason: 'zone-model' }, { field: 'start_tz', reason: 'zone-country' },
+    ];
+    assert.deepEqual([...flagsByField(flags)], [['start_tz', ['zone-country', 'zone-model']], ['title', ['title-subject']]]);
+    assert.deepEqual([...flagsByField(null)], []);
+    assert.equal(flagSummaryText(0), '');
+    assert.equal(flagSummaryText(1), '1 thing to check');
+    assert.equal(flagSummaryText(3), '3 things to check');
+    assert.equal(flagBadgeText({ review_flags: flags }), '2 to check');
+    assert.equal(flagBadgeText({ review_flags: [] }), '');
+    assert.equal(flagBadgeText({}), '');
 });

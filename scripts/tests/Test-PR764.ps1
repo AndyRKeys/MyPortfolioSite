@@ -17,7 +17,9 @@
          ok    -> its last run is under 20 minutes old
          off   -> reason mail-not-configured (no Mail.Read yet: RUNBOOK §16 step 3)
          fail / unknown -> printed with its reason, counted as a failure
-      3. GET /api/trips answers 200, Cache-Control: no-store, with a `drafts` list
+      3. GET /api/trips answers 200, Cache-Control: no-store, with a `drafts` list;
+         each booking read carries `review_flags` (a list, migration 014), from
+         the drafts or else the first trip's bookings (counts only)
       4. GET /api/push/settings has tripMail (the Booking emails switch) as true/false
       6. GET /api/trips/mail/log answers 200, Cache-Control: no-store, with a
          `log` list (its rows counted by outcome)
@@ -140,6 +142,21 @@ if (-not $Token) {
         $data = $r.Body | ConvertFrom-Json
         if (@($data.PSObject.Properties.Name) -contains 'drafts') { Pass "$(@($data.drafts).Count) unfiled drafts" }
         else { Fail "the answer has no drafts list" }
+
+        # Review flags (migration 014): every booking read has review_flags, a
+        # list (empty when nothing to check). Only counts are printed.
+        $read = @($data.drafts)
+        if ($read.Count -eq 0 -and @($data.trips).Count -gt 0) {
+            $t = Invoke-Curl "/api/trips/$(@($data.trips)[0].id)" -Auth
+            if ($t.Status -eq 200) { $read = @(($t.Body | ConvertFrom-Json).bookings) }
+        }
+        if ($read.Count -eq 0) { Write-Host "  [SKIP] no bookings to read: review_flags not checked" -ForegroundColor Yellow }
+        else {
+            $withList = @($read | Where-Object { @($_.PSObject.Properties.Name) -contains 'review_flags' -and $_.review_flags -is [array] })
+            $flagged = @($read | Where-Object { $_.review_flags -is [array] -and $_.review_flags.Count -gt 0 })
+            if ($withList.Count -eq $read.Count) { Pass "review_flags on all $($read.Count) bookings read ($($flagged.Count) with something to check)" }
+            else { Fail "review_flags missing or not a list on $($read.Count - $withList.Count) of $($read.Count) bookings" }
+        }
     }
 
     # ── 4. The Booking emails switch

@@ -9,7 +9,7 @@ import {
   WORKSPACE_ROUTINES, TRIP_SAMPLES,
 } from '../../scripts/seed-data.js';
 import { SAMPLE_KINDS, SAMPLE_TYPES, sampleBookingBodies } from '../../utils/devSeed.js';
-import { CreateBookingSchema, BookingDetailsSchemas } from '../../middleware/validate.js';
+import { CreateBookingSchema, BookingDetailsSchemas, ReviewFlagsSchema } from '../../middleware/validate.js';
 import { ukDate } from '../../utils/ukDate.js';
 
 // Whole days from today's UK date to a YYYY-MM-DD date (negative = past)
@@ -129,6 +129,14 @@ describe('sample trips', () => {
         }
       }
     }
+  });
+
+  it('one booking is a draft as if emailed, with review flags the server accepts (#731, migration 014)', () => {
+    const drafts = trips.flatMap(({ sample }) => sample.bookings.filter((b) => b.draft));
+    expect(drafts).toHaveLength(1);
+    const { flags } = drafts[0].draft;
+    expect(flags.length).toBeGreaterThanOrEqual(2);
+    expect(ReviewFlagsSchema.parse(flags)).toEqual(flags);
   });
 
   it('bookings use obviously fake references', () => {
