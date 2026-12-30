@@ -734,7 +734,7 @@ function normalised(value, subject, emailText, receivedAt) {
   // the provider, else the subject: the same kind of title for every email of a kind
   const named = titleFromFields(b, { modelTitle: b.title, cities: { start: facts.start.city, end: facts.end.city } });
   b.title = named.title ?? subjectTitle(subject);
-  return { booking: b, raw, titleFrom: named.from ?? 'subject', airportsIgnored, zones, assumed, dropped, dates };
+  return { booking: b, raw, titleFrom: named.from ?? 'subject', airportsIgnored, zones, assumed, dropped, dates, facts };
 }
 
 // ── Review flags
@@ -798,7 +798,7 @@ function fromModelOutput(raw, subject, emailText, receivedAt) {
     return { reason: 'model-not-json' };
   }
   if (!isObject(value)) return { reason: 'model-not-object' };
-  const { booking, raw: rawTimes, titleFrom: modelTitle, airportsIgnored, zones, assumed, dropped, dates } = normalised(value, subject, emailText, receivedAt);
+  const { booking, raw: rawTimes, titleFrom: modelTitle, airportsIgnored, zones, assumed, dropped, dates, facts } = normalised(value, subject, emailText, receivedAt);
   let titleFrom = modelTitle;
   const shapes = {};
   for (let pass = 0; pass <= MAX_REPAIRS; pass += 1) {
@@ -806,7 +806,7 @@ function fromModelOutput(raw, subject, emailText, receivedAt) {
     if (parsed.success) {
       const final = parsed.data;
       const flags = reviewFlags({ booking: final, zones, assumed, titleFrom, airportsIgnored, dropped, dateChecks: dates.check });
-      return { booking: final, flags, dropped, shapes, titleFrom, airportsIgnored, dates, ...zoneMarkers(final, zones, assumed) };
+      return { booking: final, flags, dropped, shapes, titleFrom, airportsIgnored, dates, ...zoneMarkers(final, zones, assumed, facts) };
     }
     const paths = parsed.error.issues.map((i) => (i.path.length ? i.path.map(String) : ['body']));
     for (const path of paths) {
@@ -837,23 +837,38 @@ function fromModelOutput(raw, subject, emailText, receivedAt) {
   return { reason: 'model-invalid' }; // not reached: the last pass returns above
 }
 
-// Where each zone came from and which times were assumed, for the ends the
-// booking still has: sources and end names only, never values
-function zoneMarkers(booking, zones, assumed) {
-  const ends = booking.end_local != null ? ENDS : ['start'];
-  return { zoneSources: ends.map((e) => zones[e]), assumedEnds: assumed.filter((e) => ends.includes(e)) };
+// Why an end's city and country lookups missed, so it fell back: the city
+// part (no-city: none given; city-unknown: not in the table) and the country
+// part (no-country: none given or not recognised; multi-clock-country: a
+// country with several clocks, so the country alone can't place it). Reasons
+// only, never the city or country.
+function zoneMiss({ city, country, cityCountry }) {
+  return `${city ? 'city-unknown' : 'no-city'}+${country ?? cityCountry ? 'multi-clock-country' : 'no-country'}`;
 }
 
-// ' title=subject dates=parsed year=inferred zones=city,start zone=fallback assumed=start dropped=a,b shape_start=…'
+// Where each zone came from, why a fallback end missed, and which times were
+// assumed, for the ends the booking still has: sources, reasons and end names only, never values
+function zoneMarkers(booking, zones, assumed, facts) {
+  const ends = booking.end_local != null ? ENDS : ['start'];
+  return {
+    zoneSources: ends.map((e) => zones[e]),
+    zoneMisses: ends.filter((e) => zones[e] === 'fallback').map((e) => `${e}:${zoneMiss(facts[e])}`),
+    assumedEnds: assumed.filter((e) => ends.includes(e)),
+  };
+}
+
+// ' title=subject dates=parsed year=inferred zones=city,fallback zone=fallback
+// zone_miss=end:city-unknown+no-country assumed=start dropped=a,b shape_start=…'
 // for the extract log line (where the title came from when not the model,
 // whether human-style dates were read in code and a year inferred, zone
 // sources, assumed ends, field names, shapes); shapes last, as they may hold spaces
-function repairNote({ dropped = [], shapes = {}, titleFrom, zoneSources = [], assumedEnds = [], dates }) {
+function repairNote({ dropped = [], shapes = {}, titleFrom, zoneSources = [], zoneMisses = [], assumedEnds = [], dates }) {
   const parts = titleFrom && titleFrom !== 'model' ? [`title=${titleFrom}`] : [];
   if (dates?.parsed) parts.push('dates=parsed');
   if (dates?.yearInferred) parts.push('year=inferred');
   if (zoneSources.length) parts.push(`zones=${zoneSources.join(',')}`);
   if (zoneSources.includes('fallback')) parts.push('zone=fallback');
+  if (zoneMisses.length) parts.push(`zone_miss=${zoneMisses.join(',')}`);
   if (assumedEnds.length) parts.push(`assumed=${assumedEnds.join(',')}`);
   if (dropped.length) parts.push(`dropped=${[...new Set(dropped)].join(',')}`);
   for (const [field, shape] of Object.entries(shapes)) parts.push(`shape_${field}=${shape}`);

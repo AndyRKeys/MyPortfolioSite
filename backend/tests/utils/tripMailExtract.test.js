@@ -1269,3 +1269,34 @@ describe('titles built from the fields', () => {
     expect(booking.title).toBe('Car hire · Sample Cars');
   });
 });
+
+// ── Why a zone fell back (PR #764 round 3): reasons only in the log
+
+describe('zone_miss: why an end fell back to the placeholder zone', () => {
+  const BASE = { type: 'flight', title: 'Flight', start_local: '2027-04-02T09:00', end_local: '2027-04-02T15:00' };
+  const run = (reply) => extractBooking({ subject: 'Fwd: flight', html: '<p>Your flight</p>' }, { ollama: async () => JSON.stringify(reply) });
+  const extractLog = () => logger.info.mock.calls.flat().filter((l) => String(l).startsWith('[trips/mail] extract')).join('\n');
+
+  it.each([
+    ['no city and no country', {}, 'no-city+no-country'],
+    ['an unknown city, no country', { city: 'Sampleville' }, 'city-unknown+no-country'],
+    ['no city, a country with several clocks', { country: 'US' }, 'no-city+multi-clock-country'],
+    ['an unknown city in a country with several clocks', { city: 'Sampleville', country: 'United States' }, 'city-unknown+multi-clock-country'],
+    ['a country that is not recognised counts as none', { city: 'Sampleville', country: 'Atlantis' }, 'city-unknown+no-country'],
+  ])('%s', async (_label, place, reason) => {
+    const { booking } = await run({ ...BASE, start_place: { name: 'Sample Field', ...place }, end_place: { name: 'Sample Strip', ...place } });
+    expect([booking.start_tz, booking.end_tz]).toEqual(['Europe/London', 'Europe/London']);
+    expect(extractLog()).toMatch(new RegExp(` zone=fallback zone_miss=start:${reason.replace(/\+/g, '\\+')},end:${reason.replace(/\+/g, '\\+')}(\\s|$)`));
+    expect(allLogs()).not.toMatch(/Sampleville|Atlantis|United States|Sample Field/);
+  });
+
+  it('only the end that fell back is named', async () => {
+    await run({ ...BASE, start_place: { city: 'Lisbon', country: 'PT' }, end_place: { city: 'Sampleville' } });
+    expect(extractLog()).toMatch(/zones=city,fallback zone=fallback zone_miss=end:city-unknown\+no-country(\s|$)/);
+  });
+
+  it('no fallback: no zone_miss', async () => {
+    await run({ ...BASE, start_place: { city: 'Lisbon', country: 'PT' }, end_place: { city: 'Lisbon', country: 'PT' } });
+    expect(extractLog()).not.toMatch(/zone_miss/);
+  });
+});
