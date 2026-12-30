@@ -430,12 +430,15 @@ npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js       
 # fields (two booking.com stays both get the hotel; Activity · provider · name), and zone_miss reasons.
 # PR #764 airport codes: "Smart" in the code fields with LHR → AUH printed, names only with (LHR)/(AUH),
 # a code from the airport name, no guess for London, stoplist words, a return (legs_seen=2),
-# code-mismatch, details.fare; logs carry sources only (codes=), never a code
-npx vitest run tests/utils/tripMailExtract.test.js      # expect: 161 passed
+# code-mismatch, details.fare; logs carry sources only (codes=), never a code. Review probes end to end:
+# ABU DHABI never overrules a printed AUH, code-from-city, a long fare cut to 60, 12,000-character limit
+npx vitest run tests/utils/tripMailExtract.test.js      # expect: 168 passed
 # Airport codes read from the email in code (PR #764): pairs (arrows, dashes, "to", "/", times beside
 # them), brackets, terminals, same-line labels; stoplist words only in brackets, passenger types and
-# currencies never; the first pair of a return or connection, legs_seen; no code from a bare word
-npx vitest run tests/utils/tripMailAirports.test.js     # expect: 38 passed
+# currencies never; the first pair of a return or connection, legs_seen; no code from a bare word.
+# Review probes: upper-case cities after an arrow (ABU DHABI), SURNAME/GIVEN names, "to"/"from" in
+# prose, To: JOE BLOGGS, clock and currency words, Kos (KGS); 200,000-character inputs under 0.4 s
+npx vitest run tests/utils/tripMailAirports.test.js     # expect: 85 passed
 # Human-style dates: each style, 2- and 4-digit years, 12 am/pm, day-first numeric dates, the year
 # from the received date across a year end (this year or next only; 29 Feb), never moved: a weekday
 # mismatch, an inferred date 330+ days out or a printed date before receipt sets dateCheck; nonsense refused
