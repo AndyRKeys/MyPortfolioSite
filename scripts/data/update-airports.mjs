@@ -156,8 +156,10 @@ const clockOf = (tz) => [0, 6].map((m) => zoneOffsetMs(Date.UTC(new Date().getUT
 // the country's zone on the same clock (the most used by its airports when
 // several fit). Changes table in place; returns { moved, kept } where kept
 // lists the airports left alone: several zones fit (same clock), or an
-// override set the zone (fixed, a Set of codes; never moved). Throws when any
-// other airport's zone is on a clock none of its country's zones keeps.
+// override set the zone (fixed, a Set of codes; never moved), and unchecked
+// lists by country the airports whose country zone.tab doesn't list (XK), so
+// their zones go unchecked. Throws when any other airport's zone is on a
+// clock none of its country's zones keeps.
 export function fileUnderCountryZones(table, countryZones, fixed = new Set()) {
   const used = new Map();
   for (const entry of table.values()) {
@@ -168,9 +170,15 @@ export function fileUnderCountryZones(table, countryZones, fixed = new Set()) {
   const moved = [];
   const kept = [];
   const wrong = [];
+  const unchecked = new Map();
   for (const [iata, entry] of table) {
     const own = countryZones.get(entry.country);
-    if (!own || own.has(entry.tz)) continue;
+    if (!own) {
+      if (!unchecked.has(entry.country)) unchecked.set(entry.country, []);
+      unchecked.get(entry.country).push(iata);
+      continue;
+    }
+    if (own.has(entry.tz)) continue;
     if (fixed.has(iata)) { kept.push({ iata, country: entry.country, tz: entry.tz, reason: 'override' }); continue; }
     const clock = clockOf(entry.tz);
     const fits = [...own].filter((tz) => clockOf(tz) === clock)
@@ -189,7 +197,7 @@ export function fileUnderCountryZones(table, countryZones, fixed = new Set()) {
     throw new Error(`${LOG} ${wrong.length} airport(s) filed under a zone on another clock than any of their country's (zone.tab) — `
       + `${wrong.join(', ')}; check each and add its zone to scripts/data/airport-overrides.json`);
   }
-  return { moved, kept };
+  return { moved, kept, unchecked: [...unchecked].map(([country, airports]) => ({ country, airports })) };
 }
 
 // ── Overrides (scripts/data/airport-overrides.json)
@@ -203,6 +211,8 @@ const OVERRIDE_FIELDS = ['name', 'city', 'country', 'lat', 'lon', 'tz'];
 export function parseOverrides(text) {
   const data = JSON.parse(text);
   if (data === null || typeof data !== 'object' || Array.isArray(data)) throw new Error(`${LOG} the overrides file is not a JSON object`);
+  const dupes = duplicateTopLevelKeys(String(text));
+  if (dupes.length) throw new Error(`${LOG} duplicate codes in the overrides file — ${dupes.join(', ')}; keep one entry each`);
   const problems = [];
   const out = {};
   for (const [code, o] of Object.entries(data)) {
@@ -226,12 +236,36 @@ export function parseOverrides(text) {
       if (value === undefined) { bad(`${key} ${JSON.stringify(v)} is not valid`); continue; }
       fields[key] = value;
     }
+    if (('lat' in o) !== ('lon' in o)) bad('give lat and lon together');
     if (typeof o.why !== 'string' || !o.why.trim()) bad('no why (the reason and its source)');
     if (!Object.keys(o).some((k) => OVERRIDE_FIELDS.includes(k))) bad('no field to change');
     out[code] = fields;
   }
   if (problems.length) throw new Error(`${LOG} bad overrides — ${problems.join('; ')}`);
   return out;
+}
+
+// The keys of a JSON text's top-level object that appear more than once
+// (JSON.parse keeps the last silently). Call only on text JSON.parse took.
+export function duplicateTopLevelKeys(text) {
+  const seen = new Set();
+  const dupes = new Set();
+  let depth = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (c === '{' || c === '[') depth += 1;
+    else if (c === '}' || c === ']') depth -= 1;
+    else if (c === '"') {
+      let j = i + 1;
+      while (text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
+      if (depth === 1 && /^\s*:/.test(text.slice(j + 1, j + 20))) {
+        const key = JSON.parse(text.slice(i, j + 1));
+        if (seen.has(key)) dupes.add(key); else seen.add(key);
+      }
+      i = j;
+    }
+  }
+  return [...dupes];
 }
 
 // Replaces the fields each override gives, in place. Throws when a code isn't
@@ -270,9 +304,9 @@ export function filterAirports(raw, countryZones = new Map(), overrides = {}) {
   }
   const overridden = applyOverrides(table, overrides);
   const fixed = new Set(overridden.filter((o) => o.fields.includes('tz')).map((o) => o.iata));
-  const { moved, kept } = fileUnderCountryZones(table, countryZones, fixed);
+  const { moved, kept, unchecked } = fileUnderCountryZones(table, countryZones, fixed);
   const sorted = [...table.keys()].sort();
-  return { table: Object.fromEntries(sorted.map((k) => [k, table.get(k)])), upstream, noIata, rejected, collisions, overridden, moved, kept };
+  return { table: Object.fromEntries(sorted.map((k) => [k, table.get(k)])), upstream, noIata, rejected, collisions, overridden, moved, kept, unchecked };
 }
 
 // One entry per line, so a refresh shows as a readable diff
@@ -308,7 +342,7 @@ async function main() {
   const overridesFile = opts.overrides ? path.resolve(opts.overrides) : OVERRIDES;
   if (fs.statSync(overridesFile).size > MAX_OVERRIDES_BYTES) throw new Error(`${LOG} the overrides file is larger than ${MAX_OVERRIDES_BYTES} bytes`);
   const overrides = parseOverrides(fs.readFileSync(overridesFile, 'utf8'));
-  const { table, upstream, noIata, rejected, collisions, overridden, moved, kept } = filterAirports(fs.readFileSync(src.input, 'utf8'), countryZones, overrides);
+  const { table, upstream, noIata, rejected, collisions, overridden, moved, kept, unchecked } = filterAirports(fs.readFileSync(src.input, 'utf8'), countryZones, overrides);
   const count = Object.keys(table).length;
   const body = serialise(table);
   fs.mkdirSync(outDir, { recursive: true });
@@ -343,6 +377,7 @@ async function main() {
   console.log(`${LOG} overrides applied=${overridden.length} file=${path.basename(overridesFile)}`);
   console.log(`${LOG} zones moved=${moved.length} kept=${kept.length} tzdata=${tzdataVersion}`);
   for (const m of moved) console.log(`${LOG}   ${m.iata}: ${m.from} -> ${m.to}`);
+  for (const u of unchecked) console.log(`${LOG}   WARNING ${u.country} is not in zone.tab: zones unchecked for ${u.airports.join(' ')}`);
   for (const k of kept) console.log(`${LOG}   ${k.reason === 'override' ? 'kept' : 'WARNING'} ${k.iata} (${k.country}): kept ${k.tz} — ${k.reason}`);
   for (const c of collisions) console.log(`${LOG}   ${c.iata}: kept ${JSON.stringify(c.kept)}, dropped ${JSON.stringify(c.dropped)}`);
 }

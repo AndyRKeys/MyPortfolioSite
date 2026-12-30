@@ -354,10 +354,11 @@ describe('the refresh script files airports under their country\'s zones', () =>
       ['QQA', entry('VN', 'Asia/Bangkok')], ['QQC', entry('US', 'America/Toronto')], ['QQD', entry('US', 'America/New_York')],
       ['QQE', entry('VN', 'Asia/Ho_Chi_Minh')], ['QQF', entry('ZZ', 'Asia/Tokyo')], ['QQG', entry('AQ', 'America/Punta_Arenas')],
     ]);
-    const { moved, kept } = fileUnderCountryZones(table, parseZoneTab(ZONES));
+    const { moved, kept, unchecked } = fileUnderCountryZones(table, parseZoneTab(ZONES));
     expect(table.get('QQA').tz).toBe('Asia/Ho_Chi_Minh');
     expect(table.get('QQC').tz).toBe('America/New_York');   // Detroit is on the same clock too, but has no airports here
-    expect(table.get('QQF').tz).toBe('Asia/Tokyo');         // a country zone.tab doesn't list: left alone
+    expect(table.get('QQF').tz).toBe('Asia/Tokyo');         // a country zone.tab doesn't list: left alone, and listed
+    expect(unchecked).toEqual([{ country: 'ZZ', airports: ['QQF'] }]);
     expect(moved.map((m) => m.iata).sort()).toEqual(['QQA', 'QQC']);
     // Punta Arenas keeps the clock of two Antarctic zones, neither used: same clock, so kept and listed
     expect(kept).toEqual([{ iata: 'QQG', country: 'AQ', tz: 'America/Punta_Arenas', reason: 'several-zones-fit' }]);
@@ -421,7 +422,14 @@ describe('the refresh script\'s overrides', () => {
     expect(bad({ QQA: { colour: 'red', why: 'Sample' } })).toThrow(/QQA.*colour/);
     expect(bad({ qqa: { tz: 'Asia/Tokyo', why: 'Sample' } })).toThrow(/qqa/);
     expect(bad([])).toThrow(/object/);
+    expect(bad({ QQA: { lat: 10, why: 'Sample: half a point' } })).toThrow(/QQA.*lat and lon together/);
+    expect(bad({ QQA: { lon: 10, why: 'Sample: half a point' } })).toThrow(/QQA.*lat and lon together/);
     expect(() => parseOverrides('not json')).toThrow();
+    // JSON.parse keeps the last of two equal keys silently: a duplicate code fails instead
+    expect(() => parseOverrides('{"QQA": {"tz": "Asia/Tokyo", "why": "a"},\n "QQB": {"tz": "Asia/Tokyo", "why": "b"},\n "QQA": {"tz": "Asia/Seoul", "why": "c"}}'))
+      .toThrow(/duplicate.*QQA/);
+    // equal keys inside different entries, and a code inside a string, are not duplicates
+    expect(Object.keys(parseOverrides('{"QQA": {"tz": "Asia/Tokyo", "why": "see \\"QQB\\": {"}, "QQB": {"tz": "Asia/Tokyo", "why": "b"}}'))).toEqual(['QQA', 'QQB']);
   });
 
   it.skipIf(!script)('the overrides file in the repo parses', async () => {
