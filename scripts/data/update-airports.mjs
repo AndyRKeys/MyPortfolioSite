@@ -10,6 +10,7 @@
 //       (default today), recorded in airports.source.json
 //   --zone-tab <zone.tab>   the tzdata country → zones list (default: the copy
 //       vendored beside this script, scripts/data/zone.tab, public domain)
+//   --overrides <file>   reviewed corrections (default: scripts/data/airport-overrides.json)
 //
 // Writes backend/data/airports.json (IATA code → name, city, country, lat,
 // lon, tz), airports.LICENSE and airports.source.json. The download is
@@ -17,12 +18,18 @@
 // for type and length, and a record that fails any check is left out. Only
 // records with a three-letter IATA code and an IANA zone the runtime knows are
 // kept, each zone by its current IANA name (canonicalZone: 'Asia/Saigon' is
-// stored as 'Asia/Ho_Chi_Minh'). Upstream files some airports under a
-// neighbour's zone (Hanoi under Asia/Bangkok): an airport whose zone isn't one
-// of its country's zones in zone.tab gets the country's zone on the same clock
-// all year (the one most of its airports use, when several), else keeps its
-// zone with a warning line. Prints counts and any IATA codes two records share (the one that looks
-// like the real airport is kept). No npm dependency.
+// stored as 'Asia/Ho_Chi_Minh'). Then the reviewed corrections in
+// scripts/data/airport-overrides.json replace the fields they give (a stale
+// code, a wrong zone, point or country; each has its reason and source in
+// `why`); every code there must be in the input, and each zone and point is
+// checked. Upstream also files some airports under a neighbour's zone (Hanoi
+// under Asia/Bangkok): an airport whose zone isn't one of its country's zones
+// in zone.tab gets the country's zone on the same clock all year (the one most
+// of its airports use, when several). A zone on another clock than every one
+// of its country's stops the refresh, unless an override set that zone: add
+// one, after checking the airport. Prints counts and any IATA codes two
+// records share (the one that looks like the real airport is kept). No npm
+// dependency.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -38,13 +45,15 @@ const MAX_LICENSE_BYTES = 8 * 1024;
 const LOG = '[data/airports]';
 const ZONE_TAB = path.resolve(HERE, 'zone.tab');
 const MAX_ZONE_TAB_BYTES = 64 * 1024;
+const OVERRIDES = path.resolve(HERE, 'airport-overrides.json');
+const MAX_OVERRIDES_BYTES = 256 * 1024;
 
 // ── Arguments
 
 function args(argv) {
   const out = {};
   for (let i = 0; i < argv.length; i += 1) {
-    const key = { '--input': 'input', '--license': 'license', '--sha': 'sha', '--out': 'out', '--zone-tab': 'zoneTab', '--downloaded': 'downloaded' }[argv[i]];
+    const key = { '--input': 'input', '--license': 'license', '--sha': 'sha', '--out': 'out', '--zone-tab': 'zoneTab', '--downloaded': 'downloaded', '--overrides': 'overrides' }[argv[i]];
     if (!key || argv[i + 1] === undefined) throw new Error(`${LOG} unknown or incomplete argument — got ${JSON.stringify(argv[i])}`);
     out[key] = argv[i += 1];
   }
@@ -146,8 +155,10 @@ const clockOf = (tz) => [0, 6].map((m) => zoneOffsetMs(Date.UTC(new Date().getUT
 // Moves each airport filed under a zone that isn't one of its country's to
 // the country's zone on the same clock (the most used by its airports when
 // several fit). Changes table in place; returns { moved, kept } where kept
-// lists the airports left alone because no single zone fits.
-export function fileUnderCountryZones(table, countryZones) {
+// lists the airports left alone: several zones fit (same clock), or an
+// override set the zone (fixed, a Set of codes; never moved). Throws when any
+// other airport's zone is on a clock none of its country's zones keeps.
+export function fileUnderCountryZones(table, countryZones, fixed = new Set()) {
   const used = new Map();
   for (const entry of table.values()) {
     if (!countryZones.get(entry.country)?.has(entry.tz)) continue;
@@ -156,9 +167,11 @@ export function fileUnderCountryZones(table, countryZones) {
   }
   const moved = [];
   const kept = [];
+  const wrong = [];
   for (const [iata, entry] of table) {
     const own = countryZones.get(entry.country);
     if (!own || own.has(entry.tz)) continue;
+    if (fixed.has(iata)) { kept.push({ iata, country: entry.country, tz: entry.tz, reason: 'override' }); continue; }
     const clock = clockOf(entry.tz);
     const fits = [...own].filter((tz) => clockOf(tz) === clock)
       .map((tz) => [tz, used.get(`${entry.country} ${tz}`) ?? 0]).sort((a, b) => b[1] - a[1]);
@@ -166,16 +179,76 @@ export function fileUnderCountryZones(table, countryZones) {
     if (pick) {
       moved.push({ iata, from: entry.tz, to: pick });
       table.set(iata, { ...entry, tz: pick });
+    } else if (fits.length) {
+      kept.push({ iata, country: entry.country, tz: entry.tz, reason: 'several-zones-fit' });
     } else {
-      kept.push({ iata, country: entry.country, tz: entry.tz, reason: fits.length ? 'several-zones-fit' : 'no-zone-on-that-clock' });
+      wrong.push(`${iata} (${entry.country}): ${entry.tz}`);
     }
+  }
+  if (wrong.length) {
+    throw new Error(`${LOG} ${wrong.length} airport(s) filed under a zone on another clock than any of their country's (zone.tab) — `
+      + `${wrong.join(', ')}; check each and add its zone to scripts/data/airport-overrides.json`);
   }
   return { moved, kept };
 }
 
+// ── Overrides (scripts/data/airport-overrides.json)
+
+const OVERRIDE_FIELDS = ['name', 'city', 'country', 'lat', 'lon', 'tz'];
+
+// The overrides file as IATA code → { fields, why }. Throws, naming every
+// problem, unless each entry has a reason and only valid fields: name and city
+// as text, a two-letter country, lat and lon in range, a zone the runtime
+// knows by its current IANA name.
+export function parseOverrides(text) {
+  const data = JSON.parse(text);
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) throw new Error(`${LOG} the overrides file is not a JSON object`);
+  const problems = [];
+  const out = {};
+  for (const [code, o] of Object.entries(data)) {
+    const bad = (what) => problems.push(`${code}: ${what}`);
+    if (!/^[A-Z]{3}$/.test(code)) { bad('not a three-letter IATA code'); continue; }
+    if (o === null || typeof o !== 'object' || Array.isArray(o)) { bad('not an object'); continue; }
+    const fields = {};
+    for (const [key, v] of Object.entries(o)) {
+      if (key === 'why') continue;
+      if (!OVERRIDE_FIELDS.includes(key)) { bad(`unknown field ${key}`); continue; }
+      let value;
+      if (key === 'name') value = cleanText(v, 150, { required: true });
+      else if (key === 'city') value = cleanText(v, 100);
+      else if (key === 'country') value = typeof v === 'string' && /^[A-Z]{2}$/.test(v) ? v : undefined;
+      else if (key === 'lat') value = coordinate(v, 90);
+      else if (key === 'lon') value = coordinate(v, 180);
+      else if (typeof v === 'string' && v.length <= 64 && isValidZone(v)) {
+        if (canonicalZone(v) === v) value = v;
+        else { bad(`tz ${v} is an old name: write ${canonicalZone(v)}`); continue; }
+      }
+      if (value === undefined) { bad(`${key} ${JSON.stringify(v)} is not valid`); continue; }
+      fields[key] = value;
+    }
+    if (typeof o.why !== 'string' || !o.why.trim()) bad('no why (the reason and its source)');
+    if (!Object.keys(o).some((k) => OVERRIDE_FIELDS.includes(k))) bad('no field to change');
+    out[code] = fields;
+  }
+  if (problems.length) throw new Error(`${LOG} bad overrides — ${problems.join('; ')}`);
+  return out;
+}
+
+// Replaces the fields each override gives, in place. Throws when a code isn't
+// in the input (a stale override would otherwise go unnoticed). Returns
+// [{ iata, fields }] in file order.
+export function applyOverrides(table, overrides) {
+  const missing = Object.keys(overrides).filter((code) => !table.has(code));
+  if (missing.length) throw new Error(`${LOG} overrides for ${missing.join(', ')}: not in the input — remove them or check the upstream file`);
+  return Object.entries(overrides).map(([iata, fields]) => {
+    table.set(iata, { ...table.get(iata), ...fields });
+    return { iata, fields: OVERRIDE_FIELDS.filter((k) => k in fields) };
+  });
+}
+
 // ── Filtering the whole file
 
-export function filterAirports(raw, countryZones = new Map()) {
+export function filterAirports(raw, countryZones = new Map(), overrides = {}) {
   const data = JSON.parse(raw);
   if (data === null || typeof data !== 'object' || Array.isArray(data)) throw new Error(`${LOG} the file is not a JSON object`);
   const table = new Map();
@@ -195,9 +268,11 @@ export function filterAirports(raw, countryZones = new Map()) {
     collisions.push({ iata, kept: replace ? entry.name : kept.name, dropped: replace ? kept.name : entry.name });
     if (replace) table.set(iata, entry);
   }
-  const { moved, kept } = fileUnderCountryZones(table, countryZones);
+  const overridden = applyOverrides(table, overrides);
+  const fixed = new Set(overridden.filter((o) => o.fields.includes('tz')).map((o) => o.iata));
+  const { moved, kept } = fileUnderCountryZones(table, countryZones, fixed);
   const sorted = [...table.keys()].sort();
-  return { table: Object.fromEntries(sorted.map((k) => [k, table.get(k)])), upstream, noIata, rejected, collisions, moved, kept };
+  return { table: Object.fromEntries(sorted.map((k) => [k, table.get(k)])), upstream, noIata, rejected, collisions, overridden, moved, kept };
 }
 
 // One entry per line, so a refresh shows as a readable diff
@@ -230,7 +305,10 @@ async function main() {
   const countryZones = parseZoneTab(zoneTabText);
   if (countryZones.size < 200) throw new Error(`${LOG} zone.tab lists only ${countryZones.size} countries — is it the tzdata file?`);
   const tzdataVersion = /^# version (\S+)/m.exec(zoneTabText)?.[1] ?? null;
-  const { table, upstream, noIata, rejected, collisions, moved, kept } = filterAirports(fs.readFileSync(src.input, 'utf8'), countryZones);
+  const overridesFile = opts.overrides ? path.resolve(opts.overrides) : OVERRIDES;
+  if (fs.statSync(overridesFile).size > MAX_OVERRIDES_BYTES) throw new Error(`${LOG} the overrides file is larger than ${MAX_OVERRIDES_BYTES} bytes`);
+  const overrides = parseOverrides(fs.readFileSync(overridesFile, 'utf8'));
+  const { table, upstream, noIata, rejected, collisions, overridden, moved, kept } = filterAirports(fs.readFileSync(src.input, 'utf8'), countryZones, overrides);
   const count = Object.keys(table).length;
   const body = serialise(table);
   fs.mkdirSync(outDir, { recursive: true });
@@ -244,8 +322,14 @@ async function main() {
     downloaded: downloaded,
     records: count,
     filter: 'three-letter IATA code and an IANA zone the runtime knows, stored by its current IANA name; iata, name, city, country, lat, lon (4 decimals), tz',
+    overrides: {
+      file: overridesFile === OVERRIDES ? 'scripts/data/airport-overrides.json' : path.basename(overridesFile),
+      count: overridden.length,
+      sources: 'OurAirports (public domain) for codes, names, places and countries; zones from tzdata zone.tab and timezone-boundary-builder findings (only zone names are stored)',
+      audited: '2026-12-30',
+    },
     zones: {
-      rule: "an airport filed under a zone that isn't one of its country's (tzdata zone.tab) gets the country's zone on the same clock all year; else kept and listed",
+      rule: "after the overrides, an airport filed under a zone that isn't one of its country's (tzdata zone.tab) gets the country's zone on the same clock all year; kept and listed when several fit or an override set it; any other zone on a different clock stops the refresh",
       zone_tab: zoneTabFile === ZONE_TAB ? 'scripts/data/zone.tab' : path.basename(zoneTabFile),
       tzdata: tzdataVersion,
       moved: moved.length,
@@ -256,9 +340,10 @@ async function main() {
 
   console.log(`${LOG} upstream=${upstream} no_iata=${noIata} rejected=${rejected} kept=${count} bytes=${Buffer.byteLength(body)} commit=${src.sha}`);
   console.log(`${LOG} collisions=${collisions.length}`);
+  console.log(`${LOG} overrides applied=${overridden.length} file=${path.basename(overridesFile)}`);
   console.log(`${LOG} zones moved=${moved.length} kept=${kept.length} tzdata=${tzdataVersion}`);
   for (const m of moved) console.log(`${LOG}   ${m.iata}: ${m.from} -> ${m.to}`);
-  for (const k of kept) console.log(`${LOG}   WARNING ${k.iata} (${k.country}): kept ${k.tz} — ${k.reason}`);
+  for (const k of kept) console.log(`${LOG}   ${k.reason === 'override' ? 'kept' : 'WARNING'} ${k.iata} (${k.country}): kept ${k.tz} — ${k.reason}`);
   for (const c of collisions) console.log(`${LOG}   ${c.iata}: kept ${JSON.stringify(c.kept)}, dropped ${JSON.stringify(c.dropped)}`);
 }
 

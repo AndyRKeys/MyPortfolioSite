@@ -6,31 +6,20 @@
   "downloaded": "2026-12-28",
   "records": 7917,
   "filter": "three-letter IATA code and an IANA zone the runtime knows, stored by its current IANA name; iata, name, city, country, lat, lon (4 decimals), tz",
+  "overrides": {
+    "file": "scripts/data/airport-overrides.json",
+    "count": 99,
+    "sources": "OurAirports (public domain) for codes, names, places and countries; zones from tzdata zone.tab and timezone-boundary-builder findings (only zone names are stored)",
+    "audited": "2026-12-30"
+  },
   "zones": {
-    "rule": "an airport filed under a zone that isn't one of its country's (tzdata zone.tab) gets the country's zone on the same clock all year; else kept and listed",
+    "rule": "after the overrides, an airport filed under a zone that isn't one of its country's (tzdata zone.tab) gets the country's zone on the same clock all year; kept and listed when several fit or an override set it; any other zone on a different clock stops the refresh",
     "zone_tab": "scripts/data/zone.tab",
     "tzdata": "2026f",
-    "moved": 51,
+    "moved": 45,
     "kept": [
-      "MLN",
-      "NDB",
-      "HUL",
-      "ETM",
-      "ETH",
-      "EIY",
-      "MTZ",
-      "DAZ",
-      "KWH",
-      "SGA",
-      "ARI",
-      "TNM",
-      "BJO",
-      "WSO",
-      "PYH",
-      "SVZ",
-      "UDJ",
-      "IXH",
-      "IXN"
+      "NBW",
+      "TNM"
     ]
   },
   "update": "node scripts/data/update-airports.mjs"

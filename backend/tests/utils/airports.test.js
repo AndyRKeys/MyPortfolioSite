@@ -25,7 +25,7 @@ describe('lookupAirport', () => {
     ['VTE', 'Asia/Vientiane'],
     ['HAN', 'Asia/Ho_Chi_Minh'],   // upstream files it under Asia/Bangkok (same clock): stored under its country's zone
     ['HPH', 'Asia/Ho_Chi_Minh'],
-    ['OUI', 'Asia/Vientiane'],
+    ['OUI', 'Europe/Paris'],       // upstream's Laos record is stale: OUI is now Ouessant (scripts/data/airport-overrides.json)
   ])('%s is in %s', (code, tz) => {
     expect(lookupAirport(code)).toMatchObject({ iata: code, tz });
   });
@@ -38,6 +38,21 @@ describe('lookupAirport', () => {
     });
     expect(auh.lat).toBeCloseTo(24.43, 1);
     expect(auh.lon).toBeCloseTo(54.65, 1);
+  });
+
+  // The accuracy audit's corrections (scripts/data/airport-overrides.json, 2026-12-30)
+  it.each([
+    ['ETM', { tz: 'Asia/Jerusalem', country: 'IL' }],       // upstream: Asia/Amman, a different clock
+    ['UDJ', { tz: 'Europe/Kyiv', country: 'UA' }],          // upstream: Europe/Bratislava
+    ['HUL', { tz: 'America/New_York', country: 'US' }],     // upstream: America/Moncton
+    ['IXN', { tz: 'Asia/Kolkata', country: 'IN' }],         // upstream: Asia/Dhaka
+    ['ARI', { tz: 'America/Santiago', country: 'CL' }],     // upstream: America/Lima
+    ['PRN', { country: 'XK', tz: 'Europe/Belgrade' }],      // upstream: 'KS', not a code
+    ['MLH', { country: 'FR', tz: 'Europe/Paris' }],         // EuroAirport is on French soil (same clock as Zurich)
+    ['HEW', { country: 'CN', tz: 'Asia/Shanghai', name: 'Dongyang Hengdian General Airport' }],   // was Athens Hellinikon
+    ['NAG', { city: 'Nagpur' }],                            // upstream: 'Naqpur'
+  ])('%s is corrected', (code, want) => {
+    expect(lookupAirport(code)).toMatchObject(want);
   });
 
   it('trims and upper-cases the code', () => {
@@ -148,6 +163,13 @@ describe('zoneForCountry', () => {
     expect(zoneForCountry('AU')).toBeNull();
   });
 
+  it.each([
+    ['IN', 'Asia/Kolkata'], ['BO', 'America/La_Paz'], ['IL', 'Asia/Jerusalem'], ['AF', 'Asia/Kabul'],
+    ['MR', 'Africa/Nouakchott'], ['SR', 'America/Paramaribo'], ['VE', 'America/Caracas'],
+  ])('%s keeps one clock once its misfiled airports are corrected → %s', (country, tz) => {
+    expect(zoneForCountry(country)).toBe(tz);
+  });
+
   it.each([['Narnia'], [''], [null], ['QQ']])('%j → null', (country) => {
     expect(zoneForCountry(country)).toBeNull();
   });
@@ -185,6 +207,24 @@ describe('the data file', () => {
     const odd = Object.entries(table).filter(([, a]) => own.has(a.country) && !own.get(a.country).has(a.tz)).map(([code]) => code);
     expect(odd.sort()).toEqual([...source.zones.kept].sort());
     expect(source.zones).toMatchObject({ zone_tab: 'scripts/data/zone.tab', tzdata: expect.stringMatching(/^\d{4}[a-z]$/), moved: expect.any(Number) });
+  });
+
+  it('every correction in scripts/data/airport-overrides.json is applied, each with a valid zone and a reason', () => {
+    const overrides = JSON.parse(readFileSync(scriptFile('airport-overrides.json'), 'utf8'));
+    const table = JSON.parse(readFileSync(dataFile('airports.json'), 'utf8'));
+    const source = JSON.parse(readFileSync(dataFile('airports.source.json'), 'utf8'));
+    const entries = Object.entries(overrides);
+    expect(entries.length).toBeGreaterThan(90);
+    expect(source.overrides).toMatchObject({ file: 'scripts/data/airport-overrides.json', count: entries.length });
+    const notApplied = [];
+    for (const [code, { why, ...fields }] of entries) {
+      expect(typeof why === 'string' && why.length > 10, `${code} has a reason`).toBe(true);
+      if (fields.tz !== undefined) expect(isValidZone(fields.tz) && canonicalZone(fields.tz) === fields.tz, `${code} ${fields.tz}`).toBe(true);
+      // a country change may move a same-clock zone to the new country's (MLH: Zurich → Paris)
+      const { tz, ...rest } = fields;
+      if (!table[code] || !Object.entries(rest).every(([k, v]) => table[code][k] === v) || (tz && table[code].tz !== tz)) notApplied.push(code);
+    }
+    expect(notApplied).toEqual([]);
   });
 
   it('records its source, commit and count', () => {
@@ -230,22 +270,90 @@ describe('a city whose airports are on one clock under several names', () => {
 
 describe('the refresh script files airports under their country\'s zones', () => {
   const script = scriptFile('update-airports.mjs');
-  it.skipIf(!script)('moves a same-clock neighbour zone to the country\'s, keeps a different clock', async () => {
+  const ZONES = '# sample\nVN\t+1045+10640\tAsia/Ho_Chi_Minh\nIL\t+314650+0351326\tAsia/Jerusalem\nUS\t+404251-0740023\tAmerica/New_York\nUS\t+421953-0830245\tAmerica/Detroit\n'
+    + 'AQ\t-6448-06406\tAntarctica/Palmer\nAQ\t-673405-0680800\tAntarctica/Rothera\nCU\t+2308-08222\tAmerica/Havana\n';
+  const entry = (country, tz) => ({ name: 'Sample Airport', city: 'Sampletown', country, lat: 1, lon: 1, tz });
+
+  it.skipIf(!script)('moves a same-clock neighbour zone to the country\'s, keeps one when several fit', async () => {
     const { parseZoneTab, fileUnderCountryZones } = await import(script);
-    const zones = parseZoneTab('# sample\nVN\t+1045+10640\tAsia/Ho_Chi_Minh\nIL\t+314650+0351326\tAsia/Jerusalem\nUS\t+404251-0740023\tAmerica/New_York\nUS\t+421953-0830245\tAmerica/Detroit\n');
-    const entry = (country, tz) => ({ name: 'Sample Airport', city: 'Sampletown', country, lat: 1, lon: 1, tz });
     const table = new Map([
-      ['QQA', entry('VN', 'Asia/Bangkok')], ['QQB', entry('IL', 'Asia/Amman')],
-      ['QQC', entry('US', 'America/Toronto')], ['QQD', entry('US', 'America/New_York')],
-      ['QQE', entry('VN', 'Asia/Ho_Chi_Minh')], ['QQF', entry('ZZ', 'Asia/Tokyo')],
+      ['QQA', entry('VN', 'Asia/Bangkok')], ['QQC', entry('US', 'America/Toronto')], ['QQD', entry('US', 'America/New_York')],
+      ['QQE', entry('VN', 'Asia/Ho_Chi_Minh')], ['QQF', entry('ZZ', 'Asia/Tokyo')], ['QQG', entry('AQ', 'America/Punta_Arenas')],
     ]);
-    const { moved, kept } = fileUnderCountryZones(table, zones);
+    const { moved, kept } = fileUnderCountryZones(table, parseZoneTab(ZONES));
     expect(table.get('QQA').tz).toBe('Asia/Ho_Chi_Minh');
     expect(table.get('QQC').tz).toBe('America/New_York');   // Detroit is on the same clock too, but has no airports here
-    expect(table.get('QQB').tz).toBe('Asia/Amman');         // Jordan's clock isn't Israel's: kept, listed
     expect(table.get('QQF').tz).toBe('Asia/Tokyo');         // a country zone.tab doesn't list: left alone
     expect(moved.map((m) => m.iata).sort()).toEqual(['QQA', 'QQC']);
-    expect(kept).toEqual([{ iata: 'QQB', country: 'IL', tz: 'Asia/Amman', reason: 'no-zone-on-that-clock' }]);
+    // Punta Arenas keeps the clock of two Antarctic zones, neither used: same clock, so kept and listed
+    expect(kept).toEqual([{ iata: 'QQG', country: 'AQ', tz: 'America/Punta_Arenas', reason: 'several-zones-fit' }]);
+  });
+
+  it.skipIf(!script)('fails on a zone on another clock than its country\'s, unless an override set it', async () => {
+    const { parseZoneTab, fileUnderCountryZones } = await import(script);
+    const zones = parseZoneTab(ZONES);
+    const table = () => new Map([['QQB', entry('IL', 'Asia/Amman')], ['QQH', entry('US', 'America/Chicago')], ['QQE', entry('VN', 'Asia/Ho_Chi_Minh')]]);
+    expect(() => fileUnderCountryZones(table(), zones)).toThrow(/QQB \(IL\): Asia\/Amman.*QQH \(US\): America\/Chicago/s);
+    expect(() => fileUnderCountryZones(table(), zones, new Set(['QQB']))).toThrow(/QQH/);
+    // an override's zone is never moved, even on the same clock in January and July (Guantánamo Bay)
+    const covered = new Map([['QQB', entry('IL', 'Asia/Amman')], ['QQI', entry('CU', 'America/New_York')]]);
+    const { moved, kept } = fileUnderCountryZones(covered, zones, new Set(['QQB', 'QQI']));
+    expect(moved).toEqual([]);
+    expect(covered.get('QQI').tz).toBe('America/New_York');
+    expect(kept).toEqual([
+      { iata: 'QQB', country: 'IL', tz: 'Asia/Amman', reason: 'override' },
+      { iata: 'QQI', country: 'CU', tz: 'America/New_York', reason: 'override' },
+    ]);
+  });
+});
+
+describe('the refresh script\'s overrides', () => {
+  const script = scriptFile('update-airports.mjs');
+  const base = () => new Map([
+    ['QQA', { name: 'Old Airport', city: 'Oldtown', country: 'IL', lat: 1, lon: 1, tz: 'Asia/Amman' }],
+    ['QQB', { name: 'Other Airport', city: 'Othertown', country: 'VN', lat: 2, lon: 2, tz: 'Asia/Ho_Chi_Minh' }],
+  ]);
+
+  it.skipIf(!script)('replaces only the fields given, and lists what changed', async () => {
+    const { parseOverrides, applyOverrides } = await import(script);
+    const table = base();
+    const overrides = parseOverrides(JSON.stringify({
+      QQA: { tz: 'Asia/Jerusalem', why: 'Sample: Israel keeps Jerusalem time' },
+      QQB: { name: 'New  Airport', city: 'Newtown', country: 'LA', lat: -3.5, lon: 102.25, tz: 'Asia/Vientiane', why: 'Sample: code reassigned' },
+    }));
+    const applied = applyOverrides(table, overrides);
+    expect(table.get('QQA')).toEqual({ name: 'Old Airport', city: 'Oldtown', country: 'IL', lat: 1, lon: 1, tz: 'Asia/Jerusalem' });
+    expect(table.get('QQB')).toEqual({ name: 'New Airport', city: 'Newtown', country: 'LA', lat: -3.5, lon: 102.25, tz: 'Asia/Vientiane' });
+    expect(applied).toEqual([{ iata: 'QQA', fields: ['tz'] }, { iata: 'QQB', fields: ['name', 'city', 'country', 'lat', 'lon', 'tz'] }]);
+  });
+
+  it.skipIf(!script)('fails when a code is not in the input', async () => {
+    const { parseOverrides, applyOverrides } = await import(script);
+    const overrides = parseOverrides(JSON.stringify({ QQZ: { tz: 'Asia/Tokyo', why: 'Sample: not there' } }));
+    expect(() => applyOverrides(base(), overrides)).toThrow(/QQZ.*not in the input/);
+  });
+
+  it.skipIf(!script)('fails on a bad override, naming each problem', async () => {
+    const { parseOverrides } = await import(script);
+    const bad = (o) => () => parseOverrides(JSON.stringify(o));
+    expect(bad({ QQA: { tz: 'Mars/Olympus', why: 'x' } })).toThrow(/QQA.*tz/);
+    expect(bad({ QQA: { tz: 'Asia/Saigon', why: 'Sample: old name' } })).toThrow(/QQA.*tz.*Asia\/Ho_Chi_Minh/);
+    expect(bad({ QQA: { lat: 91, why: 'Sample' } })).toThrow(/QQA.*lat/);
+    expect(bad({ QQA: { lon: -180.5, why: 'Sample' } })).toThrow(/QQA.*lon/);
+    expect(bad({ QQA: { lat: '10', why: 'Sample' } })).toThrow(/QQA.*lat/);
+    expect(bad({ QQA: { country: 'Israel', why: 'Sample' } })).toThrow(/QQA.*country/);
+    expect(bad({ QQA: { tz: 'Asia/Tokyo' } })).toThrow(/QQA.*why/);
+    expect(bad({ QQA: { why: 'Sample: nothing to change' } })).toThrow(/QQA.*no field/);
+    expect(bad({ QQA: { colour: 'red', why: 'Sample' } })).toThrow(/QQA.*colour/);
+    expect(bad({ qqa: { tz: 'Asia/Tokyo', why: 'Sample' } })).toThrow(/qqa/);
+    expect(bad([])).toThrow(/object/);
+    expect(() => parseOverrides('not json')).toThrow();
+  });
+
+  it.skipIf(!script)('the overrides file in the repo parses', async () => {
+    const { parseOverrides } = await import(script);
+    const overrides = parseOverrides(readFileSync(scriptFile('airport-overrides.json'), 'utf8'));
+    expect(Object.keys(overrides).length).toBeGreaterThan(90);
   });
 });
 
