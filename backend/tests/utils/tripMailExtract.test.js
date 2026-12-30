@@ -645,6 +645,25 @@ describe('date-only times', () => {
     expect(log).toMatch(/assumed=start(\s|$)/);
   });
 
+  it('midnight the email never prints is a bare date: the usual times, flagged (seen from llama3.1 and granite4.2)', async () => {
+    const { booking, flags } = await run({ ...STAY, start_local: '2027-05-10T00:00', end_local: '2027-05-12 00:00' });
+    expect(booking).toMatchObject({ start_local: '2027-05-10T15:00', end_local: '2027-05-12T11:00' });
+    expect(flags.filter((f) => f.reason === 'time-assumed')).toEqual(ASSUMED('start_local', 'end_local'));
+  });
+
+  it.each([['00:00'], ['0.00'], ['midnight'], ['12:00 am'], ['12.00AM']])('midnight the email prints (%s) is kept', async (printed) => {
+    const { booking, flags } = await extractBooking({ subject: 's', html: `<p>Check-in from ${printed}</p>` },
+      { ollama: async () => JSON.stringify({ ...STAY, start_local: '2027-05-10T00:00', end_local: '2027-05-12T00:00' }) });
+    expect(booking).toMatchObject({ start_local: '2027-05-10T00:00', end_local: '2027-05-12T00:00' });
+    expect(flags.some((f) => f.reason === 'time-assumed')).toBe(false);
+  });
+
+  it('a time like 10:00 or 20:00 in the email is not midnight', async () => {
+    const { booking } = await extractBooking({ subject: 's', html: '<p>Desk open 10:00 to 20:00</p>' },
+      { ollama: async () => JSON.stringify({ ...STAY, start_local: '2027-05-10T00:00' }) });
+    expect(booking.start_local).toBe('2027-05-10T15:00');
+  });
+
   it('a car: pick-up and drop-off at 10:00', async () => {
     const { booking } = await run({ ...STAY, type: 'car', title: 'Car hire', start_local: '2027-05-10', end_local: '2027-05-14' });
     expect(booking).toMatchObject({ start_local: '2027-05-10T10:00', end_local: '2027-05-14T10:00' });

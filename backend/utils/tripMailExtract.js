@@ -454,6 +454,11 @@ const MODEL_TIME_RE = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::\d{2}(?:[.,]\d+)
 
 const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+// Midnight as an email prints it: 00:00, 0.00, midnight, 12:00 am (not the
+// end of 10:00 or 20:00). Small models write T00:00 for a date with no time;
+// unless the email prints midnight, that is read as the bare date it was.
+const PRINTED_MIDNIGHT_RE = /(?<![\d.:])0?0[:.]00(?!\d)|\bmidnight\b|\b12[:.]00\s*a\.?m\b/i;
+
 // A model time as { local, offsetTz?, dateOnly? }: offsetTz is the Etc zone of
 // an offset it carried (used only when nothing better places it); dateOnly for
 // a bare 'YYYY-MM-DD', which gets a usual time later. Left as it was when it
@@ -670,9 +675,11 @@ function normalised(value, subject, emailText) {
     const key = `${end}_local`;
     if (b[key] == null) continue;
     const t = modelTime(b[key]);
-    b[key] = t.local;
+    const unprintedMidnight = !t.dateOnly && typeof t.local === 'string' && t.local.endsWith('T00:00')
+      && !PRINTED_MIDNIGHT_RE.test(`${subject ?? ''}\n${emailText ?? ''}`);
+    b[key] = unprintedMidnight ? t.local.slice(0, 10) : t.local;
     offsets[end] = t.offsetTz ?? null;
-    dateOnly[end] = Boolean(t.dateOnly);
+    dateOnly[end] = Boolean(t.dateOnly) || unprintedMidnight;
   }
   const zones = resolveZones(b, facts, offsets);
   let assumed = assumeTimes(b, dateOnly);
