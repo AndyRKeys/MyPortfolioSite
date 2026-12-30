@@ -359,9 +359,9 @@ Trips are admin only, so every check is about the owner's data staying private (
 ```bash
 # Inside the backend container, with DEPLOY_ENV=dev as on the dev server
 # Trip and booking bodies: types, local times, IANA zones, places, per-type details, unknown keys refused
-npx vitest run tests/utils/tripSchemas.test.js          # expect: 41 passed
+npx vitest run tests/utils/tripSchemas.test.js          # expect: 42 passed
 # Local wall-clock time plus zone: formatting, the zone label when it differs from the current zone, bad input
-npx vitest run tests/utils/tripTime.test.js             # expect: 17 passed
+npx vitest run tests/utils/tripTime.test.js             # expect: 36 passed
 # /api/trips (mocked DB): limiter before auth, 401 without a login, no-store reads, bad ids 400,
 # audit rows with ids and the booking type only, accept rules (409 when confirmed or unfiled)
 npx vitest run tests/routes/trips.test.js               # expect: 48 passed
@@ -400,7 +400,7 @@ npx vitest run tests/utils/tripMailJob.test.js          # expect: 34 passed
 # second draft beside the untouched first and updates its own row (no new row), even with the same
 # reference; two runs at once import it once, and a row another run finished first rolls back; a
 # requeued rejected email is sender-checked again (imported once allowed); other rows still skipped
-npx vitest run --config vitest.db.config.js tests/db/tripMail.db.test.js         # expect: 31 passed
+npx vitest run --config vitest.db.config.js tests/db/tripMail.db.test.js         # expect: 32 passed
 # Forwarded emails routes (#763 pulled into #764), DB faked: login, Check now (counts, the real
 # source, the latch cleared, 409 while running or busy, 429 on the 7th in a minute even for the
 # admin JWT), the log (shape, 30 days, newest first, 200, no-store, no title logged), Read again
@@ -413,10 +413,10 @@ npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js       
 # table (an invented arrival zone like Asia/Abu_Dhabi replaced by Asia/Dubai so the arrival is kept,
 # no zones but both codes, markup iataCode, an unknown code unchanged, a model code the email never
 # prints removed, logs name legs, never codes; with the table missing, extraction as before)
-npx vitest run tests/utils/tripMailExtract.test.js      # expect: 61 passed
+npx vitest run tests/utils/tripMailExtract.test.js      # expect: 82 passed
 # The airport table: AUH/DXB Asia/Dubai, LHR, JFK, NRT, SIN; bad codes null; every entry's zone valid;
 # a missing or broken file gives an empty table with one warning
-npx vitest run tests/utils/airports.test.js             # expect: 26 passed
+npx vitest run tests/utils/airports.test.js             # expect: 70 passed
 ```
 
 `tests/routes/push.test.js`, `tests/db/push.db.test.js` cover the nine trip settings (defaults on prod and dev, ranges, refusals); `tests/utils/reminders.test.js`, `remindersJob.test.js` and `tests/db/reminders.db.test.js` cover the morning summary and task reminders following the current zone, and the summary carrying the trip lines (a trip failure never costs the task summary); `tests/db/schema.db.test.js` covers migrations 011 and 013, and `tests/db/trips.db.test.js` migration 013 on a database at 012 (the unique dropped by name, the index, `requeued` allowed, then `schema.sql` re-applied). Admin E2E I20 (below) drives the Trips pages and the trip settings in a browser, and the admin CSP E2E's Interaction 4 checks the Trips pages and the trip map's tiles. For the mail check (part B), `tests/utils/dataRetention.test.js` and `tests/db/dataRetention.db.test.js` cover the 90-day `trip_mail_log` clean-up, `tests/utils/jobStatus.test.js` the Stats **Trips mail** row (ok, failed, token-refused, stale after 20 minutes, off when not configured), the `tripMailSender` and `tripMailExtract` tests the sender check and the reading of an email, and admin E2E **I20 (b)** saves a flight's airport codes upper-case with no lookup of their own, **I20 (j)** accepts an emailed draft on dev, **I20 (k)** opens an unfiled one with **Check** and saves a fix, and **I20 (l)** uses **Forwarded emails**: Read again and Check now.
