@@ -55,21 +55,36 @@ describe('parseHumanDate: a missing year', () => {
     expect(parse('5 Jan 10:00')).toMatchObject({ date: '2027-01-05', yearInferred: true });   // received 20 Dec: next year
     expect(parse('22 Dec 10:00')).toMatchObject({ date: '2026-12-22', yearInferred: true });
     expect(parse('18 Dec 10:00')).toMatchObject({ date: '2026-12-18', yearInferred: true });  // inside the 2-day margin
-    expect(parse('17 Dec 10:00')).toMatchObject({ date: '2027-12-17', yearInferred: true });
+    expect(parse('17 Dec 10:00')).toMatchObject({ date: '2027-12-17', yearInferred: true, dateCheck: true });   // ≥ 330 days away: check it
   });
 
-  it('a printed weekday that does not match tries the next year once', () => {
-    // 30 Jan 2027 is a Saturday, 30 Jan 2028 a Sunday
-    expect(parse('Sun 30 Jan 18:00', '2026-12-30T10:00:00Z')).toMatchObject({ date: '2028-01-30', time: '18:00', yearInferred: true, dateCheck: false });
+  it('a printed weekday that does not match never moves the year: the first date kept, with dateCheck', () => {
+    // 30 Jan 2027 is a Saturday (30 Jan 2028 a Sunday: never used)
+    expect(parse('Sun 30 Jan 18:00', '2026-12-30T10:00:00Z')).toMatchObject({ date: '2027-01-30', time: '18:00', yearInferred: true, dateCheck: true });
+    expect(parse('Mon 30 Jan 18:00', '2026-12-30T10:00:00Z')).toMatchObject({ date: '2027-01-30', dateCheck: true });
     expect(parse('Sat 30 Jan 18:00', '2026-12-30T10:00:00Z')).toMatchObject({ date: '2027-01-30', dateCheck: false });
   });
 
-  it('still no match: the first date kept, with dateCheck', () => {
-    expect(parse('Mon 30 Jan 18:00', '2026-12-30T10:00:00Z')).toMatchObject({ date: '2027-01-30', dateCheck: true });
+  it('an inferred date 330 days or more after receipt is flagged; 329 days is not', () => {
+    // received 2026-12-20: +329 days is 2027-11-14, +330 is 2027-11-15
+    expect(parse('14 Nov 10:00')).toMatchObject({ date: '2027-11-14', dateCheck: false });
+    expect(parse('15 Nov 10:00')).toMatchObject({ date: '2027-11-15', dateCheck: true });
+  });
+
+  it('29 Feb: this year or next only, no search further out', () => {
+    expect(parse('29 Feb 10:00', '2026-12-20T09:00:00Z')).toBeNull();   // neither 2026 nor 2027 has one
+    expect(parse('29 Feb 10:00', '2027-03-01T09:00:00Z')).toMatchObject({ date: '2028-02-29', dateCheck: true });   // next year, ≥ 330 days
+    expect(parse('29 Feb 10:00', '2027-12-20T09:00:00Z')).toMatchObject({ date: '2028-02-29', dateCheck: false });
   });
 
   it('a printed year is never moved: a wrong weekday only sets dateCheck', () => {
     expect(parse('Mon 30 Jan 2027 18:00')).toMatchObject({ date: '2027-01-30', yearInferred: false, dateCheck: true });
+  });
+
+  it('a printed date more than 2 days before receipt is flagged; within the margin it is not', () => {
+    expect(parse('17 Dec 2026 10:00')).toMatchObject({ date: '2026-12-17', dateCheck: true });
+    expect(parse('18 Dec 2026 10:00')).toMatchObject({ date: '2026-12-18', dateCheck: false });
+    expect(parse('5 Mar 2028 10:00')).toMatchObject({ dateCheck: false });   // a printed far-future year is not flagged
   });
 
   it('a bad received date falls back to now (still a date)', () => {

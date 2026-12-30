@@ -1180,16 +1180,16 @@ describe('human-style dates from the model', () => {
     expect(booking.start_local).toBe('2027-01-30T18:00');
   });
 
-  it('a weekday that matches neither year: the date kept, flagged date-check', async () => {
+  it('a weekday that does not match: the date kept, flagged date-check', async () => {
     const { booking, flags } = await run({ ...ACTIVITY, start_local: 'Mon 30 Jan 18:00' }, '2026-12-30T10:00:00Z');
     expect(booking.start_local).toBe('2027-01-30T18:00');
     expect(flags).toEqual([flag('start_local', 'date-check')]);
   });
 
-  it('a weekday that matches the next year moves it there, unflagged', async () => {
+  it('a weekday that would match the next year never moves it: the first date, flagged date-check', async () => {
     const { booking, flags } = await run({ ...ACTIVITY, start_local: 'Sun 30 Jan 18:00' }, '2026-12-30T10:00:00Z');
-    expect(booking.start_local).toBe('2028-01-30T18:00');
-    expect(flags).toEqual([]);
+    expect(booking.start_local).toBe('2027-01-30T18:00');
+    expect(flags).toEqual([flag('start_local', 'date-check')]);
   });
 
   it('a printed date with no time takes the date-only path: usual times and time-assumed', async () => {

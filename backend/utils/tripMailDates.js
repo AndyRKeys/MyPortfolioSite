@@ -12,16 +12,18 @@
  * am/pm (12 am = 00:00, 12 pm = 12:00). Anything else (trailing zone names,
  * words, impossible dates) is refused: null.
  *
- * With no year, the year is the first one that puts the date on or after the
- * received date minus 2 days (bookings are for the future; the margin allows
- * for time zones). If a printed weekday doesn't match, the next year is tried
- * once; still no match keeps the first date with dateCheck set, for the owner
- * to check. A printed year is never moved. No logging here: the caller logs
- * markers only, never values.
+ * With no year, the date is the first on or after the received date minus 2
+ * days (bookings are for the future; the margin allows for time zones),
+ * looking at that year and the next only (29 Feb with neither: null). A date
+ * is never moved to fit anything: dateCheck is set, for the owner to check,
+ * when a printed weekday doesn't match, when an inferred date is 330 days or
+ * more after receipt, or when a printed date is more than 2 days before it.
+ * No logging here: the caller logs markers only, never values.
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RECEIVED_MARGIN_DAYS = 2;
+const FAR_DAYS = 330;   // an inferred date this far after receipt may be a wrong year guess
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const MONTH = String.raw`(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?`;
@@ -76,17 +78,22 @@ function timeOf(h, min, ampm) {
   return `${pad(hour)}:${pad(minute)}`;
 }
 
-// The first year whose day and month fall on or after received minus 2 days
-function inferYear(m, d, receivedAt, after = null) {
+// The received day (UTC midnight) and the earliest day a booking is expected
+// on (the received day minus 2 days), from receivedAt (now if missing or bad)
+function receivedDays(receivedAt) {
   const received = new Date(receivedAt ?? Date.now());
   const base = Number.isNaN(received.getTime()) ? new Date() : received;
-  const cutoff = base.getTime() - RECEIVED_MARGIN_DAYS * DAY_MS;
-  const fromDay = new Date(cutoff);
-  const floor = Date.UTC(fromDay.getUTCFullYear(), fromDay.getUTCMonth(), fromDay.getUTCDate());
-  // 29 Feb can be up to 8 years away
-  for (let y = after === null ? fromDay.getUTCFullYear() : after + 1; y <= fromDay.getUTCFullYear() + 9; y += 1) {
+  const day = Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate());
+  return { day, floor: day - RECEIVED_MARGIN_DAYS * DAY_MS };
+}
+
+// The day and month in the floor's year, else the next year, whichever is on
+// or after the floor; null when neither has it (29 Feb). Never further out.
+function inferDate(m, d, floor) {
+  const year = new Date(floor).getUTCFullYear();
+  for (const y of [year, year + 1]) {
     const at = realDate(y, m, d);
-    if (at && at.getTime() >= floor) return { y, at };
+    if (at && at.getTime() >= floor) return at;
   }
   return null;
 }
@@ -119,24 +126,17 @@ export function parseHumanDate(value, receivedAt) {
     const { y, m, d } = parts(x);
     const month = Number(m);
     const day = Number(d);
-    let at;
-    let yearInferred = false;
-    let dateCheck = false;
-    if (y !== undefined) {
-      at = realDate(y.length === 2 ? 2000 + Number(y) : Number(y), month, day);
-      if (!at) return null;
-      dateCheck = weekday !== null && at.getUTCDay() !== weekday;
-    } else {
-      const first = inferYear(month, day, receivedAt);
-      if (!first) return null;
-      yearInferred = true;
-      at = first.at;
-      if (weekday !== null && at.getUTCDay() !== weekday) {
-        const next = inferYear(month, day, receivedAt, first.y);
-        if (next && next.at.getUTCDay() === weekday) at = next.at;
-        else dateCheck = true;
-      }
-    }
+    const received = receivedDays(receivedAt);
+    const yearInferred = y === undefined;
+    const at = yearInferred ? inferDate(month, day, received.floor)
+      : realDate(y.length === 2 ? 2000 + Number(y) : Number(y), month, day);
+    if (!at) return null;
+    // A date is never moved to fit: what looks wrong is flagged for the owner.
+    // A weekday that doesn't match; an inferred year 330 days or more away; a
+    // printed date before the received day minus 2 days.
+    const dateCheck = (weekday !== null && at.getUTCDay() !== weekday)
+      || (yearInferred && at.getTime() - received.day >= FAR_DAYS * DAY_MS)
+      || (!yearInferred && at.getTime() < received.floor);
     const date = `${at.getUTCFullYear()}-${pad(at.getUTCMonth() + 1)}-${pad(at.getUTCDate())}`;
     return { date, time, yearInferred, dateCheck };
   }
