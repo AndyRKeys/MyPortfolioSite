@@ -407,8 +407,10 @@ npx vitest run tests/utils/tripMailJob.test.js          # expect: 34 passed
 # Review flags saved with the draft: the model's zone, a dropped end, the unreadable draft's title
 # and zone (also when the database refuses a booking); none from markup. The Outlook link
 # (migration 015, #767): the column, saved on insert (rejected too), a non-Outlook link stored null
-# with only a debug marker, never in a log line or push, and updated on a re-read
-npx vitest run --config vitest.db.config.js tests/db/tripMail.db.test.js         # expect: 38 passed
+# with only a debug marker, never in a log line or push, and updated on a re-read. Links filled on
+# rows already logged (round 5): a row without one filled from the listing, one with a link, a
+# non-Outlook link and a requeued row left alone, one UPDATE per run, nothing imported, count-only log
+npx vitest run --config vitest.db.config.js tests/db/tripMail.db.test.js         # expect: 41 passed
 # Forwarded emails routes (#763 pulled into #764), DB faked: login, Check now (counts, the real
 # source, the latch cleared, 409 while running or busy, 429 on the 7th in a minute even for the
 # admin JWT), the log (shape, 30 days, newest first, 200, no-store, no title logged), Read again
@@ -437,8 +439,9 @@ npx vitest run tests/utils/tripMailExtract.test.js      # expect: 168 passed
 # them), brackets, terminals, same-line labels; stoplist words only in brackets, passenger types and
 # currencies never; the first pair of a return or connection, legs_seen; no code from a bare word.
 # Review probes: upper-case cities after an arrow (ABU DHABI), SURNAME/GIVEN names, "to"/"from" in
-# prose, To: JOE BLOGGS, clock and currency words, Kos (KGS); 200,000-character inputs under 0.4 s
-npx vitest run tests/utils/tripMailAirports.test.js     # expect: 85 passed
+# prose, To: JOE BLOGGS, clock and currency words, Kos (KGS); 200,000-character inputs under 0.4 s.
+# Round 5: a clock word after a time ("18:40 IST", "6:00 pm EST") is never a code; Istanbul (IST) is
+npx vitest run tests/utils/tripMailAirports.test.js     # expect: 94 passed
 # Human-style dates: each style, 2- and 4-digit years, 12 am/pm, day-first numeric dates, the year
 # from the received date across a year end (this year or next only; 29 Feb), never moved: a weekday
 # mismatch, an inferred date 330+ days out or a printed date before receipt sets dateCheck; nonsense refused
