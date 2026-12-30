@@ -400,6 +400,7 @@ export const REVIEW_REASONS = [
   'zone-offset',    // the zone came from a UTC offset printed with the time
   'time-assumed',   // the email gave a date only
   'time-unknown',   // no time found: the start is when the email arrived
+  'date-check',     // a printed weekday doesn't match the date read (PR #764 round 3)
   'title-subject',  // the title came from the email subject
   'title-default',  // a default title was used
   'code-unprinted', // the model's airport code isn't printed in the email: not used

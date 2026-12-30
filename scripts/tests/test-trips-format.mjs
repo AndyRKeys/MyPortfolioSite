@@ -104,6 +104,7 @@ test('review flags: reason texts, grouped by field, summary and badge counts (#7
     assert.equal(flagText('dropped'), "Couldn't read this: please fill it in");
     assert.equal(flagText('from-the-future'), 'Check this');
     assert.equal(flagText('time-unknown'), 'No time found: this is when the email arrived');
+    assert.equal(flagText('date-check'), "Date and weekday don't match: check the date");
     const flags = [
         { field: 'start_tz', reason: 'zone-country' }, { field: 'title', reason: 'title-subject' },
         { field: 'start_tz', reason: 'zone-model' }, { field: 'start_tz', reason: 'zone-country' },

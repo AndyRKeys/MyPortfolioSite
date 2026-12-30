@@ -30,6 +30,7 @@
 import { logger } from './logger.js';
 import { isValidZone, zoneOffsetMs, localInstant } from './tripTime.js';
 import { airportCode, lookupAirport, zoneForCity, zoneForCountry, countryCode } from './airports.js';
+import { parseHumanDate } from './tripMailDates.js';
 import { CreateBookingSchema, REVIEW_FLAGS_MAX, flagFitsType } from '../middleware/validate.js';
 
 const LOG = '[trips/mail] extract —';
@@ -465,16 +466,23 @@ const PRINTED_MIDNIGHT_RE = new RegExp([
   String.raw`(?<!\b(?:until|before|by)\s+)\bmidnight\b`,
 ].join('|'), 'i');
 
-// A model time as { local, offsetTz?, dateOnly? }: offsetTz is the Etc zone of
-// an offset it carried (used only when nothing better places it); dateOnly for
-// a bare 'YYYY-MM-DD', which gets a usual time later. Left as it was when it
-// can't be read, for the schema to refuse.
-function modelTime(value) {
+// A model time as { local, offsetTz?, dateOnly?, human? }: offsetTz is the Etc
+// zone of an offset it carried (used only when nothing better places it);
+// dateOnly for a bare date, which gets a usual time later. A human-style date
+// ("Sun 30 Jan 18:00", utils/tripMailDates.js) is read in code, with human
+// set to { yearInferred, dateCheck }; a missing year comes from receivedAt.
+// Left as it was when it can't be read, for the schema to refuse.
+function modelTime(value, receivedAt) {
   if (typeof value !== 'string') return { local: value };
   const v = value.trim();
   if (DATE_ONLY_RE.test(v)) return { local: v, dateOnly: true };
   const m = MODEL_TIME_RE.exec(v);
-  if (!m) return { local: value };
+  if (!m) {
+    const h = parseHumanDate(v, receivedAt);
+    if (!h) return { local: value };
+    const human = { yearInferred: h.yearInferred, dateCheck: h.dateCheck };
+    return h.time ? { local: `${h.date}T${h.time}`, human } : { local: h.date, dateOnly: true, human };
+  }
   const [, date, hm, offset] = m;
   const local = `${date}T${hm}`;
   return offset ? { local, offsetTz: offsetZone(offset.toUpperCase()) } : { local };
@@ -668,7 +676,7 @@ function endBeforeStart(b, zones) {
 
 // Picked model keys tidied, places read for zones, times normalised and
 // placed in zones, and the title tidied
-function normalised(value, subject, emailText) {
+function normalised(value, subject, emailText, receivedAt) {
   const b = Object.fromEntries(BOOKING_KEYS.filter((k) => value[k] != null).map((k) => [k, value[k]]));
   tidyEmpty(b);
   const airportsIgnored = untrustedCodes(b, codeWords(subject, emailText));
@@ -677,10 +685,20 @@ function normalised(value, subject, emailText) {
   const raw = { start_local: b.start_local, end_local: b.end_local };
   const offsets = {};
   const dateOnly = {};
+  // Human-style dates read in code: whether any was, whether a year was
+  // inferred, and the fields whose printed weekday didn't match (date-check)
+  const dates = { parsed: false, yearInferred: false, check: [] };
+  const noteHuman = (t, field) => {
+    if (!t.human) return;
+    dates.parsed = true;
+    dates.yearInferred ||= t.human.yearInferred;
+    if (t.human.dateCheck) dates.check.push(field);
+  };
   for (const end of ENDS) {
     const key = `${end}_local`;
     if (b[key] == null) continue;
-    const t = modelTime(b[key]);
+    const t = modelTime(b[key], receivedAt);
+    noteHuman(t, key);
     const unprintedMidnight = !t.dateOnly && typeof t.local === 'string' && t.local.endsWith('T00:00')
       && !PRINTED_MIDNIGHT_RE.test(`${subject ?? ''}\n${emailText ?? ''}`);
     b[key] = unprintedMidnight ? t.local.slice(0, 10) : t.local;
@@ -697,11 +715,15 @@ function normalised(value, subject, emailText) {
   if (isObject(b.details)) {
     b.details = { ...b.details };
     raw['details.checkin_opens'] = b.details.checkin_opens;
-    if (b.details.checkin_opens != null) b.details.checkin_opens = modelTime(b.details.checkin_opens).local;
+    if (b.details.checkin_opens != null) {
+      const t = modelTime(b.details.checkin_opens, receivedAt);
+      noteHuman(t, 'details.checkin_opens');
+      b.details.checkin_opens = t.local;
+    }
   }
   const title = typeof b.title === 'string' ? b.title.replace(/\0/g, '').trim().slice(0, TITLE_MAX).trim() : '';
   b.title = title || subjectTitle(subject);
-  return { booking: b, raw, titleFrom: title ? 'model' : 'subject', airportsIgnored, zones, assumed, dropped };
+  return { booking: b, raw, titleFrom: title ? 'model' : 'subject', airportsIgnored, zones, assumed, dropped, dates };
 }
 
 // ── Review flags
@@ -725,11 +747,16 @@ function uniqueFlags(flags) {
 }
 
 // The model booking's flags, for the fields it still has (and the ones it lost)
-function reviewFlags({ booking, zones, assumed, titleFrom, airportsIgnored, dropped }) {
+function reviewFlags({ booking, zones, assumed, titleFrom, airportsIgnored, dropped, dateChecks = [] }) {
   const flags = titleFrom === 'model' ? [] : [titleFlag(booking.title)];
   for (const end of booking.end_local != null ? ENDS : ['start']) {
     if (ZONE_REASONS[zones[end]]) flags.push({ field: `${end}_tz`, reason: ZONE_REASONS[zones[end]] });
     if (assumed.includes(end)) flags.push({ field: `${end}_local`, reason: 'time-assumed' });
+  }
+  // a printed weekday that matches neither guessed year: only on fields still there
+  for (const field of dateChecks) {
+    const [top, key] = field.split('.');
+    if (key ? booking.details?.[key] != null : booking[top] != null) flags.push({ field, reason: 'date-check' });
   }
   for (const leg of airportsIgnored) flags.push({ field: `details.${LEG_KEYS[leg]}`, reason: 'code-unprinted' });
   for (const field of dropped) flags.push({ field, reason: 'dropped' });
@@ -751,7 +778,7 @@ export function noneFlags(booking) {
 const logKey = (k) => (/^[a-z_]{1,40}$/.test(String(k)) ? String(k) : '?');
 
 // The model's answer as a valid booking (with the optional fields it lost), or { reason } why not
-function fromModelOutput(raw, subject, emailText) {
+function fromModelOutput(raw, subject, emailText, receivedAt) {
   let value;
   try {
     value = JSON.parse(raw);
@@ -759,15 +786,15 @@ function fromModelOutput(raw, subject, emailText) {
     return { reason: 'model-not-json' };
   }
   if (!isObject(value)) return { reason: 'model-not-object' };
-  const { booking, raw: rawTimes, titleFrom: modelTitle, airportsIgnored, zones, assumed, dropped } = normalised(value, subject, emailText);
+  const { booking, raw: rawTimes, titleFrom: modelTitle, airportsIgnored, zones, assumed, dropped, dates } = normalised(value, subject, emailText, receivedAt);
   let titleFrom = modelTitle;
   const shapes = {};
   for (let pass = 0; pass <= MAX_REPAIRS; pass += 1) {
     const parsed = CreateBookingSchema.safeParse(booking);
     if (parsed.success) {
       const final = parsed.data;
-      const flags = reviewFlags({ booking: final, zones, assumed, titleFrom, airportsIgnored, dropped });
-      return { booking: final, flags, dropped, shapes, titleFrom, airportsIgnored, ...zoneMarkers(final, zones, assumed) };
+      const flags = reviewFlags({ booking: final, zones, assumed, titleFrom, airportsIgnored, dropped, dateChecks: dates.check });
+      return { booking: final, flags, dropped, shapes, titleFrom, airportsIgnored, dates, ...zoneMarkers(final, zones, assumed) };
     }
     const paths = parsed.error.issues.map((i) => (i.path.length ? i.path.map(String) : ['body']));
     for (const path of paths) {
@@ -776,7 +803,7 @@ function fromModelOutput(raw, subject, emailText) {
     }
     const fatal = paths.some(([top]) => REQUIRED.has(top) || (top === 'title' && booking.title === NONE_TITLE));
     if (fatal || pass === MAX_REPAIRS) {
-      return { reason: 'model-invalid', fields: [...new Set(paths.map((p) => p[0]))].join(','), dropped, shapes };
+      return { reason: 'model-invalid', fields: [...new Set(paths.map((p) => p[0]))].join(','), dropped, shapes, dates };
     }
     for (const [top, key] of paths) {
       if (top === 'title') {
@@ -805,11 +832,14 @@ function zoneMarkers(booking, zones, assumed) {
   return { zoneSources: ends.map((e) => zones[e]), assumedEnds: assumed.filter((e) => ends.includes(e)) };
 }
 
-// ' title=subject zones=city,start zone=fallback assumed=start dropped=a,b shape_start=…'
-// for the extract log line (where the title came from when not the model, zone
+// ' title=subject dates=parsed year=inferred zones=city,start zone=fallback assumed=start dropped=a,b shape_start=…'
+// for the extract log line (where the title came from when not the model,
+// whether human-style dates were read in code and a year inferred, zone
 // sources, assumed ends, field names, shapes); shapes last, as they may hold spaces
-function repairNote({ dropped = [], shapes = {}, titleFrom, zoneSources = [], assumedEnds = [] }) {
+function repairNote({ dropped = [], shapes = {}, titleFrom, zoneSources = [], assumedEnds = [], dates }) {
   const parts = titleFrom && titleFrom !== 'model' ? [`title=${titleFrom}`] : [];
+  if (dates?.parsed) parts.push('dates=parsed');
+  if (dates?.yearInferred) parts.push('year=inferred');
   if (zoneSources.length) parts.push(`zones=${zoneSources.join(',')}`);
   if (zoneSources.includes('fallback')) parts.push('zone=fallback');
   if (assumedEnds.length) parts.push(`assumed=${assumedEnds.join(',')}`);
@@ -848,7 +878,7 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
   const emailText = (html ? htmlToText(html) : '') || String(text ?? '');
   let reason;
   try {
-    const result = fromModelOutput(await ollama(buildPrompt({ subject, text: emailText })), subject, emailText);
+    const result = fromModelOutput(await ollama(buildPrompt({ subject, text: emailText })), subject, emailText, receivedAt);
     if (result.booking) {
       // airports_ignored: legs whose code the email never printed (never the codes)
       const ignored = result.airportsIgnored?.length ? ` airports_ignored=${result.airportsIgnored.join(',')}` : '';

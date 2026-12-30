@@ -166,6 +166,7 @@ const FLAG_TEXT = {
     'zone-offset':    'Time zone from the UTC offset: check it',
     'time-assumed':   'Assumed: the email gave a date only',
     'time-unknown':   'No time found: this is when the email arrived',
+    'date-check':     "Date and weekday don't match: check the date",
     'title-subject':  'Taken from the email subject',
     'title-default':  'No title found',
     'code-unprinted': 'Airport code not printed in the email: not used',

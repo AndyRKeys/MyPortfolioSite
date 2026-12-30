@@ -372,11 +372,12 @@ describe("repairing the model's reply", () => {
   });
 
   it('a start time that cannot be repaired → none, logging its shape and never its value', async () => {
-    const { method, booking } = await run({ start_local: '12 March 2027, 10:30am' });
+    // '12 March 2027, 10:30am' is now read in code (round 3); a trailing zone name is not
+    const { method, booking } = await run({ start_local: '12 March 2027, 10:30am CET' });
     expect(method).toBe('none');
     expect(booking.title).toBe('Fwd: Your flight');
     const log = extractLog();
-    expect(log).toMatch(/method=none reason=model-invalid fields=start_local .*shape_start=99 aaaaa 9999, 99:99aa/);
+    expect(log).toMatch(/method=none reason=model-invalid fields=start_local .*shape_start=99 aaaaa 9999, 99:99aa aaa/);
     expect(allLogs()).not.toContain('March');
     expect(allLogs()).not.toContain('10:30');
   });
@@ -1143,5 +1144,70 @@ describe('callOllama', () => {
   it('throws on an HTTP error, so extractBooking falls back to none', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 503 })));
     await expect(callOllama('P')).rejects.toThrow(/503/);
+  });
+});
+
+// ── Human-style dates from the model (PR #764 round 3)
+
+describe('human-style dates from the model', () => {
+  const ACTIVITY = { type: 'activity', title: 'Sample tour', provider: 'Sample Tours', start_place: { city: 'Lisbon', country: 'PT' } };
+  const run = (reply, receivedAt = '2026-12-20T09:00:00Z') =>
+    extractBooking({ subject: 'Fwd: tour', html: '<p>Your tour</p>', receivedAt }, { ollama: async () => JSON.stringify(reply) });
+  const extractLog = () => logger.info.mock.calls.flat().filter((l) => String(l).startsWith('[trips/mail] extract')).join('\n');
+  const flag = (field, reason) => ({ field, reason });
+
+  it('a printed date with a year is read in code, marked dates=parsed, never logged', async () => {
+    const { method, booking, flags } = await run({ ...ACTIVITY, start_local: 'Sat 30 Jan 2027 at 6:00 pm', end_local: '30/01/2027 20:30' });
+    expect(method).toBe('model');
+    valid(booking);
+    expect(booking).toMatchObject({ start_local: '2027-01-30T18:00', end_local: '2027-01-30T20:30', start_tz: 'Europe/Lisbon' });
+    expect(flags).toEqual([]);
+    expect(extractLog()).toMatch(/ dates=parsed(\s|$)/);
+    expect(extractLog()).not.toMatch(/year=inferred/);
+    expect(allLogs()).not.toMatch(/30 Jan|2027-01-30|6:00 pm/);
+  });
+
+  it('no year: taken from the received date (5 Jan received 20 Dec is next year), marked year=inferred', async () => {
+    const { booking } = await run({ ...ACTIVITY, start_local: '5 Jan 10:00', end_local: '5 Jan 12:00' });
+    expect(booking).toMatchObject({ start_local: '2027-01-05T10:00', end_local: '2027-01-05T12:00' });
+    expect(extractLog()).toMatch(/ dates=parsed year=inferred/);
+  });
+
+  it('the 2-digit year with a T: 30 Jan 27T18:00', async () => {
+    const { method, booking } = await run({ ...ACTIVITY, start_local: '30 Jan 27T18:00' });
+    expect(method).toBe('model');
+    expect(booking.start_local).toBe('2027-01-30T18:00');
+  });
+
+  it('a weekday that matches neither year: the date kept, flagged date-check', async () => {
+    const { booking, flags } = await run({ ...ACTIVITY, start_local: 'Mon 30 Jan 18:00' }, '2026-12-30T10:00:00Z');
+    expect(booking.start_local).toBe('2027-01-30T18:00');
+    expect(flags).toEqual([flag('start_local', 'date-check')]);
+  });
+
+  it('a weekday that matches the next year moves it there, unflagged', async () => {
+    const { booking, flags } = await run({ ...ACTIVITY, start_local: 'Sun 30 Jan 18:00' }, '2026-12-30T10:00:00Z');
+    expect(booking.start_local).toBe('2028-01-30T18:00');
+    expect(flags).toEqual([]);
+  });
+
+  it('a printed date with no time takes the date-only path: usual times and time-assumed', async () => {
+    const { booking, flags } = await run({ type: 'stay', title: 'Sample Inn', start_place: { name: 'Sample Inn', city: 'Lisbon', country: 'PT' },
+      start_local: 'Sat 30 January 2027', end_local: 'Feb 1, 2027' });
+    expect(booking).toMatchObject({ start_local: '2027-01-30T15:00', end_local: '2027-02-01T11:00' });
+    expect(flags).toEqual([flag('start_local', 'time-assumed'), flag('end_local', 'time-assumed')]);
+  });
+
+  it('a flight check-in time in a human style is read too', async () => {
+    const { booking } = await run({ type: 'flight', title: 'Flight', start_local: '2027-01-30T18:00',
+      details: { checkin_opens: '29 Jan 2027 18:00' } });
+    expect(booking.details.checkin_opens).toBe('2027-01-29T18:00');
+  });
+
+  it('nonsense is still refused: no booking without a start', async () => {
+    const { method } = await run({ ...ACTIVITY, start_local: 'sometime next week' });
+    expect(method).toBe('none');
+    expect(extractLog()).toMatch(/reason=model-invalid fields=start_local/);
+    expect(extractLog()).not.toMatch(/dates=parsed/);
   });
 });
