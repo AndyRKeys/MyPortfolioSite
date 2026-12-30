@@ -5,8 +5,9 @@ import assert from 'node:assert/strict';
 import {
     dayLabel, dateRangeText, zoneLabel, placePoint, directionsLinks, tripCountText, bookingCountText, deleteTripQuestion,
     mailCheckText, mailOutcome, mailReasonText, mailReceivedText, flagText, flagsByField, flagSummaryText, flagBadgeText, zoneKey,
-    outlookLink,
+    outlookLink, OUTLOOK_HOSTS,
 } from '../../resources/js/admin/trips/format.js';
+import { OUTLOOK_HOSTS as SERVER_OUTLOOK_HOSTS } from '../../backend/utils/tripMailLink.js';
 import { groupByLocalDay } from '../../resources/js/admin/trips/timeline.js';
 
 const booking = (id, start_local, extra = {}) => ({ id, start_local, start_tz: 'Europe/London', ...extra });
@@ -138,4 +139,8 @@ test('outlookLink: only Outlook\'s own https links, checked again on the page (#
         'https://u:p@outlook.live.com/', 'https://outlook.live.com:8443/', 'outlook.live.com/owa', `https://outlook.live.com/${'a'.repeat(2048)}`]) {
         assert.equal(outlookLink(bad), null, String(bad).slice(0, 60));
     }
+});
+
+test('the page\'s Outlook host list is the same as the server\'s (review M-4)', () => {
+    assert.deepEqual([...OUTLOOK_HOSTS].sort(), [...SERVER_OUTLOOK_HOSTS].sort());
 });

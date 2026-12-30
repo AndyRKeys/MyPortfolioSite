@@ -841,9 +841,17 @@ function fromModelOutput(raw, subject, emailText, receivedAt) {
 // part (no-city: none given; city-unknown: not in the table) and the country
 // part (no-country: none given or not recognised; multi-clock-country: a
 // country with several clocks, so the country alone can't place it). Reasons
-// only, never the city or country.
-function zoneMiss({ city, country, cityCountry }) {
-  return `${city ? 'city-unknown' : 'no-city'}+${country ?? cityCountry ? 'multi-clock-country' : 'no-country'}`;
+// only, never the city or country. A flight leg whose (printed) airport code
+// the table doesn't know is led by airport-unknown; never the code.
+function zoneMiss({ city, country, cityCountry }, unknownAirport = false) {
+  return `${unknownAirport ? 'airport-unknown+' : ''}${city ? 'city-unknown' : 'no-city'}+${country ?? cityCountry ? 'multi-clock-country' : 'no-country'}`;
+}
+
+// Whether a flight end has a valid airport code the table doesn't know
+function airportUnknown(booking, end) {
+  if (booking.type !== 'flight') return false;
+  const code = airportCode(booking.details?.[end === 'start' ? 'departure_airport' : 'arrival_airport']);
+  return Boolean(code) && !lookupAirport(code);
 }
 
 // Where each zone came from, why a fallback end missed, and which times were
@@ -852,7 +860,7 @@ function zoneMarkers(booking, zones, assumed, facts) {
   const ends = booking.end_local != null ? ENDS : ['start'];
   return {
     zoneSources: ends.map((e) => zones[e]),
-    zoneMisses: ends.filter((e) => zones[e] === 'fallback').map((e) => `${e}:${zoneMiss(facts[e])}`),
+    zoneMisses: ends.filter((e) => zones[e] === 'fallback').map((e) => `${e}:${zoneMiss(facts[e], airportUnknown(booking, e))}`),
     assumedEnds: assumed.filter((e) => ends.includes(e)),
   };
 }

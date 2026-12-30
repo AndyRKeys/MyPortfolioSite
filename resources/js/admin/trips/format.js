@@ -158,8 +158,9 @@ export function mailReceivedText(iso, timeZone) {
 
 // ── The link to a forwarded email (#767 pulled into #764)
 
-// Outlook on the web's hosts: the same allow-list as the server's (backend/utils/tripMailLink.js)
-const OUTLOOK_HOSTS = ['outlook.live.com', 'outlook.office.com', 'outlook.office365.com', 'outlook.office365.us'];
+// Outlook on the web's hosts: the same allow-list as the server's
+// (backend/utils/tripMailLink.js; test-trips-format.mjs checks they match)
+export const OUTLOOK_HOSTS = ['outlook.live.com', 'outlook.office.com', 'outlook.office365.com', 'outlook.office365.us'];
 
 // The email's Outlook link when it is Outlook's own (https, an allowed host,
 // no user or port, at most 2,048 characters), else null. The server already

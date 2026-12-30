@@ -1306,6 +1306,13 @@ describe('zone_miss: why an end fell back to the placeholder zone', () => {
     expect(allLogs()).not.toMatch(/Sampleville|Atlantis|United States|Sample Field/);
   });
 
+  it('a printed flight code the airport table doesn\'t know: airport-unknown on that end', async () => {
+    await extractBooking({ subject: 'Fwd: flight', html: '<p>Your flight QZX to LIS</p>' }, { ollama: async () => JSON.stringify({
+      ...BASE, details: { departure_airport: 'QZX', arrival_airport: 'LIS' }, start_place: { city: 'Sampleville' } }) });
+    expect(extractLog()).toMatch(/zones=fallback,airport zone=fallback zone_miss=start:airport-unknown\+city-unknown\+no-country(\s|$)/);
+    expect(allLogs()).not.toContain('QZX');
+  });
+
   it('only the end that fell back is named', async () => {
     await run({ ...BASE, start_place: { city: 'Lisbon', country: 'PT' }, end_place: { city: 'Sampleville' } });
     expect(extractLog()).toMatch(/zones=city,fallback zone=fallback zone_miss=end:city-unknown\+no-country(\s|$)/);
