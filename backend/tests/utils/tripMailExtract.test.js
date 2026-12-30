@@ -1233,6 +1233,22 @@ describe('titles built from the fields', () => {
     expect(extractLog()).not.toContain('Hotel Sample');
   });
 
+  it('a booking.com stay with no place name: the model\'s hotel title; with no title either, the subject and its flag', async () => {
+    const noPlace = { ...STAY, start_place: { city: 'Lisbon', country: 'PT' } };
+    const a = await run({ ...noPlace, title: 'Hotel Sample' });
+    expect(a.booking.title).toBe('Hotel Sample');
+    expect(a.flags.some((f) => f.field === 'title')).toBe(false);
+    const b = await run({ ...noPlace, title: 'Deluxe Double Room' }, 'Fwd: Your stay');
+    expect(b.booking.title).toBe('Fwd: Your stay');
+    expect(b.flags).toContainEqual({ field: 'title', reason: 'title-subject' });
+    expect(b.booking.title).not.toBe('Booking.com');
+  });
+
+  it('an activity booked through Viator: Activity · <name>, no Viator', async () => {
+    const { booking } = await run({ type: 'activity', title: 'Activity · Viator · Old town walk', provider: 'Viator', start_local: '2027-05-10T19:00' });
+    expect(booking.title).toBe('Activity · Old town walk');
+  });
+
   it('a flight with both printed codes: Flight LGW → BCN, whatever the model called it', async () => {
     const { booking } = await run({ type: 'flight', title: 'Your trip', start_local: '2027-05-10T09:00',
       details: { departure_airport: 'LGW', arrival_airport: 'BCN', flight_number: 'EX1' } });

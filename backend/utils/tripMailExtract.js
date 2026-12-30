@@ -732,7 +732,7 @@ function normalised(value, subject, emailText, receivedAt) {
   }
   // The title from the fields (utils/tripMailTitle.js), else the model's, else
   // the provider, else the subject: the same kind of title for every email of a kind
-  const named = titleFromFields(b, { modelTitle: b.title, cities: { start: facts.start.city, end: facts.end.city } });
+  const named = titleFromFields(b, { modelTitle: b.title, cities: { start: facts.start.city, end: facts.end.city }, subject: subjectTitle(subject) });
   b.title = named.title ?? subjectTitle(subject);
   return { booking: b, raw, titleFrom: named.from ?? 'subject', airportsIgnored, zones, assumed, dropped, dates, facts };
 }
