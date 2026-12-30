@@ -454,10 +454,16 @@ const MODEL_TIME_RE = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::\d{2}(?:[.,]\d+)
 
 const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-// Midnight as an email prints it: 00:00, 0.00, midnight, 12:00 am (not the
-// end of 10:00 or 20:00). Small models write T00:00 for a date with no time;
-// unless the email prints midnight, that is read as the bare date it was.
-const PRINTED_MIDNIGHT_RE = /(?<![\d.:])0?0[:.]00(?!\d)|\bmidnight\b|\b12[:.]00\s*a\.?m\b/i;
+// Midnight as an email prints a time: 00:00 or 0:00 (not 10:00, a price like
+// €0.00 or 00.00, or an offset like UTC+00:00), 12am / 12:00 a.m., 24:00,
+// 00h00, or "midnight" that isn't a deadline (until, before or by midnight).
+// Small models write T00:00 for a date with no time; unless the email prints
+// midnight, that is read as the bare date it was (and flagged as assumed).
+const PRINTED_MIDNIGHT_RE = new RegExp([
+  String.raw`(?<![\d.:+\-−£$€¥])0?0:00(?!\d)`,
+  String.raw`\b(?:12(?:[:.]00)?\s*a\.?m\.?|24[:.]00|00h00)\b`,
+  String.raw`(?<!\b(?:until|before|by)\s+)\bmidnight\b`,
+].join('|'), 'i');
 
 // A model time as { local, offsetTz?, dateOnly? }: offsetTz is the Etc zone of
 // an offset it carried (used only when nothing better places it); dateOnly for

@@ -651,7 +651,22 @@ describe('date-only times', () => {
     expect(flags.filter((f) => f.reason === 'time-assumed')).toEqual(ASSUMED('start_local', 'end_local'));
   });
 
-  it.each([['00:00'], ['0.00'], ['midnight'], ['12:00 am'], ['12.00AM']])('midnight the email prints (%s) is kept', async (printed) => {
+  it.each([['Total €0.00'], ['Balance due 0.00'], ['Balance due 00.00 GBP'], ['Times in UTC+00:00'], ['GMT+0:00'], ['UTC−00:00'],
+    ['Free cancellation until midnight'], ['Cancel before  midnight'], ['Pay by midnight']])('%s is not a printed midnight: a bare date, flagged', async (printed) => {
+    const { booking, flags } = await extractBooking({ subject: 's', html: `<p>${printed}</p>` },
+      { ollama: async () => JSON.stringify({ ...STAY, start_local: '2027-05-10T00:00', end_local: '2027-05-12T00:00' }) });
+    expect(booking).toMatchObject({ start_local: '2027-05-10T15:00', end_local: '2027-05-12T11:00' });
+    expect(flags.filter((f) => f.reason === 'time-assumed')).toEqual(ASSUMED('start_local', 'end_local'));
+  });
+
+  it('a real 00:15 is left as it is', async () => {
+    const { booking, flags } = await extractBooking({ subject: 's', html: '<p>Arrives 00:15</p>' },
+      { ollama: async () => JSON.stringify({ ...STAY, start_local: '2027-05-10T00:15' }) });
+    expect(booking.start_local).toBe('2027-05-10T00:15');
+    expect(flags.some((f) => f.reason === 'time-assumed')).toBe(false);
+  });
+
+  it.each([['00:00'], ['0:00'], ['midnight'], ['Midnight check-in'], ['12:00 am'], ['12.00AM'], ['12am'], ['12 a.m.'], ['24:00'], ['00h00']])('midnight the email prints (%s) is kept', async (printed) => {
     const { booking, flags } = await extractBooking({ subject: 's', html: `<p>Check-in from ${printed}</p>` },
       { ollama: async () => JSON.stringify({ ...STAY, start_local: '2027-05-10T00:00', end_local: '2027-05-12T00:00' }) });
     expect(booking).toMatchObject({ start_local: '2027-05-10T00:00', end_local: '2027-05-12T00:00' });
