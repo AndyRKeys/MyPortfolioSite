@@ -1248,7 +1248,7 @@ For each new message:
 | Time zone taken from the country: check it | `zone-country` | Only the country placed it (a country with one clock) |
 | Time zone guessed: check it | `zone-model` | The model's own zone, with no airport, city or country to confirm it |
 | Time zone from the UTC offset: check it | `zone-offset` | An `Etc/GMT` zone from an offset printed with the time: right for that day, but it ignores summer time |
-| Assumed: the email gave a date only | `time-assumed` | The usual time for the type was put in (a stay 15:00 to 11:00, a car 10:00, anything else 09:00 to 18:00). A model's 00:00 counts as a date only unless the email prints midnight (`00:00`, `0.00`, `midnight`, `12:00 am`) |
+| Assumed: the email gave a date only | `time-assumed` | The usual time for the type was put in (a stay 15:00 to 11:00, a car 10:00, anything else 09:00 to 18:00). A model's 00:00 counts as a date only unless the email prints midnight as a time: `00:00` or `0:00` (not a price like `€0.00` or an offset like `UTC+00:00`), `12am` / `12:00 a.m.`, `24:00`, `00h00`, or `midnight` that isn't a deadline (`until`, `before` or `by midnight`) |
 | No time found: this is when the email arrived | `time-unknown` | The unreadable `other` draft (nothing read, or the database refused what was read): its start is the email's arrival time, not a booked time |
 | Taken from the email subject | `title-subject` | The model gave no usable title (also the unreadable draft's title) |
 | No title found | `title-default` | No title and no subject: "Forwarded booking" |
@@ -1264,6 +1264,7 @@ These replace the notes lines "Time zone not found: check the times." and "Times
 | `[deploy:trip-model-smoke] … status=ok passed=2 total=2` | The model read both emails right | Nothing |
 | `… status=warn passed=1 total=2`, warning `misread a test email (hotel:end_local,flags)` | The model got those fields wrong (field names only: `type`, `reference`, `start_local`, `end_local`, the airport codes, `flags` for the hotel's two `time-assumed` flags; `method` when the model gave nothing usable, so a real email would become a plain draft; `timeout`/`error` when it ran past 90 s or failed) | Usually a model change or a prompt change. Run it again by hand (below); if it keeps missing, compare another model (`TRIPS_OLLAMA_MODEL`) before trusting new drafts |
 | `… status=skipped reason=unreachable` or `reason=model-missing`, warning `not run: Ollama …` | Ollama didn't answer, or the model isn't pulled there. Real emails become plain `other` drafts until it's back | `docker ps -a \| grep ollama`; `curl -s http://localhost:11434/api/tags`; `docker exec ollama ollama pull <model>` |
+| `… status=warn reason=crash exit=N`, warning `crashed (exit N, no result …)` | The script itself failed: an exit code it never uses, or no `status=` line (a module error, the container gone). Its output is in the deploy log; `reason=timeout` instead means the exec ran past 240 s | Read the `[trip-model-smoke]` and error lines in the deploy log, then run it by hand (below) |
 | `… status=skipped reason=skip-flag` | The deploy ran with `--skip-vitest` | Nothing |
 
 By hand, on the server (one line per email, field names only; exit 0 pass, 1 a miss, 2 Ollama not there):
