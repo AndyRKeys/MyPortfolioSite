@@ -28,6 +28,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   delete process.env.OLLAMA_HOST;
   delete process.env.OLLAMA_MODEL;
+  delete process.env.TRIPS_OLLAMA_MODEL;
 });
 
 // ── schema.org markup
@@ -327,16 +328,19 @@ describe("repairing the model's reply", () => {
     expect(log).not.toContain('about 2pm');
   });
 
-  it('an end time with no end zone drops the pair', async () => {
+  it('an end time with no end zone or place keeps the end in the fallback zone, with a note', async () => {
     const { method, booking } = await run({ end_tz: undefined });
     expect(method).toBe('model');
-    expect(booking).not.toHaveProperty('end_local');
+    valid(booking);
+    expect(booking).toMatchObject({ end_local: FLIGHT.end_local, end_tz: 'Europe/London' });
+    expect(booking.notes).toContain('Time zone not found: check the times.');
+    expect(extractLog()).toMatch(/zones=model,fallback zone=fallback/);
   });
 
   it('a bad reference, place and detail are dropped, the rest kept', async () => {
     const { method, booking } = await run({
       reference: 'R'.repeat(300), start_place: 'Gatwick', end_place: { name: 'x', lat: 'north' },
-      details: { flight_number: 'EX123', seat: 12 },
+      details: { flight_number: 'EX123', seat: ['12A'] },   // an array where text is expected
     });
     expect(method).toBe('model');
     valid(booking);
@@ -389,9 +393,15 @@ describe("repairing the model's reply", () => {
     expect(extractLog()).not.toContain('\n[trips');
   });
 
-  it('an unknown type or bad start zone is still none', async () => {
+  it('an unknown type is still none', async () => {
     expect((await run({ type: 'spaceship' })).method).toBe('none');
-    expect((await run({ start_tz: 'Mars/Olympus' })).method).toBe('none');
+  });
+
+  it('a bad start zone no longer loses the booking: the fallback zone, with a note', async () => {
+    const { method, booking } = await run({ start_tz: 'Mars/Olympus' });
+    expect(method).toBe('model');
+    expect(booking).toMatchObject({ start_local: FLIGHT.start_local, start_tz: 'Europe/London' });
+    expect(booking.notes).toContain('Time zone not found: check the times.');
   });
 
   it('hostile title text stays plain text, never followed', async () => {
@@ -401,6 +411,210 @@ describe("repairing the model's reply", () => {
     expect(booking.title).toBe(title);
     expect(booking).not.toHaveProperty('status');
     expect(allLogs()).not.toContain('onerror');
+  });
+});
+
+// ── zones from places (#731: the model is asked for the city and country, not the zone)
+
+describe('zones from places', () => {
+  const ACTIVITY = {
+    type: 'activity', title: 'Sample cooking class', reference: 'TEST21',
+    start_local: '2027-04-02T09:00', end_local: '2027-04-02T12:00',
+  };
+  const run = (reply) => extractBooking({ subject: 'Fwd: Your class', html: '<p>Your class</p>' }, { ollama: async () => JSON.stringify(reply) });
+  const extractLog = () => logger.info.mock.calls.flat().filter((l) => String(l).startsWith('[trips/mail] extract')).join('\n');
+  const FALLBACK_NOTE = 'Time zone not found: check the times.';
+
+  it('an invalid zone with city and country: the city\'s zone, booking kept', async () => {
+    const { method, booking } = await run({
+      ...ACTIVITY, start_tz: 'Indochina/Time', end_tz: 'ICT',
+      start_place: { name: 'Sample Kitchen', city: 'Ho Chi Minh City', country: 'VN' },
+    });
+    expect(method).toBe('model');
+    valid(booking);
+    expect(booking).toMatchObject({ start_tz: 'Asia/Ho_Chi_Minh', end_tz: 'Asia/Ho_Chi_Minh' });
+    // city and country are helpers: they become the address when none was given, never extra keys
+    expect(booking.start_place).toEqual({ name: 'Sample Kitchen', address: 'Ho Chi Minh City, VN' });
+    expect(booking.notes ?? '').not.toContain(FALLBACK_NOTE);
+    expect(extractLog()).toMatch(/method=model type=activity zones=city,start(\s|$)/);
+  });
+
+  it('a city whose airports agree, with a country name: their zone', async () => {
+    const { booking } = await run({
+      ...ACTIVITY, start_place: { name: 'Sample Hall', address: '1 Sample Road', city: 'london', country: 'United Kingdom' },
+    });
+    expect(booking.start_tz).toBe('Europe/London');
+    expect(booking.start_place).toEqual({ name: 'Sample Hall', address: '1 Sample Road' });
+  });
+
+  it('a city not in the table, in a single-zone country: the country\'s zone', async () => {
+    const { booking } = await run({ ...ACTIVITY, start_place: { city: 'Sampleville', country: 'Thailand' } });
+    expect(booking).toMatchObject({ start_tz: 'Asia/Bangkok', end_tz: 'Asia/Bangkok' });
+    expect(extractLog()).toMatch(/zones=country,start/);
+  });
+
+  it('a city that is only the country\'s name counts as no city: the country rule', async () => {
+    // a small model writes the country in both fields
+    const { booking } = await run({ ...ACTIVITY, start_place: { name: 'Sample Lodge', city: 'Thailand', country: 'TH' } });
+    expect(booking.start_tz).toBe('Asia/Bangkok');
+    expect(extractLog()).toMatch(/zones=country,start/);
+    // and a country written as the city, with no country at all
+    await run({ ...ACTIVITY, start_place: { city: 'Thailand' } });
+    expect(extractLog()).toMatch(/zones=country,start[\s\S]*zones=country,start/);
+  });
+
+  it('a country with several clocks and no city match: the model\'s zone, else the fallback with its note', async () => {
+    const withZone = await run({ ...ACTIVITY, start_tz: 'America/Denver', start_place: { city: 'Sampleville', country: 'US' } });
+    expect(withZone.booking.start_tz).toBe('America/Denver');
+    expect(withZone.booking.notes ?? '').not.toContain(FALLBACK_NOTE);
+    expect(extractLog()).toMatch(/zones=model,start/);
+    vi.clearAllMocks();
+    const without = await run({ ...ACTIVITY, start_place: { city: 'Sampleville', country: 'US' } });
+    expect(without.method).toBe('model');
+    valid(without.booking);
+    expect(without.booking).toMatchObject({ start_tz: 'Europe/London', end_tz: 'Europe/London' });
+    expect(without.booking.notes).toBe(FALLBACK_NOTE);
+    expect(extractLog()).toMatch(/zones=fallback,fallback zone=fallback/);
+  });
+
+  it('a reply with no zones and no places at all is kept, with the fallback note after the model\'s own notes', async () => {
+    const { method, booking } = await run({ ...ACTIVITY, notes: 'Bring an apron.' });
+    expect(method).toBe('model');
+    valid(booking);
+    expect(booking).toMatchObject({ start_local: ACTIVITY.start_local, start_tz: 'Europe/London' });
+    expect(booking.notes).toBe(`Bring an apron.\n${FALLBACK_NOTE}`);
+  });
+
+  it('a flight\'s trusted airport beats the city; the other end goes by its city', async () => {
+    const { booking } = await extractBooking({ subject: 's', html: '<p>Flight XX1 from SGN</p>' }, {
+      ollama: async () => JSON.stringify({
+        type: 'flight', title: 'Flight XX1', start_local: '2027-04-02T09:00', end_local: '2027-04-02T11:00',
+        start_place: { city: 'Bangkok', country: 'TH' }, end_place: { city: 'Vientiane', country: 'LA' },
+        details: { departure_airport: 'SGN' },
+      }),
+    });
+    expect(booking).toMatchObject({ start_tz: 'Asia/Ho_Chi_Minh', end_tz: 'Asia/Vientiane' });
+    expect(extractLog()).toMatch(/zones=airport,city/);
+  });
+
+  it('a flight end with nothing of its own falls back: it does not borrow the start\'s zone', async () => {
+    const { booking } = await run({ ...ACTIVITY, type: 'flight', start_place: { city: 'Bangkok', country: 'TH' } });
+    expect(booking).toMatchObject({ start_tz: 'Asia/Bangkok', end_tz: 'Europe/London' });
+    expect(booking.notes).toBe(FALLBACK_NOTE);
+  });
+
+  it('an old zone name, from the table or the model, is stored by its current IANA name', async () => {
+    const fromTable = await extractBooking({ subject: 's', html: '<p>SGN to SIN</p>' }, {
+      ollama: async () => JSON.stringify({
+        type: 'flight', title: 'Flight XX2', start_local: '2027-04-02T09:00', details: { departure_airport: 'SGN', arrival_airport: 'SIN' },
+      }),
+    });
+    expect(fromTable.booking.start_tz).toBe('Asia/Ho_Chi_Minh');
+    const fromModel = await run({ ...ACTIVITY, start_tz: 'Asia/Saigon' });
+    expect(fromModel.booking.start_tz).toBe('Asia/Ho_Chi_Minh');
+  });
+
+  it('logs only sources and markers: never cities, countries or zones', async () => {
+    await run({ ...ACTIVITY, start_place: { city: 'Ho Chi Minh City', country: 'Vietnam' }, end_place: { city: 'Sampleville', country: 'US' } });
+    await run({ ...ACTIVITY, start_local: '2027-04-02', end_local: '2027-04-03', start_place: { city: 'Vientiane', country: 'LA' } });
+    const logs = allLogs();
+    expect(logs).toMatch(/zones=/);
+    for (const value of ['Ho Chi Minh', 'Vietnam', 'VN', 'Sampleville', 'Vientiane', '"LA"', 'Asia/', 'Europe/', 'America/', 'Sample cooking', 'TEST21']) {
+      expect(logs).not.toContain(value);
+    }
+  });
+});
+
+describe('empty and number values from the model', () => {
+  const FLIGHT = {
+    type: 'flight', title: 'Flight XX3', start_local: '2027-04-02T09:00', start_tz: 'Europe/London',
+  };
+  const run = (reply) => extractBooking({ subject: 's', html: '<p>x</p>' }, { ollama: async () => JSON.stringify({ ...FLIGHT, ...reply }) });
+  const extractLog = () => logger.info.mock.calls.flat().filter((l) => String(l).startsWith('[trips/mail] extract')).join('\n');
+
+  it('null, empty and blank values are not given: removed without counting as dropped', async () => {
+    const { method, booking } = await run({
+      provider: '', reference: '   ', notes: null, end_local: '', end_tz: null,
+      start_place: { name: null, address: ' ', city: '' }, end_place: { name: 'Sample Gate', address: null },
+      details: { airline: '', flight_number: null, seat: '  ', terminal: null },
+    });
+    expect(method).toBe('model');
+    valid(booking);
+    for (const key of ['provider', 'reference', 'notes', 'end_local', 'end_tz', 'start_place']) expect(booking).not.toHaveProperty(key);
+    expect(booking.end_place).toEqual({ name: 'Sample Gate' });
+    expect(booking.details).toEqual({});
+    expect(extractLog()).not.toContain('dropped=');
+  });
+
+  it('numbers for text become text: flight number 123, seat 12', async () => {
+    const { booking } = await run({ reference: 4567, details: { flight_number: 123, seat: 12, terminal: 2 } });
+    expect(booking.details).toEqual({ flight_number: '123', seat: '12', terminal: '2' });
+    expect(booking.reference).toBe('4567');
+    expect(extractLog()).not.toContain('dropped=');
+  });
+
+  it('a leading "Terminal " is taken off the terminal', async () => {
+    const { booking } = await run({ details: { terminal: 'Terminal 3' } });
+    expect(booking.details.terminal).toBe('3');
+    expect((await run({ details: { terminal: '  terminal 2E ' } })).booking.details.terminal).toBe('2E');
+    expect((await run({ details: { terminal: 'South' } })).booking.details.terminal).toBe('South');
+  });
+
+  it('an array or object where text is expected is still dropped, and logged', async () => {
+    const { booking } = await run({ details: { seat: ['12A'], airline: { name: 'x' } } });
+    expect(booking.details).toEqual({});
+    expect(extractLog()).toMatch(/dropped=.*details\.seat/);
+    expect(extractLog()).toMatch(/dropped=.*details\.airline/);
+  });
+});
+
+describe('date-only times', () => {
+  const STAY = { type: 'stay', title: 'Sample Guesthouse', start_tz: 'Asia/Bangkok', end_tz: 'Asia/Bangkok' };
+  const run = (reply) => extractBooking({ subject: 's', html: '<p>x</p>' }, { ollama: async () => JSON.stringify(reply) });
+  const extractLog = () => logger.info.mock.calls.flat().filter((l) => String(l).startsWith('[trips/mail] extract')).join('\n');
+  const NOTE = 'Times assumed (the email gave dates only).';
+
+  it('a stay: check-in 15:00, check-out 11:00, with a note', async () => {
+    const { method, booking } = await run({ ...STAY, start_local: '2027-05-10', end_local: ' 2027-05-12 ' });
+    expect(method).toBe('model');
+    valid(booking);
+    expect(booking).toMatchObject({ start_local: '2027-05-10T15:00', end_local: '2027-05-12T11:00' });
+    expect(booking.notes).toBe(NOTE);
+    expect(extractLog()).toMatch(/assumed=start,end/);
+  });
+
+  it('a check-out that would be before the check-in drops the end, logged', async () => {
+    const { method, booking } = await run({ ...STAY, start_local: '2027-05-10', end_local: '2027-05-10' });
+    expect(method).toBe('model');
+    expect(booking.start_local).toBe('2027-05-10T15:00');
+    expect(booking).not.toHaveProperty('end_local');
+    expect(booking).not.toHaveProperty('end_tz');
+    expect(booking.notes).toBe(NOTE);
+    const log = extractLog();
+    expect(log).toMatch(/dropped=end_local,end_tz/);
+    expect(log).toMatch(/assumed=start(\s|$)/);
+  });
+
+  it('a car: pick-up and drop-off at 10:00', async () => {
+    const { booking } = await run({ ...STAY, type: 'car', title: 'Car hire', start_local: '2027-05-10', end_local: '2027-05-14' });
+    expect(booking).toMatchObject({ start_local: '2027-05-10T10:00', end_local: '2027-05-14T10:00' });
+  });
+
+  it('anything else: 09:00 to 18:00, or the start\'s time when 18:00 would be earlier', async () => {
+    const a = await run({ ...STAY, type: 'activity', title: 'Sample tour', start_local: '2027-05-10', end_local: '2027-05-11' });
+    expect(a.booking).toMatchObject({ start_local: '2027-05-10T09:00', end_local: '2027-05-11T18:00' });
+    const b = await run({ ...STAY, type: 'activity', title: 'Sample show', start_local: '2027-05-10T19:30', end_local: '2027-05-10' });
+    expect(b.booking).toMatchObject({ start_local: '2027-05-10T19:30', end_local: '2027-05-10T19:30' });
+    expect(extractLog()).toMatch(/assumed=end/);
+  });
+
+  it('an end before the start across zones is dropped too', async () => {
+    const { booking } = await run({
+      type: 'flight', title: 'Flight XX4', start_local: '2027-05-10T10:00', start_tz: 'Asia/Tokyo',
+      end_local: '2027-05-10T00:30', end_tz: 'Europe/London',   // 08:30 in Tokyo: before the start
+    });
+    expect(booking).not.toHaveProperty('end_local');
+    expect(extractLog()).toMatch(/dropped=end_local,end_tz/);
   });
 });
 
@@ -426,14 +640,19 @@ describe('the prompt', () => {
     expect(prompt.slice(0, start)).toMatch(/untrusted data/i);
   });
 
-  it('asks for the flight\'s airport codes, and for IANA zones or none rather than a guess', () => {
+  it('asks for the flight\'s airport codes and each place\'s city and country, never a time zone', () => {
     const prompt = buildPrompt({ subject: 's', text: 't' });
     expect(prompt).toContain('"departure_airport"');
     expect(prompt).toContain('"arrival_airport"');
     expect(prompt).toMatch(/IATA/);
     expect(prompt).toMatch(/as printed in the email/i);
     expect(prompt).not.toContain('"LHR"');                 // no real code to copy
-    expect(prompt).toMatch(/leave the zone out/i);
+    expect(prompt).toContain('"city"');
+    expect(prompt).toContain('"country"');
+    expect(prompt).toMatch(/two-letter ISO/i);
+    expect(prompt).not.toContain('start_tz');
+    expect(prompt).not.toContain('end_tz');
+    expect(prompt).not.toMatch(/IANA/);
   });
 
   it('the email text reaches the model through the prompt, stripped of tags and scripts', async () => {
@@ -537,14 +756,18 @@ describe('flight airports from the airport table', () => {
     expect(extractLog()).toMatch(/method=model type=flight airports=end(\s|$)/);
   });
 
-  it('a code not in the table changes nothing: the invented zone still drops the arrival', async () => {
+  it('a code not in the table changes nothing: the invented zone falls back, the arrival is kept with a note', async () => {
     const { method, booking } = await run({ ...FLIGHT, details: { departure_airport: 'QQQ', arrival_airport: 'ZZZ' } });
     expect(method).toBe('model');
-    expect(booking).toMatchObject({ start_tz: 'Europe/London', details: { departure_airport: 'QQQ', arrival_airport: 'ZZZ' } });
-    expect(booking).not.toHaveProperty('end_local');
+    expect(booking).toMatchObject({
+      start_tz: 'Europe/London', end_local: FLIGHT.end_local, end_tz: 'Europe/London',
+      details: { departure_airport: 'QQQ', arrival_airport: 'ZZZ' },
+    });
+    expect(booking.notes).toContain('Time zone not found: check the times.');
     expect(booking).not.toHaveProperty('start_place');
     const log = extractLog();
-    expect(log).toContain('dropped=end_local,end_tz');
+    expect(log).not.toContain('dropped=');
+    expect(log).toMatch(/zones=model,fallback zone=fallback/);
     expect(log).not.toContain('airports=');
   });
 
@@ -558,8 +781,8 @@ describe('flight airports from the airport table', () => {
   it('a code the email never prints is not trusted: removed, old behaviour, logged by leg only', async () => {
     const { method, booking } = await run(FLIGHT, '<p>Your flight EY20 to Abu Dhabi on 13 March</p>');
     expect(method).toBe('model');
-    expect(booking).toMatchObject({ start_tz: 'Europe/London' });
-    expect(booking).not.toHaveProperty('end_local');          // Asia/Abu_Dhabi still drops the arrival
+    expect(booking).toMatchObject({ start_tz: 'Europe/London', end_tz: 'Europe/London' }); // Asia/Abu_Dhabi falls back
+    expect(booking.notes).toContain('Time zone not found');
     expect(booking).not.toHaveProperty('start_place');
     expect(booking.details).toEqual({ flight_number: 'EY20' });
     const log = extractLog();
@@ -638,8 +861,10 @@ describe('with the airport table missing', () => {
     const first = await extract({ subject: 's', html }, { ollama: async () => reply });
     await extract({ subject: 's', html }, { ollama: async () => reply });
     expect(first.method).toBe('model');
-    expect(first.booking).toMatchObject({ start_tz: 'Europe/London', details: { departure_airport: 'LHR', arrival_airport: 'AUH' } });
-    expect(first.booking).not.toHaveProperty('end_local');
+    expect(first.booking).toMatchObject({
+      start_tz: 'Europe/London', end_tz: 'Europe/London', details: { departure_airport: 'LHR', arrival_airport: 'AUH' },
+    });
+    expect(first.booking.notes).toContain('Time zone not found');
     expect(first.booking).not.toHaveProperty('start_place');
     const warns = log.warn.mock.calls.flat().filter((l) => String(l).startsWith('[airports]'));
     expect(warns).toHaveLength(1);
@@ -669,6 +894,19 @@ describe('logs', () => {
 // ── callOllama
 
 describe('callOllama', () => {
+  it('uses TRIPS_OLLAMA_MODEL when set, else OLLAMA_MODEL, else llama3.1:8b', async () => {
+    const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ response: '{}' }) }));
+    vi.stubGlobal('fetch', fetchMock);
+    const modelOf = (i) => JSON.parse(fetchMock.mock.calls[i][1].body).model;
+    await callOllama('P');
+    process.env.OLLAMA_MODEL = 'shared-model';
+    await callOllama('P');
+    process.env.TRIPS_OLLAMA_MODEL = 'trips-model';
+    await callOllama('P');
+    expect([modelOf(0), modelOf(1), modelOf(2)]).toEqual(['llama3.1:8b', 'shared-model', 'trips-model']);
+    expect(logger.debug.mock.calls.flat().join('\n')).toContain('model=trips-model');
+  });
+
   it('posts to OLLAMA_HOST/api/generate with OLLAMA_MODEL, format json, no stream and a timeout signal', async () => {
     process.env.OLLAMA_HOST = 'http://ollama.test:11434';
     process.env.OLLAMA_MODEL = 'test-model';

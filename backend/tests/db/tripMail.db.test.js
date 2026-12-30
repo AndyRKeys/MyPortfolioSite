@@ -224,12 +224,28 @@ describe('unreadable and duplicate emails', () => {
   });
 
   it('a booking the database refuses (ends before it starts) is kept as an `other` draft, logged unreadable', async () => {
-    ollama = vi.fn(async () => JSON.stringify({ type: 'flight', title: 'Odd flight', start_local: '2027-03-13T10:00', start_tz: 'Europe/London',
-      end_local: '2027-03-13T09:00', end_tz: 'Europe/London' }));
-    const r = await run([message({ html: '<p>odd</p>' })]);
+    // Markup is taken as written, so only the database catches its end before its start
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      '@type': 'FlightReservation', reservationNumber: 'TEST31',
+      reservationFor: {
+        '@type': 'Flight', flightNumber: '31',
+        departureAirport: { name: 'Somewhere', iataCode: 'QQQ' }, departureTime: '2027-03-13T10:00:00Z',
+        arrivalAirport: { name: 'Elsewhere', iataCode: 'ZZZ' }, arrivalTime: '2027-03-13T09:00:00Z',
+      },
+    })}</script>`;
+    const r = await run([message({ html })]);
     expect(r).toMatchObject({ result: 'ok', unreadable: 1 });
     expect((await bookings())[0]).toMatchObject({ type: 'other', title: SUBJECT });
     expect((await mailLog())[0]).toMatchObject({ outcome: 'unreadable', reason: 'insert-refused' });
+  });
+
+  it('a model reply that ends before it starts loses only its end, and is imported', async () => {
+    ollama = vi.fn(async () => JSON.stringify({ type: 'flight', title: 'Odd flight', start_local: '2027-03-13T10:00', start_tz: 'Europe/London',
+      end_local: '2027-03-13T09:00', end_tz: 'Europe/London' }));
+    const r = await run([message({ html: '<p>odd</p>' })]);
+    expect(r).toMatchObject({ result: 'ok', imported: 1, unreadable: 0 });
+    expect((await bookings())[0]).toMatchObject({ type: 'flight', title: 'Odd flight', start_local: '2027-03-13T10:00' });
+    expect((await pool.query('SELECT end_local, end_tz FROM trip_bookings')).rows[0]).toEqual({ end_local: null, end_tz: null });
   });
 });
 

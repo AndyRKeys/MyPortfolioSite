@@ -10,18 +10,23 @@
  * The email is untrusted. It goes to the model only as delimited data inside a
  * fixed prompt; the model's answer is only parsed as JSON, tidied (time format,
  * title) and validated, never followed: an optional field that fails is
- * dropped, and an answer without a valid type, start time and zone is dropped.
- * A flight's airport codes found in the airport table (utils/airports.js) set
- * its zones and fill its places, before the repair step: the table is trusted
- * over the email's or the model's zone.
+ * dropped, and an answer without a valid type and start time is dropped.
+ * The model is not asked for time zones (small models invent them): each end's
+ * zone comes from, in order, a flight's trusted airport code (the airport
+ * table, utils/airports.js), the place's city and country, the country alone,
+ * the model's own zone if it gave a valid one, and else Europe/London with a
+ * note to check the times. A booking is never lost for want of a zone.
+ * A date with no time gets a usual time for its type, with a note.
  * No Anthropic call: callOllama talks to Ollama directly, never through generateWithAI.
- * Logs carry the method, type, reason, dropped field names, masked time shapes
- * and which flight legs matched an airport only: never the subject, body,
- * references, names, addresses or airport codes.
+ * Logs carry the method, type, reason, dropped field names, masked time shapes,
+ * which flight legs matched an airport, where each zone came from and which
+ * times were assumed only: never the subject, body, references, names,
+ * addresses, cities, countries, zones or airport codes.
  */
 import { logger } from './logger.js';
-import { isValidZone, zoneOffsetMs } from './tripTime.js';
-import { airportCode, lookupAirport } from './airports.js';
+import { isValidZone, zoneOffsetMs, localInstant } from './tripTime.js';
+import { airportCode, lookupAirport, zoneForCity, zoneForCountry, countryCode } from './airports.js';
+import { TRIP_NOTES_MAX } from './constants.js';
 import { CreateBookingSchema } from '../middleware/validate.js';
 
 const LOG = '[trips/mail] extract —';
@@ -395,14 +400,15 @@ Reply in this shape, leaving out any field the email doesn't state:
 {"type": one of "flight", "transport" (train, bus, ferry, taxi), "stay", "car" (car hire), "activity" (event, tour, restaurant), "other",
  "title": short text, such as "Flight XX123 AAA to BBB" or the hotel's name,
  "provider": the company, "reference": the booking reference,
- "start_local": local date and time where it starts, as "YYYY-MM-DDTHH:MM", "start_tz": the IANA time zone there, such as "Europe/Lisbon",
- "end_local": local date and time where it ends, as "YYYY-MM-DDTHH:MM", "end_tz": the IANA time zone there,
- "start_place": {"name": text, "address": text}, "end_place": {"name": text, "address": text},
+ "start_local": local date and time where it starts, as "YYYY-MM-DDTHH:MM" (just "YYYY-MM-DD" if the email gives no time),
+ "end_local": local date and time where it ends, in the same form,
+ "start_place": where it starts, {"name": text, "address": text, "city": the town or city, "country": the country},
+ "end_place": where it ends, in the same shape,
  "details": for a flight {"airline", "flight_number", "seat", "terminal",
    "departure_airport": the 3-letter IATA airport code it leaves from, as printed in the email; leave it out if none is printed,
    "arrival_airport": the 3-letter IATA airport code it lands at, as printed in the email; leave it out if none is printed},
   for a stay {"room_type"}}
-Time zones must be IANA names, such as "Asia/Dubai", never abbreviations or made-up names. If you are not sure of a zone, leave the zone out rather than guess.
+Give each place's city and country whenever the email shows them: the country as a two-letter ISO code, such as "PT", if you know it, else its English name. Write times exactly as the email shows them, in local time; do not convert them.
 If the email is not a booking, reply {}.`;
 
 // The fixed instructions, then the email as delimited data. Marker look-alikes
@@ -414,9 +420,12 @@ export function buildPrompt({ subject, text }) {
 }
 
 // One prompt to Ollama's /api/generate, JSON mode, 60 s timeout. The raw answer, or throws.
+// The model: TRIPS_OLLAMA_MODEL (trips only), else OLLAMA_MODEL (shared with
+// Generate with AI), else llama3.1:8b. Its name alone is logged, at debug.
 export async function callOllama(prompt) {
   const host = process.env.OLLAMA_HOST || 'http://host.docker.internal:11434';
-  const model = process.env.OLLAMA_MODEL || 'llama3.1:8b';
+  const model = process.env.TRIPS_OLLAMA_MODEL || process.env.OLLAMA_MODEL || 'llama3.1:8b';
+  logger.debug(`${LOG} asking the local model — model=${model}`);
   const res = await fetch(`${host}/api/generate`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -438,17 +447,21 @@ export async function callOllama(prompt) {
 // 'YYYY-MM-DD[T or space]HH:MM', optional seconds and fraction, optional Z or offset
 const MODEL_TIME_RE = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::\d{2}(?:[.,]\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?$/i;
 
-// A model time as { local, tz? }: tz only when an offset stood in for a missing
-// zone. Left as it was when it can't be read, for the schema to refuse.
-function modelTime(value, zone) {
+const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+// A model time as { local, offsetTz?, dateOnly? }: offsetTz is the Etc zone of
+// an offset it carried (used only when nothing better places it); dateOnly for
+// a bare 'YYYY-MM-DD', which gets a usual time later. Left as it was when it
+// can't be read, for the schema to refuse.
+function modelTime(value) {
   if (typeof value !== 'string') return { local: value };
-  const m = MODEL_TIME_RE.exec(value.trim());
+  const v = value.trim();
+  if (DATE_ONLY_RE.test(v)) return { local: v, dateOnly: true };
+  const m = MODEL_TIME_RE.exec(v);
   if (!m) return { local: value };
   const [, date, hm, offset] = m;
   const local = `${date}T${hm}`;
-  if (!offset || isValidZone(zone)) return { local };
-  const tz = offsetZone(offset.toUpperCase());
-  return tz ? { local, tz } : { local: value };
+  return offset ? { local, offsetTz: offsetZone(offset.toUpperCase()) } : { local };
 }
 
 // The time's shape for the log: digits 9, letters a, plain punctuation kept,
@@ -491,26 +504,186 @@ function codeWords(subject, text) {
   return new Set(`${subject ?? ''}\n${String(text ?? '').slice(0, MAX_EMAIL_CHARS)}`.match(/(?<![\p{L}\p{N}])[A-Z]{3}(?![\p{L}\p{N}])/gu) ?? []);
 }
 
-// Picked model keys with airports applied, then times and title normalised
+// ── Empty and number values
+//
+// null, '' and blank text are "not given": removed quietly, never counted as
+// dropped. A number where text is expected becomes text (flight number 123).
+// Anything else of the wrong shape is left for the schema, so it is dropped
+// and logged.
+
+const TEXT_KEYS = ['provider', 'reference', 'notes'];
+const PLACE_TEXT = ['name', 'address', 'city', 'country'];
+const DETAIL_TEXT = ['airline', 'flight_number', 'seat', 'terminal', 'room_type', 'pickup_instructions'];
+const blank = (v) => v === null || (typeof v === 'string' && v.trim() === '');
+const asText = (v) => (typeof v === 'number' && Number.isFinite(v) ? String(v) : v);
+
+// A copy of obj without blank values, with numbers as text for textKeys
+function tidyObject(obj, textKeys) {
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (blank(v)) continue;
+    out[k] = textKeys.includes(k) ? asText(v) : v;
+  }
+  return out;
+}
+
+function tidyEmpty(b) {
+  for (const k of Object.keys(b)) if (k !== 'title' && blank(b[k])) delete b[k];
+  for (const k of TEXT_KEYS) if (k in b) b[k] = asText(b[k]);
+  for (const k of ['start_place', 'end_place']) if (isObject(b[k])) b[k] = tidyObject(b[k], PLACE_TEXT);
+  if (isObject(b.details)) {
+    b.details = tidyObject(b.details, DETAIL_TEXT);
+    // 'Terminal 3' → '3': the field is the terminal
+    if (typeof b.details.terminal === 'string') {
+      const t = b.details.terminal.trim().replace(/^terminal\s+/i, '');
+      if (t) b.details.terminal = t; else delete b.details.terminal;
+    }
+  }
+}
+
+// ── Zones from places
+
+const ENDS = ['start', 'end'];
+const FALLBACK_NOTE = 'Time zone not found: check the times.';
+const ASSUMED_NOTE = 'Times assumed (the email gave dates only).';
+
+// Each end's city and country (helpers the schema doesn't know), taken out of
+// its place. A place with no address gets 'city, country' as its address; a
+// place left empty is removed. A city that is only the country's name is no city.
+function placeFacts(b) {
+  const facts = {};
+  for (const end of ENDS) {
+    const key = `${end}_place`;
+    const p = b[key];
+    let city = null;
+    let country = null;
+    if (isObject(p)) {
+      city = typeof p.city === 'string' ? p.city.trim() : null;
+      country = typeof p.country === 'string' ? p.country.trim() : null;
+      const rest = { ...p };
+      delete rest.city;
+      delete rest.country;
+      if (rest.address === undefined && city) rest.address = clip([city, country].filter(Boolean).join(', '), 500);
+      if (Object.keys(rest).length) b[key] = rest; else delete b[key];
+    }
+    const code = country ? countryCode(country) : null;
+    const cityAsCountry = city ? countryCode(city) : null;
+    if (cityAsCountry && (!country || cityAsCountry === code)) {
+      facts[end] = { city: null, country: cityAsCountry };
+    } else {
+      // an unrecognised country is ignored: the city is then matched in any country
+      facts[end] = { city, country: code };
+    }
+  }
+  return facts;
+}
+
+// Sets start_tz and end_tz (the end only with an end time) and returns where
+// each came from: airport, city, country, model, offset, start (an end of a
+// stay, car hire, activity or other with nothing of its own takes the start's
+// zone) or fallback (Europe/London).
+function resolveZones(b, facts, offsets) {
+  const sources = {};
+  const travel = b.type === 'flight' || b.type === 'transport';
+  for (const end of ENDS) {
+    const key = `${end}_tz`;
+    if (end === 'end' && b.end_local == null) { delete b.end_tz; continue; }
+    const airport = b.type === 'flight' && isObject(b.details)
+      ? lookupAirport(b.details[end === 'start' ? 'departure_airport' : 'arrival_airport']) : null;
+    const { city, country } = facts[end];
+    const pick = [
+      ['airport', () => airport?.tz],
+      ['city', () => city && zoneForCity(city, country ?? undefined)],
+      ['country', () => country && zoneForCountry(country)],
+      ['model', () => (isValidZone(b[key]) ? b[key] : null)],
+      ['offset', () => offsets[end]],
+      ['start', () => (end === 'end' && !travel && sources.start !== 'fallback' ? b.start_tz : null)],
+      ['fallback', () => NONE_ZONE],
+    ].find(([, zone]) => zone());
+    b[key] = pick[1]();
+    sources[end] = pick[0];
+  }
+  return sources;
+}
+
+// ── Date-only times
+
+const USUAL_TIMES = { stay: ['15:00', '11:00'], car: ['10:00', '10:00'] };
+
+// A bare date gets a usual time for the type; returns the ends assumed
+function assumeTimes(b, dateOnly) {
+  const [startTime, endTime] = USUAL_TIMES[b.type] ?? ['09:00', '18:00'];
+  const assumed = [];
+  if (dateOnly.start) { b.start_local = `${b.start_local}T${startTime}`; assumed.push('start'); }
+  if (dateOnly.end) {
+    let end = `${b.end_local}T${endTime}`;
+    // the default 18:00 never ends an all-day thing before it starts
+    if (!USUAL_TIMES[b.type] && typeof b.start_local === 'string' && end < b.start_local && end.slice(0, 10) === b.start_local.slice(0, 10)) {
+      end = `${b.end_local}T${b.start_local.slice(11, 16)}`;
+    }
+    b.end_local = end;
+    assumed.push('end');
+  }
+  return assumed;
+}
+
+// Drops an end before the start (in real time, across zones); true if it did
+function endBeforeStart(b) {
+  const start = localInstant(b.start_local, b.start_tz);
+  const end = localInstant(b.end_local, b.end_tz);
+  if (start === null || end === null || end >= start) return false;
+  delete b.end_local;
+  delete b.end_tz;
+  return true;
+}
+
+// Picked model keys tidied, places read for zones, times normalised and
+// placed in zones, and the title tidied
 function normalised(value, subject, emailText) {
   const b = Object.fromEntries(BOOKING_KEYS.filter((k) => value[k] != null).map((k) => [k, value[k]]));
+  tidyEmpty(b);
   const airportsIgnored = untrustedCodes(b, codeWords(subject, emailText));
+  const facts = placeFacts(b);
   applyAirports(b);
   const raw = { start_local: b.start_local, end_local: b.end_local };
-  const start = modelTime(b.start_local, b.start_tz);
-  if (b.start_local != null) b.start_local = start.local;
-  if (start.tz) b.start_tz = start.tz;
-  const end = modelTime(b.end_local, b.end_tz);
-  if (b.end_local != null) b.end_local = end.local;
-  if (end.tz) b.end_tz = end.tz;
+  const offsets = {};
+  const dateOnly = {};
+  for (const end of ENDS) {
+    const key = `${end}_local`;
+    if (b[key] == null) continue;
+    const t = modelTime(b[key]);
+    b[key] = t.local;
+    offsets[end] = t.offsetTz ?? null;
+    dateOnly[end] = Boolean(t.dateOnly);
+  }
+  const zones = resolveZones(b, facts, offsets);
+  let assumed = assumeTimes(b, dateOnly);
+  const dropped = [];
+  if (endBeforeStart(b)) {
+    dropped.push('end_local', 'end_tz');
+    assumed = assumed.filter((e) => e !== 'end');
+  }
   if (isObject(b.details)) {
     b.details = { ...b.details };
     raw['details.checkin_opens'] = b.details.checkin_opens;
-    if (b.details.checkin_opens != null) b.details.checkin_opens = modelTime(b.details.checkin_opens, b.start_tz).local;
+    if (b.details.checkin_opens != null) b.details.checkin_opens = modelTime(b.details.checkin_opens).local;
   }
   const title = typeof b.title === 'string' ? b.title.replace(/\0/g, '').trim().slice(0, TITLE_MAX).trim() : '';
   b.title = title || subjectTitle(subject);
-  return { booking: b, raw, titleFrom: title ? 'model' : 'subject', airportsIgnored };
+  return { booking: b, raw, titleFrom: title ? 'model' : 'subject', airportsIgnored, zones, assumed, dropped };
+}
+
+// The booking's notes with the fallback and assumed-times lines added, for the
+// ends the booking still has
+function withNotes(booking, zones, assumed) {
+  const hasEnd = booking.end_local != null;
+  const lines = [];
+  if (zones.start === 'fallback' || (hasEnd && zones.end === 'fallback')) lines.push(FALLBACK_NOTE);
+  if (assumed.includes('start') || (hasEnd && assumed.includes('end'))) lines.push(ASSUMED_NOTE);
+  if (!lines.length) return booking;
+  const extra = lines.join('\n');
+  const own = booking.notes ? booking.notes.slice(0, TRIP_NOTES_MAX - extra.length - 1) : '';
+  return { ...booking, notes: own ? `${own}\n${extra}` : extra };
 }
 
 // A details key safe to name in a log line
@@ -525,13 +698,15 @@ function fromModelOutput(raw, subject, emailText) {
     return { reason: 'model-not-json' };
   }
   if (!isObject(value)) return { reason: 'model-not-object' };
-  const { booking, raw: rawTimes, titleFrom: modelTitle, airportsIgnored } = normalised(value, subject, emailText);
+  const { booking, raw: rawTimes, titleFrom: modelTitle, airportsIgnored, zones, assumed, dropped } = normalised(value, subject, emailText);
   let titleFrom = modelTitle;
-  const dropped = [];
   const shapes = {};
   for (let pass = 0; pass <= MAX_REPAIRS; pass += 1) {
     const parsed = CreateBookingSchema.safeParse(booking);
-    if (parsed.success) return { booking: parsed.data, dropped, shapes, titleFrom, airportsIgnored };
+    if (parsed.success) {
+      const final = withNotes(parsed.data, zones, assumed);
+      return { booking: final, dropped, shapes, titleFrom, airportsIgnored, ...zoneMarkers(final, zones, assumed) };
+    }
     const paths = parsed.error.issues.map((i) => (i.path.length ? i.path.map(String) : ['body']));
     for (const path of paths) {
       const name = path[0] === 'details' && path[1] ? `details.${path[1]}` : path[0];
@@ -561,10 +736,21 @@ function fromModelOutput(raw, subject, emailText) {
   return { reason: 'model-invalid' }; // not reached: the last pass returns above
 }
 
-// ' title=subject dropped=a,b shape_start=…' for the extract log line (where the
-// title came from when not the model, field names, shapes); shapes last, as they may hold spaces
-function repairNote({ dropped = [], shapes = {}, titleFrom }) {
+// Where each zone came from and which times were assumed, for the ends the
+// booking still has: sources and end names only, never values
+function zoneMarkers(booking, zones, assumed) {
+  const ends = booking.end_local != null ? ENDS : ['start'];
+  return { zoneSources: ends.map((e) => zones[e]), assumedEnds: assumed.filter((e) => ends.includes(e)) };
+}
+
+// ' title=subject zones=city,start zone=fallback assumed=start dropped=a,b shape_start=…'
+// for the extract log line (where the title came from when not the model, zone
+// sources, assumed ends, field names, shapes); shapes last, as they may hold spaces
+function repairNote({ dropped = [], shapes = {}, titleFrom, zoneSources = [], assumedEnds = [] }) {
   const parts = titleFrom && titleFrom !== 'model' ? [`title=${titleFrom}`] : [];
+  if (zoneSources.length) parts.push(`zones=${zoneSources.join(',')}`);
+  if (zoneSources.includes('fallback')) parts.push('zone=fallback');
+  if (assumedEnds.length) parts.push(`assumed=${assumedEnds.join(',')}`);
   if (dropped.length) parts.push(`dropped=${[...new Set(dropped)].join(',')}`);
   for (const [field, shape] of Object.entries(shapes)) parts.push(`shape_${field}=${shape}`);
   return parts.length ? ` ${parts.join(' ')}` : '';

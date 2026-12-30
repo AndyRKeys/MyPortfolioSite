@@ -5,7 +5,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { lookupAirport } from '../../utils/airports.js';
+import { lookupAirport, zoneForCity, zoneForCountry, countryCode } from '../../utils/airports.js';
 import { isValidZone, canonicalZone } from '../../utils/tripTime.js';
 
 const dataFile = (name) => fileURLToPath(new URL(`../../data/${name}`, import.meta.url));
@@ -18,6 +18,8 @@ describe('lookupAirport', () => {
     ['NRT', 'Asia/Tokyo'],
     ['DXB', 'Asia/Dubai'],
     ['SIN', 'Asia/Singapore'],
+    ['SGN', 'Asia/Ho_Chi_Minh'],   // upstream says Asia/Saigon: stored by its current IANA name
+    ['VTE', 'Asia/Vientiane'],
   ])('%s is in %s', (code, tz) => {
     expect(lookupAirport(code)).toMatchObject({ iata: code, tz });
   });
@@ -55,6 +57,91 @@ describe('lookupAirport', () => {
   });
 });
 
+// ── Places to zones
+
+describe('countryCode', () => {
+  it.each([
+    ['VN', 'VN'], [' vn ', 'VN'], ['Vietnam', 'VN'], ['Viet Nam', 'VN'], ['viet nam', 'VN'],
+    ['Laos', 'LA'], ['United Kingdom', 'GB'], ['UK', 'GB'], ['England', 'GB'], ['USA', 'US'],
+    ['United States of America', 'US'], ['Thailand', 'TH'], ['Côte d’Ivoire', 'CI'], ['Czech Republic', 'CZ'],
+  ])('%j → %s', (input, want) => {
+    expect(countryCode(input)).toBe(want);
+  });
+
+  it.each([['nowhere land'], [''], ['  '], ['ZZ'], [null], [42], [{ code: 'GB' }]])('%j → null', (input) => {
+    expect(countryCode(input)).toBeNull();
+  });
+});
+
+describe('zoneForCity', () => {
+  it('a city with one airport in that country → its zone, by the current IANA name', () => {
+    expect(zoneForCity('Ho Chi Minh City', 'VN')).toBe('Asia/Ho_Chi_Minh');
+  });
+
+  it('ignores case, accents and spacing, and takes a country name', () => {
+    expect(zoneForCity('  ho chi minh   CITY ', 'Vietnam')).toBe('Asia/Ho_Chi_Minh');
+    expect(zoneForCity('Castellon', 'ES')).toBe('Europe/Madrid');           // the table spells it Castellón
+    expect(zoneForCity('Van Don', 'VN')).toBe(zoneForCity('Vân Đồn', 'VN'));
+    expect(zoneForCity('Van Don', 'VN')).not.toBeNull();
+  });
+
+  it('several airports that agree → their zone', () => {
+    expect(zoneForCity('London', 'GB')).toBe('Europe/London');
+    expect(zoneForCity('Bangkok', 'TH')).toBe('Asia/Bangkok');
+  });
+
+  it('takes the part before a comma when the whole text is not a city', () => {
+    expect(zoneForCity('Vientiane, Laos', 'LA')).toBe('Asia/Vientiane');
+  });
+
+  it('several airports in different zones with no clear majority → null', () => {
+    // Columbus, US: airports in New York, Chicago and Indianapolis time
+    expect(zoneForCity('Columbus', 'US')).toBeNull();
+  });
+
+  it('a clear majority wins', () => {
+    // Marshall, US: three airports in Chicago time, one in Anchorage time
+    expect(zoneForCity('Marshall', 'US')).toBe('America/Chicago');
+  });
+
+  it('only within the country given', () => {
+    expect(zoneForCity('London', 'CA')).toBe('America/Toronto');   // London, Ontario
+    expect(zoneForCity('Hanoi', 'TH')).toBeNull();
+    expect(zoneForCity('Bangkok', 'VN')).toBeNull();
+  });
+
+  it('no country: only when every airport of that name, in any country, agrees', () => {
+    expect(zoneForCity('Vientiane')).toBe('Asia/Vientiane');
+    expect(zoneForCity('London')).toBeNull();                // London in GB, CA and the US
+  });
+
+  it.each([['Nowhere Town', 'GB'], ['', 'GB'], [null, 'GB'], [42, 'GB'], ['London', 'Narnia']])('%j, %j → null', (city, country) => {
+    expect(zoneForCity(city, country)).toBeNull();
+  });
+});
+
+describe('zoneForCountry', () => {
+  it('a country whose airports all share one zone → that zone', () => {
+    expect(zoneForCountry('GB')).toBe('Europe/London');
+    expect(zoneForCountry('Thailand')).toBe('Asia/Bangkok');
+    expect(zoneForCountry('KH')).toBe('Asia/Phnom_Penh');
+  });
+
+  it('zones that keep the same clock all year count as one: the most common, by its current name', () => {
+    expect(zoneForCountry('VN')).toBe('Asia/Ho_Chi_Minh');
+    expect(zoneForCountry('Laos')).toBe('Asia/Vientiane');
+  });
+
+  it('a country with several clocks → null', () => {
+    expect(zoneForCountry('US')).toBeNull();
+    expect(zoneForCountry('AU')).toBeNull();
+  });
+
+  it.each([['Narnia'], [''], [null], ['QQ']])('%j → null', (country) => {
+    expect(zoneForCountry(country)).toBeNull();
+  });
+});
+
 describe('the data file', () => {
   it('every entry has a three-letter code, text fields, a map point and a valid zone in canonical form', () => {
     const table = JSON.parse(readFileSync(dataFile('airports.json'), 'utf8'));
@@ -81,6 +168,23 @@ describe('the data file', () => {
   });
 });
 
+describe('an old zone name in the file', () => {
+  it('is given by its current IANA name, by lookup, city and country', async () => {
+    vi.resetModules();
+    const body = JSON.stringify({
+      QQA: { name: 'Sample Airport', city: 'Sampletown', country: 'VN', lat: 10, lon: 106, tz: 'Asia/Saigon' },
+    });
+    const read = vi.fn(() => body);
+    vi.doMock('node:fs', () => ({ readFileSync: read, default: { readFileSync: read } }));
+    const mod = await import('../../utils/airports.js');
+    expect(mod.lookupAirport('QQA').tz).toBe('Asia/Ho_Chi_Minh');
+    expect(mod.zoneForCity('Sampletown', 'VN')).toBe('Asia/Ho_Chi_Minh');
+    expect(mod.zoneForCountry('VN')).toBe('Asia/Ho_Chi_Minh');
+    vi.doUnmock('node:fs');
+    vi.resetModules();
+  });
+});
+
 describe('a missing or broken table', () => {
   it.each([
     ['missing', null],
@@ -98,6 +202,9 @@ describe('a missing or broken table', () => {
     const { lookupAirport: lookup } = await import('../../utils/airports.js');
     expect(lookup('LHR')).toBeNull();
     expect(lookup('AUH')).toBeNull();
+    const { zoneForCity: city, zoneForCountry: country } = await import('../../utils/airports.js');
+    expect(city('London', 'GB')).toBeNull();
+    expect(country('GB')).toBeNull();
     expect(read).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0][0]).toMatch(/^\[airports\] table not loaded — err=\w+; flights keep the email\/model zones$/);
