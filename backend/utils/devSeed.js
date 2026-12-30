@@ -48,14 +48,16 @@ import { ukDate } from './ukDate.js';
 // Any fixed number: the advisory lock key for add/remove (#616)
 const SEED_LOCK_KEY = 616_0616;
 
-// The UK date `days` from today, as YYYY-MM-DD
-function day(days) {
-  return ukDate(new Date(Date.now() + days * 24 * 60 * 60 * 1000));
-}
-
-// A YYYY-MM-DD date `days` after another
+// A YYYY-MM-DD date `days` after another (calendar days: no clock changes)
 function addDays(date, days) {
   return new Date(Date.parse(`${date}T00:00:00Z`) + days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+// The UK date `days` from today, as YYYY-MM-DD. Counted on the calendar from
+// today's UK date: adding 24-hour blocks to now and then taking the UK date
+// lands a day out late in the evening across a BST change (#731)
+export function day(days) {
+  return addDays(ukDate(), days);
 }
 
 /**
