@@ -57,13 +57,16 @@ const WORD_RE = new RegExp(
 // To keep prose like "stay at Hotel.com" or "check in at T2." the local part
 // must hold a letter and a dot, digit, underscore, plus or hyphen (a plain
 // "sam at example.com" is therefore kept), and the last label is 2-24 letters
+// It must also start with a letter and not end in a digits-only part after a
+// hyphen or dot ('Flight EY-12 at …', 'see p.12 at …' are prose)
 const AT_WORD_RE = new RegExp(
-  `(?<![${LOCAL_CH}])(?=[${LOCAL_CH}]{0,63}[._+\\d-])(?=[${LOCAL_CH}]{0,63}[A-Za-z])[${LOCAL_CH}]{1,64}`
+  `(?<![${LOCAL_CH}])(?=[A-Za-z])(?![${LOCAL_CH}]{0,63}[.-]\\d{1,63}[ \\t])(?=[${LOCAL_CH}]{0,63}[._+\\d-])(?=[${LOCAL_CH}]{0,63}[A-Za-z])[${LOCAL_CH}]{1,64}`
   + `[ \\t]{1,3}at[ \\t]{1,3}${LABEL}(?:\\.${LABEL}){0,9}\\.[A-Za-z]{2,24}${END}`, 'gi');
 
 // "sam at gmail.com": a letters-only local part is caught when the domain is a
 // common mail provider, which prose like "stay at Hotel.com" never names
-const MAIL_PROVIDERS = '(?:gmail|googlemail|outlook|hotmail|live|msn|yahoo|ymail|icloud|me|mac|aol|proton|protonmail|pm|gmx|zoho|fastmail|yandex|mail|btinternet|sky|virginmedia|talktalk)';
+// (me, mac, live, sky, mail and pm are left out: prose names them, 'dinner at me.com', 'stay at Sky.Garden')
+const MAIL_PROVIDERS = '(?:gmail|googlemail|outlook|hotmail|msn|yahoo|ymail|icloud|aol|proton|protonmail|gmx|zoho|fastmail|yandex|btinternet|virginmedia|talktalk)';
 const AT_PROVIDER_RE = new RegExp(
   `(?<![${LOCAL_CH}])[${LOCAL_CH}]{1,64}[ \\t]{1,3}at[ \\t]{1,3}${MAIL_PROVIDERS}(?:\\.[A-Za-z]{2,24}){1,3}${END}`, 'gi');
 

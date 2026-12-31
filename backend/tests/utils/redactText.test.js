@@ -255,3 +255,21 @@ describe('redactText: letters-only "name at <mail provider>"', () => {
     expect(performance.now() - t).toBeLessThan(1000);
   });
 });
+
+describe('redactText: prose with "at" kept, addresses still masked (batch review)', () => {
+  it.each([
+    'stay at Sky.Garden tonight', 'we met at Live.Nation', 'Dinner at me.com', 'drinks at Mac.Bar', 'see you at Mail.Rooms',
+    'pay at pm.example', 'Flight EY-12 at Abu.Dhabi', 'see p.12 at example.org',
+  ])('kept: %s', (text) => {
+    expect(redactText(text)).toBe(text);
+  });
+
+  it.each([
+    ['Sam.Smith at Hotel.com', '[email]'],
+    ['sam at gmail.com', '[email]'],
+    ['sam_sample at mail.example.net', '[email]'],
+    ['sam.sample2 at example.com', '[email]'],
+  ])('masked: %s', (input, expected) => {
+    expect(redactText(input)).toBe(expected);
+  });
+});
