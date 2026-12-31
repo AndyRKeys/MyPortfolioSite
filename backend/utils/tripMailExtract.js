@@ -45,7 +45,7 @@ import { emailAirportCodes } from './tripMailAirports.js';
 import { parseHumanDate } from './tripMailDates.js';
 import { titleFromFields, TITLE_MAX, isBookingSite } from './tripMailTitle.js';
 import { forwardedSender, emailReference, emailFlightNumber, isFlightNumber, cleanFare } from './tripMailFields.js';
-import { isAurigny, aurignyLegs, isBookingCom, bookingComStay } from './tripMailTemplates.js';
+import { isAurigny, aurignyLegs, isBookingCom, bookingComStay, tourActivity } from './tripMailTemplates.js';
 import { CreateBookingSchema, REVIEW_FLAGS_MAX, flagFitsType } from '../middleware/validate.js';
 
 const LOG = '[trips/mail] extract —';
@@ -1206,6 +1206,38 @@ function fromBookingCom(stay, raw, modelError, subject, emailText, receivedAt) {
   return { result, model };
 }
 
+// A tour the model couldn't read (C9): an activity from its trip name and
+// printed date range, the first day 09:00 to the last 18:00 (both assumed),
+// placed by a printed Destination ('City, Country', or one name), else the
+// fallback. { booking, flags, zone, ref } or null. Multi-day tours become
+// proper multi-segment bookings in #768; this only stops them being bare.
+function fromTour(subject, emailText, sender) {
+  const tour = tourActivity(emailText);
+  if (!tour) return null;
+  const parts = (tour.destination ?? '').split(',').map((p) => p.trim()).filter(Boolean);
+  const city = parts.length > 1 ? parts.slice(0, -1).join(', ') : parts[0] ?? null;
+  const country = parts.length > 1 ? parts.at(-1) : null;
+  const known = country && countryCode(country) ? country : undefined;
+  const [zoneFrom, tz] = [
+    ['city', () => city && zoneForCity(city, known)],
+    ['country', () => (known ?? city) && zoneForCountry(known ?? city)],
+    ['fallback', () => NONE_ZONE],
+  ].map(([from, get]) => [from, get()]).find(([, zone]) => zone);
+  const b = {
+    type: 'activity',
+    ...(sender && { provider: clip(sender, 200) }),
+    start_local: `${tour.start}T09:00`, start_tz: tz,
+    end_local: `${tour.end}T18:00`, end_tz: tz,
+  };
+  const ref = fixReference(b, `${subject ?? ''}\n${emailText.slice(0, MAX_EMAIL_CHARS)}`);
+  b.title = titleFromFields(b, { modelTitle: tour.name }).title ?? clip(tour.name, TITLE_MAX);
+  const parsed = CreateBookingSchema.safeParse(b);
+  if (!parsed.success) return null;
+  const flags = [{ field: 'start_local', reason: 'time-assumed' }, { field: 'end_local', reason: 'time-assumed' }];
+  if (ZONE_REASONS[zoneFrom]) flags.push({ field: 'start_tz', reason: ZONE_REASONS[zoneFrom] }, { field: 'end_tz', reason: ZONE_REASONS[zoneFrom] });
+  return { booking: parsed.data, flags, zone: zoneFrom, ref };
+}
+
 // ── Extract
 
 // The fallback draft: type other, titled with the subject, at the received
@@ -1290,6 +1322,12 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
     none = { reason, tail: repairNote(result), level: 'info' };
   } catch (err) {
     none = { reason: `model-error err=${err?.name ?? 'Error'}`, tail: '', level: 'warn' };
+  }
+  const tour = fromTour(subject, emailText, sender);
+  if (tour) {
+    marker = `${LOG} method=template:tour type=activity ref=${tour.ref} zones=${tour.zone},${tour.zone} assumed=start,end model=${none.reason.split(' ')[0]}`;
+    logger.info(marker);
+    return { method: 'template:tour', booking: tour.booking, count: 1, flags: tour.flags, marker };
   }
   // The plain draft still carries the reference and the sender the email prints (round 7)
   const booking = noneBooking(subject, receivedAt);

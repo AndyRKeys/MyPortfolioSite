@@ -405,3 +405,51 @@ describe('the Booking.com stay template (B)', () => {
     expect(extractLog()).toMatch(/template=booking-miss reason=checkin/);
   });
 });
+
+describe('the tour fallback (C9)', () => {
+  const RECEIVED = '2026-11-01T10:00:00Z';
+  const read = (text, ollama = model({})) => extractBooking({ subject: 'Fwd: Your adventure is booked', text, receivedAt: RECEIVED }, { ollama });
+
+  it('a trip name and date range the model couldn\'t read: an activity from the first day 09:00 to the last 18:00', async () => {
+    const { method, booking, flags, marker } = await read(fixture('tour-dates.txt'));
+    expect(method).toBe('template:tour');
+    valid(booking);
+    expect(booking).toMatchObject({
+      type: 'activity', title: 'Activity · Example Adventures · Mekong Explorer', provider: 'Example Adventures', reference: 'EA123456',
+      start_local: '2027-01-30T09:00', start_tz: 'Asia/Vientiane', end_local: '2027-02-11T18:00', end_tz: 'Asia/Vientiane',
+    });
+    expect(flags).toEqual([{ field: 'start_local', reason: 'time-assumed' }, { field: 'end_local', reason: 'time-assumed' }]);
+    expect(marker).toMatch(/method=template:tour type=activity ref=email zones=city,city assumed=start,end/);
+    expect(allLogs()).not.toMatch(/Mekong|Luang|EA123456|Example Adventures/);
+  });
+
+  it('"Trip Date: Jan 15 - 27, 2027" and a country only: the country\'s zone, flagged', async () => {
+    const text = fixture('tour-dates.txt').replace('Trip: ', 'Trip Name: ').replace(/^Dates:.*$/m, 'Trip Date: Jan 15 - 27, 2027')
+      .replace('Destination: Luang Prabang, Laos', 'Destination: Laos');
+    const { booking, flags } = await read(text);
+    expect(booking).toMatchObject({ start_local: '2027-01-15T09:00', end_local: '2027-01-27T18:00', start_tz: 'Asia/Vientiane' });
+    expect(flags).toContainEqual({ field: 'start_tz', reason: 'zone-country' });
+  });
+
+  it('"Mar 3 - Apr 2, 2027" with no destination: the fallback zone, flagged', async () => {
+    const text = fixture('tour-dates.txt').replace(/^Dates:.*$/m, 'When: Mar 3 - Apr 2, 2027').replace(/^Destination:.*\n/m, '');
+    const { booking, flags } = await read(text);
+    expect(booking).toMatchObject({ start_local: '2027-03-03T09:00', end_local: '2027-04-02T18:00', start_tz: 'Europe/London' });
+    expect(flags).toContainEqual({ field: 'start_tz', reason: 'zone-fallback' });
+  });
+
+  it('no trip name: the plain draft', async () => {
+    const { method } = await read(fixture('tour-dates.txt').replace(/^Trip:.*\n/m, ''));
+    expect(method).toBe('none');
+  });
+
+  it('a model that did read it wins', async () => {
+    const { method } = await read(fixture('tour-dates.txt'), model({ type: 'activity', title: 'Mekong Explorer', start_local: '2027-01-30T08:00' }));
+    expect(method).toBe('model');
+  });
+
+  it('a model error: still the tour', async () => {
+    const { method } = await read(fixture('tour-dates.txt'), async () => { throw new Error('down'); });
+    expect(method).toBe('template:tour');
+  });
+});
