@@ -273,3 +273,17 @@ describe('redactText: prose with "at" kept, addresses still masked (batch review
     expect(redactText(input)).toBe(expected);
   });
 });
+
+describe('redactText: digits after a dot in a real address (batch review follow-up)', () => {
+  it.each([
+    ['john.1990 at example.com', '[email]'],
+    ['sam-2024 at example.org', '[email]'],
+    ['contact sam.smith.85 at example.co.uk', 'contact [email]'],
+  ])('%s', (input, expected) => {
+    expect(redactText(input)).toBe(expected);
+  });
+
+  it.each(['Flight EY-12 at Abu.Dhabi', 'see p.12 at example.org'])('prose stays: %s', (text) => {
+    expect(redactText(text)).toBe(text);
+  });
+});

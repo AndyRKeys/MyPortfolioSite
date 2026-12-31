@@ -57,10 +57,11 @@ const WORD_RE = new RegExp(
 // To keep prose like "stay at Hotel.com" or "check in at T2." the local part
 // must hold a letter and a dot, digit, underscore, plus or hyphen (a plain
 // "sam at example.com" is therefore kept), and the last label is 2-24 letters
-// It must also start with a letter and not end in a digits-only part after a
-// hyphen or dot ('Flight EY-12 at …', 'see p.12 at …' are prose)
+// It must also start with a letter, and isn't a 1-2 letter code then a dot or
+// hyphen and digits ('Flight EY-12 at …', 'see p.12 at …' are prose);
+// 'john.1990 at …' is still an address
 const AT_WORD_RE = new RegExp(
-  `(?<![${LOCAL_CH}])(?=[A-Za-z])(?![${LOCAL_CH}]{0,63}[.-]\\d{1,63}[ \\t])(?=[${LOCAL_CH}]{0,63}[._+\\d-])(?=[${LOCAL_CH}]{0,63}[A-Za-z])[${LOCAL_CH}]{1,64}`
+  `(?<![${LOCAL_CH}])(?=[A-Za-z])(?![A-Za-z]{1,2}[.-]\\d{1,63}[ \\t])(?=[${LOCAL_CH}]{0,63}[._+\\d-])(?=[${LOCAL_CH}]{0,63}[A-Za-z])[${LOCAL_CH}]{1,64}`
   + `[ \\t]{1,3}at[ \\t]{1,3}${LABEL}(?:\\.${LABEL}){0,9}\\.[A-Za-z]{2,24}${END}`, 'gi');
 
 // "sam at gmail.com": a letters-only local part is caught when the domain is a
