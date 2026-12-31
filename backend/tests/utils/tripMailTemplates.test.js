@@ -70,3 +70,28 @@ describe('tourActivity', () => {
     expect(Date.now() - t0).toBeLessThan(500);
   });
 });
+
+describe('aurignyLegs: never drops a leg silently (batch review)', () => {
+  const base = 'Booking Confirmation Booking Reference: QX7RTA\nYour Trip\nGR0123 05 Mar 27\nGuernsey Jersey\n07:10 08:05\nSMART 23Kg Hold Bags\n';
+  it.each([
+    ['a second header with a 4-digit year', 'GR 456 19 Mar 2027\nJersey Guernsey\n17:40 18:10'],
+    ['a second header with a full month', 'GR0456 19 March 27\nJersey Guernsey\n17:40 18:10'],
+    ['a header with no route or times', 'GR0456 19 Mar 27\nGR0789 20 Mar 27\nJersey Guernsey\n17:40 18:10'],
+    ['a header at the very end', 'GR0456 19 Mar 27'],
+  ])('%s: miss date', (_, tail) => {
+    expect(aurignyLegs(base + tail)).toEqual({ miss: 'date' });
+  });
+
+  it('swapped times (a 23-hour flight) are a miss', () => {
+    expect(aurignyLegs(base.replace('07:10 08:05', '08:05 07:10'))).toEqual({ miss: 'times' });
+  });
+
+  it('a flight over 6 hours is a miss; a short overnight one is not', () => {
+    expect(aurignyLegs(base.replace('07:10 08:05', '07:10 13:20'))).toEqual({ miss: 'times' });
+    expect(aurignyLegs(base.replace('07:10 08:05', '23:50 00:20')).legs[0].end_local).toBe('2027-03-06T00:20');
+  });
+
+  it('fare-rule prose starting GR and a word is not a leg', () => {
+    expect(aurignyLegs(`${base}Fare Rules\nGR0999 changes are subject to 01 Jan 30 rules`).legs).toHaveLength(1);
+  });
+});

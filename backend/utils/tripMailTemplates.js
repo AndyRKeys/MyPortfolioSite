@@ -11,8 +11,12 @@
  *                 Places are Aurigny's network by name (AURIGNY_PLACES,
  *                 longest first); a letter after a name is a terminal (S
  *                 South, N North), kept for the departure only. An arrival
- *                 earlier than the departure is the next day. Any leg that
- *                 doesn't read gives no result at all: { miss: <reason> }.
+ *                 earlier than the departure is the next day; a leg over 6
+ *                 hours (swapped times) is a miss. A line that starts like a
+ *                 leg header ('GR0456 19…') but isn't one, or a header without
+ *                 its route and times lines, is a miss too: a leg is never
+ *                 skipped. Any leg that doesn't read gives no result at all:
+ *                 { miss: <reason> }.
  *   bookingComStay  Booking.com's stay confirmation, read in part: the
  *                 fields it gives win over the model's. Recognised by a
  *                 Booking.com sender, or 'Confirmation:' plus Check-in and
@@ -60,6 +64,9 @@ const AURIGNY_PLACES = [
 
 const TERMINALS = { S: 'South', N: 'North' };
 const LEG_RE = /^(GR\s?\d{3,4})\s+(\d{1,2})\s+([A-Za-z]{3})\s+(\d{2})$/;
+// anything that starts like a leg header: one that isn't LEG_RE is a miss, never skipped
+const LEG_LIKE_RE = /^GR\s?\d{3,4}\s+\d/;
+const MAX_LEG_MINUTES = 6 * 60;   // Aurigny's longest sectors are about 2 hours
 const TIMES_RE = /^(\d{1,2}):(\d{2})\s+(\d{1,2}):(\d{2})$/;
 const FARE_RE = /^([A-Z]{3,20})(?![A-Za-z])/;
 
@@ -111,8 +118,11 @@ export function aurignyLegs(text) {
   const reference = emailReference(String(text ?? '')) ?? undefined;
   const legs = [];
   for (let i = 0; i < all.length; i += 1) {
+    if (!LEG_LIKE_RE.test(all[i])) continue;
     const head = LEG_RE.exec(all[i]);
-    if (!head) continue;
+    // a header that doesn't read, or with no route and times lines after it
+    const followedBy = [all[i + 1], all[i + 2]];
+    if (!head || followedBy.some((l) => l === undefined || LEG_LIKE_RE.test(l))) return { miss: 'date' };
     const [, flightNumber, day, mon, yy] = head;
     const month = MONTHS.indexOf(mon.toLowerCase()) + 1;
     const date = month ? isoDate(2000 + Number(yy), month, Number(day)) : null;
@@ -122,6 +132,9 @@ export function aurignyLegs(text) {
     const t = TIMES_RE.exec(all[i + 2] ?? '');
     if (!t || Number(t[1]) > 23 || Number(t[3]) > 23 || Number(t[2]) > 59 || Number(t[4]) > 59) return { miss: 'times' };
     const [dep, arr] = [`${pad(t[1])}:${t[2]}`, `${pad(t[3])}:${t[4]}`];
+    // an arrival before the departure is the next day; longer than 6 hours is a misread (swapped times)
+    const minutes = (Number(t[3]) * 60 + Number(t[4]) - Number(t[1]) * 60 - Number(t[2]) + 1440) % 1440;
+    if (minutes === 0 || minutes > MAX_LEG_MINUTES) return { miss: 'times' };
     const fareLine = all[i + 3] ?? '';
     const fare = LEG_RE.test(fareLine) ? null : FARE_RE.exec(fareLine)?.[1] ?? null;
     legs.push({
