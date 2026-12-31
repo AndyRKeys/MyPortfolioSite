@@ -4,6 +4,8 @@
  * person, booking, reference or price.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 vi.mock('../../utils/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -13,6 +15,8 @@ import { logger } from '../../utils/logger.js';
 import { extractBooking } from '../../utils/tripMailExtract.js';
 import { CreateBookingSchema } from '../../middleware/validate.js';
 
+const fixture = (name) => readFileSync(fileURLToPath(new URL(`../fixtures/trip-mail/${name}`, import.meta.url)), 'utf8');
+const noModel = vi.fn(async () => { throw new Error('model should not be called'); });
 const valid = (booking) => expect(CreateBookingSchema.safeParse(booking).success).toBe(true);
 const model = (reply) => async () => JSON.stringify(reply);
 const extractLog = () => logger.info.mock.calls.flat().filter((l) => String(l).startsWith('[trips/mail] extract')).join('\n');
@@ -200,5 +204,125 @@ describe('references read in code (C8)', () => {
     valid(booking);
     expect(booking).toMatchObject({ type: 'other', reference: 'FE12345', provider: 'Example Ferries' });
     expect(extractLog()).toMatch(/method=none .*ref=email/);
+  });
+});
+
+describe('the Aurigny template (A)', () => {
+  const RECEIVED = '2027-01-02T09:12:00Z';
+  const read = (text, subject = 'Fwd: Your booking confirmation', ollama = noModel) => extractBooking({ subject, text, receivedAt: RECEIVED }, { ollama });
+
+  it('a return: two flights read in code, the first returned, count 2, no model call', async () => {
+    const { method, booking, count, flags, marker } = await read(fixture('aurigny-return.txt'));
+    expect(method).toBe('template:aurigny');
+    expect(count).toBe(2);
+    valid(booking);
+    expect(booking).toMatchObject({
+      type: 'flight', title: 'Flight GCI → LGW', provider: 'Aurigny', reference: 'QX7RTA',
+      start_local: '2027-03-05T07:10', start_tz: 'Europe/Guernsey', end_local: '2027-03-05T08:05', end_tz: 'Europe/London',
+      start_place: { name: 'Guernsey Airport (GCI)', lat: expect.any(Number) },
+      end_place: { name: 'London Gatwick Airport (LGW)', lat: expect.any(Number) },
+      details: { airline: 'Aurigny', flight_number: 'GR0123', departure_airport: 'GCI', arrival_airport: 'LGW', fare: 'SMART' },
+    });
+    // the S follows the destination: an arrival terminal, which the booking has no field for
+    expect(booking.details).not.toHaveProperty('terminal');
+    expect(booking.notes).toMatch(/2 bookings/);
+    expect(flags).toEqual([]);
+    expect(marker).toMatch(/method=template:aurigny type=flight legs=2/);
+    expect(noModel).not.toHaveBeenCalled();
+    expect(allLogs()).not.toMatch(/QX7RTA|Guernsey|GCI|Example/);
+  });
+
+  it('the second leg is read too (the template hands every leg back)', async () => {
+    const { bookings } = await read(fixture('aurigny-return.txt'));
+    expect(bookings).toHaveLength(2);
+    expect(bookings[1]).toMatchObject({
+      title: 'Flight LCY → GCI', start_local: '2027-03-19T17:40', end_local: '2027-03-19T19:00',
+      details: { flight_number: 'GR0456', fare: 'LITE', departure_airport: 'LCY', arrival_airport: 'GCI' },
+    });
+    bookings.forEach(valid);
+  });
+
+  it('a one-way: one flight, count 1, no notes', async () => {
+    const { method, booking, count } = await read(fixture('aurigny-oneway.txt'));
+    expect(method).toBe('template:aurigny');
+    expect(count).toBe(1);
+    expect(booking).toMatchObject({ title: 'Flight JER → GCI', reference: 'KL4MNB', start_tz: 'Europe/Jersey', start_local: '2027-06-12T08:30' });
+    expect(booking).not.toHaveProperty('notes');
+  });
+
+  it('the Aurigny name in the subject is enough to recognise it', async () => {
+    const text = fixture('aurigny-oneway.txt').replace('From: Aurigny <noreply@example.com>', '');
+    expect((await read(text, 'Fwd: Aurigny booking')).method).toBe('template:aurigny');
+  });
+
+  it('without Aurigny in the sender or subject the template is not used', async () => {
+    const text = fixture('aurigny-oneway.txt').replace('From: Aurigny <noreply@example.com>', 'From: Someone <x@example.com>');
+    const ollama = vi.fn(async () => '{}');
+    expect((await read(text, 'Fwd: booking', ollama)).method).toBe('none');
+    expect(ollama).toHaveBeenCalled();
+  });
+
+  it('a terminal letter after the origin is the departure terminal', async () => {
+    const text = fixture('aurigny-oneway.txt').replace('Jersey Guernsey', 'London Gatwick N Guernsey');
+    const { booking } = await read(text);
+    expect(booking.details).toMatchObject({ departure_airport: 'LGW', terminal: 'North' });
+  });
+
+  it('an arrival before the departure time is the next day', async () => {
+    const text = fixture('aurigny-oneway.txt').replace('08:30 08:55', '23:30 00:25');
+    const { booking } = await read(text);
+    expect(booking).toMatchObject({ start_local: '2027-06-12T23:30', end_local: '2027-06-13T00:25' });
+  });
+
+  it('Paris Charles de Gaulle and Paris CDG are both CDG', async () => {
+    for (const name of ['Paris Charles de Gaulle', 'Paris CDG']) {
+      const { booking } = await read(fixture('aurigny-oneway.txt').replace('Jersey Guernsey', `Guernsey ${name}`));
+      expect(booking.details.arrival_airport).toBe('CDG');
+    }
+  });
+
+  it('an unknown place name: no template, the model reads it, and the miss is logged', async () => {
+    const text = fixture('aurigny-oneway.txt').replace('Jersey Guernsey', 'Atlantis Guernsey');
+    const ollama = vi.fn(async () => '{}');
+    const { method } = await read(text, 'Fwd: booking', ollama);
+    expect(ollama).toHaveBeenCalled();
+    expect(method).toBe('none');
+    expect(extractLog()).toMatch(/template=aurigny-miss reason=route/);
+    expect(allLogs()).not.toContain('Atlantis');
+  });
+
+  it('a missing time line: no template, the model reads it', async () => {
+    const text = fixture('aurigny-oneway.txt').replace('08:30 08:55\n', '');
+    const ollama = vi.fn(async () => '{}');
+    await read(text, 'Fwd: booking', ollama);
+    expect(ollama).toHaveBeenCalled();
+    expect(extractLog()).toMatch(/template=aurigny-miss reason=times/);
+  });
+
+  it('one bad leg of two: no template result at all', async () => {
+    const text = fixture('aurigny-return.txt').replace('17:40 19:00', 'soon');
+    const ollama = vi.fn(async () => '{}');
+    expect((await read(text, 'Fwd: booking', ollama)).method).toBe('none');
+    expect(ollama).toHaveBeenCalled();
+  });
+
+  it('no leg lines: a miss with reason no-legs', async () => {
+    const ollama = vi.fn(async () => '{}');
+    await read('From: Aurigny <noreply@example.com>\nBooking Reference: QX7RTA\nYour trip was cancelled', 'Fwd: x', ollama);
+    expect(extractLog()).toMatch(/template=aurigny-miss reason=no-legs/);
+  });
+
+  it.each([
+    ['05 Mar 27', '2027-03-05'], ['5 Mar 28', '2028-03-05'], ['29 Feb 28', '2028-02-29'], ['01 Jan 30', '2030-01-01'],
+  ])('the date "%s" is %s', async (printed, date) => {
+    const { booking } = await read(fixture('aurigny-oneway.txt').replace('12 Jun 27', printed));
+    expect(booking.start_local.slice(0, 10)).toBe(date);
+  });
+
+  it.each(['29 Feb 27', '31 Apr 27', '05 Foo 27'])('an impossible date "%s": a miss', async (printed) => {
+    const ollama = vi.fn(async () => '{}');
+    await read(fixture('aurigny-oneway.txt').replace('12 Jun 27', printed), 'Fwd: x', ollama);
+    expect(ollama).toHaveBeenCalled();
+    expect(extractLog()).toMatch(/template=aurigny-miss reason=/);
   });
 });

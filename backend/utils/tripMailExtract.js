@@ -4,8 +4,13 @@
  * CreateBookingSchema, for a draft the owner checks by hand:
  *   1. schema.org markup (JSON-LD or microdata *Reservation), which many
  *      airlines, hotels and agents include;
- *   2. else the local Ollama model, asked for JSON in the booking shape;
- *   3. else type `other`, titled with the subject, at the received time.
+ *   2. else a known layout read whole in code (Aurigny, round 7:
+ *      utils/tripMailTemplates.js); a layout that doesn't read falls through;
+ *   3. else the local Ollama model, asked for JSON in the booking shape
+ *      (with Booking.com's printed fields winning over its answer);
+ *   4. else a tour's trip name and dates as an activity, else type `other`,
+ *      titled with the subject, at the received time, with the reference
+ *      and forwarded sender the email prints.
  *
  * The email is untrusted. It goes to the model only as delimited data inside a
  * fixed prompt; the model's answer is only parsed as JSON, tidied (time format,
@@ -40,6 +45,7 @@ import { emailAirportCodes } from './tripMailAirports.js';
 import { parseHumanDate } from './tripMailDates.js';
 import { titleFromFields, TITLE_MAX, isBookingSite } from './tripMailTitle.js';
 import { forwardedSender, emailReference, emailFlightNumber, isFlightNumber, cleanFare } from './tripMailFields.js';
+import { isAurigny, aurignyLegs } from './tripMailTemplates.js';
 import { CreateBookingSchema, REVIEW_FLAGS_MAX, flagFitsType } from '../middleware/validate.js';
 
 const LOG = '[trips/mail] extract —';
@@ -1149,6 +1155,25 @@ function readNote({ read }) {
   return `${read.flightno ? ` flightno=${read.flightno}` : ''} ref=${read.ref}`;
 }
 
+// ── Templates read in code (round 7, utils/tripMailTemplates.js)
+
+// Aurigny's legs as valid bookings: airports, zones and places from the
+// table, titles from the fields. { bookings } or { miss: reason }; a leg the
+// schema refuses (the table missing a code) is a miss for the whole email.
+function fromAurigny(text) {
+  const read = aurignyLegs(text);
+  if (read.miss) return read;
+  const bookings = [];
+  for (const leg of read.legs) {
+    const booking = applyAirports(leg);
+    booking.title = titleFromFields(booking).title ?? 'Flight';
+    const parsed = CreateBookingSchema.safeParse(booking);
+    if (!parsed.success) return { miss: 'schema-invalid' };
+    bookings.push(parsed.data);
+  }
+  return { bookings };
+}
+
 // ── Extract
 
 // The fallback draft: type other, titled with the subject, at the received
@@ -1167,7 +1192,9 @@ export function noneBooking(subject, receivedAt) {
  * (1 otherwise); with more than one, the first is returned and its notes say
  * how many there were. flags: the review flags for the draft ([] from markup).
  * marker: the extract log line, exactly as logged (markers only, never content).
- * @returns {Promise<{ method: 'schema'|'model'|'none', booking: object, count: number, flags: object[], marker: string }>}
+ * A template that reads several bookings (Aurigny's legs) counts them the
+ * same way, and also hands them all back as bookings.
+ * @returns {Promise<{ method: 'schema'|'template:aurigny'|'template:booking'|'template:tour'|'model'|'none', booking: object, bookings?: object[], count: number, flags: object[], marker: string }>}
  */
 export async function extractBooking({ subject, html, text, receivedAt } = {}, { ollama = callOllama } = {}) {
   const markup = html ? fromMarkup(String(html)) : null;
@@ -1179,8 +1206,23 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
   }
 
   const emailText = emailTextFor({ html, text });
+  const sender = forwardedSender(emailText);
   let marker;
   let none;
+
+  if (isAurigny({ subject, text: emailText, sender })) {
+    const aurigny = fromAurigny(emailText);
+    if (aurigny.bookings) {
+      const [first] = aurigny.bookings;
+      const count = aurigny.bookings.length;
+      marker = `${LOG} method=template:aurigny type=flight legs=${count}${airportNote(first)} ref=${first.reference ? 'email' : 'none'}`;
+      logger.info(marker);
+      const booking = count > 1 ? { ...first, notes: manyNote(count) } : first;
+      return { method: 'template:aurigny', booking, bookings: aurigny.bookings, count, flags: [], marker };
+    }
+    logger.info(`${LOG} template=aurigny-miss reason=${aurigny.miss}`);
+  }
+
   try {
     const result = fromModelOutput(await ollama(buildPrompt({ subject, text: emailText })), subject, emailText, receivedAt);
     if (result.booking) {
@@ -1198,7 +1240,6 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
   // The plain draft still carries the reference and the sender the email prints (round 7)
   const booking = noneBooking(subject, receivedAt);
   const ref = fixReference(booking, `${subject ?? ''}\n${emailText.slice(0, MAX_EMAIL_CHARS)}`);
-  const sender = forwardedSender(emailText);
   if (sender) booking.provider = clip(sender, 200);
   marker = `${LOG} method=none reason=${none.reason} ref=${ref}${none.tail}`;
   logger[none.level](marker);

@@ -1,0 +1,24 @@
+---------- Forwarded message ---------
+From: Aurigny <noreply@example.com>
+Date: Sat, 2 Jan 2027 at 09:12
+Subject: Your Aurigny booking confirmation
+To: <owner@example.com>
+
+Booking Confirmation Booking Reference: QX7RTA
+Thank you for booking with us, Sam Example.
+Passengers
+MR SAM EXAMPLE
+Your Trip
+GR0123 05 Mar 27
+Guernsey London Gatwick S
+07:10 08:05
+SMART 23Kg Hold Bags
+GR0456 19 Mar 27
+London City Guernsey
+17:40 19:00
+LITE Hand Baggage Only
+Fare Rules & Additional Information
+Changes are allowed up to 2 hours before departure.
+Payment
+Total GBP 123.45
+Flight arrives into Gatwick South Terminal
