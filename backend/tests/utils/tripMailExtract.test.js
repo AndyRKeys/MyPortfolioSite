@@ -2138,3 +2138,81 @@ describe("the email's printed reference is used only when it yields one booking 
     expect(result.marker).toMatch(/ ref=email /);
   });
 });
+
+describe('time-only model legs take their dates from the email (#768)', () => {
+  const text = fixture('flight-legs-timeonly.txt');
+  const RECEIVED = '2026-12-20T10:15:00Z';
+  const extractLog = () => logger.info.mock.calls.flat().filter((l) => String(l).startsWith('[trips/mail] extract')).join('\n');
+  const leg = (number, from, to, start, end) => ({
+    kind: 'flight', start_local: start, end_local: end,
+    details: { flight_number: number, airline: 'Example Airways', departure_airport: from, arrival_airport: to },
+  });
+  const reply = (segments) => ({ bookings: [{ type: 'flight', title: 'Flight', provider: 'Example Airways', reference: 'QZX4TP', segments }] });
+  const run = (r) => extractBookings({ subject: 'Fwd: Your Example Airways itinerary', text, receivedAt: RECEIVED }, { ollama: async () => JSON.stringify(r) });
+  const TIME_ONLY = [
+    leg('XQ 301', 'MAN', 'DOH', '21:05', '07:10'),
+    leg('XQ845', 'DOH', 'SIN', '09:20', '21:40'),        // printed "XQ 845": the space may differ
+    leg('XQ 846', 'SIN', 'DOH', '23:15', '02:35'),
+    leg('XQ 302', 'DOH', 'MAN', '08:00:00', '12:45'),    // seconds are read too
+  ];
+  const dated = (s) => [s.details.flight_number.replace(/\s/g, ''), s.start_date, s.start_time, s.start_tz, s.end_date, s.end_time, s.end_tz];
+  const EXPECTED = [
+    ['XQ301', '2027-01-12', '21:05', 'Europe/London', '2027-01-13', '07:10', 'Asia/Qatar'],    // overnight: the printed next day
+    ['XQ845', '2027-01-13', '09:20', 'Asia/Qatar', '2027-01-13', '21:40', 'Asia/Singapore'],
+    ['XQ846', '2027-01-23', '23:15', 'Asia/Singapore', '2027-01-24', '02:35', 'Asia/Qatar'],
+    ['XQ302', '2027-01-24', '08:00', 'Asia/Qatar', '2027-01-24', '12:45', 'Europe/London'],
+  ];
+
+  it('four time-only legs: one flight booking, four segments dated from their own legs', async () => {
+    const result = await run(reply(TIME_ONLY));
+    expect(result.method).toBe('model');
+    expect(result.bookings).toHaveLength(1);
+    const [{ booking, flags }] = result.bookings;
+    valid(booking);
+    expect(booking.type).toBe('flight');
+    expect(booking.segments.map(dated)).toEqual(EXPECTED);
+    // dates printed with a matching weekday and no year: inferred, nothing to check
+    expect(flags.segments.flat()).not.toContainEqual(expect.objectContaining({ reason: 'date-check' }));
+    expect(result.marker).toMatch(/ dates=parsed year=inferred /);
+    expect(result.marker).toMatch(/ bookings=1 segments=4 time_only_filled=8$/);
+    expect(allLogs()).not.toMatch(/XQ ?\d|QZX4TP|Manchester|Doha|Singapore|12 Jan|2027-01/);
+  });
+
+  it('a printed weekday that does not match its date is flagged date-check, never moved', async () => {
+    const r = await extractBookings({ subject: 'Fwd: x', text: text.replace('Tue 12 Jan', 'Mon 12 Jan'), receivedAt: RECEIVED },
+      { ollama: async () => JSON.stringify(reply([TIME_ONLY[0]])) });
+    const [{ booking, flags }] = r.bookings;
+    expect(booking.segments[0]).toMatchObject({ start_date: '2027-01-12', end_date: '2027-01-13' });
+    expect(flags.segments[0]).toContainEqual({ field: 'start_date', reason: 'date-check' });
+  });
+
+  it('a time-only leg whose flight number the email does not print: refused as before', async () => {
+    const result = await run(reply([leg('XQ 999', 'MAN', 'DOH', '21:05', '07:10')]));
+    expect(result.method).toBe('none');
+    expect(result.marker).toMatch(/reason=model-invalid fields=start_local,end_local .*shape_start=99:99 shape_end=99:99/);
+    expect(result.marker).not.toMatch(/time_only_filled/);
+  });
+
+  it('a time-only leg with no flight number, or one printed twice (no unique leg): refused', async () => {
+    const none = await run(reply([{ ...TIME_ONLY[0], details: { airline: 'Example Airways', departure_airport: 'MAN', arrival_airport: 'DOH' } }]));
+    expect(none.method).toBe('none');
+    const twice = await extractBookings({ subject: 'Fwd: x', text: `Flights: XQ 301\n${text}`, receivedAt: RECEIVED },
+      { ollama: async () => JSON.stringify(reply([TIME_ONLY[0]])) });
+    expect(twice.method).toBe('none');
+    expect(twice.marker).toMatch(/reason=model-invalid fields=start_local/);
+  });
+
+  it('a leg with no printed date: refused', async () => {
+    const r = await extractBookings({ subject: 'Fwd: x', text: text.replace('Tue 12 Jan Airbus A350 Wed 13 Jan', 'Airbus A350'), receivedAt: RECEIVED },
+      { ollama: async () => JSON.stringify(reply([TIME_ONLY[0]])) });
+    expect(r.method).toBe('none');
+  });
+
+  it('a reply with full dates is read exactly as before', async () => {
+    const full = TIME_ONLY.map((s, i) => ({ ...s, start_local: `${EXPECTED[i][1]}T${EXPECTED[i][2]}`, end_local: `${EXPECTED[i][4]}T${EXPECTED[i][5]}` }));
+    const result = await run(reply(full));
+    expect(result.method).toBe('model');
+    expect(result.bookings[0].booking.segments.map(dated)).toEqual(EXPECTED);
+    expect(result.marker).not.toMatch(/time_only_filled|year=inferred|dates=parsed/);
+  });
+});

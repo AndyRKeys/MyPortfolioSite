@@ -19,6 +19,9 @@
  * when a printed weekday doesn't match, when an inferred date is 330 days or
  * more after receipt, or when a printed date is more than 2 days before it.
  * No logging here: the caller logs markers only, never values.
+ *
+ * Also (#768): humanDatesIn, the worded dates in running text (a flight
+ * leg's printed dates), and parseClockTime, a bare clock time with no date.
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -28,7 +31,8 @@ const FAR_DAYS = 330;   // an inferred date this far after receipt may be a wron
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const MONTH = String.raw`(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?`;
 const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
-const WEEKDAY_RE = /^(sun(?:day)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?)\.?,?\s+/;
+const WEEKDAY = String.raw`(sun(?:day)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?)\.?,?\s+`;
+const WEEKDAY_RE = new RegExp(`^${WEEKDAY}`);
 const DAY = String.raw`(\d{1,2})(?:st|nd|rd|th)?`;
 // A year not followed by a time's digits or am/pm (so "30 Jan 18:00" and "30 Jan 10 pm" have no year)
 const YEAR = String.raw`(20\d{2}|\d{2})(?![\d:.]|\s*[ap]\.?m\b)`;
@@ -141,4 +145,34 @@ export function parseHumanDate(value, receivedAt) {
     return { date, time, yearInferred, dateCheck };
   }
   return null;
+}
+
+// A worded date anywhere in running text ("Tue 12 Jan", "12 January 2027",
+// "Jan 12, 2027"): an optional weekday, then a day and a month word, not
+// inside a word or number and not followed by a time's ":"/"." digits.
+// Numeric dates are left out: in running text they can't be told from times.
+const SCAN_RE = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:${WEEKDAY})?(?:${DAY}[\s-]+${MONTH}(?:[\s-]+${YEAR})?|${MONTH}\s+${DAY}(?:,?\s+${YEAR})?)(?![\p{L}\p{N}]|[:.]\d)`, 'giu');
+
+/**
+ * The worded dates in a piece of text, in order, each read by parseHumanDate
+ * (so a missing year is inferred from receivedAt the same way): [{ date,
+ * yearInferred, dateCheck }]. Used for a model's time-only flight leg (#768).
+ */
+export function humanDatesIn(text, receivedAt) {
+  if (typeof text !== 'string') return [];
+  const found = [];
+  for (const m of text.matchAll(SCAN_RE)) {
+    const h = parseHumanDate(m[0], receivedAt);
+    if (h && !h.time) found.push({ date: h.date, yearInferred: h.yearInferred, dateCheck: h.dateCheck });
+  }
+  return found;
+}
+
+const CLOCK_RE = /^(\d{1,2})(?:[:.h](\d{2}))?(?::\d{2})?\s*(am|pm|a\.m\.|p\.m\.)?$/;
+
+/** A bare clock time with no date ('08:40', '8.40 pm', '08:40:00') as 'HH:MM', else null. */
+export function parseClockTime(value) {
+  if (typeof value !== 'string') return null;
+  const m = CLOCK_RE.exec(value.trim().toLowerCase());
+  return m ? timeOf(m[1], m[2], m[3]) : null;
 }

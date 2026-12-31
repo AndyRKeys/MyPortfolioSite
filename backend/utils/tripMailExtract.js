@@ -56,7 +56,7 @@ import {
   airportCodeForAlias, aliasCodesPrinted,
 } from './airports.js';
 import { emailAirportCodes } from './tripMailAirports.js';
-import { parseHumanDate } from './tripMailDates.js';
+import { parseHumanDate, humanDatesIn, parseClockTime } from './tripMailDates.js';
 import { titleFromFields, TITLE_MAX, isBookingSite } from './tripMailTitle.js';
 import { forwardedSender, emailReference, emailFlightNumber, isFlightNumber, cleanFare, airlineCodeFor, senderAsProvider } from './tripMailFields.js';
 import { isAurigny, aurignyLegs, isBookingCom, bookingComStay, tourActivity } from './tripMailTemplates.js';
@@ -332,12 +332,14 @@ function joinBodies(bodies, { type } = {}) {
 // Empty flags for a body: none on the booking, none on each segment
 const noFlags = (body) => ({ booking: [], segments: body.segments.map(() => []) });
 
-// ' bookings=N segments=N' for the extract log line, then ' segment_dropped=N'
-// (the model's segments that failed), ' segments_capped=N' (cut at
-// SEGMENTS_MAX) and ' bookings_capped=N' (cut at BOOKINGS_MAX) when not 0: counts only
-function countNote(bookings, { segmentDropped = 0, capped = 0, bookingsCapped = 0 } = {}) {
+// ' bookings=N segments=N' for the extract log line, then ' time_only_filled=N'
+// (the model's bare clock times given their leg's printed date),
+// ' segment_dropped=N' (the model's segments that failed), ' segments_capped=N'
+// (cut at SEGMENTS_MAX) and ' bookings_capped=N' (cut at BOOKINGS_MAX) when not 0: counts only
+function countNote(bookings, { timeOnlyFilled = 0, segmentDropped = 0, capped = 0, bookingsCapped = 0 } = {}) {
   const segments = bookings.reduce((n, { booking }) => n + booking.segments.length, 0);
-  const extra = `${segmentDropped ? ` segment_dropped=${segmentDropped}` : ''}${capped ? ` segments_capped=${capped}` : ''}`
+  const extra = `${timeOnlyFilled ? ` time_only_filled=${timeOnlyFilled}` : ''}`
+    + `${segmentDropped ? ` segment_dropped=${segmentDropped}` : ''}${capped ? ` segments_capped=${capped}` : ''}`
     + `${bookingsCapped ? ` bookings_capped=${bookingsCapped}` : ''}`;
   return ` bookings=${bookings.length} segments=${segments}${extra}`;
 }
@@ -1079,9 +1081,66 @@ function endBeforeStart(b, zones) {
   return true;
 }
 
+// ── Time-only flight legs (#768)
+//
+// Small models sometimes give a leg's times as bare clock times ('08:40')
+// with no date. The date is then read from the email: the leg runs from its
+// flight number as printed (once only; 'EY 62' or 'EY62') to the next printed
+// number of another leg the model gave or of the same airline (so a reply
+// that lists only some legs never borrows a later leg's dates), else the end.
+// Its worded dates (humanDatesIn, a missing year inferred from receivedAt as
+// for any human-style date) give the start the first and the end the next,
+// else the start's. No flight number, no single printed leg or no date: the
+// value stays, for the schema to refuse. Logged as a count only.
+
+// A printed flight number as a global regex (code, optional space, the digits
+// with any leading zeros; any digits with anyDigits), or null when the value
+// has no flight number's shape
+function printedNumberRe(number, { anyDigits = false } = {}) {
+  const m = typeof number === 'string' ? /^([A-Z0-9]{2})\s?0*(\d{1,4})$/.exec(number.trim().toUpperCase()) : null;
+  const digits = anyDigits ? String.raw`\d{1,4}` : `0*${m?.[2]}`;
+  return m ? new RegExp(`(?<![A-Za-z0-9])${m[1]}[ \\t]?${digits}(?![A-Za-z0-9]|[.:,]\\d)`, 'g') : null;
+}
+
+// The worded dates of one leg in the text, or null when the leg isn't printed exactly once
+function legDates(number, text, legNumbers, receivedAt) {
+  const re = printedNumberRe(number);
+  const hits = re ? [...text.matchAll(re)] : [];
+  if (hits.length !== 1) return null;
+  const from = hits[0].index + hits[0][0].length;
+  const sameAirline = printedNumberRe(number, { anyDigits: true }).exec(text.slice(from));
+  let to = sameAirline ? from + sameAirline.index : text.length;
+  for (const other of legNumbers) {
+    const otherRe = printedNumberRe(other);
+    if (!otherRe || otherRe.source === re.source) continue;
+    for (const m of text.matchAll(otherRe)) if (m.index >= from && m.index < to) to = m.index;
+  }
+  return humanDatesIn(text.slice(from, to), receivedAt);
+}
+
+// A flight's bare clock times given their leg's printed dates, in place:
+// returns { start_local?, end_local? } → { yearInferred, dateCheck } for each one filled
+function fillTimeOnly(b, emailText, receivedAt, legNumbers) {
+  const filled = {};
+  if (b.type !== 'flight' || !isObject(b.details) || !isFlightNumber(b.details.flight_number)) return filled;
+  const times = Object.fromEntries(ENDS.map((end) => [end, parseClockTime(b[`${end}_local`])]));
+  if (!times.start && !times.end) return filled;
+  const dates = legDates(b.details.flight_number, String(emailText ?? '').slice(0, MAX_EMAIL_CHARS), legNumbers, receivedAt);
+  if (!dates?.length) return filled;
+  const picked = { start: dates[0], end: dates[1] ?? dates[0] };
+  for (const end of ENDS) {
+    if (!times[end]) continue;
+    const { date, yearInferred, dateCheck } = picked[end];
+    b[`${end}_local`] = `${date}T${times[end]}`;
+    filled[`${end}_local`] = { yearInferred, dateCheck };
+  }
+  return filled;
+}
+
 // Picked model keys tidied, places read for zones, times normalised and
-// placed in zones, and the title tidied
-function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = null } = {}) {
+// placed in zones, and the title tidied. legNumbers: every flight number the
+// model gave in this email, where a time-only leg's printed leg ends.
+function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = null, legNumbers = [] } = {}) {
   const b = Object.fromEntries(BOOKING_KEYS.filter((k) => value[k] != null).map((k) => [k, value[k]]));
   tidyEmpty(b);
   const read = emailFields(b, subject, emailText);
@@ -1093,18 +1152,21 @@ function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = n
   const offsets = {};
   // Human-style dates read in code: whether any was, whether a year was
   // inferred, and the fields whose printed weekday didn't match (date-check)
-  const dates = { parsed: false, yearInferred: false, check: [] };
+  // timeOnly: how many bare clock times took their leg's printed date
+  const dates = { parsed: false, yearInferred: false, check: [], timeOnly: 0 };
   const noteHuman = (t, field) => {
     if (!t.human) return;
     dates.parsed = true;
     dates.yearInferred ||= t.human.yearInferred;
     if (t.human.dateCheck) dates.check.push(field);
   };
+  const filled = fillTimeOnly(b, emailText, receivedAt, legNumbers);
   for (const end of ENDS) {
     const key = `${end}_local`;
     if (b[key] == null) continue;
     const t = modelTime(b[key], receivedAt);
-    noteHuman(t, key);
+    noteHuman(filled[key] ? { human: filled[key] } : t, key);
+    if (filled[key]) dates.timeOnly += 1;
     const unprintedMidnight = !t.dateOnly && typeof t.local === 'string' && t.local.endsWith('T00:00')
       && !PRINTED_MIDNIGHT_RE.test(`${subject ?? ''}\n${emailText ?? ''}`);
     b[key] = unprintedMidnight ? t.local.slice(0, 10) : t.local;
@@ -1284,16 +1346,20 @@ function fromModelOutput(raw, subject, emailText, receivedAt) {
   let head = null;
   let failed = null;
   let segmentDropped = 0;
+  let timeOnlyFilled = 0;
   let capped = 0;
   const heads = [];
   const listed = modelBookings(value);
+  // every flight number the model gave: where a time-only leg's printed leg ends
+  const legNumbers = listed.flatMap((r) => r.flats).map((f) => (isObject(f.details) ? f.details.flight_number : null)).filter(isFlightNumber);
   const bookingsCapped = Math.max(0, listed.length - BOOKINGS_MAX);
   if (bookingsCapped) logger.debug(`${LOG} capped — source=model bookings_capped=${bookingsCapped}`);
   for (const read of listed.slice(0, BOOKINGS_MAX)) {
     const results = [];
     let dropped = read.dropped;
     for (const flat of read.flats) {
-      const result = fromValue(flat, subject, emailText, receivedAt);
+      const result = fromValue(flat, subject, emailText, receivedAt, { legNumbers });
+      timeOnlyFilled += result.dates?.timeOnly ?? 0;
       if (result.booking) results.push(result);
       else {
         failed ??= result;
@@ -1311,7 +1377,7 @@ function fromModelOutput(raw, subject, emailText, receivedAt) {
     head ??= joined.head;
     capped += joined.capped + read.capped;
   }
-  if (!bookings.length) return { ...(failed ?? { reason: 'model-no-booking' }), segmentDropped, bookingsCapped };
+  if (!bookings.length) return { ...(failed ?? { reason: 'model-no-booking' }), timeOnlyFilled, segmentDropped, bookingsCapped };
   if (bookings.length > 1) {
     bookings.forEach((entry, i) => {
       if (heads[i].read?.ref !== 'email') return;
@@ -1319,7 +1385,7 @@ function fromModelOutput(raw, subject, emailText, receivedAt) {
       heads[i].read.ref = 'none';
     });
   }
-  return { bookings, head, segmentDropped, capped, bookingsCapped };
+  return { bookings, head, timeOnlyFilled, segmentDropped, capped, bookingsCapped };
 }
 
 // A model-shaped value (the model's answer, or a template's fields over it)
