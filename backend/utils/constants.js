@@ -227,6 +227,7 @@ export const JOB_DEV_CERT_MAX_AGE_MS  = 26 * 60 * 60 * 1000; // 26 hours
 export const JOB_LOG_ROTATE_MAX_AGE_MS = 26 * 60 * 60 * 1000; // 26 hours (cron 03:17)
 export const JOB_ROUTINES_MAX_AGE_MS   = 26 * 60 * 60 * 1000; // 26 hours (daily, #552)
 export const JOB_CONTAINERS_MAX_AGE_MS = 15 * 60 * 1000;      // 15 minutes (cron every 5)
+export const JOB_TRIPS_MAIL_MAX_AGE_MS = 20 * 60 * 1000;      // 20 minutes (every 5, #731)
 export const JOB_CERT_WARN_DAYS       = 14;
 
 // Server resources on the Stats page (systemStatus.js): the dashboard warns at
@@ -240,3 +241,25 @@ export const JOB_DAEMON_STALE_MS      = 5 * 60 * 1000;       // 5 minutes
 export const JOB_CLOCK_SKEW_MS        = 60 * 1000;           // a time this far ahead is not trusted
 export const JOB_CERT_PROBE_TIMEOUT_MS = 5 * 1000;
 export const STORAGE_CACHE_MS         = 5 * 60 * 1000;       // 5 minutes
+
+// ── Trips (#731)
+
+// Admin trip and booking routes (routes/trips.js): one budget for reads and writes
+export const TRIPS_RATE_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
+export const TRIPS_RATE_LIMIT     = 300;
+// The Trips mail check (utils/tripMailJob.js): every 5 minutes, reading the
+// messages received in the last 30 days (dev and prod each keep their own log)
+export const TRIPS_MAIL_CRON          = '*/5 * * * *';
+export const TRIPS_MAIL_LOOKBACK_DAYS = 30;
+// Check now (routes/tripsMail.js) runs the check: its own budget, which
+// applies to the admin JWT too. Read again only marks a row (a run starts only
+// when none is going), so it has a looser budget of its own. The Forwarded
+// emails list shows the lookback's rows, newest first, at most this many
+export const TRIPS_MAIL_RUN_RATE_WINDOW_MS    = 60 * 1000; // 1 minute
+export const TRIPS_MAIL_RUN_RATE_LIMIT        = 6;
+export const TRIPS_MAIL_REREAD_RATE_WINDOW_MS = 60 * 1000; // 1 minute
+export const TRIPS_MAIL_REREAD_RATE_LIMIT     = 60;
+export const TRIPS_MAIL_LOG_MAX            = 200;
+// Field limits, shared by the schemas (middleware/validate.js) and the pages
+export const TRIP_TITLE_MAX = 200;
+export const TRIP_NOTES_MAX = 10000;

@@ -118,6 +118,26 @@ describe('other input checks', () => {
     expect(saves[0][1].flat()).toEqual(['push_deploy_results', 'false']);
   });
 
+  it('PUT /push/settings refuses trip lead times out of range, fractional or not numbers', async () => {
+    for (const body of [
+      { tripFlightLeadMin: 4 }, { tripFlightLeadMin: 10081 }, { tripOtherLeadMin: 2.5 }, { tripCheckinLeadMin: '60' },
+      { tripUpcomingDays: 0 }, { tripUpcomingDays: 31 }, { tripUpcomingDays: null }, { tripMail: 'yes' },
+    ]) {
+      expect((await auth(request(app).put('/push/settings')).send(body)).status, JSON.stringify(body)).toBe(400);
+    }
+  });
+
+  it('PUT /push/settings saves trip lead times as their decimal string', async () => {
+    const res = await auth(request(app).put('/push/settings')).send({ tripUpcomingDays: 7, tripFlightLeadMin: 10080, tripBookings: false });
+    expect(res.status).toBe(200);
+    const saves = mockQuery.mock.calls.filter(([sql]) => /INSERT INTO app_settings/.test(sql));
+    expect(saves).toHaveLength(1);
+    const [keys, values] = saves[0][1];
+    expect(Object.fromEntries(keys.map((k, i) => [k, values[i]]))).toEqual({
+      push_trip_upcoming_days: '7', push_trip_flight_lead_min: '10080', push_trip_bookings: 'false',
+    });
+  });
+
   it('PUT /push/settings still takes { loginAlerts } alone (part 2 and E2E I15)', async () => {
     expect((await auth(request(app).put('/push/settings')).send({ loginAlerts: true })).status).toBe(200);
   });

@@ -33,6 +33,13 @@ Schema changes are managed by a lightweight migration runner (`backend/db/migrat
 - `backend/db/migrations/006_sample_data_flag.sql` — `is_sample` on `posts`, `workspace_tasks`, `workspace_notes` and `workspace_tags` (#616). No backfill.
 - `backend/db/migrations/007_workspace_snippets_bookmarks.sql` — Workspace snippets and bookmarks tables, each with `is_sample` from the start (#551).
 - `backend/db/migrations/008_workspace_routines.sql` — Workspace routines table (with `is_sample`), and `routine_id` / `routine_due` on `workspace_tasks` with the unique (`routine_id`, `routine_due`) index (#552).
+- `backend/db/migrations/009_push_subscriptions.sql` — `push_subscriptions`, one row per device with push notifications on (#549).
+- `backend/db/migrations/010_push_reminders.sql` — `notification_sends`, and `reminder_time` on `workspace_tasks` and `workspace_routines` (#549 part 3).
+- `backend/db/migrations/011_trips.sql` — trip tracking tables `trips`, `trip_bookings` and `trip_mail_log`, and the five trip kinds on `notification_sends.kind` (#731).
+- `backend/db/migrations/012_trips_sample.sql` — `trips.is_sample`, so trips join the dev sample data (#616, #731).
+- `backend/db/migrations/013_trips_mail_reread.sql` — Read again (#731, #763): drops the UNIQUE on `trip_bookings.source_message_id` (`trip_bookings_source_message_id_key`, replaced by the plain index `trip_bookings_source_message_id`) and re-adds `trip_mail_log_outcome_check` with `requeued`. Re-runnable; `schema.sql` does the same after its `CREATE TABLE`s, so a database made before 013 converges when it is re-applied.
+- `backend/db/migrations/014_trips_review_flags.sql` — review flags (#731): the nullable `trip_bookings.review_flags` JSONB. Re-runnable; `schema.sql` adds it the same way (`ADD COLUMN IF NOT EXISTS`).
+- `backend/db/migrations/015_trips_mail_web_link.sql` — the link to each forwarded email (#731, #767 pulled into #764): the nullable `trip_mail_log.web_link` TEXT. Re-runnable; `schema.sql` adds it the same way (`ADD COLUMN IF NOT EXISTS`).
 - `backend/db/migrate.js` — migration runner; call `runMigrations(pool)` on startup.
 - `backend/tests/utils/migrate.test.js` — Vitest suite for the runner.
 
@@ -304,6 +311,7 @@ Keys in use:
 | `ai_blog_last_run` | JSON `{ result, at, draftId?, error? }`; result is `saved`, `no-activity`, `off`, `failed` or `settings-unreadable` (#605) | `scheduler.js` |
 | `ai_blog_covered_until` | ISO time the last saved-or-empty run covered activity up to; the next run starts here (#605). A Draft now run (#696) moves it too | `scheduler.js` |
 | `workspace_routines_last_run` | JSON `{ result, trigger, at, checked?, due?, created?, error? }`; result `ok` or `failed`, trigger `schedule` or `boot` (#552) | `utils/routinesJob.js` |
+| `trips_mail_last_run` | JSON `{ at, result, counts: { checked, imported, rejected, unreadable, duplicate } }`; result `ok`, `failed` or `not-configured`. Each Trips mail check run, for the Stats Trips mail row (#731) | `utils/tripMailJob.js` |
 | `security_alerts_last_send` | JSON `{ result, channel, event, at, webhookError?, reason?, error? }`; result `sent` or `failed`, channel `webhook`, `email` or `null`. The last login alert's outcome, for the Stats Security row (#684) | `utils/securityAlerts.js` |
 | `push_login_alerts` | `true` / `false`: login alerts on push (#549). Push only; the webhook and email are not affected. Unsaved: on in prod, off on dev | `PUT /api/push/settings` |
 | `push_morning_summary` | `true` / `false`: the morning summary push (#549 part 3). Unsaved: on in prod, off on dev | `PUT /api/push/settings` |
@@ -312,6 +320,15 @@ Keys in use:
 | `push_event_routine_task` | `true` / `false`: "routine added a task", held until the summary time. Unsaved: off | `PUT /api/push/settings` |
 | `push_event_task_overdue` | `true` / `false`: "task now overdue", held until the summary time. Unsaved: off | `PUT /api/push/settings` |
 | `push_deploy_results` | `true` / `false`: one push per deploy (complete, failed or rolled back). Unsaved: on in prod **and on dev** (owner decision; `DEPLOY_RESULTS_ON_DEV` in `utils/pushSettings.js`) | `PUT /api/push/settings` |
+| `push_trip_bookings` | `true` / `false`: a push before each confirmed booking starts (#731). Unsaved: on in prod, off on dev | `PUT /api/push/settings` |
+| `push_trip_checkin` | `true` / `false`: "check-in open" for each confirmed flight. Unsaved: on in prod, off on dev | `PUT /api/push/settings` |
+| `push_trip_upcoming` | `true` / `false`: "trip in N days", at the summary time. Unsaved: on in prod, off on dev | `PUT /api/push/settings` |
+| `push_trip_mail` | `true` / `false`: a booking email became a draft, or was rejected. Unsaved: on in prod, off on dev | `PUT /api/push/settings` |
+| `push_trip_summary` | `true` / `false`: trip lines in the morning summary. Unsaved: on in prod, off on dev | `PUT /api/push/settings` |
+| `push_trip_flight_lead_min` | Whole minutes, 5–10080: the booking reminder before a flight. Unsaved or invalid: `180` (Settings shows hours) | `PUT /api/push/settings` |
+| `push_trip_other_lead_min` | Whole minutes, 5–10080: the booking reminder before any other booking. Unsaved or invalid: `60` | `PUT /api/push/settings` |
+| `push_trip_checkin_lead_min` | Whole minutes, 5–10080: check-in reminder before a flight with no check-in time of its own. Unsaved or invalid: `1440` (Settings shows hours) | `PUT /api/push/settings` |
+| `push_trip_upcoming_days` | Whole days, 1–30: how long before a trip "trip in N days" goes. Unsaved or invalid: `3` | `PUT /api/push/settings` |
 
 Until `ai_blog_schedule_enabled` / `ai_blog_schedule_time` are saved, the nightly drafts follow `AI_BLOG_SCHEDULE` from `.env`.
 
@@ -433,14 +450,76 @@ One row per push reminder, summary or event (#549 part 3, migration `010`). It m
 | Column | Type | Notes |
 |--------|------|-------|
 | `id` | `UUID PK` | |
-| `kind` | `TEXT NOT NULL` | `task-reminder`, `morning-summary`, `routine-task` (a routine made a task) or `task-overdue` (CHECK) |
-| `item_id` | `UUID` | The task. `NULL` for the summary. No foreign key: a task can be deleted after its send |
-| `for_date` | `DATE NOT NULL` | The UK day the send belongs to (for `routine-task`, the day the event was queued) |
+| `kind` | `TEXT NOT NULL` | `task-reminder`, `morning-summary`, `routine-task` (a routine made a task) or `task-overdue`; since #731 (migration `011`) also `trip-booking`, `trip-checkin`, `trip-upcoming`, `trip-mail` and `trip-summary` (CHECK `notification_sends_kind_check`) |
+| `item_id` | `UUID` | The task; for `trip-booking` and `trip-checkin` the booking, for `trip-upcoming` the trip, for `trip-mail` the `trip_mail_log` row. `NULL` for the summary and `trip-summary`. No foreign key: an item can be deleted after its send |
+| `for_date` | `DATE NOT NULL` | The local day the send belongs to, in the zone the owner is in (Europe/London unless a trip is in progress, #731; RUNBOOK §16); for `routine-task`, the day the event was queued; for `trip-booking` and `trip-checkin`, the UTC date of the reminder's moment, so a booking moved to another day is reminded again |
 | `state` | `TEXT NOT NULL` | `queued` (an event waiting for the summary time), `claimed` (being sent, or cut off by a crash: never retried), `sent`, `failed` (no device took it: re-claimed on a later tick, 3 attempts in all) or `skipped` (switched off, empty, or no devices: final) |
 | `attempts` | `INT NOT NULL DEFAULT 0` | Claims so far |
 | `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
 
 Constraint `notification_sends_once`: `UNIQUE NULLS NOT DISTINCT (kind, item_id, for_date)` (PostgreSQL 15+), so the summary's `NULL` item is still one per day. Index on (`kind`, `state`).
+
+---
+
+### `trips`
+
+A trip in the admin Trips area (#731, migration `011`). Admin only: never in `/api/search` or on a public page.
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | `UUID PK` | |
+| `name` | `TEXT NOT NULL` | |
+| `start_date` / `end_date` | `DATE NOT NULL` | CHECK `end_date >= start_date` (a one-day trip has both the same) |
+| `note` | `TEXT` | |
+| `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+| `is_sample` | `BOOLEAN NOT NULL DEFAULT false` | Dev sample data (#616, migration `012`); a sample trip's bookings go with it (`ON DELETE CASCADE`), so bookings have no flag |
+
+---
+
+### `trip_bookings`
+
+A flight, transport, stay, car, activity or other booking (#731, migration `011`). Times are the local wall-clock time plus the IANA zone where they happen, so a 09:30 flight from Lisbon stays 09:30 wherever the viewer is; `start_local AT TIME ZONE start_tz` gives the instant (reminders use this).
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | `UUID PK` | |
+| `trip_id` | `UUID FK → trips(id)` | `ON DELETE CASCADE`. `NULL` for an unfiled draft |
+| `type` | `TEXT NOT NULL` | `flight`, `transport`, `stay`, `car`, `activity` or `other` (CHECK) |
+| `status` | `TEXT NOT NULL DEFAULT 'confirmed'` | `confirmed` or `draft` (CHECK); email imports start as `draft` |
+| `title` | `TEXT NOT NULL` | |
+| `provider` / `reference` | `TEXT` | Airline, hotel etc., and the booking reference. Never logged or audited |
+| `start_local` / `start_tz` | `TIMESTAMP NOT NULL` / `TEXT NOT NULL` | Local start time (no zone) and its IANA zone, e.g. `Europe/London` |
+| `end_local` / `end_tz` | `TIMESTAMP` / `TEXT` | Optional; CHECK both set or both `NULL` |
+| `start_place_name`, `start_address`, `start_lat`, `start_lng` | `TEXT`, `TEXT`, `DOUBLE PRECISION`, `DOUBLE PRECISION` | Where it starts. Addresses are never logged |
+| `end_place_name`, `end_address`, `end_lat`, `end_lng` | as above | Where it ends (flights, transport, car drop-off) |
+| `notes` | `TEXT` | |
+| `details` | `JSONB NOT NULL DEFAULT '{}'` | Type-specific fields, checked by the API per type: flight `airline`, `flight_number`, `seat`, `terminal`, `checkin_opens` (local time in the start zone), `departure_airport` and `arrival_airport` (IATA codes, three upper-case letters; looked up in the airport table, `backend/data/airports.json`, whose places have addresses like `City, CC`, the ISO country code, or just `CC` with no city), `fare` (the fare type or cabin, such as "Economy Smart", up to 60 characters; PR #764); stay `room_type`; car `pickup_instructions`. A new key needs no migration |
+| `source` | `TEXT NOT NULL DEFAULT 'manual'` | `manual` or `email` (CHECK) |
+| `source_message_id` | `TEXT` | The email's Message-ID for an imported booking. `NULL` for manual bookings. Not unique since migration 013: Read again adds a new draft beside the first, so one email can be the source of several. The mail check's "already imported" lookup uses it (indexed) |
+| `review_flags` | `JSONB` | Migration 014. The values read from a forwarded email that the owner should check, each on its field: an array of `{ "field", "reason" }`, e.g. `{ "field": "start_tz", "reason": "zone-fallback" }`. `NULL` (or `[]`) means nothing to check; reads return `[]`. Fields: `title`, `provider`, `reference`, `notes`, `start_local`, `end_local`, `start_tz`, `end_tz`, `start_place`, `end_place`, `details.<key>` (a key of the booking's type only). Reasons: `zone-fallback`, `zone-country`, `zone-model`, `zone-offset`, `time-assumed`, `time-unknown`, `date-check`, `title-subject`, `title-default`, `code-unprinted`, `code-mismatch`, `code-from-city`, `flightno-email`, `dropped` (RUNBOOK §16). Set only by the mail check for `source = 'email'` drafts, checked by `ReviewFlagsSchema` (known fields and reasons, at most 40, each field and reason once). A request can only clear flags: a PATCH that changes a field's value clears that field's (a new type clears the detail flags it has no box for), `clear_flags` clears named fields (`["*"]` all), and accepting clears all |
+| `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+
+Indexes on `trip_id`, `status` and `source_message_id`.
+
+---
+
+### `trip_mail_log`
+
+One row per forwarded booking email the mail check (`backend/utils/tripMailJob.js`) has read (#731, migration `011`): what happened to it, so a missing import can be diagnosed. Each server keeps its own, so dev and prod each import a message once, and a message in it is never read again unless **Read again** (Trips page → Forwarded emails, `routes/tripsMail.js`) marks its row `requeued`: the next check reads it once more, adds a new draft and updates the same row (one row per email). A draft and its row are written in one transaction. Kept 90 days by the hourly `[retention]` job (`backend/utils/dataRetention.js`). No subject, body or full sender is stored.
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | `UUID PK` | Also the `item_id` of its `trip-mail` push in `notification_sends` |
+| `message_id` | `TEXT NOT NULL UNIQUE` | The email's Message-ID |
+| `received_at` | `TIMESTAMPTZ` | When the mailbox received it |
+| `outcome` | `TEXT NOT NULL` | `imported`, `rejected`, `unreadable`, `duplicate` or `requeued` (CHECK `trip_mail_log_outcome_check`; `requeued` since migration 013: waiting to be read again, `booking_id` cleared) |
+| `reason` | `TEXT` | Why: `not-owner` or `auth-failed` for `rejected`, `insert-refused` for an `unreadable` draft the database refused as read (kept as an `other` draft), `already-imported` for a `duplicate` of a message imported before (its log row deleted by hand while its booking was still held) |
+| `sender_masked` | `TEXT` | The sender with most of the address masked, at most 120 characters |
+| `booking_id` | `UUID FK → trip_bookings(id)` | The draft made (`imported`, `unreadable`) or the booking it duplicates (`duplicate`); `NULL` while `requeued` (the old draft is kept, just no longer pointed to). `ON DELETE SET NULL`: the log row outlives its booking |
+| `web_link` | `TEXT` | Migration 015. The email's link in Outlook on the web (Graph's `webLink`), for **Open email ↗** in Forwarded emails. Kept only when it is Outlook's own: https, host exactly `outlook.live.com`, `outlook.office.com`, `outlook.office365.com` or `outlook.office365.us`, no user or port, at most 2,048 characters (`utils/tripMailLink.js`); anything else is `NULL`, as are rows read before 015. Set on every outcome when the row is written, and again on a re-read (so Read again fills it in for an older row). Never logged, audited or pushed |
+| `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
+
+Index on `created_at` (for the 90-day clean-up).
 
 ---
 
@@ -459,7 +538,7 @@ Tags shared by every Workspace app. A unique index on `lower(name)` makes "Serve
 
 ### Sample data flag (`is_sample`)
 
-Marks the dev sample data (#616), so **Remove sample data** on the dev Deploy page deletes exactly what seeding added. On `posts` (blog, travel and AI blog), `workspace_tasks`, `workspace_notes`, `workspace_snippets`, `workspace_bookmarks`, `workspace_routines` and `workspace_tags`.
+Marks the dev sample data (#616), so **Remove sample data** on the dev Deploy page deletes exactly what seeding added. On `posts` (blog, travel and AI blog), `workspace_tasks`, `workspace_notes`, `workspace_snippets`, `workspace_bookmarks`, `workspace_routines`, `workspace_tags` and `trips` (migration `012`; a trip's bookings are removed with it).
 
 - **Only the seeding code sets it:** `backend/utils/devSeed.js`, which saves each item from the sample list (`backend/scripts/seed-data.js`) with the route's own insert function and `{ isSample: true }`. No create or update schema in `middleware/validate.js` has the field, so the normal API can't set or clear it.
 - **Remove** deletes `WHERE is_sample` (and those items' tag links), so your own items stay, even one with a sample's title. A sample tag is deleted only once no other item uses it.

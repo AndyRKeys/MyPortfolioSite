@@ -145,7 +145,8 @@ backend/
 │   └── deployReportPush.js ← The deploy result push (#549), run by scripts/send-deploy-push.js after the deploy email
 ├── tests/                  ← Vitest suite and Playwright specs (tests/e2e/)
 ├── package.json            ← Dependencies and scripts
-└── Dockerfile              ← Docker image definition
+├── Dockerfile              ← Docker image definition
+└── .dockerignore           ← Keeps host node_modules, .env files, test output out of the image (#752)
 ```
 
 ### Frontend structure

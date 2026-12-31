@@ -12,7 +12,15 @@
  *                 copy, search, filter and delete a Workspace snippet; add,
  *                 open, search and delete a Workspace bookmark; add a
  *                 Workspace routine, run it now, tick its task (the routine
- *                 moves on), pause, resume and delete it.
+ *                 moves on), pause, resume and delete it; add a trip with a
+ *                 flight across zones and a stay, edit a booking, check the
+ *                 timeline and map, and delete the trip; Settings shows
+ *                 the trip push settings and saves a lead time (I20); on
+ *                 dev, one Trips mail check with the test mail source files
+ *                 an emailed draft, which is then accepted (I20 j), and an
+ *                 unfiled one, opened with Check, its review flag shown and
+ *                 cleared with Looks right (the badge goes on Cancel), and fixed (I20 k); the
+ *                 Forwarded emails log, Read again and Check now (I20 l).
  *
  * Auth: mints a short-lived admin JWT from JWT_SECRET and injects it into
  * localStorage.adminToken — no passkey ceremony needed. This is a listed
@@ -73,6 +81,12 @@ const TEST_BOOKMARK_URL = 'https://example.com/e2e-bookmark';
 const TEST_ROUTINE = `${TEST_PREFIX} Workspace routine`;
 const TEST_REMINDER_TASK = `${TEST_PREFIX} Reminder task`;
 const TEST_REMINDER_ROUTINE = `${TEST_PREFIX} Reminder routine`;
+
+// Trips (#731): every trip this suite (or test-admin-e2e-csp.js) makes is named
+// "E2E trip …", and only those are ever cleaned up, never the owner's trips
+const TEST_TRIP_PREFIX = 'E2E trip ';
+const TEST_TRIP = `${TEST_TRIP_PREFIX}I20`;
+const TEST_TRIP_HOSTILE = '<img src=x onerror=window.__i20=1>';
 
 // No userId: audit_log.user_id must match a real user, so audit rows record
 // `sub` as the actor instead, and the Activity page names it (#683)
@@ -187,15 +201,16 @@ async function deleteTestData(browser) {
   const authHeaders = { Authorization: `Bearer ${testToken}`, 'Content-Type': 'application/json' };
 
   const isTestItem = label => label?.startsWith(TEST_PREFIX);
-  const checkAndDelete = async (listUrl, deleteBase, matches = isTestItem) => {
+  // pick: the array of items in the list's answer, for lists that answer an object
+  const checkAndDelete = async (listUrl, deleteBase, matches = isTestItem, pick = data => data) => {
     try {
-      const items = await cleanupPage.evaluate(async (url, headers) => {
+      const items = pick(await cleanupPage.evaluate(async (url, headers) => {
         try {
           const r = await fetch(url, { headers });
           return r.ok ? r.json() : [];
         } catch { return []; }
-      }, listUrl, authHeaders);
-      for (const item of (items || [])) {
+      }, listUrl, authHeaders));
+      for (const item of (Array.isArray(items) ? items : [])) {
         const label = item.title ?? item.name;
         if (matches(label)) {
           await cleanupPage.evaluate(async (url, headers) => {
@@ -215,6 +230,9 @@ async function deleteTestData(browser) {
   await checkAndDelete(`${baseUrl}/api/workspace/bookmarks`, `${baseUrl}/api/workspace/bookmarks`);
   await checkAndDelete(`${baseUrl}/api/workspace/routines`, `${baseUrl}/api/workspace/routines`);
   await checkAndDelete(`${baseUrl}/api/workspace/tags`, `${baseUrl}/api/workspace/tags`);
+  // GET /api/trips answers { trips, drafts }; a trip's bookings go with it
+  await checkAndDelete(`${baseUrl}/api/trips`, `${baseUrl}/api/trips`,
+    label => label?.startsWith(TEST_TRIP_PREFIX), data => data?.trips);
   await cleanupPage.close();
 }
 
@@ -496,12 +514,12 @@ try {
   smoke('No unhandled JS exceptions on page load', pageErrors.length === 0, pageErrors.join('; '));
   const pageErrorsAtLoad = pageErrors.length; // snapshot — S-final only reports new errors from interactions
 
-  // S3: admin sub-nav present, correct item count, and Dashboard is active (#378, +Activity #155, +AI Blog)
+  // S3: admin sub-nav present, correct item count, and Dashboard is active (#378, +Activity #155, +AI Blog, +Trips #731)
   const subnavExists = await page.$('.admin-subnav') !== null;
   smoke('Admin sub-nav present', subnavExists, '.admin-subnav not found');
   if (subnavExists) {
     const subnavCount = await page.$$eval('.admin-subnav-item', els => els.length);
-    smoke('Admin sub-nav has 11 items', subnavCount === 11, `found ${subnavCount}`);
+    smoke('Admin sub-nav has 12 items', subnavCount === 12, `found ${subnavCount}`);
     const subnavLabels = await page.$$eval('.admin-subnav-item .admin-subnav-label', els => els.map(e => e.textContent.trim()));
     smoke('Admin sub-nav includes Activity', subnavLabels.includes('Activity'), `labels: ${subnavLabels.join(', ')}`);
     smoke('Admin sub-nav includes AI Lab', subnavLabels.includes('AI Lab'), `labels: ${subnavLabels.join(', ')}`);
@@ -510,12 +528,12 @@ try {
     smoke('Dashboard active in sub-nav', activeLabel.includes('Dashboard'), `active item: "${activeLabel}"`);
   }
 
-  // S4: all 10 dashboard navigation cards present (#378, +Activity #155, +AI Dev Blog #106, +Workspace #548)
+  // S4: all 11 dashboard navigation cards present (#378, +Activity #155, +AI Dev Blog #106, +Workspace #548, +Trips #731)
   const cardCount = await page.$$eval('.admin-dashboard-card', els => els.length).catch(() => 0);
-  smoke('Dashboard has 10 navigation cards', cardCount === 10, `found ${cardCount}`);
+  smoke('Dashboard has 11 navigation cards', cardCount === 11, `found ${cardCount}`);
 
   // S4a: a short last row of cards is centred, not left-aligned (#680). At this
-  // 800px viewport the 10 cards sit three per row, so the 10th is alone.
+  // 800px viewport the 11 cards sit three per row, so the last row has two.
   const lastRow = await page.$eval('.admin-dashboard-grid', (grid) => {
     const g = grid.getBoundingClientRect();
     const cards = [...grid.querySelectorAll('.admin-dashboard-card')].map((c) => c.getBoundingClientRect());
@@ -543,7 +561,7 @@ try {
   const subnavHiddenOnMobile = await page.$eval('.admin-subnav', el => getComputedStyle(el).display === 'none');
   smoke('Admin page — section bar hidden on mobile', subnavHiddenOnMobile, '.admin-subnav is still visible at a mobile viewport');
   const mobileMenuLabels = await page.$$eval('ul.nav li', els => els.map(el => el.textContent.trim()));
-  const hasAllSections = ['Dashboard', 'Workspace', 'Posts', 'AI Blog', 'Deploy', 'Media', 'Activity', 'Stats', 'Settings']
+  const hasAllSections = ['Dashboard', 'Workspace', 'Trips', 'Posts', 'AI Blog', 'Deploy', 'Media', 'Activity', 'Stats', 'Settings']
     .every(label => mobileMenuLabels.some(text => text.includes(label)));
   smoke('Admin page — mobile menu includes every admin section', hasAllSections, `menu items: ${mobileMenuLabels.join(', ')}`);
   await page.setViewport({ width: 800, height: 600 });
@@ -589,7 +607,7 @@ try {
   const mediaPageErrors = consoleErrors.filter(e => !e.includes('zlib'));
   smoke('CV history — no JS console errors on media page', mediaPageErrors.length === 0, mediaPageErrors.join('; '));
 
-  // S10: Workspace pages load without errors (#548)
+  // S10: Workspace and Trips pages load without errors (#548, #731)
   for (const [name, path, selector] of [
     ['Workspace page', '/admin/workspace/', '#tag-list'],
     ['Tasks page', '/admin/workspace/tasks.html', '#new-task-title'],
@@ -597,6 +615,9 @@ try {
     ['Snippets page', '/admin/workspace/snippets.html', '#snippet-search'],
     ['Bookmarks page', '/admin/workspace/bookmarks.html', '#bookmark-search'],
     ['Routines page', '/admin/workspace/routines.html', '#routine-search'],
+    // Trips (#731): a trip with no ?id says so instead of loading one
+    ['Trips page', '/admin/trips.html', '#new-trip'],
+    ['Trip page', '/admin/trip.html', '#trip-timeline'],
   ]) {
     consoleErrors.length = 0;
     await page.goto(`${baseUrl}${path}`, { waitUntil: 'networkidle0', timeout: 20000 });
@@ -1074,13 +1095,13 @@ try {
 
       seedStatusReply = {
         env: 'dev',
-        sample: { blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, tags: 4, total: 46 },
+        sample: { blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, tags: 4, trips: 2, trip_bookings: 11, total: 48 },
         older_copies: { blog: 2, travel: 0, task: 0, note: 0, total: 2 },
       };
       await page.goto(`${baseUrl}/admin/deploy.html`, { waitUntil: 'networkidle0', timeout: 20000 });
       await page.waitForSelector('#sample-data-section:not(.hidden)', { timeout: 8000 });
       const counts = await page.$eval('#sample-data-counts', el => el.textContent);
-      interact('Sample data — shows what is there now', counts.includes('18 posts, 8 travel memories, 14 tasks and 6 notes'), counts);
+      interact('Sample data — shows what is there now', counts.includes('18 posts, 8 travel memories, 14 tasks, 6 notes and 2 trips with 11 bookings'), counts);
 
       const readMessage = async () => {
         await page.waitForFunction(() => /^(Added|Removed|Could not)/.test(document.getElementById('sample-data-message')?.textContent || ''), { timeout: 8000 });
@@ -1094,10 +1115,10 @@ try {
 
       await page.$eval('#sample-data-message', el => { el.textContent = ''; });
       seedRequests.length = 0;
-      seedReply = { status: 200, contentType: 'application/json', body: JSON.stringify({ removed: { blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, tags: 4, total: 46 } }) };
+      seedReply = { status: 200, contentType: 'application/json', body: JSON.stringify({ removed: { blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, tags: 4, trips: 2, trip_bookings: 11, total: 48 } }) };
       await page.click('#sample-remove-btn');
       msg = await readMessage();
-      interact('Sample data — Remove confirms with the counts first', lastDialog.startsWith('Remove 18 posts, 8 travel memories, 14 tasks and 6 notes?'), lastDialog);
+      interact('Sample data — Remove confirms with the counts first', lastDialog.startsWith('Remove 18 posts, 8 travel memories, 14 tasks, 6 notes and 2 trips with 11 bookings?'), lastDialog);
       interact('Sample data — Remove sends DELETE and says what went', seedRequests[0]?.method === 'DELETE' && seedRequests[0]?.path === '/api/dev/seed' && msg.startsWith('Removed 18 posts') && msg.includes('4 unused sample tags'), JSON.stringify({ msg, seedRequests }));
 
       const ID1 = '11111111-2222-4333-8444-555555555555';
@@ -1200,7 +1221,7 @@ try {
     const realSystem = await page.$eval('#system-cpu', n => n.textContent);
     interact('Server card (real) — CPU, memory meter and the rest fill from /api/stats/system', /cores/.test(realSystem), realSystem);
     const realRows = await page.$$eval('#jobs-table tr[data-job]', rows => rows.map(r => r.dataset.job));
-    interact('Scheduled jobs (real) — every job has a row', ['backup', 'ai-drafts', 'routines', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'security', 'settings'].every(id => realRows.includes(id)), JSON.stringify(realRows));
+    interact('Scheduled jobs (real) — every job has a row', ['backup', 'ai-drafts', 'routines', 'trips-mail', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'security', 'settings'].every(id => realRows.includes(id)), JSON.stringify(realRows));
     const realSecurity = await page.$eval('#jobs-table tr[data-job="security"]', tr => tr.textContent).catch(() => '');
     interact('Security row (real, #684) — shows the 24-hour counts', /Last 24 h: \d+ failed, \d+ blocked, \d+ rate limited/.test(realSecurity), realSecurity);
 
@@ -1208,6 +1229,7 @@ try {
       jobRow('backup', 'Prod backup', 'fail', 'failed', { failedParts: 'db', note: 'Covers prod only' }, new Date().toISOString()),
       jobRow('ai-drafts', 'AI blog drafts', 'off', 'off'),
       jobRow('routines', 'Workspace routines', 'ok', 'ok', { time: '00:05', source: 'default', created: 2, checked: 5 }, new Date().toISOString()),
+      jobRow('trips-mail', 'Trips mail', 'fail', 'stale-mail', { checked: 3, imported: 1, rejected: 1, unreadable: 0, duplicate: 1 }, new Date().toISOString()),
       jobRow('tls-cert', '<img src=x onerror=alert(1)>', 'ok', 'ok', { daysLeft: 74 }),
       jobRow('deploy-daemon', 'Deploy daemon', 'ok', 'ok', { heartbeatAgeSeconds: 8, queued: 0, oldestQueuedSeconds: null }),
       jobRow('containers', 'Containers', 'fail', 'containers-down', { total: 7, running: 6, problems: 'ollama:exited' }, new Date().toISOString()),
@@ -1246,6 +1268,9 @@ try {
     interact('Scheduled jobs — Workspace routines shows OK, what the last run did and its time (#552)',
       rows.routines?.badge === 'OK' && /2 tasks created/.test(rows.routines.text) && /5 active routines checked/.test(rows.routines.text)
         && /Daily at 00:05 UK/.test(rows.routines.text), JSON.stringify(rows.routines));
+    interact('Scheduled jobs — Trips mail stale shows Failed, over 20 minutes, with its counts (#731)',
+      rows['trips-mail']?.badge === 'Failed' && /Last run over 20 minutes ago/.test(rows['trips-mail'].text)
+        && /3 new: 1 imported, 0 unreadable, 1 duplicate, 1 rejected/.test(rows['trips-mail'].text), JSON.stringify(rows['trips-mail']));
     const imgs = await page.$$eval('#jobs-card img', els => els.length);
     smoke('Scheduled jobs — a hostile label renders as text (no <img> in the card)', imgs === 0 && /<img src=x/.test(rows['tls-cert']?.text || ''));
     const storage = await page.evaluate(() => ({
@@ -3082,6 +3107,645 @@ try {
         if (ids.routine) await api('DELETE', `/api/workspace/routines/${ids.routine}`);
       } catch {}
       await remPage.close().catch(() => {});
+    }
+  }
+
+  // ── I20 (#731): a trip, bookings across zones, the map, and delete ────────
+  // Its own page in the logged-in default context. Map tiles and Nominatim are
+  // answered here (a blank tile, fixed places), so the block never depends on
+  // or sends anything to OpenStreetMap. The trip is in 2099 and the site's trip
+  // reminders only ever go to confirmed bookings near now, so nothing is pushed.
+  // Its trip is named "E2E trip I20"; `finally` and the suite's cleanup delete it.
+  // (h) saves one real setting, the flight lead time, on dev only, and puts it
+  // back in `finally`; on prod that save is answered here, as I18 (e) does.
+  console.log('\n🧳 I20 — Trips');
+  {
+    const tripPage = await browser.newPage();
+    const tripErrors = [];
+    const dialogs = [];
+    const placeQueries = [];
+    const bookingPatches = [];
+    const settingsPuts = [];   // (h): settings PUTs from the page
+    let siteEnv = null;
+    let realFlightLead = null;
+    let changedLead = false;
+    let tripId = null;
+    // A 1×1 transparent PNG
+    const BLANK_TILE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
+    const PLACES = {
+      'Heathrow Airport, London': { display_name: 'Heathrow Airport, London, England', lat: '51.4700', lon: '-0.4543' },
+      'JFK Airport, New York': { display_name: 'John F. Kennedy International Airport, New York, United States', lat: '40.6413', lon: '-73.7781' },
+      'E2E Hotel, London': { display_name: 'E2E Hotel, Bath Road, London, England', lat: '51.4810', lon: '-0.4460' },
+    };
+    const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' };
+    const STAY = 'Stay before the flight';
+    const FLIGHT = 'Flight to New York';
+    const api = (method, path, body) => tripPage.evaluate(async ({ method, path, body, token }) => {
+      const res = await fetch(path, {
+        method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      let json = null;
+      try { json = await res.json(); } catch {}
+      return { status: res.status, json };
+    }, { method, path, body, token: testToken });
+    // Sets a form control the way typing would, so the form's listeners run
+    const setField = (scope, name, value) => tripPage.$eval(`${scope} [name="${name}"]`, (input, v) => {
+      input.value = v;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }, value);
+    // Looks the place up through the (answered) Nominatim search and picks the first match
+    const findPlace = async (scope, which, address) => {
+      await setField(scope, `${which}_address`, address);
+      await tripPage.click(`${scope} [data-place="${which}"] .trip-place-find`);
+      await tripPage.waitForSelector(`${scope} [data-place="${which}"] .trip-place-result`, { timeout: 8000 });
+      await tripPage.click(`${scope} [data-place="${which}"] .trip-place-result`);
+      await tripPage.waitForFunction((sel) => document.querySelector(sel)?.textContent.startsWith('On the map at'),
+        { timeout: 5000 }, `${scope} [data-place="${which}"] .trip-point`);
+    };
+    const timelineHas = (title, present = true) => tripPage.waitForFunction(
+      (t, want) => [...document.querySelectorAll('#trip-timeline .trip-booking-title')].some(el => el.textContent === t) === want,
+      { timeout: 10000 }, title, present,
+    );
+    // Opens Add booking, fills it with fill(scope) and saves; returns the saved booking
+    const addBooking = async (fill) => {
+      await tripPage.click('#add-booking');
+      await tripPage.waitForSelector('#new-booking-area .trip-editor form', { timeout: 5000 });
+      await fill('#new-booking-area');
+      const created = tripPage.waitForResponse((r) => r.request().method() === 'POST' && /\/api\/trips\/[^/]+\/bookings$/.test(new URL(r.url()).pathname), { timeout: 10000 });
+      await tripPage.click('#new-booking-area button[type=submit]');
+      const res = await created;
+      if (res.status() !== 201) throw new Error(`add booking failed: HTTP ${res.status()} ${await res.text()}`);
+      const booking = await res.json();
+      await timelineHas(booking.title);
+      return booking;
+    };
+    try {
+      await tripPage.setRequestInterception(true);
+      tripPage.on('request', (req) => {
+        const url = new URL(req.url());
+        if (url.pathname === '/api/debug/errors') return req.respond({ status: 204, body: '' });
+        if (url.hostname.endsWith('.tile.openstreetmap.org')) return req.respond({ status: 200, contentType: 'image/png', body: BLANK_TILE });
+        if (url.hostname === 'nominatim.openstreetmap.org') {
+          if (req.method() === 'OPTIONS') return req.respond({ status: 204, headers: CORS, body: '' });
+          const q = url.searchParams.get('q') || '';
+          placeQueries.push(q);
+          return req.respond({ status: 200, contentType: 'application/json', headers: CORS, body: JSON.stringify(PLACES[q] ? [PLACES[q]] : []) });
+        }
+        if (req.method() === 'PATCH' && url.pathname.startsWith('/api/trips/bookings/')) bookingPatches.push(req.postData() || '');
+        if (req.method() === 'PUT' && url.pathname === '/api/push/settings') {
+          const body = req.postData() || '{}';
+          settingsPuts.push(body);
+          if (siteEnv === 'prod') return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...JSON.parse(body), source: 'db' }) });
+        }
+        req.continue();
+      });
+      tripPage.on('console', (msg) => { if (msg.type() === 'error') tripErrors.push(msg.text()); });
+      tripPage.on('pageerror', (err) => tripErrors.push(err.message));
+      tripPage.on('dialog', async (d) => { dialogs.push(d.message()); await d.accept(); });
+
+      // (a) A new trip from the Trips page opens its own page
+      await tripPage.goto(`${baseUrl}/admin/trips.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await tripPage.evaluate(() => { document.getElementById('new-trip-more').open = true; });
+      await tripPage.type('#new-trip-fields input[type=text]', TEST_TRIP);
+      await tripPage.evaluate(() => {
+        const [start, end] = document.querySelectorAll('#new-trip-fields input[type=date]');
+        start.value = '2099-03-13';
+        end.value = '2099-03-20';
+      });
+      await Promise.all([
+        tripPage.waitForNavigation({ waitUntil: 'networkidle0', timeout: 20000 }),
+        tripPage.click('#new-trip button[type=submit]'),
+      ]);
+      tripId = new URL(tripPage.url()).searchParams.get('id');
+      await waitForText(tripPage, '#trip-name', TEST_TRIP);
+      const dates = await tripPage.$eval('#trip-dates', el => el.textContent);
+      interact('Trips I20 (a) — a new trip opens its own page with its dates',
+        new URL(tripPage.url()).pathname === '/admin/trip.html' && Boolean(tripId) && dates === '13–20 Mar 2099',
+        `url ${tripPage.url()}, dates "${dates}"`);
+
+      // (b) A flight LHR 22:00 London → JFK 01:10 New York the next day, then a stay the day before
+      const flight = await addBooking(async (scope) => {
+        await setField(scope, 'type', 'flight');
+        await setField(scope, 'title', FLIGHT);
+        await setField(scope, 'start_local', '2099-03-14T22:00');
+        await setField(scope, 'start_tz', 'Europe/London');
+        await setField(scope, 'end_local', '2099-03-15T01:10');
+        await setField(scope, 'end_tz', 'America/New_York');
+        await setField(scope, 'detail_flight_number', 'E2E117');
+        await setField(scope, 'detail_seat', '12A');
+        await setField(scope, 'detail_departure_airport', 'lhr');
+        await setField(scope, 'detail_arrival_airport', 'JFK');
+        await setField(scope, 'detail_fare', 'Economy Smart');
+        await findPlace(scope, 'start', 'Heathrow Airport, London');
+        await findPlace(scope, 'end', 'JFK Airport, New York');
+      });
+      await addBooking(async (scope) => {
+        await setField(scope, 'type', 'stay');
+        await setField(scope, 'title', STAY);
+        await setField(scope, 'start_local', '2099-03-13T15:00');
+        await setField(scope, 'start_tz', 'Europe/London');
+        await setField(scope, 'end_local', '2099-03-14T11:00');
+        await setField(scope, 'end_tz', 'Europe/London');
+        await findPlace(scope, 'start', 'E2E Hotel, London');
+      });
+      interact('Trips I20 (b) — place search went through Nominatim search (answered here)',
+        placeQueries.length === 3 && placeQueries.includes('JFK Airport, New York'), JSON.stringify(placeQueries));
+      interact('Trips I20 (b) — the airport codes are saved upper-case in details, with no lookup of their own',
+        flight.details?.departure_airport === 'LHR' && flight.details?.arrival_airport === 'JFK' && placeQueries.length === 3,
+        JSON.stringify({ details: flight.details, placeQueries }));
+      interact('Trips I20 (b) — the flight\'s Fare box saves details.fare (PR #764)',
+        flight.details?.fare === 'Economy Smart', JSON.stringify({ fare: flight.details?.fare ?? '(missing)' }));
+      interact('Trips I20 (b) — the flight was saved in two zones, with both map points',
+        flight.start_tz === 'Europe/London' && flight.end_tz === 'America/New_York' && flight.end_local === '2099-03-15T01:10'
+          && Number(flight.start_lat) === 51.47 && Number(flight.end_lng) === -73.7781 && flight.status === 'confirmed',
+        JSON.stringify({ start_tz: flight.start_tz, end_tz: flight.end_tz, end_local: flight.end_local, start_lat: flight.start_lat, end_lng: flight.end_lng, status: flight.status }));
+
+      // (c) The timeline: the stay first, then the flight under its own day heading,
+      // 22:00 and arrival 01:10 with the arrival's zone named
+      const days = await tripPage.$$eval('#trip-timeline .trip-day-heading', hs => hs.map(h => {
+        const list = h.nextElementSibling;
+        const pick = sel => [...list.querySelectorAll(sel)].map(el => el.textContent);
+        return { heading: h.textContent, titles: pick('.trip-booking-title'), starts: pick('.trip-start-time'),
+          ends: pick('.trip-end-time'), endZones: pick('.trip-booking-when .trip-zone') };
+      }));
+      const [first, second] = days;
+      interact('Trips I20 (c) — the stay is first, the flight under its own day heading',
+        days.length === 2 && first.heading === 'Fri 13 Mar 2099' && first.titles.join() === STAY
+          && second.heading === 'Sat 14 Mar 2099' && second.titles.join() === FLIGHT, JSON.stringify(days));
+      interact('Trips I20 (c) — the flight shows 22:00 and arrives 01:10 with a zone label',
+        second?.starts[0] === '22:00' && second?.ends[0] === '01:10' && /New York/.test(second?.endZones[0] || ''),
+        JSON.stringify(second));
+      const links = await tripPage.$$eval('#trip-timeline .trip-place-links a', as => as.map(a => a.getAttribute('href')));
+      interact('Trips I20 (c) — each placed address has geo: and OpenStreetMap directions, never Google',
+        links.includes('geo:51.47,-0.4543?q=51.47,-0.4543')
+          && links.includes('https://www.openstreetmap.org/directions?route=%3B40.6413%2C-73.7781')
+          && !links.some(h => /google/i.test(h)), JSON.stringify(links));
+
+      // (d) Editing the flight's seat sends only what changed
+      await tripPage.click(`#trip-timeline button[aria-label="Edit ${FLIGHT}"]`);
+      await tripPage.waitForSelector('#trip-timeline .trip-editor [name="detail_seat"]', { timeout: 5000 });
+      await setField('#trip-timeline .trip-editor', 'detail_seat', '14C');
+      const patched = tripPage.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes(`/api/trips/bookings/${flight.id}`), { timeout: 10000 });
+      await tripPage.click('#trip-timeline .trip-editor button[type=submit]');
+      const patchRes = await patched;
+      const saved = await patchRes.json();
+      await tripPage.waitForFunction(() => !document.querySelector('#trip-timeline .trip-editor')
+        && [...document.querySelectorAll('#trip-timeline .trip-booking-meta')].some(m => m.textContent.includes('Seat 14C')), { timeout: 10000 });
+      interact('Trips I20 (d) — the seat is edited, and only details are sent',
+        patchRes.ok() && saved.details?.seat === '14C' && saved.details?.flight_number === 'E2E117'
+          && JSON.stringify(Object.keys(JSON.parse(bookingPatches.at(-1) || '{}'))) === '["details"]',
+        JSON.stringify({ status: patchRes.status(), details: saved.details, sent: bookingPatches.at(-1) }));
+
+      // (e) A title that is markup shows as text and never runs
+      await addBooking(async (scope) => {
+        await setField(scope, 'type', 'other');
+        await setField(scope, 'title', TEST_TRIP_HOSTILE);
+        await setField(scope, 'start_local', '2099-03-15T10:00');
+        await setField(scope, 'start_tz', 'America/New_York');
+      });
+      await new Promise(r => setTimeout(r, 500));   // time for a broken image's onerror to fire, were it markup
+      const hostile = await tripPage.evaluate((t) => ({
+        asText: [...document.querySelectorAll('#trip-timeline .trip-booking-title')].some(el => el.textContent === t),
+        img: document.querySelector('#trip-timeline img, #trip-map .leaflet-popup img') !== null,
+        ran: window.__i20,
+      }), TEST_TRIP_HOSTILE);
+      interact('Trips I20 (e) — a markup title shows as text and window.__i20 stays undefined',
+        hostile.asText && !hostile.img && hostile.ran === undefined, JSON.stringify(hostile));
+
+      // (f) One marker per booking with a place: the stay and the flight, not the third booking
+      const markers = await tripPage.evaluate(() => ({
+        hidden: document.getElementById('trip-map').hidden,
+        count: document.querySelectorAll('#trip-map .leaflet-marker-icon').length,
+        titles: [...document.querySelectorAll('#trip-map .leaflet-marker-icon')].map(m => m.title).sort(),
+      }));
+      interact('Trips I20 (f) — the map has one marker per placed booking',
+        !markers.hidden && markers.count === 2 && markers.titles.join('|') === [FLIGHT, STAY].sort().join('|'), JSON.stringify(markers));
+
+      // (g) Deleting the trip asks first, naming how many bookings go with it
+      await tripPage.click('#trip-edit');
+      await tripPage.waitForSelector('.trip-edit-form .btn-delete', { timeout: 5000 });
+      dialogs.length = 0;
+      await Promise.all([
+        tripPage.waitForNavigation({ waitUntil: 'networkidle0', timeout: 20000 }),
+        tripPage.click('.trip-edit-form .btn-delete'),   // the confirm() is accepted above
+      ]);
+      // Gone from the API: checked with the list (200), not GET /:id, whose
+      // expected 404 Chrome would log as a console error and (i) would count
+      const after = await api('GET', '/api/trips');
+      const gone = { stillListed: (after.json?.trips || []).some(t => t.id === tripId), status: after.status };
+      const listed = await tripPage.$$eval('#trip-list .trip-row-name', as => as.map(a => a.textContent));
+      interact('Trips I20 (g) — the delete question names the trip and its 3 bookings',
+        dialogs.length === 1 && dialogs[0].includes(`"${TEST_TRIP}"`) && dialogs[0].includes('3 bookings'), JSON.stringify(dialogs));
+      interact('Trips I20 (g) — the trip is deleted and gone from the Trips page',
+        new URL(tripPage.url()).pathname === '/admin/trips.html' && gone.status === 200 && !gone.stillListed && !listed.includes(TEST_TRIP),
+        JSON.stringify({ url: tripPage.url(), status: gone.status, stillListed: gone.stillListed, listed }));
+      if (gone.status === 200 && !gone.stillListed) tripId = null;
+
+      // (h) Settings → Notifications: the Trips group shows the saved values, and
+      // a lead time shown in hours saves minutes
+      siteEnv = (await api('GET', '/api/deploy/status')).json?.env ?? null;
+      const realPush = await api('GET', '/api/push/settings');
+      realFlightLead = realPush.json?.tripFlightLeadMin;
+      await tripPage.goto(`${baseUrl}/admin/settings.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await tripPage.waitForFunction(() => document.getElementById('push-trip-flight-lead')?.value !== '', { timeout: 8000 }).catch(() => {});
+      const tripControls = await tripPage.evaluate(() => ({
+        group: document.getElementById('push-trips-group')?.textContent ?? null,
+        values: Object.fromEntries([...document.querySelectorAll('[data-push-setting^="trip"]')]
+          .map((el) => [el.dataset.pushSetting, el.type === 'checkbox' ? el.checked : el.value])),
+      }));
+      const inUnit = (v, scale) => String(Math.round((v / scale) * 1000) / 1000);
+      const r = realPush.json || {};
+      const expected = {
+        tripBookings: r.tripBookings, tripCheckin: r.tripCheckin, tripUpcoming: r.tripUpcoming, tripMail: r.tripMail, tripSummary: r.tripSummary,
+        tripFlightLeadMin: inUnit(r.tripFlightLeadMin, 60), tripOtherLeadMin: inUnit(r.tripOtherLeadMin, 1),
+        tripCheckinLeadMin: inUnit(r.tripCheckinLeadMin, 60), tripUpcomingDays: inUnit(r.tripUpcomingDays, 1),
+      };
+      const shownKeys = Object.keys(tripControls.values);
+      const mismatched = [...new Set([...Object.keys(expected), ...shownKeys])]
+        .filter((k) => tripControls.values[k] !== expected[k]);
+      interact('Trips I20 (h) — Settings shows the Trips group with every saved trip setting (lead times in hours or days)',
+        realPush.status === 200 && tripControls.group === 'Trips' && mismatched.length === 0,
+        JSON.stringify({ status: realPush.status, group: tripControls.group, mismatched: mismatched.map((k) => ({ key: k, shown: tripControls.values[k], expected: expected[k] })) }));
+
+      // Flight lead to 2 hours (4 if it is already 2, so there is a change): one save, in minutes
+      const [hours, minutes] = realFlightLead === 120 ? ['4', 240] : ['2', 120];
+      const putsBefore = settingsPuts.length;
+      const leadSave = tripPage.waitForResponse((res) => res.request().method() === 'PUT' && res.url().includes('/api/push/settings'), { timeout: 10000 });
+      // Set before the save goes, so a save that times out here (but lands) is still put back
+      changedLead = siteEnv !== 'prod';
+      await tripPage.evaluate((v) => {
+        const box = document.getElementById('push-trip-flight-lead');
+        box.focus();
+        box.value = v;
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+        box.dispatchEvent(new Event('change', { bubbles: true }));
+        box.blur();   // leaving the box saves at once
+      }, hours);
+      const leadRes = await leadSave;
+      const leadBody = await leadRes.json().catch(() => null);
+      await tripPage.waitForFunction(() => !document.getElementById('push-trip-flight-lead').disabled, { timeout: 8000 }).catch(() => {});
+      const leadShown = await tripPage.$eval('#push-trip-flight-lead', (el) => el.value);
+      const stored = siteEnv === 'prod' ? null : (await api('GET', '/api/push/settings')).json?.tripFlightLeadMin;
+      interact(`Trips I20 (h) — the flight lead set to ${hours} hours sends exactly { tripFlightLeadMin: ${minutes} }`,
+        settingsPuts.length === putsBefore + 1 && settingsPuts[putsBefore] === JSON.stringify({ tripFlightLeadMin: minutes })
+          && leadRes.status() === 200 && leadBody?.tripFlightLeadMin === minutes && leadShown === hours
+          && (siteEnv === 'prod' || stored === minutes),
+        JSON.stringify({ sent: settingsPuts.slice(putsBefore), status: leadRes.status(), answer: leadBody?.tripFlightLeadMin, leadShown, stored, siteEnv }));
+
+      // (i) No console errors on these pages
+      const realTripErrors = tripErrors.filter((e) => !e.includes('zlib'));
+      interact('Trips I20 (i) — no console errors on these pages', realTripErrors.length === 0, realTripErrors.join('; '));
+    } catch (e) {
+      interact('Trips (I20)', false, e.message);
+    } finally {
+      try {
+        if (changedLead && Number.isInteger(realFlightLead)) {
+          const restored = await api('PUT', '/api/push/settings', { tripFlightLeadMin: realFlightLead });
+          interact('Trips I20 (h) — the real flight lead time is put back', restored.status === 200 && restored.json?.tripFlightLeadMin === realFlightLead,
+            JSON.stringify(restored));
+        }
+      } catch {}
+      try {
+        if (tripId) await api('DELETE', `/api/trips/${tripId}`);
+      } catch {}
+      await tripPage.close().catch(() => {});
+    }
+  }
+
+  // ── I20 (j) (#731): an emailed booking becomes a draft, and is accepted ────
+  // The mail check runs once here, in this process, against the site's own
+  // database, with the test mail source (no mailbox) and a sender allowed only
+  // in the env passed to it. The job refuses the test source unless
+  // DEPLOY_ENV=dev, so on prod this block is skipped (not failed). Nothing is
+  // pushed: `send` is a no-op, and a test-source run records no last run, so
+  // dev's Stats "Trips mail" row stays the real check's. Its trip "E2E trip I20 mail" is in 2099, so no
+  // other trip matches; `finally` deletes the trip (and the draft with it) and
+  // this run's trip_mail_log row by id.
+  // (k) The same check files a second booking, dated 2097 where no trip is, as
+  // an unfiled draft. It has no markup, so it is read by the model path; the
+  // model's reply is fixed here (a real local model is slow and its words
+  // vary), and gives no city or zone, so the draft's start zone is the
+  // fallback and carries a review flag (migration 014). The Trips page shows
+  // "⚠ 1 to check" on it; Check opens it in the booking form with the summary
+  // and the zone outlined; Looks right clears the flag (clear_flags); a title
+  // fix is saved, and it stays an unfiled draft. Nothing may go to Nominatim
+  // while it is open (#731 privacy rule). `finally` deletes it and its
+  // trip_mail_log row by id.
+  // (l) Forwarded emails on the Trips page: the log lists (j)'s email, Read
+  // again on it shows Queued, and Check now answers with a result line. (j)'s
+  // fake message carries an Outlook link, so its row has "Open email ↗" (new
+  // tab, noopener noreferrer); (k)'s carries a non-Outlook one, which the job
+  // stores as null, so its row (which must be there) has no link (#767).
+  console.log('\n📨 I20 (j) — Trips mail: an emailed draft is checked and accepted');
+  if (process.env.DEPLOY_ENV !== 'dev') {
+    console.log(`  ⏭ skipped — reason=DEPLOY_ENV=${process.env.DEPLOY_ENV || 'unset'} (the test mail source runs on dev only)`);
+  } else {
+    const mailPage = await browser.newPage();
+    const mailErrors = [];
+    const runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const MAIL_TRIP = `${TEST_TRIP_PREFIX}I20 mail`;
+    // The events' own names; the drafts' titles are built from the fields: "Activity · <name>" (round 3)
+    const MAIL_NAME = `E2E mail event ${runId}`;
+    const MAIL_EVENT = `Activity · ${MAIL_NAME}`;
+    const MAIL_SENDER = 'e2e-sender@example.com';
+    const messageId = `<e2e-${runId}@e2e.invalid>`;
+    const UNFILED_NAME = `E2E unfiled event ${runId}`;
+    const UNFILED_EVENT = `Activity · ${UNFILED_NAME}`;
+    const UNFILED_FIXED = `E2E unfiled fixed ${runId}`;
+    const unfiledMessageId = `<e2e-unfiled-${runId}@e2e.invalid>`;
+    const MAIL_LINK = `https://outlook.live.com/owa/?ItemID=E2E-${runId}&exvsurl=1&viewmodel=ReadMessageItem`;
+    const BAD_LINK = `https://e2e.invalid/owa/?ItemID=E2E-${runId}`;
+    let unfiledId = null;
+    let unfiledLogId = null;
+    const nominatimRequests = [];   // (k): every request to the Nominatim host
+    const mailDialogs = [];         // (l): confirm() questions, in order
+    const BLANK_TILE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
+    let mailTripId = null;
+    let mailLogId = null;
+    let db = null;
+    const api = (method, path, body) => mailPage.evaluate(async ({ method, path, body, token }) => {
+      const res = await fetch(path, {
+        method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      let json = null;
+      try { json = await res.json(); } catch {}
+      return { status: res.status, json };
+    }, { method, path, body, token: testToken });
+    try {
+      await mailPage.setRequestInterception(true);
+      mailPage.on('request', (req) => {
+        const url = new URL(req.url());
+        if (url.pathname === '/api/debug/errors') return req.respond({ status: 204, body: '' });
+        if (url.hostname.endsWith('.tile.openstreetmap.org')) return req.respond({ status: 200, contentType: 'image/png', body: BLANK_TILE });
+        // The draft has no address, so accepting looks nothing up; answer anything that tries
+        if (url.hostname === 'nominatim.openstreetmap.org') {
+          nominatimRequests.push(`${req.method()} ${url.pathname}`);
+          return req.respond({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' }, body: '[]' });
+        }
+        req.continue();
+      });
+      mailPage.on('console', (msg) => { if (msg.type() === 'error') mailErrors.push(msg.text()); });
+      mailPage.on('pageerror', (err) => mailErrors.push(err.message));
+      mailPage.on('dialog', async (d) => { mailDialogs.push(d.message()); await d.accept(); });
+
+      await mailPage.goto(`${baseUrl}/admin/trips.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      const created = await api('POST', '/api/trips', { name: MAIL_TRIP, start_date: '2099-04-13', end_date: '2099-04-15' });
+      if (created.status !== 201) throw new Error(`create trip failed: HTTP ${created.status}`);
+      mailTripId = created.json.id;
+
+      // One mail check with a schema.org booking that passes the sender check
+      const { runTripMailCheck, fakeMailSource } = await import('../../utils/tripMailJob.js');
+      ({ pool: db } = await import('../../db/pool.js'));
+      const html = `<html><head><script type="application/ld+json">${JSON.stringify({
+        '@context': 'http://schema.org', '@type': 'EventReservation', reservationNumber: `E2E-${runId}`,
+        reservationFor: { '@type': 'Event', name: MAIL_NAME, startDate: '2099-04-14T10:00:00+01:00',
+          location: { '@type': 'Place', name: 'E2E Hall', timeZone: 'Europe/London' } },
+      })}</script></head><body><p>Booked.</p></body></html>`;
+      const authHeaders = [{ name: 'Authentication-Results',
+        value: 'mx.microsoft.com 1; spf=fail smtp.mailfrom=forwarder.example; dkim=pass (signature was verified) header.d=example.com;dmarc=pass action=none header.from=example.com' }];
+      const message = {
+        internetMessageId: messageId, receivedDateTime: new Date().toISOString(), from: MAIL_SENDER,
+        subject: 'E2E booking', html, text: null, headers: authHeaders, webLink: MAIL_LINK,
+      };
+      // (k) No markup, so the model path reads it; dated in 2097, where no trip is, so it stays unfiled
+      const unfiledHtml = '<html><body><p>Your E2E event on 14 July 2097 at 10:00, E2E Unfiled Hall.</p></body></html>';
+      const unfiledMessage = { ...message, internetMessageId: unfiledMessageId, subject: 'E2E unfiled booking', html: unfiledHtml, webLink: BAD_LINK };
+      const modelReply = JSON.stringify({ type: 'activity', title: UNFILED_NAME, reference: `E2E-U-${runId}`, start_local: '2097-07-14T10:00',
+        start_place: { name: 'E2E Unfiled Hall', address: 'E2E Unfiled Street, London' } });
+      const result = await runTripMailCheck({
+        source: fakeMailSource([message, unfiledMessage]),
+        env: { DEPLOY_ENV: process.env.DEPLOY_ENV, TRIPS_ALLOWED_SENDERS: MAIL_SENDER },
+        send: async () => ({ status: 'skipped' }),
+        ollama: async () => modelReply,
+      });
+      const logRow = (await db.query('SELECT id, outcome, booking_id FROM trip_mail_log WHERE message_id = $1', [messageId])).rows[0];
+      mailLogId = logRow?.id ?? null;
+      const unfiledLog = (await db.query('SELECT id, outcome, booking_id FROM trip_mail_log WHERE message_id = $1', [unfiledMessageId])).rows[0];
+      unfiledLogId = unfiledLog?.id ?? null;
+      unfiledId = unfiledLog?.booking_id ?? null;
+      const filed = (await api('GET', `/api/trips/${mailTripId}`)).json?.bookings?.find((b) => b.title === MAIL_EVENT);
+      interact('Trips mail I20 (j) — one check files the emailed booking as a draft on its trip',
+        result.result === 'ok' && result.imported === 2 && logRow?.outcome === 'imported'
+          && filed?.status === 'draft' && filed?.source === 'email' && filed?.id === logRow?.booking_id,
+        JSON.stringify({ result, outcome: logRow?.outcome, status: filed?.status, source: filed?.source }));
+
+      // The trip page lists it under To check; Check and accept, then Save and accept
+      await mailPage.goto(`${baseUrl}/admin/trip.html?id=${mailTripId}`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await mailPage.waitForFunction((t) => [...document.querySelectorAll('#trip-draft-list .trip-booking-title')].some((el) => el.textContent === t),
+        { timeout: 10000 }, MAIL_EVENT);
+      interact('Trips mail I20 (j) — the draft shows under To check', true);
+      await mailPage.click('#trip-draft-list .trip-draft .trip-draft-actions .btn-primary');
+      await mailPage.waitForSelector('#trip-draft-list .trip-editor form button[type=submit]', { timeout: 5000 });
+      await mailPage.waitForFunction(() => !document.querySelector('#trip-draft-list .trip-editor form button[type=submit]').disabled, { timeout: 8000 });
+      const accepted = mailPage.waitForResponse((r) => r.request().method() === 'POST' && /\/api\/trips\/bookings\/[^/]+\/accept$/.test(new URL(r.url()).pathname), { timeout: 10000 });
+      await mailPage.click('#trip-draft-list .trip-editor form button[type=submit]');
+      const acceptRes = await accepted;
+      await mailPage.waitForFunction((t) => [...document.querySelectorAll('#trip-timeline .trip-booking-title')].some((el) => el.textContent === t)
+        && document.getElementById('trip-draft-section').hidden, { timeout: 10000 }, MAIL_EVENT);
+      const after = (await api('GET', `/api/trips/${mailTripId}`)).json?.bookings?.find((b) => b.title === MAIL_EVENT);
+      interact('Trips mail I20 (j) — accepted: confirmed on the timeline and gone from To check',
+        acceptRes.status() === 200 && after?.status === 'confirmed' && after?.source === 'email',
+        JSON.stringify({ status: acceptRes.status(), booking: after?.status }));
+
+      // (k) The unfiled draft: Check opens it in the booking form, a fix is saved, it stays an unfiled draft
+      const unfiledBefore = (await api('GET', '/api/trips')).json?.drafts?.find((d) => d.id === unfiledId);
+      interact('Trips mail I20 (k) — the 2097 booking is an unfiled draft',
+        unfiledLog?.outcome === 'imported' && unfiledBefore?.status === 'draft' && unfiledBefore?.trip_id === null
+          && unfiledBefore?.title === UNFILED_EVENT,
+        JSON.stringify({ outcome: unfiledLog?.outcome, status: unfiledBefore?.status, trip: unfiledBefore?.trip_id }));
+      interact('Trips mail I20 (k) — the model-read draft has a review flag on its fallback zone; the markup draft has none',
+        JSON.stringify(unfiledBefore?.review_flags) === JSON.stringify([{ field: 'start_tz', reason: 'zone-fallback' }])
+          && Array.isArray(filed?.review_flags) && filed.review_flags.length === 0,
+        JSON.stringify({ unfiled: unfiledBefore?.review_flags, filed: filed?.review_flags }));
+      await mailPage.goto(`${baseUrl}/admin/trips.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await mailPage.waitForFunction((t) => [...document.querySelectorAll('#draft-list .trip-booking-title')].some((el) => el.textContent === t),
+        { timeout: 10000 }, UNFILED_EVENT);
+      const badge = await mailPage.evaluate((t) => [...document.querySelectorAll('#draft-list .trip-draft')]
+        .find((row) => row.querySelector('.trip-booking-title')?.textContent === t)?.querySelector('.trip-flag-badge')?.textContent || '', UNFILED_EVENT);
+      interact('Trips mail I20 (k) — the drafts list shows "⚠ 1 to check" on it', badge === '⚠ 1 to check', JSON.stringify(badge));
+      const lookupsBefore = nominatimRequests.length;
+      await mailPage.click(`#draft-list button[aria-label="Check ${UNFILED_EVENT}"]`);
+      const formSel = '#draft-list .trip-editor form';
+      await mailPage.waitForSelector(`${formSel} button[type=submit]`, { timeout: 5000 });
+      const shown = await mailPage.$eval(formSel, (form) => ({
+        title: form.querySelector('[name="title"]').value,
+        start: form.querySelector('[name="start_local"]').value.slice(0, 16),
+        zone: form.querySelector('[name="start_tz"]').value,
+        address: form.querySelector('[name="start_address"]').value,
+        point: form.querySelector('[data-place="start"] .trip-point').textContent,
+        save: form.querySelector('button[type=submit]').textContent,
+        hint: form.querySelector('.trip-editor-hint')?.textContent || '',
+      }));
+      interact('Trips mail I20 (k) — Check shows the draft in the booking form, with no accept',
+        shown.title === UNFILED_EVENT && shown.start === '2097-07-14T10:00' && shown.zone === 'Europe/London'
+          && shown.address === 'E2E Unfiled Street, London' && shown.point === 'Not on the map' && shown.save === 'Save changes' && shown.hint === 'Add it to a trip to accept it.',
+        JSON.stringify(shown));
+      // The flag: the summary, the zone's outline and reason (linked by aria-describedby); Looks right clears it
+      const flagShown = await mailPage.$eval(formSel, (form) => {
+        const zone = form.querySelector('[name="start_tz"]');
+        const box = zone.closest('.field-flag-wrap');
+        const note = box?.querySelector('.field-flag');
+        return {
+          summary: form.querySelector('.field-flag-summary')?.textContent || '',
+          live: form.querySelector('.field-flag-summary')?.getAttribute('role') || '',
+          outlined: Boolean(box?.classList.contains('field-flagged')),
+          reason: note?.querySelector('.field-flag-text')?.textContent || '',
+          described: Boolean(note?.id) && (zone.getAttribute('aria-describedby') || '').split(' ').includes(note.id),
+          others: form.querySelectorAll('.field-flagged').length,
+        };
+      });
+      interact('Trips mail I20 (k) — Check shows "1 thing to check" and the zone outlined with its reason',
+        flagShown.summary === '1 thing to check' && flagShown.live === 'status' && flagShown.outlined && flagShown.others === 1
+          && flagShown.reason === 'Time zone not found: check the times' && flagShown.described,
+        JSON.stringify(flagShown));
+      const cleared = mailPage.waitForResponse((r) => r.request().method() === 'PATCH' && new URL(r.url()).pathname === `/api/trips/bookings/${unfiledId}`, { timeout: 10000 });
+      await mailPage.click(`${formSel} .field-flag-ok`);
+      const clearRes = await cleared;
+      const clearBody = JSON.parse(clearRes.request().postData() || '{}');
+      await mailPage.waitForFunction((sel) => !document.querySelector(`${sel} .field-flagged`) && document.querySelector(`${sel} .field-flag-summary`).hidden,
+        { timeout: 5000 }, formSel);
+      const flagsAfter = (await api('GET', '/api/trips')).json?.drafts?.find((d) => d.id === unfiledId)?.review_flags;
+      interact('Trips mail I20 (k) — Looks right sends only clear_flags, removes the outline and summary, and the server has no flags left',
+        clearRes.status() === 200 && JSON.stringify(clearBody) === JSON.stringify({ clear_flags: ['start_tz'] })
+          && Array.isArray(flagsAfter) && flagsAfter.length === 0,
+        JSON.stringify({ status: clearRes.status(), body: clearBody, flags: flagsAfter }));
+      // Cancel after Looks right: the drafts list redraws with no badge, then Check opens it again
+      await mailPage.$$eval(`${formSel} button.btn-secondary`, (buttons) => buttons.find((b) => b.textContent === 'Cancel').click());
+      await mailPage.waitForFunction(() => !document.querySelector('#draft-list .trip-editor'), { timeout: 5000 });
+      // A draft with no flags left has no badge at all: 'none' passes; 'no row' (draft missing) and badge text fail
+      const badgeAfter = await mailPage.evaluate((t) => {
+        const row = [...document.querySelectorAll('#draft-list .trip-draft')]
+          .find((r) => r.querySelector('.trip-booking-title')?.textContent === t);
+        if (!row) return 'no row';
+        return row.querySelector('.trip-flag-badge')?.textContent ?? 'none';
+      }, UNFILED_EVENT);
+      interact('Trips mail I20 (k) — after Looks right and Cancel the drafts list shows no "to check" badge', badgeAfter === 'none',
+        JSON.stringify(badgeAfter));
+      await mailPage.click(`#draft-list button[aria-label="Check ${UNFILED_EVENT}"]`);
+      await mailPage.waitForSelector(`${formSel} button[type=submit]`, { timeout: 5000 });
+      await mailPage.$eval(`${formSel} [name="title"]`, (input, v) => {
+        input.value = v;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }, UNFILED_FIXED);
+      const patched = mailPage.waitForResponse((r) => r.request().method() === 'PATCH' && new URL(r.url()).pathname === `/api/trips/bookings/${unfiledId}`, { timeout: 10000 });
+      await mailPage.click(`${formSel} button[type=submit]`);
+      const patchRes = await patched;
+      await mailPage.waitForFunction((t) => [...document.querySelectorAll('#draft-list .trip-booking-title')].some((el) => el.textContent === t)
+        && !document.querySelector('#draft-list .trip-editor'), { timeout: 10000 }, UNFILED_FIXED);
+      const unfiledAfter = (await api('GET', '/api/trips')).json?.drafts?.find((d) => d.id === unfiledId);
+      interact('Trips mail I20 (k) — Save keeps it an unfiled draft with the new title',
+        patchRes.status() === 200 && unfiledAfter?.title === UNFILED_FIXED && unfiledAfter?.status === 'draft' && unfiledAfter?.trip_id === null,
+        JSON.stringify({ status: patchRes.status(), title: unfiledAfter?.title, draft: unfiledAfter?.status, trip: unfiledAfter?.trip_id }));
+      interact('Trips mail I20 (k) — nothing went to Nominatim while the draft was open or saved',
+        nominatimRequests.length === lookupsBefore, JSON.stringify(nominatimRequests.slice(lookupsBefore)));
+
+      // (l) Forwarded emails: the log lists (j)'s email; Read again queues it (the
+      // fake message isn't in the real mailbox, so the server's check leaves it
+      // queued); Check now answers with a result line. Both run the server's
+      // real check (2 of its 6-a-minute run limit); finally deletes the row by id.
+      await mailPage.evaluate(() => { document.getElementById('trip-mail').open = true; });
+      const rowSel = `#trip-mail-log li[data-log-id="${mailLogId}"]`;
+      await mailPage.waitForSelector(rowSel, { timeout: 10000 });
+      const listed = await mailPage.$eval(rowSel, (li) => ({
+        link: li.querySelector('.trip-mail-what a')?.textContent || '',
+        href: li.querySelector('.trip-mail-what a')?.getAttribute('href') || '',
+        badge: li.querySelector('.activity-badge')?.textContent || '',
+        button: li.querySelector('.trip-mail-reread')?.textContent || '',
+      }));
+      interact('Trips mail I20 (l) — Forwarded emails lists the (j) email: its booking linked to its trip, Imported, Read again',
+        listed.link === MAIL_EVENT && listed.href === `/admin/trip.html?id=${mailTripId}` && listed.badge === 'Imported' && listed.button === 'Read again',
+        JSON.stringify(listed));
+      // Open email: null means the row has no link element at all (told apart from a link with the wrong values)
+      const opener = await mailPage.$eval(rowSel, (li) => {
+        const a = li.querySelector('a.trip-mail-open');
+        return a ? { text: a.textContent, href: a.getAttribute('href'), target: a.getAttribute('target'), rel: a.getAttribute('rel') } : null;
+      });
+      interact('Trips mail I20 (l) — the (j) row has "Open email ↗" to its Outlook link, in a new tab with noopener noreferrer',
+        opener !== null && opener.text === 'Open email ↗' && opener.href === MAIL_LINK && opener.target === '_blank' && opener.rel === 'noopener noreferrer',
+        JSON.stringify(opener));
+      // The (k) row must be listed first, so a missing row is never read as a row without a link
+      if (!unfiledLogId) throw new Error('the (k) email has no trip_mail_log row');
+      const badRowSel = `#trip-mail-log li[data-log-id="${unfiledLogId}"]`;
+      await mailPage.waitForSelector(badRowSel, { timeout: 10000 });
+      const badRow = await mailPage.$eval(badRowSel, (li) => ({
+        listed: true, links: li.querySelectorAll('a.trip-mail-open').length, anyOutside: [...li.querySelectorAll('a')].some((a) => /e2e\.invalid/.test(a.href)),
+      }));
+      const storedBad = (await db.query('SELECT web_link FROM trip_mail_log WHERE id = $1', [unfiledLogId])).rows[0];
+      interact('Trips mail I20 (l) — the (k) row, whose link is not Outlook\'s, is listed with no Open email link (stored null)',
+        badRow.listed === true && badRow.links === 0 && badRow.anyOutside === false && storedBad !== undefined && storedBad.web_link === null,
+        JSON.stringify({ badRow, storedBad }));
+      const dialogsBefore = mailDialogs.length;
+      const reread = mailPage.waitForResponse((r) => r.request().method() === 'POST'
+        && new URL(r.url()).pathname === `/api/trips/mail/log/${mailLogId}/reread`, { timeout: 60000 });
+      await mailPage.click(`${rowSel} .trip-mail-reread`);
+      const rereadRes = await reread;
+      await mailPage.waitForFunction((sel) => document.querySelector(`${sel} .trip-mail-queued`)?.textContent === 'Queued', { timeout: 15000 }, rowSel);
+      const queuedRow = (await db.query('SELECT outcome, booking_id FROM trip_mail_log WHERE id = $1', [mailLogId])).rows[0];
+      const stillHeld = (await api('GET', `/api/trips/${mailTripId}`)).json?.bookings?.some((b) => b.title === MAIL_EVENT);
+      interact('Trips mail I20 (l) — Read again asks first, then the row shows Queued; the old booking stays',
+        [200, 202].includes(rereadRes.status()) && mailDialogs[dialogsBefore] === 'Read this email again? A new draft is added; the existing one stays.'
+          && queuedRow?.outcome === 'requeued' && queuedRow?.booking_id === null && stillHeld === true,
+        JSON.stringify({ status: rereadRes.status(), dialog: mailDialogs[dialogsBefore], row: queuedRow, stillHeld }));
+      const checked = mailPage.waitForResponse((r) => r.request().method() === 'POST'
+        && new URL(r.url()).pathname === '/api/trips/mail/check-now', { timeout: 60000 });
+      await mailPage.click('#trip-mail-check');
+      const checkRes = await checked;
+      const checkBody = await checkRes.json().catch(() => ({}));
+      await mailPage.waitForFunction(() => {
+        const line = document.getElementById('trip-mail-status').textContent;
+        return (line && line !== 'Checking…') || document.getElementById('trip-mail-alert').textContent;
+      }, { timeout: 15000 });
+      const checkLine = await mailPage.$eval('#trip-mail-status', (p) => p.textContent);
+      const checkAlert = await mailPage.$eval('#trip-mail-alert', (p) => p.textContent);
+      interact('Trips mail I20 (l) — Check now answers with a result line (ok or not set up on dev; 409 while the timer runs)',
+        (checkRes.status() === 200 && ['ok', 'not-configured'].includes(checkBody.result) && /^(Checked|Mail isn't set up yet)/.test(checkLine))
+          || (checkRes.status() === 409 && checkAlert === 'A check is already running'),
+        JSON.stringify({ status: checkRes.status(), result: checkBody.result, line: checkLine, alert: checkAlert }));
+
+      const realMailErrors = mailErrors.filter((e) => !e.includes('zlib'));
+      interact('Trips mail I20 (j) — no console errors on these pages', realMailErrors.length === 0, realMailErrors.join('; '));
+    } catch (e) {
+      interact('Trips mail (I20 j)', false, e.message);
+    } finally {
+      try {
+        if (mailTripId) await api('DELETE', `/api/trips/${mailTripId}`);
+      } catch {}
+      try {
+        if (unfiledId) await api('DELETE', `/api/trips/bookings/${unfiledId}`);
+      } catch {}
+      try {
+        for (const id of [mailLogId, unfiledLogId].filter(Boolean)) {
+          if (!db) break;
+          await db.query("DELETE FROM notification_sends WHERE kind = 'trip-mail' AND item_id = $1", [id]);
+          await db.query('DELETE FROM trip_mail_log WHERE id = $1', [id]);
+        }
+      } catch {}
+      // A check that threw midway may leave E2E drafts unfiled (no id recorded):
+      // sweep them by their title prefix, log rows (and their sends) first, as
+      // deleting a booking only nulls its trip_mail_log.booking_id
+      try {
+        if (db) {
+          const { rows: leftover } = await db.query(
+            `SELECT id FROM trip_bookings WHERE status = 'draft' AND source = 'email'
+               AND (title LIKE 'E2E mail event %' OR title LIKE 'E2E unfiled %'
+                    OR title LIKE 'Activity · E2E mail event %' OR title LIKE 'Activity · E2E unfiled %')`);
+          const ids = leftover.map((r) => r.id);
+          if (ids.length) {
+            await db.query(`DELETE FROM notification_sends WHERE kind = 'trip-mail'
+              AND item_id IN (SELECT id FROM trip_mail_log WHERE booking_id = ANY($1::uuid[]))`, [ids]);
+            await db.query('DELETE FROM trip_mail_log WHERE booking_id = ANY($1::uuid[])', [ids]);
+            await db.query('DELETE FROM trip_bookings WHERE id = ANY($1::uuid[])', [ids]);
+            console.log(`  🧹 swept ${ids.length} leftover E2E mail draft(s)`);
+          }
+        }
+      } catch (e) {
+        console.log(`  ⚠ E2E mail draft sweep failed — ${e.message}`);
+      }
+      await db?.end().catch(() => {});
+      await mailPage.close().catch(() => {});
     }
   }
 

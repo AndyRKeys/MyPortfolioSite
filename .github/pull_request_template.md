@@ -49,6 +49,7 @@ Refs #<!-- issue number -->
 - [ ] Regression suite passing (`scripts/tests/test-regression.sh`; runs automatically on deploy — check the `[regression]` line)
 - [ ] `scripts/tests/Test-PR<!-- N -->.ps1` created and passing
 - [ ] N/A — no backend changes in this PR
+- [ ] Dev sample data added for any new kind of content (`seed-data.js` + `devSeed.js`, tested in `devSeed.db.test.js`) — or N/A with the reason (docs/AI.md → Dev sample data)
 
 ## Documentation
 

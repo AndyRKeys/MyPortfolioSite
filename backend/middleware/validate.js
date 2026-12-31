@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { isValidZone, canonicalZone } from '../utils/tripTime.js';
+import { TRIP_TITLE_MAX, TRIP_NOTES_MAX } from '../utils/constants.js';
 
 /**
  * Request body validation middleware.
@@ -263,12 +265,198 @@ export const UpdateRoutineSchema = routineFields.partial()
 
 export const ListRoutinesSchema = ListNotesSchema;
 
+// ── Trips (#731)
+
+// A local wall-clock time, 'YYYY-MM-DDTHH:MM', on a real calendar date. Its zone
+// is a separate field: the instant is start_local AT TIME ZONE start_tz.
+const localDateTime = z.string()
+  .regex(/^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$/, 'Must be a local date and time, as YYYY-MM-DDTHH:MM')
+  .refine(v => workspaceDate.safeParse(v.slice(0, 10)).success, 'Must be a real date between 2000 and 2099');
+
+// Stored in its canonical spelling, so 'europe/london' is saved as 'Europe/London'
+const tripZone = z.string('Must be a time zone like Europe/London')
+  .refine(isValidZone, 'Must be a time zone like Europe/London')
+  .transform(canonicalZone);
+
+const tripTitle = text.trim().min(1, 'Title is required')
+  .max(TRIP_TITLE_MAX, `Must be ${TRIP_TITLE_MAX} characters or fewer`);
+const tripNotes = text.max(TRIP_NOTES_MAX, 'Must be 10,000 characters or fewer').nullable().optional();
+const shortText = text.trim().max(200, 'Must be 200 characters or fewer').nullable().optional();
+
+const tripFields = z.object({
+  name:       text.trim().min(1, 'Name is required').max(TRIP_TITLE_MAX, `Must be ${TRIP_TITLE_MAX} characters or fewer`),
+  start_date: workspaceDate,
+  end_date:   workspaceDate,
+  note:       tripNotes,
+});
+
+// End on or after start, when both are in the body (an update sending one is
+// checked by the table's CHECK)
+function endNotBeforeStart(trip, ctx) {
+  if (trip.start_date && trip.end_date && trip.end_date < trip.start_date) {
+    ctx.addIssue({ code: 'custom', path: ['end_date'], message: "Can't be before the start date" });
+  }
+}
+
+export const CreateTripSchema = tripFields.superRefine(endNotBeforeStart);
+
+export const UpdateTripSchema = tripFields.partial()
+  .refine(changes => Object.keys(changes).length > 0, 'Nothing to change')
+  .superRefine(endNotBeforeStart);
+
+// Type-specific booking fields, kept in the details JSONB. Unknown keys are
+// stripped. checkin_opens is local time in the departure (start) zone. The
+// airport codes are IATA codes, looked up in the airport table (utils/airports.js).
+const detailText = text.trim().max(200, 'Must be 200 characters or fewer').optional();
+const airportCode = z.string('Must be a three-letter airport code, like LHR').trim().toUpperCase()
+  .regex(/^[A-Z]{3}$/, 'Must be a three-letter airport code, like LHR').optional();
+const flightDetails = z.object({
+  airline:           detailText,
+  flight_number:     detailText,
+  seat:              detailText,
+  terminal:          detailText,
+  checkin_opens:     localDateTime.optional(),
+  departure_airport: airportCode,
+  arrival_airport:   airportCode,
+  fare:              text.trim().max(60, 'Must be 60 characters or fewer').optional(),   // the fare type or cabin ("Economy Smart")
+});
+const stayDetails = z.object({ room_type: detailText });
+const carDetails = z.object({ pickup_instructions: text.trim().max(2000, 'Must be 2,000 characters or fewer').optional() });
+
+export const BOOKING_TYPES = ['flight', 'transport', 'stay', 'car', 'activity', 'other'];
+
+export const BookingDetailsSchemas = {
+  flight:    flightDetails,
+  transport: z.object({}),
+  stay:      stayDetails,
+  car:       carDetails,
+  activity:  z.object({}),
+  other:     z.object({}),
+};
+
+// Every known details key, for an update that doesn't send the type: the route
+// re-parses with BookingDetailsSchemas[stored type] before saving
+const anyBookingDetails = flightDetails.extend(stayDetails.shape).extend(carDetails.shape);
+
+const place = z.object({
+  name:    text.trim().max(200, 'Must be 200 characters or fewer').nullable().optional(),
+  address: text.trim().max(500, 'Must be 500 characters or fewer').nullable().optional(),
+  lat:     z.number('Must be a number').min(-90, 'Must be between -90 and 90').max(90, 'Must be between -90 and 90').nullable().optional(),
+  lng:     z.number('Must be a number').min(-180, 'Must be between -180 and 180').max(180, 'Must be between -180 and 180').nullable().optional(),
+}).nullable().optional();
+
+// No status or source: a hand-entered booking is always confirmed/manual, and
+// email drafts are inserted by server code
+const bookingFields = z.object({
+  type:        z.enum(BOOKING_TYPES, 'Must be flight, transport, stay, car, activity or other'),
+  title:       tripTitle,
+  provider:    shortText,
+  reference:   shortText,
+  start_local: localDateTime,
+  start_tz:    tripZone,
+  end_local:   localDateTime.nullable().optional(),
+  end_tz:      tripZone.nullable().optional(),
+  start_place: place,
+  end_place:   place,
+  notes:       tripNotes,
+  details:     z.record(z.string(), z.unknown(), 'Must be an object').optional(),
+});
+
+// The end time and its zone come together or not at all. Whether end is after
+// start depends on the zones, so the route checks that in SQL.
+function endHasZone(booking, ctx) {
+  const hasEnd = booking.end_local != null;
+  const hasZone = booking.end_tz != null;
+  if (hasEnd && !hasZone) ctx.addIssue({ code: 'custom', path: ['end_tz'], message: 'An end time needs its time zone' });
+  if (hasZone && !hasEnd) ctx.addIssue({ code: 'custom', path: ['end_local'], message: 'An end time zone needs an end time' });
+}
+
+// Replaces details with its per-type parse (or the any-type parse), so issues
+// carry the details.<key> path
+function parseDetails(booking, ctx) {
+  if (booking.details === undefined) return booking;
+  const schema = booking.type ? BookingDetailsSchemas[booking.type] : anyBookingDetails;
+  const result = schema.safeParse(booking.details);
+  if (!result.success) {
+    for (const issue of result.error.issues) {
+      ctx.addIssue({ code: 'custom', path: ['details', ...issue.path], message: issue.message });
+    }
+    return z.NEVER;
+  }
+  return { ...booking, details: result.data };
+}
+
+export const CreateBookingSchema = bookingFields
+  .superRefine(endHasZone)
+  .transform(parseDetails);
+
+// ── Review flags (#731, migration 014)
+//
+// The values read from a forwarded email that the owner should check, each on
+// its field. Set only by the mail check; a request can only clear them.
+export const REVIEW_REASONS = [
+  'zone-fallback',  // a placeholder zone: nothing matched
+  'zone-country',   // the zone came from the country only
+  'zone-model',     // the zone is the model's own guess
+  'zone-offset',    // the zone came from a UTC offset printed with the time
+  'time-assumed',   // the email gave a date only
+  'time-unknown',   // no time found: the start is when the email arrived
+  'date-check',     // a date read in code looks wrong: weekday mismatch, far-off inferred year, or past (PR #764 round 3)
+  'title-subject',  // the title came from the email subject
+  'title-default',  // a default title was used
+  'code-unprinted', // the model's airport code isn't printed in the email: not used
+  'code-mismatch',  // the email prints another airport code than the model's: the email's is used
+  'code-from-city', // the airport code is the city's only airport in the table, not printed or named
+  'flightno-email', // the flight number was read from the email for an airline not in the known list (round 7)
+  'dropped',        // the model's value failed the checks: the field is empty
+];
+export const REVIEW_FLAGS_MAX = 40;
+const reviewField = z.string('Must be a field name').trim().min(1, 'Must be a field name').max(64, 'Must be 64 characters or fewer');
+
+// The fields the booking form can mark: a flag on anything else (the bare
+// details object, an unknown key) could be counted but never shown or cleared
+const REVIEW_FIELDS = new Set(['title', 'provider', 'reference', 'notes', 'start_local', 'start_tz', 'end_local', 'end_tz',
+  'start_place', 'end_place', ...Object.keys(anyBookingDetails.shape).map(key => `details.${key}`)]);
+
+// Whether the form can mark this field on a booking of this type: a details
+// key only on a type that has it (details.seat on a flight, not a stay)
+export function flagFitsType(field, type) {
+  if (!REVIEW_FIELDS.has(field)) return false;
+  if (!field.startsWith('details.')) return true;
+  return Object.hasOwn(BookingDetailsSchemas[type]?.shape ?? {}, field.slice('details.'.length));
+}
+
+// [{ field, reason }], known fields and reasons only, deduplicated by field and reason
+export const ReviewFlagsSchema = z.array(z.strictObject({
+  field: reviewField.refine(field => REVIEW_FIELDS.has(field), 'Must be a field the booking form shows'),
+  reason: z.enum(REVIEW_REASONS),
+}))
+  .max(REVIEW_FLAGS_MAX, `At most ${REVIEW_FLAGS_MAX} flags`)
+  .transform(flags => flags.filter((f, i) => flags.findIndex(g => g.field === f.field && g.reason === f.reason) === i));
+
+// clear_flags: the fields whose flags go without changing their value ("Looks right"), or ['*'] for all
+const clearFlags = z.array(reviewField, 'Must be a list of field names')
+  .min(1, 'Name at least one field').max(REVIEW_FLAGS_MAX, `At most ${REVIEW_FLAGS_MAX} fields`).optional();
+
+export const UpdateBookingSchema = bookingFields.partial()
+  .extend({ trip_id: z.guid('Must be a trip id').nullable().optional(), clear_flags: clearFlags })
+  .refine(changes => Object.keys(changes).length > 0, 'Nothing to change')
+  .superRefine((changes, ctx) => {
+    if (('end_local' in changes) !== ('end_tz' in changes)) {
+      const missing = 'end_local' in changes ? 'end_tz' : 'end_local';
+      ctx.addIssue({ code: 'custom', path: [missing], message: 'Send end_local and end_tz together' });
+      return;
+    }
+    endHasZone(changes, ctx);
+  })
+  .transform(parseDetails);
+
 // ── Dev sample data (#616) ────────────────────────────────────────────────────
 
 // DELETE /dev/seed/older-copies: the older copies the owner was shown and confirmed
 export const OlderCopiesDeleteSchema = z.object({
   items: z.array(z.object({
-    type: z.enum(['blog', 'travel', 'task', 'note', 'snippet', 'bookmark', 'routine']),
+    type: z.enum(['blog', 'travel', 'task', 'note', 'snippet', 'bookmark', 'routine', 'trip']),
     id:   z.guid('Must be an item id'),
   }).strict()).min(1, 'Nothing to remove').max(2000, 'Too many items'),
 }).strict();
@@ -318,4 +506,13 @@ export const PushSettingsSchema = z.object({
   routineEvents:  z.boolean().optional(),
   overdueEvents:  z.boolean().optional(),
   deployResults:  z.boolean().optional(),
+  tripBookings:       z.boolean().optional(),
+  tripCheckin:        z.boolean().optional(),
+  tripUpcoming:       z.boolean().optional(),
+  tripMail:           z.boolean().optional(),
+  tripSummary:        z.boolean().optional(),
+  tripFlightLeadMin:  z.number().int().min(5).max(10080).optional(),
+  tripOtherLeadMin:   z.number().int().min(5).max(10080).optional(),
+  tripCheckinLeadMin: z.number().int().min(5).max(10080).optional(),
+  tripUpcomingDays:   z.number().int().min(1).max(30).optional(),
 }).strict().refine(changes => Object.keys(changes).length > 0, 'Nothing to change');

@@ -87,7 +87,7 @@ afterAll(() => {
 describe('admin GET routes send Cache-Control: no-store', () => {
   it('finds the app\'s GET routes (guard against the walker silently finding none)', () => {
     expect(routes.length).toBeGreaterThan(30);
-    for (const known of ['/posts/all', '/audit', '/auth/passkeys', '/stats/jobs', '/workspace/tasks']) {
+    for (const known of ['/posts/all', '/audit', '/auth/passkeys', '/stats/jobs', '/workspace/tasks', '/trips', `/trips/${UUID}`]) {
       expect(routes).toContain(known);
     }
   });

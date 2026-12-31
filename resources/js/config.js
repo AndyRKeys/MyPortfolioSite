@@ -7,3 +7,7 @@ export const isDev =
 
 // All API calls go through /api (dev and prod) — nginx proxies to the backend.
 export const API_BASE = '/api';
+
+// OpenStreetMap place search, called from the browser by travel's lookups and
+// trip places (#731). connect-src allows it (nginx-security-headers.conf).
+export const NOMINATIM_URL = 'https://nominatim.openstreetmap.org';

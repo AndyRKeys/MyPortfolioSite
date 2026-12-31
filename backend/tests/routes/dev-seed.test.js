@@ -175,6 +175,13 @@ describe('older copies', () => {
       { kind: 'older-copies', removed: { blog: 1, travel: 0, task: 0, note: 0, total: 1 }, ignored: 0 });
   });
 
+  it('DELETE accepts a sample trip (#731)', async () => {
+    const items = [{ type: 'trip', id: ID }];
+    const res = await call('delete', '/dev/seed/older-copies').send({ items });
+    expect(res.status).toBe(200);
+    expect(devSeed.removeOlderCopies).toHaveBeenCalledWith(items);
+  });
+
   it.each([
     ['no body', undefined],
     ['no items', {}],

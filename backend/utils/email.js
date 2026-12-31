@@ -24,7 +24,12 @@ export function redactEmail(email) {
   return `${user.slice(0, 2)}***@${domain}`;
 }
 
-export async function getGraphAccessToken() {
+const GRAPH_MAIL_SEND_SCOPE = 'https://graph.microsoft.com/Mail.Send';
+
+// ── Graph access token. Callers that pass nothing get Mail.Send (every send);
+// the trips mail check (#731) asks for Mail.Read. No cache: each call swaps the
+// refresh token for a fresh access token for exactly the scope asked for.
+export async function getGraphAccessToken(scope = GRAPH_MAIL_SEND_SCOPE) {
   const res = await fetch(GRAPH_TOKEN_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -33,11 +38,14 @@ export async function getGraphAccessToken() {
       client_secret: process.env.OUTLOOK_CLIENT_SECRET,
       refresh_token: process.env.OUTLOOK_REFRESH_TOKEN,
       grant_type:    'refresh_token',
-      scope:         'https://graph.microsoft.com/Mail.Send',
+      scope,
     }),
   });
   const data = await res.json();
-  if (data.error) throw new Error(`${data.error}: ${data.error_description}`);
+  if (data.error) {
+    logger.warn({ scope, error: data.error }, '[email] Graph token request refused');
+    throw new Error(`${data.error}: ${data.error_description}`);
+  }
   return data.access_token;
 }
 

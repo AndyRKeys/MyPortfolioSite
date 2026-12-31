@@ -39,6 +39,10 @@ describe('retention limits', () => {
     expect(RETENTION.client_errors).toBe('30 days');
   });
 
+  it('the trips mail log 90 days (#731)', () => {
+    expect(RETENTION.trip_mail_log).toBe('90 days');
+  });
+
   it('rate-limit rows outlive every limiter window (the longest is 1 hour)', () => {
     const windows = Object.entries(constants).filter(([k]) => k.endsWith('RATE_WINDOW_MS')).map(([, v]) => v);
     expect(windows.length).toBeGreaterThan(5);
@@ -56,15 +60,16 @@ describe('SQL style (CLAUDE.md: never string-built SQL)', () => {
 });
 
 describe('runRetentionJob', () => {
-  it('deletes from the three tables with fixed SQL (no parameters from outside) and logs the counts', async () => {
+  it('deletes from the four tables with fixed SQL (no parameters from outside) and logs the counts', async () => {
     mockQuery.mockResolvedValue({ rowCount: 2 });
     const result = await runRetentionJob({ trigger: 'schedule' });
-    expect(result).toEqual({ result: 'ok', deleted: { audit_log: 2, rate_limits: 2, client_errors: 2 } });
+    expect(result).toEqual({ result: 'ok', deleted: { audit_log: 2, rate_limits: 2, client_errors: 2, trip_mail_log: 2 } });
     const sql = mockQuery.mock.calls.map(([s]) => s);
     expect(sql).toEqual([
       "DELETE FROM audit_log WHERE created_at < NOW() - INTERVAL '90 days'",
       "DELETE FROM rate_limits WHERE window_start < NOW() - INTERVAL '2 hours'",
       "DELETE FROM client_errors WHERE received_at < NOW() - INTERVAL '30 days'",
+      "DELETE FROM trip_mail_log WHERE created_at < NOW() - INTERVAL '90 days'",
     ]);
     expect(log.info).toHaveBeenCalledWith(
       expect.objectContaining({ trigger: 'schedule', deleted: result.deleted }),
@@ -76,11 +81,12 @@ describe('runRetentionJob', () => {
     mockQuery
       .mockResolvedValueOnce({ rowCount: 1 })
       .mockRejectedValueOnce(new Error('relation "rate_limits" does not exist'))
+      .mockResolvedValueOnce({ rowCount: 0 })
       .mockResolvedValueOnce({ rowCount: 0 });
     const result = await runRetentionJob({ trigger: 'schedule' });
     expect(result.result).toBe('failed');
-    expect(result.deleted).toEqual({ audit_log: 1, rate_limits: null, client_errors: 0 });
-    expect(mockQuery).toHaveBeenCalledTimes(3);
+    expect(result.deleted).toEqual({ audit_log: 1, rate_limits: null, client_errors: 0, trip_mail_log: 0 });
+    expect(mockQuery).toHaveBeenCalledTimes(4);
     expect(log.error).toHaveBeenCalledWith(
       expect.objectContaining({ table: 'rate_limits', err: expect.stringContaining('does not exist') }),
       expect.stringContaining('[retention] delete failed — table=rate_limits'),
@@ -109,6 +115,6 @@ describe('startRetentionJob', () => {
     mockQuery.mockResolvedValue({ rowCount: 0 });
     startRetentionJob();
     await scheduled.at(-1).cb();
-    expect(mockQuery).toHaveBeenCalledTimes(3);
+    expect(mockQuery).toHaveBeenCalledTimes(4);
   });
 });

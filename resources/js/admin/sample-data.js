@@ -9,7 +9,8 @@ import { createMessenger } from '../utils/messenger.js';
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-// "18 posts, 8 travel memories, 14 tasks, 6 notes, 6 snippets, 6 bookmarks and 4 routines" (zero counts left out)
+// "18 posts, 8 travel memories, 14 tasks, 6 notes, 6 snippets, 6 bookmarks, 4 routines
+// and 2 trips with 11 bookings" (zero counts left out)
 function describeCounts(c) {
     const parts = [
         c.blog        && plural(c.blog, 'post'),
@@ -20,12 +21,13 @@ function describeCounts(c) {
         c.snippets    && plural(c.snippets, 'snippet'),
         c.bookmarks   && plural(c.bookmarks, 'bookmark'),
         c.routines    && plural(c.routines, 'routine'),
+        c.trips       && `${plural(c.trips, 'trip')}${c.trip_bookings ? ` with ${plural(c.trip_bookings, 'booking')}` : ''}`,
     ].filter(Boolean);
     if (!parts.length) return 'nothing';
     return parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
 }
 
-const TYPE_LABEL = { blog: 'Post', travel: 'Travel memory', task: 'Task', note: 'Note', snippet: 'Snippet', bookmark: 'Bookmark', routine: 'Routine' };
+const TYPE_LABEL = { blog: 'Post', travel: 'Travel memory', task: 'Task', note: 'Note', snippet: 'Snippet', bookmark: 'Bookmark', routine: 'Routine', trip: 'Trip' };
 
 async function readJson(res) {
     return res.json().catch(() => ({}));

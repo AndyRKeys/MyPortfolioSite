@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-deploy-seed.sh — seeding dev from the deploy (--seed), and seeding without duplicates;
-# also the status lines of the browser steps that need only bash: public pages (#672, #726),
-# error-logger contracts and the CSP scan (#535)
+# also the status lines of the deploy-lib-tests.sh steps that need only bash: public pages
+# (#672, #726), error-logger contracts and the CSP scan (#535), the Trips model smoke check (#731)
 #
 # Runs the real deploy.sh argument checks, run_dev_seed, seed-dev-data.sh,
 # check_public_page_js, test_error_logger_contracts and check_csp_violations.
@@ -144,6 +144,77 @@ assert "a violation is status=failed with its count and only warns" '[[ "$OUT" =
 
 PW_OUT='  10 passed (39s)\n[csp-violations] status=OK tests=10 passed=10 failed=0 skipped=0 browsers=firefox pages=9 violations=0 navigation_errors=1' PW_RC=0 csp
 assert "a page that never went idle is still ok, and its navigation error is on the line" '[[ "$OUT" == *"status=ok pages=9 violations=0 browsers=firefox navigation_errors=1"* ]]'
+
+echo "── check_trip_model_smoke: dev only, warning only (#731)"
+# docker is a fake on PATH (the step runs it under timeout, so a function won't
+# do): it records its arguments and prints SMOKE_OUT, exiting SMOKE_RC.
+mkdir -p "$WORK/bin"
+cat > "$WORK/bin/docker" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > "$SMOKE_ARGS"
+printf '%b\n' "$SMOKE_OUT"
+exit "${SMOKE_RC:-0}"
+FAKE
+chmod +x "$WORK/bin/docker"
+eval "$(grep -E '^_kv_str\(\)' "$ROOT/scripts/deploy/deploy-lib.sh")"
+_log_cmd() { cat >> "$LOG_FILE"; }
+export -f _kv_str _log_cmd
+export SMOKE_ARGS="$WORK/smoke-args" COMPOSE_FILE=docker-compose.yml
+smoke() { : > "$LOG_FILE"; rm -f "$SMOKE_ARGS"; OUT=$(PATH="$WORK/bin:$PATH" bash -c 'set -euo pipefail; source "$1"; check_trip_model_smoke backend; echo "RC=$?"' _ "$ROOT/scripts/deploy/deploy-lib-tests.sh" 2>&1); }
+
+SMOKE_OUT='[trip-model-smoke] model=m\n[trip-model-smoke] flight ok ms=9\n[trip-model-smoke] hotel ok ms=7\n[trip-model-smoke] status=ok passed=2 total=2' SMOKE_RC=0 DEPLOY_ENV=prod smoke
+assert "prod: not run, no line" '[ ! -e "$SMOKE_ARGS" ] && [[ "$OUT" != *trip-model-smoke* ]] && [[ "$OUT" == *"RC=0"* ]]'
+
+SMOKE_OUT='[trip-model-smoke] model=m\n[trip-model-smoke] flight ok ms=9\n[trip-model-smoke] hotel ok ms=7\n[trip-model-smoke] status=ok passed=2 total=2' SMOKE_RC=0 DEPLOY_ENV=dev smoke
+assert "dev: runs the script in the backend container" '[ "$(cat "$SMOKE_ARGS")" = "compose -f docker-compose.yml exec -T backend node scripts/tests/trip-model-smoke.js" ]'
+assert "a pass reports ok with its counts, no warning, and its lines go to the deploy log" '[[ "$OUT" == *"STATUS trip-model-smoke engine=ollama status=ok passed=2 total=2"* ]] && [[ "$OUT" != *WARN* ]] && grep -q "hotel ok" "$LOG_FILE"'
+
+SMOKE_OUT='[trip-model-smoke] model=m\n[trip-model-smoke] flight ok ms=9\n[trip-model-smoke] hotel miss ms=7 missing=end_local,flags\n[trip-model-smoke] status=miss passed=1 total=2' SMOKE_RC=1 DEPLOY_ENV=dev smoke
+assert "a miss warns with the field names, and the step still returns 0" '[[ "$OUT" == *"STATUS trip-model-smoke engine=ollama status=warn passed=1 total=2"* ]] && [[ "$OUT" == *"WARN Trips model smoke check: the local model misread a test email (hotel:end_local,flags)"* ]] && [[ "$OUT" == *"RC=0"* ]]'
+
+SMOKE_OUT='[trip-model-smoke] model=m\n[trip-model-smoke] status=unavailable reason=unreachable' SMOKE_RC=2 DEPLOY_ENV=dev smoke
+assert "Ollama unreachable: skipped with the reason, a warning, still 0" '[[ "$OUT" == *"STATUS trip-model-smoke engine=ollama status=skipped reason=unreachable"* ]] && [[ "$OUT" == *"WARN Trips model smoke check not run: Ollama unreachable"* ]] && [[ "$OUT" == *"RC=0"* ]]'
+
+SMOKE_OUT='' SMOKE_RC=124 DEPLOY_ENV=dev smoke
+assert "a hung exec (timeout) warns as a timeout" '[[ "$OUT" == *"status=warn passed=0 total=2 reason=timeout"* ]] && [[ "$OUT" == *"RC=0"* ]]'
+
+SMOKE_OUT='node:internal/modules/esm/resolve:1\nError [ERR_MODULE_NOT_FOUND]: Cannot find module' SMOKE_RC=1 DEPLOY_ENV=dev smoke
+assert "a crash (exit 1 but no status line) warns reason=crash with the exit code, still 0" '[[ "$OUT" == *"STATUS trip-model-smoke engine=ollama status=warn reason=crash exit=1"* ]] && [[ "$OUT" == *"WARN Trips model smoke check crashed (exit 1"* ]] && [[ "$OUT" == *"RC=0"* ]]'
+
+SMOKE_OUT='[trip-model-smoke] model=m\n[trip-model-smoke] status=ok passed=2 total=2' SMOKE_RC=137 DEPLOY_ENV=dev smoke
+assert "an unexpected exit code (137) is a crash even with a status line" '[[ "$OUT" == *"status=warn reason=crash exit=137"* ]] && [[ "$OUT" != *"status=ok"* ]] && [[ "$OUT" == *"RC=0"* ]]'
+
+SMOKE_OUT='' SMOKE_RC=0 DEPLOY_ENV=dev smoke
+assert "exit 0 with no status line is a crash, not a pass" '[[ "$OUT" == *"status=warn reason=crash exit=0"* ]] && [[ "$OUT" != *"status=ok"* ]]'
+
+# The wrapper's limit follows the model timeout: 2 × (TRIPS_OLLAMA_TIMEOUT_MS + 30 s) + 30 s, at least 240 s (round 6)
+budget() { OUT=$(bash -c 'source "$1"; _trip_smoke_budget_s' _ "$ROOT/scripts/deploy/deploy-lib-tests.sh" 2>&1); }
+TRIPS_OLLAMA_TIMEOUT_MS= budget;       assert "budget: unset → 240 s (the floor)" '[ "$OUT" = 240 ]'
+TRIPS_OLLAMA_TIMEOUT_MS=60000 budget;  assert "budget: 60 s → 240 s" '[ "$OUT" = 240 ]'
+TRIPS_OLLAMA_TIMEOUT_MS=90000 budget;  assert "budget: 90 s → 270 s (above the floor)" '[ "$OUT" = 270 ]'
+TRIPS_OLLAMA_TIMEOUT_MS=300000 budget; assert "budget: 300 s → 690 s" '[ "$OUT" = 690 ]'
+TRIPS_OLLAMA_TIMEOUT_MS=600000 budget; assert "budget: 600 s (the most) → 1290 s" '[ "$OUT" = 1290 ]'
+TRIPS_OLLAMA_TIMEOUT_MS=5 budget;      assert "budget: out of range → the default, 240 s" '[ "$OUT" = 240 ]'
+TRIPS_OLLAMA_TIMEOUT_MS=soon budget;   assert "budget: not a number → 240 s" '[ "$OUT" = 240 ]'
+
+# timeout is faked too (recording its limit) so the limit the step passes is seen
+cat > "$WORK/bin/timeout" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$1" > "$SMOKE_LIMIT"
+shift
+exec "$@"
+FAKE
+chmod +x "$WORK/bin/timeout"
+export SMOKE_LIMIT="$WORK/smoke-limit"
+SMOKE_OUT='[trip-model-smoke] model=m think=on limit_ms=330000\n[trip-model-smoke] status=ok passed=2 total=2' SMOKE_RC=0 DEPLOY_ENV=dev TRIPS_OLLAMA_TIMEOUT_MS=300000 smoke
+assert "a 300 s model timeout runs the step under timeout 690" '[ "$(cat "$SMOKE_LIMIT")" = 690 ] && [[ "$OUT" == *"status=ok passed=2 total=2"* ]]'
+SMOKE_OUT='' SMOKE_RC=124 DEPLOY_ENV=dev TRIPS_OLLAMA_TIMEOUT_MS=300000 smoke
+assert "its timeout warning names the scaled limit, still warning only" '[[ "$OUT" == *"timed out after 690 s"* ]] && [[ "$OUT" == *"RC=0"* ]]'
+SMOKE_OUT='' SMOKE_RC=124 DEPLOY_ENV=dev smoke
+assert "by default the limit is 240 s" '[ "$(cat "$SMOKE_LIMIT")" = 240 ] && [[ "$OUT" == *"timed out after 240 s"* ]]'
+
+SMOKE_OUT='x' SMOKE_RC=0 DEPLOY_ENV=dev SKIP_VITEST=1 smoke
+assert "--skip-vitest leaves it out, said so" '[ ! -e "$SMOKE_ARGS" ] && [[ "$OUT" == *"STATUS trip-model-smoke engine=ollama status=skipped reason=skip-flag"* ]]'
 
 echo
 test_summary

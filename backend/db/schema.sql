@@ -415,7 +415,9 @@ ALTER TABLE workspace_routines ADD COLUMN IF NOT EXISTS reminder_time TIME;
 
 CREATE TABLE IF NOT EXISTS notification_sends (
   id         UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-  kind       TEXT        NOT NULL CHECK (kind IN ('task-reminder', 'morning-summary', 'routine-task', 'task-overdue')),
+  kind       TEXT        NOT NULL CHECK (kind IN (
+               'task-reminder', 'morning-summary', 'routine-task', 'task-overdue',
+               'trip-booking', 'trip-checkin', 'trip-upcoming', 'trip-mail', 'trip-summary')),
   item_id    UUID,
   for_date   DATE        NOT NULL,
   state      TEXT        NOT NULL CHECK (state IN ('queued', 'claimed', 'sent', 'failed', 'skipped')),
@@ -425,3 +427,85 @@ CREATE TABLE IF NOT EXISTS notification_sends (
   CONSTRAINT notification_sends_once UNIQUE NULLS NOT DISTINCT (kind, item_id, for_date)
 );
 CREATE INDEX IF NOT EXISTS notification_sends_kind_state ON notification_sends (kind, state);
+
+-- Trip tracking (#731): trips, bookings (local time + IANA zone; trip_id NULL
+-- for an unfiled draft) and the forwarded-email log. The kind CHECK above is
+-- re-added here too so a database made before #731 gets the trip kinds when
+-- this file is re-applied (migration 011 does the same).
+CREATE TABLE IF NOT EXISTS trips (
+  id         UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  name       TEXT        NOT NULL,
+  start_date DATE        NOT NULL,
+  end_date   DATE        NOT NULL,
+  note       TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CHECK (end_date >= start_date)
+);
+-- Dev sample data flag (#616, migration 012): set only by the dev seeding
+-- code. A sample trip's bookings are removed with it (ON DELETE CASCADE).
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS is_sample BOOLEAN NOT NULL DEFAULT false;
+
+CREATE TABLE IF NOT EXISTS trip_bookings (
+  id                UUID             PRIMARY KEY DEFAULT gen_random_uuid(),
+  trip_id           UUID             REFERENCES trips(id) ON DELETE CASCADE,
+  type              TEXT             NOT NULL CHECK (type IN ('flight', 'transport', 'stay', 'car', 'activity', 'other')),
+  status            TEXT             NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed', 'draft')),
+  title             TEXT             NOT NULL,
+  provider          TEXT,
+  reference         TEXT,
+  start_local       TIMESTAMP        NOT NULL,
+  start_tz          TEXT             NOT NULL,
+  end_local         TIMESTAMP,
+  end_tz            TEXT,
+  start_place_name  TEXT,
+  start_address     TEXT,
+  start_lat         DOUBLE PRECISION,
+  start_lng         DOUBLE PRECISION,
+  end_place_name    TEXT,
+  end_address       TEXT,
+  end_lat           DOUBLE PRECISION,
+  end_lng           DOUBLE PRECISION,
+  notes             TEXT,
+  details           JSONB            NOT NULL DEFAULT '{}',
+  source            TEXT             NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'email')),
+  source_message_id TEXT,
+  created_at        TIMESTAMPTZ      NOT NULL DEFAULT NOW(),
+  updated_at        TIMESTAMPTZ      NOT NULL DEFAULT NOW(),
+  CHECK ((end_local IS NULL) = (end_tz IS NULL))
+);
+CREATE INDEX IF NOT EXISTS trip_bookings_trip_id ON trip_bookings (trip_id);
+CREATE INDEX IF NOT EXISTS trip_bookings_status  ON trip_bookings (status);
+-- Read again (migration 013): one email may be the source of several drafts.
+-- A database made before 013 has the old inline UNIQUE; drop it by its name.
+ALTER TABLE trip_bookings DROP CONSTRAINT IF EXISTS trip_bookings_source_message_id_key;
+CREATE INDEX IF NOT EXISTS trip_bookings_source_message_id ON trip_bookings (source_message_id);
+-- Field review flags (migration 014): [{ field, reason }] for the values an
+-- emailed draft's owner should check; NULL or [] when there are none. Set
+-- only by the mail check for email drafts; requests can only clear them.
+ALTER TABLE trip_bookings ADD COLUMN IF NOT EXISTS review_flags JSONB;
+
+CREATE TABLE IF NOT EXISTS trip_mail_log (
+  id            UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  message_id    TEXT        NOT NULL UNIQUE,
+  received_at   TIMESTAMPTZ,
+  outcome       TEXT        NOT NULL CHECK (outcome IN ('imported', 'rejected', 'unreadable', 'duplicate', 'requeued')),
+  reason        TEXT,
+  sender_masked TEXT,
+  booking_id    UUID        REFERENCES trip_bookings(id) ON DELETE SET NULL,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS trip_mail_log_created_at ON trip_mail_log (created_at);
+-- web_link (migration 015): the email's Outlook on the web link, Outlook's own
+-- hosts only (utils/tripMailLink.js), else NULL; never logged
+ALTER TABLE trip_mail_log ADD COLUMN IF NOT EXISTS web_link TEXT;
+-- `requeued` (Read again, migration 013): re-added so a database made before
+-- 013 allows it when this file is re-applied (the inline CHECK keeps its name)
+ALTER TABLE trip_mail_log DROP CONSTRAINT IF EXISTS trip_mail_log_outcome_check;
+ALTER TABLE trip_mail_log ADD CONSTRAINT trip_mail_log_outcome_check
+  CHECK (outcome IN ('imported', 'rejected', 'unreadable', 'duplicate', 'requeued'));
+
+ALTER TABLE notification_sends DROP CONSTRAINT IF EXISTS notification_sends_kind_check;
+ALTER TABLE notification_sends ADD CONSTRAINT notification_sends_kind_check CHECK (kind IN (
+  'task-reminder', 'morning-summary', 'routine-task', 'task-overdue',
+  'trip-booking', 'trip-checkin', 'trip-upcoming', 'trip-mail', 'trip-summary'));

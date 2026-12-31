@@ -68,8 +68,11 @@ const routinesStatus = (lastRun = null, schedule = {}) => async () => ({
 });
 // Login security status (#684) comes from audit_log and app_settings; a stub stands in
 const securityStatus = async () => ({ counts: { failed: 0, blocked: 0, rateLimited: 0 }, last: null, lastSend: null });
+// The trips mail check's last run (#731) comes from app_settings too
+const tripsMailStatus = (lastRun = null) => async () => lastRun;
 const read = (over = {}) => readJobStatuses({
-  now: NOW, logsDir, queueDir, aiLabDir, certProbe: certOk, env: env(), aiDrafts: draftsReader(), routines: routinesStatus(), security: securityStatus, ...over,
+  now: NOW, logsDir, queueDir, aiLabDir, certProbe: certOk, env: env(), aiDrafts: draftsReader(), routines: routinesStatus(), security: securityStatus,
+  tripsMail: tripsMailStatus(), ...over,
 });
 const row = (res, id) => res.jobs.find((j) => j.id === id);
 
@@ -110,13 +113,13 @@ describe('readStatusFile', () => {
 describe('rows and their order', () => {
   it('prod: backup, ai-drafts, routines, tls-cert, deploy-daemon, containers, ai-lab, log-rotate (no dev-cert)', async () => {
     const res = await read();
-    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'routines', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'security', 'settings']);
+    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'routines', 'trips-mail', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'security', 'settings']);
     expect(res.env).toBe('prod');
     expect(res.generatedAt).toBe(new Date(NOW).toISOString());
   });
   it('dev adds dev-cert last', async () => {
     const res = await read({ env: env({ DEPLOY_ENV: 'dev' }) });
-    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'routines', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'security', 'settings', 'dev-cert']);
+    expect(res.jobs.map((j) => j.id)).toEqual(['backup', 'ai-drafts', 'routines', 'trips-mail', 'tls-cert', 'deploy-daemon', 'containers', 'ai-lab', 'log-rotate', 'security', 'settings', 'dev-cert']);
   });
   it('every row has id, label, state, reason, lastRunAt and details', async () => {
     for (const j of (await read()).jobs) {
@@ -231,6 +234,40 @@ describe('routines row (#552: the daily Workspace routines job)', () => {
   });
 });
 
+describe('trips-mail row (#731: the 5-minute Trips mail check)', () => {
+  const ran = (over = {}) => ({ at: iso(NOW - 4 * 60 * 1000), result: 'ok', counts: { checked: 2, imported: 1, rejected: 1, unreadable: 0, duplicate: 0 }, ...over });
+
+  it('nothing run yet → unknown, no result recorded', async () => {
+    expect(row(await read(), 'trips-mail')).toMatchObject({ state: 'unknown', reason: 'no-result-recorded', label: 'Trips mail', lastRunAt: null });
+  });
+  it('ran in the last 20 minutes → ok with its counts', async () => {
+    const r = row(await read({ tripsMail: tripsMailStatus(ran()) }), 'trips-mail');
+    expect(r).toMatchObject({ state: 'ok', reason: 'ok', lastRunAt: iso(NOW - 4 * 60 * 1000), details: { checked: 2, imported: 1, rejected: 1 } });
+  });
+  it('last ran 21 minutes ago → fail, its own stale reason', async () => {
+    const res = await read({ tripsMail: tripsMailStatus(ran({ at: iso(NOW - 21 * 60 * 1000) })) });
+    expect(row(res, 'trips-mail')).toMatchObject({ state: 'fail', reason: 'stale-mail' });
+    expect(res.anyFailed).toBe(true);
+  });
+  it('last run failed → fail', async () => {
+    expect(row(await read({ tripsMail: tripsMailStatus(ran({ result: 'failed' })) }), 'trips-mail')).toMatchObject({ state: 'fail', reason: 'failed' });
+  });
+  it('a token that worked and was then refused → fail, its own token-refused reason (red, not Off)', async () => {
+    const res = await read({ tripsMail: tripsMailStatus(ran({ result: 'failed', reason: 'token-refused' })) });
+    expect(row(res, 'trips-mail')).toMatchObject({ state: 'fail', reason: 'token-refused' });
+    expect(res.anyFailed).toBe(true);
+  });
+  it('not configured (no Mail.Read yet) → off, however old', async () => {
+    const r = row(await read({ tripsMail: tripsMailStatus(ran({ result: 'not-configured', at: iso(NOW - 3 * H) })) }), 'trips-mail');
+    expect(r).toMatchObject({ state: 'off', reason: 'mail-not-configured' });
+  });
+  it('status unreadable → unknown, other rows still present', async () => {
+    const res = await read({ tripsMail: async () => { throw new Error('ECONNREFUSED'); } });
+    expect(row(res, 'trips-mail')).toMatchObject({ state: 'unknown', reason: 'settings-unreadable' });
+    expect(row(res, 'backup')).toBeTruthy();
+  });
+});
+
 describe('tls-cert row', () => {
   it('89 days left → ok', async () => {
     expect(row(await read(), 'tls-cert')).toMatchObject({ state: 'ok', details: { daysLeft: 89 } });
@@ -242,7 +279,7 @@ describe('tls-cert row', () => {
   it('probe fails → unknown unreachable, other rows still present', async () => {
     const res = await read({ certProbe: async () => { throw new Error('timeout'); } });
     expect(row(res, 'tls-cert')).toMatchObject({ state: 'unknown', reason: 'unreachable' });
-    expect(res.jobs).toHaveLength(10);
+    expect(res.jobs).toHaveLength(11);
   });
   it('probes nginx on 443 for prod and 3001 for dev, with the site name', async () => {
     const calls = [];

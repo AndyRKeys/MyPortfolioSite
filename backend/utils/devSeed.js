@@ -1,7 +1,7 @@
 /**
  * Dev sample data (#616): add, count and remove the sample posts, travel
- * memories, Workspace tasks, notes, snippets, bookmarks and routines listed in
- * scripts/seed-data.js.
+ * memories, Workspace tasks, notes, snippets, bookmarks and routines, and trips
+ * with their bookings (#731), listed in scripts/seed-data.js.
  *
  * Used by the dev-only routes in routes/dev-seed.js (the Deploy page) and by
  * scripts/seed-dev.js (seed-dev-data.sh, Seed-DevData.ps1, deploy.sh --seed),
@@ -15,6 +15,7 @@
  *
  * Removing deletes only rows WHERE is_sample, so the owner's own items stay,
  * even one with a sample's title. Sample tags go once nothing else uses them.
+ * Bookings have no flag: a sample trip's bookings go with it (ON DELETE CASCADE).
  *
  * Older copies: items seeded before #616 have no flag. listOlderCopies() finds
  * unflagged items whose title is on the sample list; removeOlderCopies()
@@ -28,7 +29,7 @@ import { pool } from '../db/pool.js';
 import { withTransaction } from '../db/transaction.js';
 import {
   CreatePostSchema, CreateTravelSchema, CreateTaskSchema, CreateNoteSchema,
-  CreateSnippetSchema, CreateBookmarkSchema, CreateRoutineSchema,
+  CreateSnippetSchema, CreateBookmarkSchema, CreateRoutineSchema, CreateTripSchema, CreateBookingSchema,
 } from '../middleware/validate.js';
 import { insertPost } from '../routes/posts.js';
 import { insertTravel } from '../routes/travel.js';
@@ -37,18 +38,55 @@ import { insertNote, getNote } from '../routes/workspace/notes.js';
 import { insertSnippet, getSnippet } from '../routes/workspace/snippets.js';
 import { insertBookmark, getBookmark } from '../routes/workspace/bookmarks.js';
 import { insertRoutine, getRoutine } from '../routes/workspace/routines.js';
+import { insertTrip, insertBooking } from './trips.js';
 import {
   BLOG_POSTS, TRAVEL_MEMORIES, WORKSPACE_TASKS, WORKSPACE_NOTES, WORKSPACE_SNIPPETS, WORKSPACE_BOOKMARKS,
-  WORKSPACE_ROUTINES,
+  WORKSPACE_ROUTINES, TRIP_SAMPLES,
 } from '../scripts/seed-data.js';
 import { ukDate } from './ukDate.js';
 
 // Any fixed number: the advisory lock key for add/remove (#616)
 const SEED_LOCK_KEY = 616_0616;
 
-// The UK date `days` from today, as YYYY-MM-DD
-function day(days) {
-  return ukDate(new Date(Date.now() + days * 24 * 60 * 60 * 1000));
+// A YYYY-MM-DD date `days` after another (calendar days: no clock changes)
+function addDays(date, days) {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+// The UK date `days` from today, as YYYY-MM-DD. Counted on the calendar from
+// today's UK date: adding 24-hour blocks to now and then taking the UK date
+// lands a day out late in the evening across a BST change (#731)
+export function day(days) {
+  return addDays(ukDate(), days);
+}
+
+/**
+ * A sample trip's bookings as CreateBookingSchema bodies, dated from the
+ * trip's start date (YYYY-MM-DD). Exported for tests/scripts/seed-data.test.js.
+ */
+export function sampleBookingBodies(sample, tripStart) {
+  const at = ({ day: d, time }) => `${addDays(tripStart, d)}T${time}`;
+  return sample.bookings.map(({ type, title, provider, reference, start, end, notes, details, checkin }) => ({
+    type, title, provider, reference, notes,
+    start_local: at(start), start_tz: start.tz, start_place: start.place,
+    ...(end && { end_local: at(end), end_tz: end.tz, end_place: end.place }),
+    ...((details || checkin) && { details: { ...details, ...(checkin && { checkin_opens: at(checkin) }) } }),
+  }));
+}
+
+// Validates every booking first, then saves the trip and its bookings in one
+// transaction, so a sample trip is never left half added. A sample with
+// `draft` is saved as an emailed draft with its review flags (#731).
+async function saveSampleTrip(body, sample) {
+  const bookings = sampleBookingBodies(sample, body.start_date).map((b) => CreateBookingSchema.parse(b));
+  const options = sample.bookings.map(({ draft }) => (draft
+    ? { status: 'draft', source: 'email', reviewFlags: draft.flags }
+    : {}));
+  return withTransaction(async (client) => {
+    const id = await insertTrip(client, body, { isSample: true });
+    for (const [i, booking] of bookings.entries()) await insertBooking(client, id, booking, options[i]);
+    return id;
+  });
 }
 
 // One entry per kind of sample item. `titles` reads how many rows of this
@@ -117,10 +155,20 @@ export const SAMPLE_KINDS = {
     }),
     save: (body) => withTransaction((client) => insertRoutine(client, body, { isSample: true })),
   },
+  // A trip's skip key is its name; sample.title holds it, like every other kind's
+  trip: {
+    label: 'Trip',
+    items: TRIP_SAMPLES,
+    schema: CreateTripSchema,
+    titlesSql: 'SELECT name AS title, count(*)::int AS n FROM trips WHERE name = ANY($1) GROUP BY name',
+    toBody: ({ title, start, end, note }) => ({ name: title, start_date: day(start), end_date: day(end), note }),
+    save: saveSampleTrip,
+  },
 };
 
-// Workspace kinds: each must be there exactly once after adding, with its tags
-const WORKSPACE_TYPES = new Set(['task', 'note', 'snippet', 'bookmark', 'routine']);
+// Kinds that must be there exactly once after adding: Workspace items (with
+// their tags) and trips (with their bookings)
+const EXACTLY_ONCE = new Set(['task', 'note', 'snippet', 'bookmark', 'routine', 'trip']);
 const GET_ITEM = { note: getNote, snippet: getSnippet, bookmark: getBookmark, routine: getRoutine };
 
 export const SAMPLE_TYPES = Object.keys(SAMPLE_KINDS);
@@ -158,8 +206,9 @@ async function withSeedLock(fn) {
 const sortedNames = (names) => names.map((n) => n.toLowerCase()).sort().join(',');
 const groupOf = (task) => (task.done ? 'done' : task.due_state);
 
-// Read-back after adding: each task, note, snippet and bookmark once; the ones
-// added now in the right group / pinned state / tags (#548, #550, #551, #552). Posts and memories only need
+// Read-back after adding: each task, note, snippet, bookmark, routine and trip
+// once; the ones added now in the right group / pinned state / tags (#548,
+// #550, #551, #552), trips with all their bookings (#731). Posts and memories only need
 // to be there: dev may still hold older copies (see listOlderCopies), which
 // are reported, not failed, so a deploy's --seed isn't red because of them.
 async function checkAfterAdd(addedNow) {
@@ -170,12 +219,15 @@ async function checkAfterAdd(addedNow) {
     for (const sample of kind.items) {
       const n = counts.get(sample.title) || 0;
       if (n === 0) problems.push(`${kind.label} "${sample.title}" is missing`);
-      else if (n > 1 && WORKSPACE_TYPES.has(type)) problems.push(`${kind.label} "${sample.title}" is there ${n} times, expected once`);
+      else if (n > 1 && EXACTLY_ONCE.has(type)) problems.push(`${kind.label} "${sample.title}" is there ${n} times, expected once`);
       else if (n > 1) warnings.push(`${kind.label} "${sample.title}" is there ${n} times`);
     }
   }
   for (const { type, id, sample } of addedNow) {
-    if (type === 'task') {
+    if (type === 'trip') {
+      const { rows } = await pool.query('SELECT count(*)::int AS n FROM trip_bookings WHERE trip_id = $1', [id]);
+      if (rows[0].n !== sample.bookings.length) problems.push(`Trip "${sample.title}" has ${rows[0].n} bookings, expected ${sample.bookings.length}`);
+    } else if (type === 'task') {
       const task = await getTask(id);
       if (task && groupOf(task) !== sample.group) problems.push(`Task "${sample.title}" shows as ${groupOf(task)}, expected ${sample.group}`);
     } else if (GET_ITEM[type]) {
@@ -254,7 +306,8 @@ const REMOVABLE_TAGS = `
 
 /**
  * How many sample items there are now: what Remove would delete.
- * Returns { blog, travel, other_posts, tasks, notes, snippets, bookmarks, routines, tags, total }
+ * Returns { blog, travel, other_posts, tasks, notes, snippets, bookmarks, routines, tags, trips, trip_bookings, total }
+ * (total counts items, so not tags or bookings: they go with them)
  */
 export async function countSampleData() {
   const { rows } = await pool.query(`
@@ -267,15 +320,17 @@ export async function countSampleData() {
       (SELECT count(*) FROM workspace_snippets WHERE is_sample)::int AS snippets,
       (SELECT count(*) FROM workspace_bookmarks WHERE is_sample)::int AS bookmarks,
       (SELECT count(*) FROM workspace_routines WHERE is_sample)::int AS routines,
-      (SELECT count(*) ${REMOVABLE_TAGS})::int AS tags`);
+      (SELECT count(*) ${REMOVABLE_TAGS})::int AS tags,
+      (SELECT count(*) FROM trips WHERE is_sample)::int AS trips,
+      (SELECT count(*) FROM trip_bookings WHERE trip_id IN (SELECT id FROM trips WHERE is_sample))::int AS trip_bookings`);
   const c = rows[0];
-  return { ...c, total: c.blog + c.travel + c.other_posts + c.tasks + c.notes + c.snippets + c.bookmarks + c.routines };
+  return { ...c, total: c.blog + c.travel + c.other_posts + c.tasks + c.notes + c.snippets + c.bookmarks + c.routines + c.trips };
 }
 
 /**
  * Deletes every sample item (is_sample), their tag links, and sample tags
- * nothing else uses. One transaction: all or nothing.
- * Returns { blog, travel, other_posts, tasks, notes, snippets, bookmarks, routines, tags, total }
+ * nothing else uses, and sample trips with their bookings. One transaction: all or nothing.
+ * Returns { blog, travel, other_posts, tasks, notes, snippets, bookmarks, routines, tags, trips, trip_bookings, total }
  */
 export async function removeSampleData() {
   return withSeedLock(() => withTransaction(async (client) => {
@@ -290,6 +345,10 @@ export async function removeSampleData() {
     await client.query(`DELETE FROM workspace_item_tags WHERE item_type = 'snippet' AND item_id = ANY($1::uuid[])`, [snippetIds]);
     await client.query(`DELETE FROM workspace_item_tags WHERE item_type = 'bookmark' AND item_id = ANY($1::uuid[])`, [bookmarkIds]);
     await client.query(`DELETE FROM workspace_item_tags WHERE item_type = 'routine' AND item_id = ANY($1::uuid[])`, [routineIds]);
+    // Bookings first only to count them; the trip delete would cascade to them anyway
+    const tripBookings = (await client.query(
+      'DELETE FROM trip_bookings WHERE trip_id IN (SELECT id FROM trips WHERE is_sample)')).rowCount;
+    const trips = (await client.query('DELETE FROM trips WHERE is_sample')).rowCount;
     const tags = (await client.query(`DELETE FROM workspace_tags g
       WHERE g.is_sample AND NOT EXISTS (SELECT 1 FROM workspace_item_tags l WHERE l.tag_id = g.id) RETURNING id`)).rowCount;
     const blog   = posts.filter((p) => p.post_type === 'blog').length;
@@ -297,9 +356,10 @@ export async function removeSampleData() {
     const removed = {
       blog, travel, other_posts: posts.length - blog - travel,
       tasks: taskIds.length, notes: noteIds.length, snippets: snippetIds.length, bookmarks: bookmarkIds.length,
-      routines: routineIds.length, tags,
+      routines: routineIds.length, tags, trips, trip_bookings: tripBookings,
     };
-    removed.total = posts.length + taskIds.length + noteIds.length + snippetIds.length + bookmarkIds.length + routineIds.length;
+    removed.total = posts.length + taskIds.length + noteIds.length + snippetIds.length + bookmarkIds.length + routineIds.length
+      + trips;
     return removed;
   }));
 }
@@ -314,6 +374,7 @@ const OLDER = {
   snippet:  { table: 'workspace_snippets', cols: 'id, title, NULL AS slug, created_at', extra: '', tagType: 'snippet' },
   bookmark: { table: 'workspace_bookmarks', cols: 'id, title, NULL AS slug, created_at', extra: '', tagType: 'bookmark' },
   routine:  { table: 'workspace_routines', cols: 'id, title, NULL AS slug, created_at', extra: '', tagType: 'routine' },
+  trip:     { table: 'trips', cols: 'id, name AS title, NULL AS slug, created_at', titleCol: 'name', extra: '', tagType: null },
 };
 
 /**
@@ -326,7 +387,7 @@ export async function listOlderCopies() {
   for (const type of SAMPLE_TYPES) {
     const o = OLDER[type];
     const { rows } = await pool.query(
-      `SELECT ${o.cols} FROM ${o.table} WHERE NOT is_sample ${o.extra} AND title = ANY($1) ORDER BY title, created_at`,
+      `SELECT ${o.cols} FROM ${o.table} WHERE NOT is_sample ${o.extra} AND ${o.titleCol || 'title'} = ANY($1) ORDER BY 2, created_at`,
       [titlesOf(SAMPLE_KINDS[type])],
     );
     counts[type] = rows.length;
@@ -340,7 +401,8 @@ export async function listOlderCopies() {
  * Deletes the given older copies, but only those that are still unflagged and
  * still have a sample's title: an id the owner wasn't shown, or one whose item
  * was renamed since, is left alone. items: [{ type, id }] (validated by the route).
- * Returns { removed: { blog, travel, task, note, snippet, bookmark, routine, total }, ignored }
+ * Returns { removed: { blog, travel, task, note, snippet, bookmark, routine, trip, total }, ignored }
+ * (an older trip's bookings go with it: ON DELETE CASCADE)
  */
 export async function removeOlderCopies(items) {
   return withSeedLock(() => withTransaction(async (client) => {
@@ -351,7 +413,7 @@ export async function removeOlderCopies(items) {
       removed[type] = 0;
       if (!ids.length) continue;
       const { rows } = await client.query(
-        `DELETE FROM ${o.table} WHERE id = ANY($1::uuid[]) AND NOT is_sample ${o.extra} AND title = ANY($2) RETURNING id`,
+        `DELETE FROM ${o.table} WHERE id = ANY($1::uuid[]) AND NOT is_sample ${o.extra} AND ${o.titleCol || 'title'} = ANY($2) RETURNING id`,
         [ids, titlesOf(SAMPLE_KINDS[type])],
       );
       if (o.tagType && rows.length) {

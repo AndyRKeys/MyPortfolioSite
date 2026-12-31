@@ -184,7 +184,7 @@ No build step. HTML pages load ES modules directly via `<script type="module">`.
 - `resources/js/blog.js` — blog listing page
 - `resources/js/travel.js` — travel listing page (map, cards, timeline, lightbox)
 - `resources/js/admin.js` — entry point for the admin dashboard (`admin/index.html`); each other admin page has its own `resources/js/admin-<page>-page.js`
-- `resources/js/admin/` — feature modules used by those entry points: `posts.js`, `travel.js`, `ai-blog.js`, `ai-drafts.js` (nightly AI drafts card and Draft now button, #605, #696), `deploy.js`, `ai-lab.js`, `cv.js`, `activity.js`, `auth.js`, `passkeys.js`, `push.js` (push notifications on Settings, #549), `stats.js`; Workspace modules in `admin/workspace/`
+- `resources/js/admin/` — feature modules used by those entry points: `posts.js`, `travel.js`, `ai-blog.js`, `ai-drafts.js` (nightly AI drafts card and Draft now button, #605, #696), `deploy.js`, `ai-lab.js`, `cv.js`, `activity.js`, `auth.js`, `passkeys.js`, `push.js` (push notifications on Settings, #549), `stats.js`, `api-request.js` (the fetch-with-JWT helper shared by Workspace and Trips); Workspace modules in `admin/workspace/`; Trips modules in `admin/trips/` (#731: `list.js`, `trip.js`, `timeline.js`, `map.js`, `booking-editor.js`, `format.js`, `api.js`, `mail-log.js` for Forwarded emails)
 - `resources/js/utils/` — shared utilities (escapeHtml, formatVisitDate, buildTimelineItem, etc.)
 - `resources/js/pwa.js` — on every page: registers the service worker, owns the install prompt (#549); `sw.js` (root) is the worker, `resources/js/sw-rules.js` decides what it may cache (never admin or authenticated responses), `resources/js/sw-push.js` shows pushes and opens their page on a tap (#549), `resources/js/safe-path.js` is the one same-site check for taps and the login page's `?next=`, `offline.html` + `resources/js/offline.js` the offline page
 
@@ -208,7 +208,10 @@ No build step. HTML pages load ES modules directly via `<script type="module">`.
 - `backend/routes/ai-blog.js` — AI dev blog CRUD, Generate with AI (`POST /generate` answers 202 `{ jobId }` and the page polls `GET /generate/:jobId`, jobs in memory via `utils/aiGenerateJobs.js`, #703), `GET`/`PUT /schedule` for the nightly drafts switch and time (#605) and `POST /schedule/run-now` for the Draft now button (#696; the job itself is `backend/scheduler.js`, settings in `app_settings` via `utils/aiDraftsSettings.js`, commits and real dev-day numbers from `origin/dev` via `utils/aiDraftsCommits.js`)
 - `search.js`, `github.js`, `stats.js`, `audit.js`, `debug.js` — search, GitHub activity, stats, audit log, client error reports
 - `backend/routes/workspace/` — admin Workspace (#548): `tasks.js`, `notes.js` (#550, Markdown notes; never in `/api/search`), `snippets.js` and `bookmarks.js` (#551; bookmark links http/https only, never fetched by the server), `routines.js` (#552; recurring chores that make tasks, plus `run-now`; the daily job is `utils/routinesJob.js`, registered via `scheduler.js`), `tags.js` (tags shared by every Workspace app), counts in `index.js`
+- `backend/routes/trips.js` — admin Trips (#731): trips and their bookings (flight, transport, stay, car, activity, other), each time as local wall-clock time plus its IANA zone; drafts and `POST /bookings/:id/accept`. Admin JWT, rate limited, `no-store` reads, audited with ids and the booking type only; never in `/api/search`, never cached by the service worker. Queries in `utils/trips.js`, local-time helpers in `utils/tripTime.js`, the airport table (IATA code → zone and map point, vendored in `backend/data/`) in `utils/airports.js`. `backend/routes/tripsMail.js` (mounted at `/api/trips/mail`, before `/trips`): the Forwarded emails list (`GET /log`, 30 days), `POST /check-now` and `POST /log/:id/reread` (Read again: the row becomes `requeued` and the next check adds a new draft), the last two under their own 6-a-minute limit that applies to the admin JWT
 - Push reminders (#549 part 3): `utils/reminders.js` (task reminders at their time on the due date, the morning summary and held routine/overdue events) run by the every-minute `utils/remindersJob.js` (registered via `scheduler.js`); each send is claimed once in `notification_sends` (`utils/notificationSends.js`); switches in `utils/pushSettings.js`
+- Trips mail check (#731 part B): `utils/tripMailJob.js` (`runTripMailCheck`, every 5 minutes via `startTripMailJob()` in `server.js`) reads the Outlook Trips folder inside Inbox through Graph with `Mail.Read` (`utils/tripMailGraph.js`), checks the sender (`utils/tripMailSender.js`: `ADMIN_EMAIL` or `TRIPS_ALLOWED_SENDERS`, plus Outlook's DMARC/aligned DKIM result), reads the booking (`utils/tripMailExtract.js`: schema.org markup, else local Ollama, never Anthropic; `utils/tripMailAirports.js` reads airport codes from the email and reconciles them with the model's, `utils/tripMailDates.js` reads human-style dates, `utils/tripMailTitle.js` builds titles from the fields, `utils/tripMailLink.js` is the Outlook link allow-list) and saves a draft, logged in `trip_mail_log` (90 days) with a `trip-mail` push. Never changes mail; `[trips/mail]` logs never carry a subject, reference or full sender; the test mail source is refused unless `DEPLOY_ENV=dev`
+- Trip reminders (#731): `utils/tripReminders.js` (a push before each confirmed booking, check-in open for flights, trip lines and "trip in N days" in the morning summary), run in the same every-minute tick; the tick asks `utils/tripZone.js` (`currentZone`) once for the zone the owner is in (the trip in progress, else Europe/London), and clock-time pushes (task reminders, the summary) follow it. `utils/reminderCommon.js` holds the parts both reminder files share (local clock, guarded send, outcome log lines)
 - Deploy push (#549 part 3): `backend/scripts/send-deploy-push.js` (logic in `utils/deployReportPush.js`) is run by `send_deploy_report_push` in `scripts/deploy/deploy-lib-report.sh` right after the deploy email, report on stdin
 - `backend/routes/contact.js` — contact form with nodemailer
 
@@ -221,7 +224,7 @@ No build step. HTML pages load ES modules directly via `<script type="module">`.
 **Database:**
 
 - `schema.sql` is the canonical schema reference: it initialises a new DB and is re-applied by every deploy. The backend itself applies only `db/migrations/`, so put each change in **both**
-- Tables: users, passkeys, email_tokens, webauthn_challenges, posts (blog, travel and AI blog), post_media, cvs, page_visits, rate_limits, client_errors, app_settings, audit_log, push_subscriptions, notification_sends, workspace_tasks, workspace_notes, workspace_snippets, workspace_bookmarks, workspace_routines, workspace_tags, workspace_item_tags, schema_migrations
+- Tables: users, passkeys, email_tokens, webauthn_challenges, posts (blog, travel and AI blog), post_media, cvs, page_visits, rate_limits, client_errors, app_settings, audit_log, push_subscriptions, notification_sends, trips, trip_bookings, trip_mail_log, workspace_tasks, workspace_notes, workspace_snippets, workspace_bookmarks, workspace_routines, workspace_tags, workspace_item_tags, schema_migrations
 - Migration runner: `db/migrate.js` applies numbered SQL files from `db/migrations/` on every boot; tracks applied files in `schema_migrations`; new DB changes go in a new numbered file
 
 ### Request Flow
@@ -253,7 +256,7 @@ No build step. HTML pages load ES modules directly via `<script type="module">`.
 
 ### Admin Panel
 
-One page per area under `admin/` (`index`, `posts`, `travel`, `ai-blog`, `media`, `deploy`, `ai-lab`, `stats`, `activity`, `settings`) plus `admin/workspace/` (`index`, `tasks`, `notes`, `snippets`, `bookmarks`, `routines`), with JS split across ES modules. Handles:
+One page per area under `admin/` (`index`, `posts`, `travel`, `ai-blog`, `media`, `deploy`, `ai-lab`, `stats`, `activity`, `settings`, `trips`, `trip`) plus `admin/workspace/` (`index`, `tasks`, `notes`, `snippets`, `bookmarks`, `routines`), with JS split across ES modules. Handles:
 
 - Blog post CRUD (`admin/posts.js`)
 - Travel memory CRUD (`admin/travel.js`)
@@ -263,6 +266,7 @@ One page per area under `admin/` (`index`, `posts`, `travel`, `ai-blog`, `media`
 - Stats and activity log (`admin/stats.js`, `admin/activity.js`)
 - Auth / passkey management (`admin/auth.js`, `admin/passkeys.js`)
 - Workspace: tasks, Markdown notes (`notes.js`, `note-editor.js`, `markdown.js`), snippets, bookmarks and routines (`snippets.js`, `bookmarks.js`, `routines.js` on the shared `item-page.js` / `item-editor.js`), shared tags and the dashboard's Due now list (`admin/workspace/`)
+- Trips (#731): the trip list with unfiled drafts (`trips.html`), one trip's timeline, map and booking editor (`trip.html`), modules in `admin/trips/`
 
 `admin.js` and the `admin-*-page.js` files are thin entry points. **When modifying admin features, edit the relevant module file** — do not add logic to the entry points. Test CRUD flows for blog + travel after any admin change.
 
@@ -329,6 +333,10 @@ bash -c 'source /home/modnar3/MyPortfolioSite-dev/scripts/deploy/deploy-lib.sh &
 
 `.env.example` and `.env.dev-server.example` files are templates with no real secrets and can be read freely.
 
+### Trip emails (owner's real bookings)
+
+AI helpers may read forwarded trip emails **only** to debug trip extraction, **only** when the owner has asked for a problem to be looked into, and **only** through `backend/scripts/trip-mail-view.js` on dev (`docker compose exec backend node scripts/trip-mail-view.js <trip_mail_log id> [--extract]`). It is dev-only and print-only, and masks email addresses, phone numbers, card and account numbers and link query strings; names and booking references stay visible by the owner's choice. Never read the mailbox any other way (no direct Graph calls, no other scripts), and never copy anything from an email into the repo, issues, PRs, commits, logs, memory or test fixtures: fixtures are made up in the same layout, and findings are described as patterns, not content. Full rule: [docs/AI.md](docs/AI.md) → Security.
+
 ### Debugging & Logging
 
 **Build observability into every change — it is part of the implementation, not a follow-up.** Deployment bugs and blind debugging have been the biggest recent time sink (ops-first priority — `docs/ROADMAP.md` §3.5).
@@ -347,6 +355,8 @@ bash -c 'source /home/modnar3/MyPortfolioSite-dev/scripts/deploy/deploy-lib.sh &
 - Tests for middleware, validators, route handlers
 - Run via `npm test` inside the backend container
 - Coverage tracked; aim for routes and middleware, not 100% everywhere
+
+**Dev sample data (per feature):** a feature that adds a new kind of owner-created content (a new items table) also adds samples to the dev seed (`backend/scripts/seed-data.js` + `SAMPLE_KINDS` in `backend/utils/devSeed.js`, `is_sample` column) in the same PR, safe on dev (nothing that sets off pushes or changes behaviour by itself), tested in `tests/db/devSeed.db.test.js`. Full rule: **[docs/AI.md](docs/AI.md) → Dev sample data for new features**.
 
 **Smoke tests (per-PR):**
 

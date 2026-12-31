@@ -477,6 +477,16 @@ Every PR that touches backend code **must** include a `scripts/tests/Test-PRN.ps
 - It needs only PowerShell, not bash or WSL
 - Run it from Windows against the dev server: `.\scripts\tests\Test-PRN.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure`
 
+### Dev sample data for new features
+
+A feature that adds a new kind of content the owner creates (a new table of items, like trips or Workspace notes) **must add sample data for it to the dev seed in the same PR** (owner rule, 2026-12-27, #731). On a fresh or reset dev database every page should show realistic content, not an empty list.
+
+- Add the samples to `backend/scripts/seed-data.js` and a kind to `SAMPLE_KINDS` in `backend/utils/devSeed.js`, saved through the same insert function the create route uses (in the route or its `utils/` module) with `{ isSample: true }`. This is the one way `is_sample` is set; no request schema has the field.
+- Give the new table an `is_sample` column (in a new migration and `schema.sql`; child rows that are deleted with their parent, like a trip's bookings, need none), and make Add (skip by title), Count, Remove and older copies cover it. The Deploy page's sample data card and `seed-dev-data.sh` / `--seed` then pick it up.
+- Samples must be safe on dev: nothing dated so it sets off pushes, reminders or scheduled jobs by itself, and nothing that changes dev's behaviour (for trips: no trip covering today).
+- Test it in `backend/tests/db/devSeed.db.test.js`: added once, skipped the second time, removed by Remove, the owner's own items left alone.
+- Not needed for settings, logs or system tables, or for features with nothing to seed. Say so in the PR's **Setup required before testing**.
+
 ### What to verify
 
 - Regression baseline runs automatically server-side post-deploy via `scripts/tests/test-regression.sh` — check `[regression]` line in deploy output
@@ -500,6 +510,7 @@ Every PR that touches backend code **must** include a `scripts/tests/Test-PRN.ps
 - Use parameterized queries for SQL
 - Validate user input at system entry points only
 - Never log or commit sensitive data (`.env`, tokens, API keys)
+- **Trip emails are read only to debug extraction, only through the viewer.** Forwarded trip emails are the owner's real bookings. An AI helper may read one only when the owner has asked for a trip extraction problem to be looked into, and only through `backend/scripts/trip-mail-view.js` inside the **dev** backend container (it refuses anywhere else, prints to the screen only, and masks email addresses, phone numbers, card and account numbers and link query strings; names and booking references stay visible by the owner's choice). Never read the mailbox another way: no direct Graph calls, no ad-hoc scripts, no reading message content from the database. Nothing from an email goes into the repo, issues, PRs, commits, squash messages, logs, AI memory or test fixtures: fixtures are made up in the same layout, and findings are written as patterns ("the arrival time sits on the line after the airport name"), never as content. The trips forwarding address itself never appears in the public repo either.
 - **Keep the CSP allowlist in lockstep.** Any change that adds or moves an external resource — a `<script>`/`<link>`/font/image source, an inline script or style, or a `fetch`/XHR to a new origin — must update `scripts/config/nginx-security-headers.conf` in the **same PR** and be verified to load in a browser. A missed entry is blocked **only in prod** (where the CSP is enforced) and breaks that feature silently; Vitest cannot catch it. Enforcement is per-resource (one violation blocks one resource, not the whole page), but a single directive line governs a whole *class* of resources — so a wrong or over-tightened line (e.g. dropping `'self'` from `script-src`) has site-wide blast radius. Treat edits to this file as high-risk. (Prior incidents: Nominatim geocoding, #330.)
 
 ## Hotfixes
