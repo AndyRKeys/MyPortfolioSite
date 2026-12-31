@@ -12,9 +12,9 @@
  *                       opens (details.checkin_opens in the departure zone,
  *                       else tripCheckinLeadMin before it)
  *   tripsSummaryLine    'Trips: Day 6 · Riverton · Hotel Example · 3 planned,
- *                       Hotel X check-in, Flight BA123 14:05' for the morning
- *                       summary: tour days, date-only segments starting today,
- *                       timed segments in the next 24 h
+ *                       Flight BA123 14:05, Hotel X check-in' for the morning
+ *                       summary: tour days, timed segments in the next 24 h,
+ *                       date-only segments starting today
  *   claimUpcomingTrips  trips starting tripUpcomingDays after today, claimed as
  *                       trip-upcoming once per local date
  *
@@ -238,11 +238,11 @@ async function toursOn(db, date) {
 
 /**
  * The morning summary's trips line, or null: 'Trips: Day 6 · Riverton · Hotel
- * Example · 3 planned, Hotel X check-in, Flight BA123 14:05'. In that order:
+ * Example · 3 planned, Flight BA123 14:05, Hotel X check-in'. In that order:
  * one item per tour covering today (today in `zone`, the zone you're in), the
- * date-only segments whose start date is today in their own zone, then the
- * timed segments starting in [now, now + 24 h). A tour's own stays are only in
- * its tour-day item.
+ * timed segments starting in [now, now + 24 h) in real-time order, then the
+ * date-only segments whose start date is today in their own zone. A tour's own
+ * stays are only in its tour-day item.
  */
 export async function tripsSummaryLine(db, now, zone) {
   const { rows } = await db.query(
@@ -252,7 +252,7 @@ export async function tripsSummaryLine(db, now, zone) {
        AND CASE WHEN t.start_timed
                 THEN t.start_at >= $1::timestamptz AND t.start_at < $1::timestamptz + interval '24 hours'
                 ELSE s.start_date = ($1::timestamptz AT TIME ZONE s.start_tz)::date END
-     ORDER BY t.start_timed, t.start_at, s.id
+     ORDER BY t.start_timed DESC, t.start_at, s.id
      LIMIT 50`,
     [now],
   );

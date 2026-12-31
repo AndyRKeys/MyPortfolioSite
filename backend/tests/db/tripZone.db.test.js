@@ -9,9 +9,10 @@
  * confirmed booking) is within start_date..end_date. Drafts never count. A
  * date-only start or end counts as 00:00 local on its date.
  */
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest';
 import { pool, resetWorkspace } from './helpers.js';
 import { currentZone, findZone } from '../../utils/tripZone.js';
+import { logger } from '../../utils/logger.js';
 
 async function addTrip(start, end) {
   const { rows } = await pool.query(
@@ -128,6 +129,43 @@ describe('currentZone', () => {
       expect(await findZone(at('2027-06-02T14:30:00Z'), { db: pool })).toEqual({ zone: 'Asia/Tokyo', rule: 'booking-ended', tripId: trip });
       expect(await findZone(at('2027-06-02T15:00:00Z'), { db: pool })).toEqual({ zone: 'Asia/Tokyo', rule: 'booking-started', tripId: trip });
       expect(await zoneAt('2027-06-05T03:00:00Z')).toBe('Asia/Tokyo');
+    });
+
+    it('an overnight eastbound flight and a date-only Tokyo stay on the landing day: no flip-flop', async () => {
+      // Flight 1 June 19:00 London (18:00Z) → 2 June 15:00 Tokyo (06:00Z). The stay's 00:00 Tokyo
+      // (15:00Z on 1 June) is before departure: it counts as started only when the flight lands.
+      const trip = await addTrip('2027-06-01', '2027-06-08');
+      await addBooking(trip, { startLocal: '2027-06-01 19:00', startTz: 'Europe/London', endLocal: '2027-06-02 15:00', endTz: 'Asia/Tokyo' });
+      await addBooking(trip, { type: 'stay', startLocal: '2027-06-02', startTz: 'Asia/Tokyo', endLocal: '2027-06-08', endTz: 'Asia/Tokyo' });
+      expect(await findZone(at('2027-06-01T16:00:00Z'), { db: pool })).toEqual({ zone: 'Europe/London', rule: 'first-booking', tripId: trip });
+      expect(await findZone(at('2027-06-01T20:00:00Z'), { db: pool })).toMatchObject({ zone: 'Europe/London', rule: 'booking-started' });
+      expect(await findZone(at('2027-06-02T05:59:00Z'), { db: pool })).toMatchObject({ zone: 'Europe/London', rule: 'booking-started' });
+      expect(await findZone(at('2027-06-02T06:00:00Z'), { db: pool })).toMatchObject({ zone: 'Asia/Tokyo' });
+      expect(await findZone(at('2027-06-03T03:00:00Z'), { db: pool })).toEqual({ zone: 'Asia/Tokyo', rule: 'booking-started', tripId: trip });
+
+      // Tick by tick through the day: one change, London → Tokyo, at landing
+      await zoneAt('2027-06-01T14:00:00Z');   // London: settles the last zone seen
+      const info = vi.spyOn(logger, 'info');
+      try {
+        for (const t of ['2027-06-01T14:59:00Z', '2027-06-01T15:00:00Z', '2027-06-01T16:00:00Z', '2027-06-01T18:00:00Z',
+          '2027-06-01T23:00:00Z', '2027-06-02T05:59:00Z', '2027-06-02T06:00:00Z', '2027-06-02T12:00:00Z']) {
+          await zoneAt(t);
+        }
+        const changes = info.mock.calls.map((c) => c.find((a) => typeof a === 'string')).filter((l) => l?.startsWith('[trip-zone] changed'));
+        // At landing the flight ends and the stay starts at the same instant: either rule names Tokyo
+        expect(changes).toEqual([expect.stringMatching(
+          new RegExp(`^\\[trip-zone\\] changed — from=Europe/London zone=Asia/Tokyo rule=booking-(started|ended) trip=${trip}$`))]);
+      } finally {
+        info.mockRestore();
+      }
+    });
+
+    it('a date-only end counts as ended at 00:00 local on its end date', async () => {
+      // A coach from London 1 June 10:00, arriving Paris on 3 June, no time: ended at 00:00 Paris (CEST) = 22:00Z on the 2nd
+      const trip = await addTrip('2027-06-01', '2027-06-05');
+      await addBooking(trip, { type: 'transport', startLocal: '2027-06-01 10:00', startTz: 'Europe/London', endLocal: '2027-06-03', endTz: 'Europe/Paris' });
+      expect(await findZone(at('2027-06-02T21:59:00Z'), { db: pool })).toEqual({ zone: 'Europe/London', rule: 'booking-started', tripId: trip });
+      expect(await findZone(at('2027-06-02T22:00:00Z'), { db: pool })).toEqual({ zone: 'Europe/Paris', rule: 'booking-ended', tripId: trip });
     });
 
     it('a tour crossing a zone line on day 4 switches at 00:00 local of day 4', async () => {

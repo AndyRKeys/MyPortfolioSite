@@ -381,8 +381,10 @@ npx vitest run tests/utils/tripReminders.test.js        # expect: 20 passed
 # a changed field or clear_flags clears its flags only, a detail flag the kind has no box for dropped
 npx vitest run --config vitest.db.config.js tests/db/trips.db.test.js            # expect: 36 passed
 # Real PostgreSQL: which zone wins, over segments (started, ended, first segment, default; drafts
-# never count); a date-only stay after a late landing, a tour crossing a zone line at local midnight
-npx vitest run --config vitest.db.config.js tests/db/tripZone.db.test.js         # expect: 17 passed
+# never count); a date-only stay after a late landing, a date-only stay on an overnight flight's
+# landing day (one change, at landing), a date-only end ended at its 00:00, a tour crossing a zone
+# line at local midnight
+npx vitest run --config vitest.db.config.js tests/db/tripZone.db.test.js         # expect: 19 passed
 # Real PostgreSQL: per-segment booking and check-in reminders exactly once (claimed on the segment
 # id), lead times, switches, a missed tick sends late but never after the start; date-only segments
 # and a tour's stays never push, its timed joining meeting does; summary lines with date-only items

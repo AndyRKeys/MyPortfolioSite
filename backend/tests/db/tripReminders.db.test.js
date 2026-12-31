@@ -491,12 +491,12 @@ describe('trips summary line', () => {
     ],
   });
 
-  it('date-only segments starting today: listed first, without a time', async () => {
+  it('date-only segments starting today: listed after the timed ones, without a time', async () => {
     const trip = await addTrip({ start: '2027-01-04', end: '2027-01-10' });
     await addBooking(trip, { title: 'Flight BA123', startLocal: '2027-01-04 14:05' });
     await addBooking(trip, { type: 'stay', title: 'Hotel X', startLocal: '2027-01-04' });
     await addBooking(trip, { type: 'stay', title: 'Hotel Y', startLocal: '2027-01-05' });   // tomorrow: out
-    expect(await tripsSummaryLine(pool, utc('2027-01-04T07:30:00Z'), 'Europe/London')).toBe('Trips: Hotel X check-in, Flight BA123 14:05');
+    expect(await tripsSummaryLine(pool, utc('2027-01-04T07:30:00Z'), 'Europe/London')).toBe('Trips: Flight BA123 14:05, Hotel X check-in');
   });
 
   it('a date-only segment is today in its own zone', async () => {
@@ -512,7 +512,7 @@ describe('trips summary line', () => {
     await addTour(trip);
     await addBooking(trip, { type: 'stay', title: 'Harbour Hotel', startLocal: '2027-01-04' });
     expect(await tripsSummaryLine(pool, utc('2027-01-04T07:30:00Z'), 'Europe/London'))
-      .toBe('Trips: Day 1 · Riverton · Hotel Example · 2 planned, Harbour Hotel check-in, Northern tour · Meeting point 18:00');
+      .toBe('Trips: Day 1 · Riverton · Hotel Example · 2 planned, Northern tour · Meeting point 18:00, Harbour Hotel check-in');
   });
 
   it('a changeover day: the item names the stay starting that night', async () => {
