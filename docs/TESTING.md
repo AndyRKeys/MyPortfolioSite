@@ -437,8 +437,11 @@ npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js       
 # ABU DHABI never overrules a printed AUH, code-from-city, a long fare cut to 60, 12,000-character limit.
 # Round 6: TRIPS_OLLAMA_THINK=on sends think: true and uses only the response (the reasoning never
 # logged); TRIPS_OLLAMA_TIMEOUT_MS applied, out of range → 60000 with one warning per value; the debug
-# line names model, think and timeout; the marker returned is the line logged; emailTextFor/scrubMarkers
-npx vitest run tests/utils/tripMailExtract.test.js      # expect: 182 passed
+# line names model, think and timeout; the marker returned is the line logged; emailTextFor/scrubMarkers.
+# No-thinking fallback: "does not support thinking" (any case) retried once with think: false and its
+# answer used; remembered per model (a second email goes straight to false, one warning); other 400s
+# and a failed retry not retried; no retry with think off; the error body never logged
+npx vitest run tests/utils/tripMailExtract.test.js      # expect: 190 passed
 # The redaction for the dev mail viewer (round 6): emails in every form, phones (+, leading 0,
 # brackets, layouts), cards, IBANs and URL queries masked; times, dates, flight numbers, prices,
 # postcodes, references, an 8-digit confirmation and masked cards kept; a long mixed email.
@@ -473,8 +476,9 @@ npx vitest run tests/utils/tripMailTitle.test.js        # expect: 47 passed
 # The Outlook link allow-list: the four hosts kept; http, other hosts, look-alikes, user, port, too long dropped
 npx vitest run tests/utils/tripMailLink.test.js         # expect: 17 passed
 # The model smoke check's pass/miss logic, lines and exit codes, with an injected extractor (no model);
-# round 6: the per-email limit is the model timeout + 30 s (90 s by default) and the first line says it
-npx vitest run tests/scripts/trip-model-smoke.test.js   # expect: 13 passed
+# round 6: the per-email limit is the model timeout + 30 s (90 s by default) and the first line says it;
+# a model that can't think still passes, with a "model can't think, retried without" note
+npx vitest run tests/scripts/trip-model-smoke.test.js   # expect: 15 passed
 # The airport table: AUH/DXB Asia/Dubai, LHR, JFK, NRT, SIN; bad codes null; every entry's zone valid;
 # a missing or broken file gives an empty table with one warning; airport names and cities to codes
 # (exact names only, never a guess between a city's airports)
