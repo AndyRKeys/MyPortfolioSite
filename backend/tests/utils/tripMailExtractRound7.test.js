@@ -460,3 +460,21 @@ describe('the tour fallback (C9)', () => {
     expect(method).toBe('template:tour');
   });
 });
+
+describe('the model is asked once', () => {
+  it('a Booking.com stay asks the model once', async () => {
+    const text = fixture('booking-com-stay.txt');
+    const ollama = vi.fn(async () => JSON.stringify({ type: 'stay', title: 'Example Garden Lodge', start_local: '2027-03-10T14:00' }));
+    await extractBooking({ subject: 'Fwd: stay', text, receivedAt: '2027-01-02T00:00:00Z' }, { ollama });
+    expect(ollama).toHaveBeenCalledTimes(1);
+  });
+
+  it('a model that fails with no template: one call, a plain draft', async () => {
+    const ollama = vi.fn(async () => { throw new Error('down'); });
+    const { method } = await extractBooking({ subject: 'Fwd: x', text: 'nothing' }, { ollama });
+    expect(method).toBe('none');
+    expect(ollama).toHaveBeenCalledTimes(1);
+    expect(extractLog()).toBe('');
+    expect(logger.warn.mock.calls.flat().join('\n')).toMatch(/method=none reason=model-error err=Error ref=none/);
+  });
+});

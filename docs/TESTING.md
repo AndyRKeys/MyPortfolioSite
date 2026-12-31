@@ -490,8 +490,8 @@ npx vitest run tests/scripts/trip-model-smoke.test.js   # expect: 15 passed
 # (three date-range styles, Destination city/country/none); flight numbers from the email (missing,
 # digits only, SMART to the fare), fare clean-up, the provider from the forwarded From line, references
 # from the email (also on method=none drafts); short airport names (code-from-city, codes=name);
-# alpha-3 countries, Guernsey as a city, Luang Prabang; logs carry markers only
-npx vitest run tests/utils/tripMailExtractRound7.test.js   # expect: 61 passed
+# alpha-3 countries, Guernsey as a city, Luang Prabang; the model asked once; logs carry markers only
+npx vitest run tests/utils/tripMailExtractRound7.test.js   # expect: 63 passed
 # The in-code field readers: forwarded sender (From line, Proton's "wrote:"), references (never a PIN,
 # receipt or card), airline names to codes, flight-number shape, printed flight numbers, fare clean-up;
 # hostile 20,000-repeat inputs under 0.5 s

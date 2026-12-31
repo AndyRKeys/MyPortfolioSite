@@ -1294,15 +1294,23 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
     stay = bookingComStay({ subject, text: seen, receivedAt });
     if (!stay) logger.info(`${LOG} template=booking-miss reason=checkin`);
   }
+
+  // The model is asked once; a Booking.com stay that still fails uses its answer alone
+  let raw = null;
+  let modelError = null;
+  try {
+    raw = await ollama(buildPrompt({ subject, text: emailText }));
+  } catch (err) {
+    modelError = err;
+  }
   if (stay) {
-    let raw = null;
-    let modelError = null;
+    let read;
     try {
-      raw = await ollama(buildPrompt({ subject, text: emailText }));
+      read = fromBookingCom(stay, raw, modelError ? modelError?.name ?? 'Error' : null, subject, emailText, receivedAt);
     } catch (err) {
-      modelError = err?.name ?? 'Error';
+      read = { result: { reason: `error err=${err?.name ?? 'Error'}` }, model: 'error' };
     }
-    const { result, model } = fromBookingCom(stay, raw, modelError, subject, emailText, receivedAt);
+    const { result, model } = read;
     if (result.booking) {
       marker = `${LOG} method=template:booking type=${result.booking.type} model=${model}${readNote(result)}${repairNote(result)}`;
       logger.info(marker);
@@ -1311,8 +1319,16 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
     logger.info(`${LOG} template=booking-miss reason=${result.reason}`);
   }
 
-  try {
-    const result = fromModelOutput(await ollama(buildPrompt({ subject, text: emailText })), subject, emailText, receivedAt);
+  if (modelError) {
+    none = { reason: `model-error err=${modelError?.name ?? 'Error'}`, tail: '', level: 'warn' };
+  } else {
+    let result;
+    try {
+      result = fromModelOutput(raw, subject, emailText, receivedAt);
+    } catch (err) {
+      // never thrown for bad output; a bug here still leaves a plain draft
+      result = { reason: `model-error err=${err?.name ?? 'Error'}` };
+    }
     if (result.booking) {
       // airports_ignored: legs whose model code wasn't used (never the codes)
       const ignored = result.airportsIgnored?.length ? ` airports_ignored=${result.airportsIgnored.join(',')}` : '';
@@ -1322,8 +1338,6 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
     }
     const reason = result.fields ? `${result.reason} fields=${result.fields}` : result.reason;
     none = { reason, tail: repairNote(result), level: 'info' };
-  } catch (err) {
-    none = { reason: `model-error err=${err?.name ?? 'Error'}`, tail: '', level: 'warn' };
   }
   const tour = fromTour(subject, seen, sender);
   if (tour) {
