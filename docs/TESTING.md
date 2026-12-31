@@ -431,7 +431,12 @@ npx vitest run tests/routes/tripsMail.test.js           # expect: 18 passed
 # The same routes on real PostgreSQL: the 30-day window, order and booking join; Read again keeps
 # the old draft untouched; Check now runs the real check (not-configured here); web_link or null
 npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js        # expect: 6 passed
-# Reading an email: markup, the model and its repair, the prompt, logs; flight airports from the
+# Reading an email (#768: extractBookings, a list of bookings each with its segments): markup grouped
+# by reservation number (a return under one number is one booking with two segments in time order; a
+# hotel and a car under two are two bookings; mixed kinds under one number are type other; no number,
+# its own booking), today's flat model reply as one booking with one segment, no assumed times (a date
+# with no time stays date-only, a date-only end compares by date), flags split into booking and
+# segment, every marker ending bookings=N segments=N; the model and its repair, the prompt, logs; flight airports from the
 # table (an invented arrival zone like Asia/Abu_Dhabi replaced by Asia/Dubai so the arrival is kept,
 # no zones but both codes, markup iataCode, an unknown code unchanged, a model code the email never
 # prints removed, logs name legs, never codes; with the table missing, extraction as before);
@@ -451,7 +456,7 @@ npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js       
 # No-thinking fallback: "does not support thinking" (any case) retried once with think: false and its
 # answer used; remembered per model (a second email goes straight to false, one warning); other 400s
 # and a failed retry not retried; no retry with think off; the error body never logged
-npx vitest run tests/utils/tripMailExtract.test.js      # expect: 190 passed
+npx vitest run tests/utils/tripMailExtract.test.js      # expect: 196 passed
 # The redaction for the dev mail viewer (round 6): emails in every form, phones (+, leading 0,
 # brackets, layouts), cards, IBANs and URL queries masked; times, dates, flight numbers, prices,
 # postcodes, references, an 8-digit confirmation and masked cards kept; a long mixed email.
@@ -466,8 +471,8 @@ npx vitest run tests/utils/redactText.test.js           # expect: 129 passed
 npx vitest run tests/utils/tripMailGraph.test.js        # expect: 5 passed
 # The dev-only viewer, scripts/trip-mail-view.js (round 6), with Graph, DB, extractor and model
 # injected: refused (exit 2) outside dev, before any read; prints redacted, with the cut line and the
-# text past it; --extract prints reasoning, raw reply, airport candidates, booking, flags and marker;
-# the real extractBooking end to end; nothing logged; no fs, logger or push import. Review fixes:
+# text past it; --extract prints reasoning, raw reply, airport candidates, each booking (with its
+# segments) and its flags, and the marker; the real extractBookings end to end; nothing logged; no fs, logger or push import. Review fixes:
 # refused for DB_NAME=portfolio_prod or NODE_ENV=production (env or process) even with DEPLOY_ENV=dev;
 # any unexpected error prints only its name and code (never message or stack) and exits 1
 npx vitest run tests/scripts/trip-mail-view.test.js     # expect: 22 passed
@@ -491,13 +496,13 @@ npx vitest run tests/utils/tripMailLink.test.js         # expect: 17 passed
 # round 6: the per-email limit is the model timeout + 30 s (90 s by default) and the first line says it;
 # a model that can't think still passes, with a "model can't think, retried without" note
 npx vitest run tests/scripts/trip-model-smoke.test.js   # expect: 15 passed
-# Round 7 (deterministic reading): the Aurigny template (one-way, return counted 2 with every leg
-# handed back, terminal letter after the origin only, next-day arrival, Paris CDG, 2-digit years,
+# Round 7 (deterministic reading): the Aurigny template (one-way, a return as one booking with a
+# segment per leg, terminal letter after the origin only, next-day arrival, Paris CDG, 2-digit years,
 # impossible dates, an unknown name or missing time line or one bad leg falling back to the model with
 # template=aurigny-miss); the Booking.com stay template (windows first/last, 12-hour times, no window
-# → assumed, the printed [+HH] offset flagged zone-offset, the model filling the rest and never
+# → a date-only check-in, no time assumed, the printed [+HH] offset flagged zone-offset, the model filling the rest and never
 # overriding, a failed model kept, Booking.com named only when the email does); the tour fallback
-# (three date-range styles, Destination city/country/none); flight numbers from the email (missing,
+# (a tour booking with one date-only stay; three date-range styles, Destination city/country/none); flight numbers from the email (missing,
 # digits only, SMART to the fare), fare clean-up, the provider from the forwarded From line, references
 # from the email (also on method=none drafts); short airport names (code-from-city, codes=name);
 # alpha-3 countries, Guernsey as a city, Luang Prabang; the model asked once; logs carry markers only
@@ -514,7 +519,7 @@ npx vitest run tests/utils/tripMailFields.test.js         # expect: 134 passed
 # Batch review: a leg-like line that isn't a leg, or a header without route and times, is a miss
 # (never skipped); a leg over 6 hours (swapped times) is a miss; a labelled Dates/Travel dates/
 # Departure line wins over a range elsewhere; 28 Dec - 3 Jan 2028 starts in 2027
-npx vitest run tests/utils/tripMailTemplates.test.js      # expect: 27 passed
+npx vitest run tests/utils/tripMailTemplates.test.js      # expect: 30 passed
 # Codes in columns ('LHR AUH' alone on a line; time line then code line, twice, per block), a bracket
 # straight after a word, and round 7's currencies (LAK, KHR, MMK…) never codes. Batch review: a
 # codes line pairs only beside a times or codes line (HOT TUB, SPA BAR banners don't), ranked

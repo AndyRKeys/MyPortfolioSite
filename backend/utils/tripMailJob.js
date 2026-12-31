@@ -12,8 +12,9 @@
  *     sender (cut to 120 characters), never read further; one "Trips email
  *     rejected" push per run, with the count when there were several. The
  *     sender check runs on a re-read too;
- *   - else extractBooking reads it; a booking already held with the same
- *     (non-null) reference and start, or already imported from this very
+ *   - else extractBookings reads it (until #768's filing lands, only its
+ *     first booking is filed); a booking already held with the same
+ *     (non-null) reference and first-segment start date, or already imported from this very
  *     message (its log row deleted by hand) → `duplicate`, no draft, no push.
  *     A re-read skips both checks: it is asked for, so it always adds a new
  *     draft beside the old one, which is never touched;
@@ -21,8 +22,7 @@
  *     start date (matchTrip; never a dev sample trip), logged `imported`, or
  *     `unreadable` when nothing could be read (still an `other` draft), with a
  *     "Booking to check" push ("Forwarded booking" in place of the subject
- *     when unreadable; "(1 of N)" when the email held N bookings and only the
- *     first was imported). The booking and its log row are one transaction.
+ *     when unreadable). The booking and its log row are one transaction.
  * A re-read turns its `requeued` row into the new outcome in the same
  * transaction as the draft, only while the row is still `requeued` (else
  * another run had it, and this one rolls back); a first read inserts its row
@@ -68,7 +68,7 @@ import { isOAuth2Configured, redactEmail } from './email.js';
 import { graphMailSource, MAIL_READ_SCOPE, MailCheckError } from './tripMailGraph.js';
 import { checkSender } from './tripMailSender.js';
 import { outlookWebLink } from './tripMailLink.js';
-import { extractBooking, noneBooking, noneFlags } from './tripMailExtract.js';
+import { extractBookings, noneBooking, noneFlags } from './tripMailExtract.js';
 import { insertBooking, matchTrip, TripRequestError } from './trips.js';
 import { sendToAllDevices } from './push.js';
 import { readPushSettings } from './pushSettings.js';
@@ -142,8 +142,9 @@ async function logRow(client, msg, { outcome, reason = null, sender = null, book
 async function findDuplicate(client, booking) {
   if (!booking.reference) return null;
   const { rows } = await client.query(
-    'SELECT id FROM trip_bookings WHERE reference = $1 AND start_local = $2::timestamp ORDER BY created_at LIMIT 1',
-    [booking.reference, booking.start_local],
+    `SELECT b.id FROM trip_bookings b JOIN trip_segments s ON s.booking_id = b.id AND s.position = 0
+     WHERE b.reference = $1 AND s.start_date = $2::date ORDER BY b.created_at LIMIT 1`,
+    [booking.reference, booking.segments[0].start_date],
   );
   return rows[0]?.id ?? null;
 }
@@ -164,7 +165,6 @@ async function fileMessage(db, msg, extracted, rereadLogId) {
   try {
     await client.query('BEGIN');
     let { booking } = extracted;
-    let count = extracted.count ?? 1;
     let outcome = extracted.method === 'none' ? 'unreadable' : 'imported';
     let reason = null;
     if (!rereadLogId) {
@@ -177,21 +177,20 @@ async function fileMessage(db, msg, extracted, rereadLogId) {
         return { outcome: 'duplicate', logId };
       }
     }
-    const tripId = await matchTrip(client, booking.start_local, booking.start_tz);
+    const tripId = await matchTrip(client, booking.segments[0].start_date);
     const opts = { status: 'draft', source: 'email', sourceMessageId: msg.internetMessageId };
     let bookingId;
     await client.query('SAVEPOINT booking');
     try {
-      bookingId = await insertBooking(client, tripId, booking, { ...opts, reviewFlags: extracted.flags ?? [] });
+      bookingId = await insertBooking(client, tripId, booking, { ...opts, reviewFlags: extracted.flags });
     } catch (err) {
       if (!(err instanceof TripRequestError)) throw err;
       // The database refused what was read (it ends before it starts): keep the email as an `other` draft
       await client.query('ROLLBACK TO SAVEPOINT booking');
       booking = noneBooking(msg.subject, msg.receivedDateTime);
-      count = 1;
       outcome = 'unreadable';
       reason = 'insert-refused';
-      bookingId = await insertBooking(client, await matchTrip(client, booking.start_local, booking.start_tz), booking,
+      bookingId = await insertBooking(client, await matchTrip(client, booking.segments[0].start_date), booking,
         { ...opts, reviewFlags: noneFlags(booking) });
     }
     const filedTrip = (await client.query('SELECT trip_id FROM trip_bookings WHERE id = $1', [bookingId])).rows[0].trip_id;
@@ -201,7 +200,7 @@ async function fileMessage(db, msg, extracted, rereadLogId) {
       return { outcome: 'raced', logId: null };
     }
     await client.query('COMMIT');
-    return { outcome, logId, tripId: filedTrip, booking, count };
+    return { outcome, logId, tripId: filedTrip, booking };
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     throw err;
@@ -243,9 +242,11 @@ async function checkMessage(raw, counts, deps, rereadLogId = null) {
     deps.rejectedIds.push(logId);   // one push for the run's rejects, after the loop
     return;
   }
-  const extracted = await extractBooking(
+  const read = await extractBookings(
     { subject: msg.subject, html: msg.html, text: msg.text, receivedAt: msg.receivedDateTime }, ollama ? { ollama } : {},
   );
+  // Only the first booking is filed for now: #768's filing step saves them all
+  const extracted = { method: read.method, ...read.bookings[0] };
   const filed = await fileMessage(db, msg, extracted, rereadLogId);
   if (!filed.logId) return;
   counts[filed.outcome] += 1;
@@ -253,7 +254,7 @@ async function checkMessage(raw, counts, deps, rereadLogId = null) {
   const url = filed.tripId ? `/admin/trip.html?id=${filed.tripId}` : '/admin/trips.html';
   // An unreadable draft is titled with the subject, which can carry a booking reference: not on the lock screen
   const title = filed.outcome === 'unreadable' ? NONE_PUSH_TITLE : filed.booking.title;
-  const body = `${title}, ${localDay(filed.booking.start_local)}${filed.count > 1 ? ` (1 of ${filed.count})` : ''}`;
+  const body = `${title}, ${localDay(filed.booking.segments[0].start_date)}`;
   await pushOnce(mailMessage('Booking to check', body, url, filed.logId), filed.logId, deps);
 }
 

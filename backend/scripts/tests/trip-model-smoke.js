@@ -20,7 +20,7 @@
 // so 90 s by default). 2: Ollama unreachable, or the model isn't pulled there.
 // The deploy wrapper allows 2 × that + 30 s, at least 240 s.
 import { pathToFileURL } from 'node:url';
-import { extractBooking, ollamaSettings, modelCannotThink } from '../../utils/tripMailExtract.js';
+import { extractBookings, ollamaSettings, modelCannotThink } from '../../utils/tripMailExtract.js';
 
 const PREFIX = '[trip-model-smoke]';
 const SLACK_MS = 30_000;
@@ -159,6 +159,6 @@ async function probeOllama() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const code = await runSmoke({ extract: (email) => extractBooking(email), probe: probeOllama, model: ollamaModel(), think: ollamaSettings().think, cannotThink: modelCannotThink });
+  const code = await runSmoke({ extract: (email) => extractBookings(email), probe: probeOllama, model: ollamaModel(), think: ollamaSettings().think, cannotThink: modelCannotThink });
   process.exit(code);
 }

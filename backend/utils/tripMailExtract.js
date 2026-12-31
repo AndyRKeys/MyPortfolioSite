@@ -1,16 +1,26 @@
 /**
  * Reading a forwarded booking email (#731). The mail check has already checked
- * the sender; this turns the email into one booking body that passes
- * CreateBookingSchema, for a draft the owner checks by hand:
+ * the sender; this turns the email into booking bodies that pass
+ * CreateBookingSchema (a booking and its segments, #768), for drafts the owner
+ * checks by hand:
  *   1. schema.org markup (JSON-LD or microdata *Reservation), which many
- *      airlines, hotels and agents include;
+ *      airlines, hotels and agents include: reservations grouped by their
+ *      reservation number, one booking per number with a segment per
+ *      reservation in time order (one without a number is its own booking);
  *   2. else a known layout read whole in code (Aurigny, round 7:
- *      utils/tripMailTemplates.js); a layout that doesn't read falls through;
+ *      utils/tripMailTemplates.js): one booking, a segment per leg; a layout
+ *      that doesn't read falls through;
  *   3. else the local Ollama model, asked for JSON in the booking shape
- *      (with Booking.com's printed fields winning over its answer);
- *   4. else a tour's trip name and dates as an activity, else type `other`,
- *      titled with the subject, at the received time, with the reference
- *      and forwarded sender the email prints.
+ *      (with Booking.com's printed fields winning over its answer): one
+ *      booking, one segment;
+ *   4. else a tour's trip name and dates as a `tour` booking with one
+ *      date-only stay, else type `other`, titled with the subject, at the
+ *      received time, with the reference and forwarded sender the email prints.
+ * Each reading is first built flat (one booking holding one segment's fields,
+ * start_local as 'YYYY-MM-DD' or 'YYYY-MM-DDTHH:MM'), repaired and checked
+ * as such, then split into the booking and its segment (bodyOf): the zone,
+ * airport, date and title repairs run per segment, the title, provider and
+ * reference once per booking.
  *
  * The email is untrusted. It goes to the model only as delimited data inside a
  * fixed prompt; the model's answer is only parsed as JSON, tidied (time format,
@@ -22,17 +32,18 @@
  * zone comes from, in order, a flight's trusted airport code (the airport
  * table, utils/airports.js), the place's city and country, the country alone,
  * the model's own zone if it gave a valid one, and else Europe/London. A
- * booking is never lost for want of a zone. A date with no time gets a usual
- * time for its type.
+ * booking is never lost for want of a zone. A date with no time stays
+ * date-only (start_time null): no time is assumed (#768).
  * Review flags: every value the owner should check (a zone not from an airport
- * or city, an assumed time, a title from the subject, a code not used or
- * overruled by the email's, a value
- * dropped) comes back as { field, reason }, saved on the draft so the page can
- * mark the field (migration 014). Nothing from markup is flagged.
+ * or city, a title from the subject, a code not used or overruled by the
+ * email's, a value dropped) comes back as { field, reason }, split into the
+ * booking's ({ booking: [] }) and each segment's ({ segments: [[]] }), saved
+ * on the draft so the page can mark the field (migrations 014, 016). Nothing
+ * from markup is flagged.
  * No Anthropic call: callOllama talks to Ollama directly, never through generateWithAI.
  * Logs carry the method, type, reason, dropped field names, masked time shapes,
  * which flight legs matched an airport, where each code and zone came from
- * and which times were assumed only: never the subject, body, references, names,
+ * and how many bookings and segments were read only: never the subject, body, references, names,
  * addresses, cities, countries, zones or airport codes.
  */
 import { logger } from './logger.js';
@@ -46,7 +57,7 @@ import { parseHumanDate } from './tripMailDates.js';
 import { titleFromFields, TITLE_MAX, isBookingSite } from './tripMailTitle.js';
 import { forwardedSender, emailReference, emailFlightNumber, isFlightNumber, cleanFare, airlineCodeFor, senderAsProvider } from './tripMailFields.js';
 import { isAurigny, aurignyLegs, isBookingCom, bookingComStay, tourActivity } from './tripMailTemplates.js';
-import { CreateBookingSchema, REVIEW_FLAGS_MAX, flagFitsKind } from '../middleware/validate.js';
+import { CreateBookingSchema, REVIEW_FLAGS_MAX, SEGMENTS_MAX, BOOKING_REVIEW_FIELDS, flagFitsKind } from '../middleware/validate.js';
 
 const LOG = '[trips/mail] extract —';
 export const OLLAMA_TIMEOUT_MS = 60_000;
@@ -219,6 +230,101 @@ function airportNote(booking) {
   return legs.length ? ` airports=${legs.join(',')}` : '';
 }
 
+// ── The flat reading and the create body (#768)
+//
+// Every path reads one booking flat first (type, title, provider, reference,
+// notes, and one segment's start_local, start_tz, end_local, end_tz, places
+// and details), as the repairs below were written for; bodyOf turns it into
+// the create body (the booking and its one segment), and joinBodies puts
+// several one-segment bodies of one purchase together.
+
+const BODY_KEYS = ['type', 'title', 'provider', 'reference', 'notes'];
+const LOCAL_PARTS_RE = /^(\d{4}-\d{2}-\d{2})T(.*)$/s;
+
+// A flat local value as [date, time]: 'YYYY-MM-DDTHH:MM' → both, a bare date
+// → [date, null]; anything else is kept whole as the date, for the schema to refuse
+function splitLocal(value) {
+  const m = typeof value === 'string' ? LOCAL_PARTS_RE.exec(value) : null;
+  return m ? [m[1], m[2]] : [value, null];
+}
+
+// The flat reading's segment: its kind is the flat type
+function segmentOf(flat) {
+  const [startDate, startTime] = splitLocal(flat.start_local);
+  const segment = { kind: flat.type, start_date: startDate, start_time: startTime, start_tz: flat.start_tz };
+  if (flat.end_local != null || flat.end_tz != null) {
+    const [endDate, endTime] = splitLocal(flat.end_local);
+    Object.assign(segment, { end_date: endDate ?? null, end_time: endTime, end_tz: flat.end_tz ?? null });
+  }
+  for (const key of ['start_place', 'end_place', 'details']) if (flat[key] !== undefined) segment[key] = flat[key];
+  return segment;
+}
+
+// The flat reading as a create body: the booking's fields and its one segment
+function bodyOf(flat) {
+  const body = Object.fromEntries(BODY_KEYS.filter((k) => flat[k] !== undefined).map((k) => [k, flat[k]]));
+  return { ...body, segments: [segmentOf(flat)] };
+}
+
+// A body's first segment seen flat again (start_local 'YYYY-MM-DD[THH:MM]'),
+// for the flag and marker helpers written for the flat reading
+function flatView(body) {
+  const s = body.segments[0];
+  const at = (date, time) => (date == null ? undefined : time ? `${date}T${time}` : date);
+  return { ...body, ...s, type: s.kind, start_local: at(s.start_date, s.start_time), end_local: at(s.end_date, s.end_time) };
+}
+
+// A schema issue's path on the body as the flat field it came from:
+// segments.0.start_time → start_local, segments.0.kind → type, segments.0.details.seat → details.seat
+const SEGMENT_TO_FLAT = { kind: 'type', start_date: 'start_local', start_time: 'start_local', end_date: 'end_local', end_time: 'end_local' };
+function flatPath(path) {
+  if (path[0] !== 'segments') return path.length ? path.map(String) : ['body'];
+  const [, , field, ...rest] = path;
+  if (field === undefined) return ['body'];
+  return [SEGMENT_TO_FLAT[field] ?? String(field), ...rest.map(String)];
+}
+
+// The flat reading checked as a create body: { success, data } (the body) or { success: false, paths } (flat paths)
+function checkFlat(flat) {
+  const parsed = CreateBookingSchema.safeParse(bodyOf(flat));
+  if (parsed.success) return parsed;
+  return { success: false, paths: parsed.error.issues.map((i) => flatPath(i.path)) };
+}
+
+// A segment's start as an instant, an untimed start counting from 00:00 local (sorting only)
+const startInstant = (s) => localInstant(`${s.start_date}T${s.start_time ?? '00:00'}`, s.start_tz) ?? 0;
+
+// One-segment bodies of one purchase as one body: the segments in time order
+// (at most SEGMENTS_MAX, the earliest), the type they share (else other), and
+// the earliest one's title, its reference and the first provider given.
+// null when the result doesn't pass the schema.
+function joinBodies(bodies) {
+  const sorted = bodies.map((b, i) => [b, i])
+    .sort(([a, i], [b, j]) => startInstant(a.segments[0]) - startInstant(b.segments[0]) || i - j)
+    .map(([b]) => b).slice(0, SEGMENTS_MAX);
+  if (sorted.length === 1) return sorted[0];
+  const [head] = sorted;
+  const provider = sorted.find((b) => b.provider != null)?.provider;
+  const joined = {
+    type: sorted.every((b) => b.type === head.type) ? head.type : 'other',
+    title: head.title,
+    ...(provider != null && { provider }),
+    ...(head.reference != null && { reference: head.reference }),
+    segments: sorted.map((b) => b.segments[0]),
+  };
+  const parsed = CreateBookingSchema.safeParse(joined);
+  return parsed.success ? parsed.data : null;
+}
+
+// Empty flags for a body: none on the booking, none on each segment
+const noFlags = (body) => ({ booking: [], segments: body.segments.map(() => []) });
+
+// ' bookings=N segments=N' for the extract log line: counts only
+function countNote(bookings) {
+  const segments = bookings.reduce((n, { booking }) => n + booking.segments.length, 0);
+  return ` bookings=${bookings.length} segments=${segments}`;
+}
+
 // ── schema.org markup to a booking
 
 const TYPES = {
@@ -387,11 +493,24 @@ function microdataReservations(html) {
   return collectReservations(top, []);
 }
 
-// The first valid reservation, and how many valid ones the email had
+// Valid one-segment bodies grouped by reference, in the order each reference
+// first appears; a body without one is its own group
+function byReference(bodies) {
+  const groups = new Map();
+  for (const body of bodies) {
+    const key = body.reference ?? Symbol('no reference');
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(body);
+  }
+  return [...groups.values()];
+}
+
+// The valid reservations as bookings: one per reservation number, a segment
+// per reservation in time order (byReference, joinBodies). { source, count
+// (valid reservations), bodies } from the first source holding any, or null.
 function fromMarkup(html) {
   for (const [source, found] of [['jsonld', jsonLdReservations(html)], ['microdata', microdataReservations(html)]]) {
-    let booking = null;
-    let count = 0;
+    const valid = [];
     for (const r of found) {
       // One malformed reservation is skipped, never fatal to the others or the fallbacks
       let candidate;
@@ -401,21 +520,18 @@ function fromMarkup(html) {
         logger.debug(`${LOG} skipped — reason=markup-error err=${err?.name ?? 'Error'} source=${source}`);
         continue;
       }
-      const parsed = candidate && CreateBookingSchema.safeParse(candidate);
+      const parsed = candidate && checkFlat(candidate);
       if (parsed?.success) {
-        count += 1;
-        booking ??= parsed.data;
+        valid.push(parsed.data);
         continue;
       }
       logger.debug(`${LOG} skipped — reason=${candidate ? 'schema-invalid' : 'no-start'} source=${source} kind=${typeName(r['@type'])}`);
     }
-    if (booking) return { source, count, booking };
+    const bodies = byReference(valid).map(joinBodies).filter(Boolean);
+    if (bodies.length) return { source, count: valid.length, bodies };
   }
   return null;
 }
-
-// One booking per email: with several, the first is imported and its notes say so
-const manyNote = (count) => `This email had ${count} bookings; only the first was imported. Add the others by hand.`;
 
 // ── The local model
 
@@ -572,7 +688,7 @@ const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 // €0.00 or 00.00, or an offset like UTC+00:00), 12am / 12:00 a.m., 24:00,
 // 00h00, or "midnight" that isn't a deadline (until, before or by midnight).
 // Small models write T00:00 for a date with no time; unless the email prints
-// midnight, that is read as the bare date it was (and flagged as assumed).
+// midnight, that is read as the bare date it was (date-only, no time).
 const PRINTED_MIDNIGHT_RE = new RegExp([
   String.raw`(?<![\d.:+\-−£$€¥])0?0:00(?!\d)`,
   String.raw`\b(?:12(?:[:.]00)?\s*a\.?m\.?|24[:.]00|00h00)\b`,
@@ -581,7 +697,7 @@ const PRINTED_MIDNIGHT_RE = new RegExp([
 
 // A model time as { local, offsetTz?, dateOnly?, human? }: offsetTz is the Etc
 // zone of an offset it carried (used only when nothing better places it);
-// dateOnly for a bare date, which gets a usual time later. A human-style date
+// dateOnly for a bare date, which stays date-only. A human-style date
 // ("Sun 30 Jan 18:00", utils/tripMailDates.js) is read in code, with human
 // set to { yearInferred, dateCheck }; a missing year comes from receivedAt.
 // Left as it was when it can't be read, for the schema to refuse.
@@ -892,38 +1008,28 @@ function resolveZones(b, facts, offsets) {
   return sources;
 }
 
-// ── Date-only times
+// ── The end not before the start
 
-const USUAL_TIMES = { stay: ['15:00', '11:00'], car: ['10:00', '10:00'] };
-
-// A bare date gets a usual time for the type; returns the ends assumed
-function assumeTimes(b, dateOnly) {
-  const [startTime, endTime] = USUAL_TIMES[b.type] ?? ['09:00', '18:00'];
-  const assumed = [];
-  if (dateOnly.start) { b.start_local = `${b.start_local}T${startTime}`; assumed.push('start'); }
-  if (dateOnly.end) {
-    let end = `${b.end_local}T${endTime}`;
-    // the default 18:00 never ends an all-day thing before it starts
-    if (!USUAL_TIMES[b.type] && typeof b.start_local === 'string' && end < b.start_local && end.slice(0, 10) === b.start_local.slice(0, 10)) {
-      end = `${b.end_local}T${b.start_local.slice(11, 16)}`;
-    }
-    b.end_local = end;
-    assumed.push('end');
+// The flat end check as the database makes it (utils/trips.js): a timed end
+// is not before the start in real time (an untimed start counts from 00:00
+// local); a date-only end is not before the start's date, whatever the zones
+const localAt = (local) => (typeof local === 'string' && DATE_ONLY_RE.test(local) ? `${local}T00:00` : local);
+function endIsBefore(b) {
+  if (typeof b.end_local === 'string' && DATE_ONLY_RE.test(b.end_local)) {
+    return typeof b.start_local === 'string' && b.end_local < b.start_local.slice(0, 10);
   }
-  return assumed;
+  const start = localInstant(localAt(b.start_local), b.start_tz);
+  const end = localInstant(b.end_local, b.end_tz);
+  return start !== null && end !== null && end < start;
 }
 
-// Drops an end before the start (in real time, across zones); true if it did.
+// Drops an end before the start; true if it did.
 // The fallback zone is only a placeholder, so when one end has it and the
 // order fails, that end is given the other end's zone and checked again
 // (09:00 to 10:30 in Los Angeles is not an arrival 9.5 hours early); it
 // keeps that zone, and its zone-fallback flag, when the order then holds.
 function endBeforeStart(b, zones) {
-  const before = () => {
-    const start = localInstant(b.start_local, b.start_tz);
-    const end = localInstant(b.end_local, b.end_tz);
-    return start !== null && end !== null && end < start;
-  };
+  const before = () => endIsBefore(b);
   if (!before()) return false;
   const [placeholder, other] = zones.end === 'fallback' && zones.start !== 'fallback' ? ['end', 'start']
     : zones.start === 'fallback' && zones.end !== 'fallback' ? ['start', 'end'] : [null, null];
@@ -950,7 +1056,6 @@ function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = n
   applyAirports(b);
   const raw = { start_local: b.start_local, end_local: b.end_local };
   const offsets = {};
-  const dateOnly = {};
   // Human-style dates read in code: whether any was, whether a year was
   // inferred, and the fields whose printed weekday didn't match (date-check)
   const dates = { parsed: false, yearInferred: false, check: [] };
@@ -969,15 +1074,10 @@ function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = n
       && !PRINTED_MIDNIGHT_RE.test(`${subject ?? ''}\n${emailText ?? ''}`);
     b[key] = unprintedMidnight ? t.local.slice(0, 10) : t.local;
     offsets[end] = t.offsetTz ?? printedOffsetTz;
-    dateOnly[end] = Boolean(t.dateOnly) || unprintedMidnight;
   }
   const zones = resolveZones(b, facts, offsets);
-  let assumed = assumeTimes(b, dateOnly);
   const dropped = [];
-  if (endBeforeStart(b, zones)) {
-    dropped.push('end_local', 'end_tz');
-    assumed = assumed.filter((e) => e !== 'end');
-  }
+  if (endBeforeStart(b, zones)) dropped.push('end_local', 'end_tz');
   if (isObject(b.details)) {
     b.details = { ...b.details };
     raw['details.checkin_opens'] = b.details.checkin_opens;
@@ -991,7 +1091,7 @@ function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = n
   // the provider, else the subject: the same kind of title for every email of a kind
   const named = titleFromFields(b, { modelTitle: b.title, cities: { start: facts.start.city, end: facts.end.city }, subject: subjectTitle(subject) });
   b.title = named.title ?? subjectTitle(subject);
-  return { booking: b, raw, titleFrom: named.from ?? 'subject', airportsIgnored, codes, zones, assumed, dropped, dates, facts, read };
+  return { booking: b, raw, titleFrom: named.from ?? 'subject', airportsIgnored, codes, zones, dropped, dates, facts, read };
 }
 
 // ── Review flags
@@ -1014,13 +1114,30 @@ function uniqueFlags(flags) {
   }).slice(0, REVIEW_FLAGS_MAX);
 }
 
-// The model booking's flags, for the fields it still has (and the ones it lost)
-function reviewFlags({ booking, zones, assumed, titleFrom, airportsIgnored, mismatched = [], fromCity = [], dropped, dateChecks = [], flightno = null }) {
+// A flat flag's field on the segment: start_local and end_local are the dates
+// (#768: a date read in code, an end dropped); the rest keep their names
+const SEGMENT_FIELD = { start_local: 'start_date', end_local: 'end_date' };
+
+// Flat flags split into the booking's (title, provider, reference, notes) and
+// its one segment's, renamed for the segment. Only fields the form can mark
+// for the segment's kind: never the bare details object (a reply whose
+// details weren't an object), details.? (a key not safe to name) or a key
+// the kind lacks.
+function splitFlags(flags, kind) {
+  const booking = flags.filter((f) => BOOKING_REVIEW_FIELDS.has(f.field));
+  const segment = flags.filter((f) => !BOOKING_REVIEW_FIELDS.has(f.field))
+    .map((f) => ({ field: SEGMENT_FIELD[f.field] ?? f.field, reason: f.reason }))
+    .filter((f) => flagFitsKind(f.field, kind));
+  return { booking: uniqueFlags(booking), segments: [uniqueFlags(segment)] };
+}
+
+// The model booking's flags (flat booking), for the fields it still has (and
+// the ones it lost), as { booking, segments: [segment] }
+function reviewFlags({ booking, zones, titleFrom, airportsIgnored, mismatched = [], fromCity = [], dropped, dateChecks = [], flightno = null }) {
   // a title from the fields, the model or the provider is not flagged; the subject or the default is
   const flags = ['subject', 'default'].includes(titleFrom) ? [titleFlag(booking.title)] : [];
   for (const end of booking.end_local != null ? ENDS : ['start']) {
     if (ZONE_REASONS[zones[end]]) flags.push({ field: `${end}_tz`, reason: ZONE_REASONS[zones[end]] });
-    if (assumed.includes(end)) flags.push({ field: `${end}_local`, reason: 'time-assumed' });
   }
   // a printed weekday that matches neither guessed year: only on fields still there
   for (const field of dateChecks) {
@@ -1033,18 +1150,19 @@ function reviewFlags({ booking, zones, assumed, titleFrom, airportsIgnored, mism
   for (const leg of fromCity) flags.push({ field: `details.${LEG_KEYS[leg]}`, reason: 'code-from-city' });
   if (flightno === 'email-unknown' && booking.details?.flight_number != null) flags.push({ field: 'details.flight_number', reason: 'flightno-email' });
   for (const field of dropped) flags.push({ field, reason: 'dropped' });
-  // Only fields the form can mark for this type: never the bare details
-  // object (a reply whose details weren't an object), details.? (a key not
-  // safe to name) or a key the type lacks
-  return uniqueFlags(flags.filter((f) => flagFitsKind(f.field, booking.type)));
+  return splitFlags(flags, booking.type);
 }
 
 // The plain draft's flags: its title (the subject, or the default), its start
-// (when the email arrived, not a booked time) and its placeholder zone.
-// Exported for the mail check, which also files a plain draft when the
-// database refuses a booking.
+// date and time (when the email arrived, not a booked time) and its
+// placeholder zone. Exported for the mail check, which also files a plain
+// draft when the database refuses a booking.
 export function noneFlags(booking) {
-  return [titleFlag(booking.title), { field: 'start_local', reason: 'time-unknown' }, { field: 'start_tz', reason: 'zone-fallback' }];
+  const unknown = (field) => ({ field, reason: 'time-unknown' });
+  return {
+    booking: [titleFlag(booking.title)],
+    segments: [[unknown('start_date'), unknown('start_time'), { field: 'start_tz', reason: 'zone-fallback' }]],
+  };
 }
 
 // A details key safe to name in a log line
@@ -1065,17 +1183,18 @@ function fromModelOutput(raw, subject, emailText, receivedAt) {
 // A model-shaped value (the model's answer, or a template's fields over it)
 // as a valid booking, repaired as the model's is, or { reason } why not
 function fromValue(value, subject, emailText, receivedAt, options = {}) {
-  const { booking, raw: rawTimes, titleFrom: modelTitle, airportsIgnored, codes, zones, assumed, dropped, dates, facts, read } = normalised(value, subject, emailText, receivedAt, options);
+  const { booking, raw: rawTimes, titleFrom: modelTitle, airportsIgnored, codes, zones, dropped, dates, facts, read } = normalised(value, subject, emailText, receivedAt, options);
   let titleFrom = modelTitle;
   const shapes = {};
   for (let pass = 0; pass <= MAX_REPAIRS; pass += 1) {
-    const parsed = CreateBookingSchema.safeParse(booking);
+    const parsed = checkFlat(booking);
     if (parsed.success) {
-      const final = parsed.data;
-      const flags = reviewFlags({ booking: final, zones, assumed, titleFrom, airportsIgnored, mismatched: codes.mismatched, fromCity: codes.fromCity, dropped, dateChecks: dates.check, flightno: read?.flightno });
-      return { booking: final, flags, dropped, shapes, titleFrom, airportsIgnored, codes, dates, read, ...zoneMarkers(final, zones, assumed, facts) };
+      const body = parsed.data;
+      const final = flatView(body);
+      const flags = reviewFlags({ booking: final, zones, titleFrom, airportsIgnored, mismatched: codes.mismatched, fromCity: codes.fromCity, dropped, dateChecks: dates.check, flightno: read?.flightno });
+      return { booking: body, flat: final, flags, dropped, shapes, titleFrom, airportsIgnored, codes, dates, read, ...zoneMarkers(final, zones, facts) };
     }
-    const paths = parsed.error.issues.map((i) => (i.path.length ? i.path.map(String) : ['body']));
+    const { paths } = parsed;
     for (const path of paths) {
       const name = path[0] === 'details' && path[1] ? `details.${path[1]}` : path[0];
       if (TIME_FIELDS[name]) shapes[TIME_FIELDS[name]] = timeShape(rawTimes[name]);
@@ -1121,30 +1240,28 @@ function airportUnknown(booking, end) {
   return Boolean(code) && !lookupAirport(code);
 }
 
-// Where each zone came from, why a fallback end missed, and which times were
-// assumed, for the ends the booking still has: sources, reasons and end names only, never values
-function zoneMarkers(booking, zones, assumed, facts) {
+// Where each zone came from and why a fallback end missed, for the ends the
+// booking still has: sources, reasons and end names only, never values
+function zoneMarkers(booking, zones, facts) {
   const ends = booking.end_local != null ? ENDS : ['start'];
   return {
     zoneSources: ends.map((e) => zones[e]),
     zoneMisses: ends.filter((e) => zones[e] === 'fallback').map((e) => `${e}:${zoneMiss(facts[e], airportUnknown(booking, e))}`),
-    assumedEnds: assumed.filter((e) => ends.includes(e)),
   };
 }
 
 // ' title=subject dates=parsed year=inferred zones=city,fallback zone=fallback
-// zone_miss=end:city-unknown+no-country assumed=start dropped=a,b shape_start=…'
+// zone_miss=end:city-unknown+no-country dropped=a,b shape_start=…'
 // for the extract log line (where the title came from when not the model,
 // whether human-style dates were read in code and a year inferred, zone
-// sources, assumed ends, field names, shapes); shapes last, as they may hold spaces
-function repairNote({ dropped = [], shapes = {}, titleFrom, zoneSources = [], zoneMisses = [], assumedEnds = [], dates }) {
+// sources, field names, shapes); shapes last but for the counts (countNote), as they may hold spaces
+function repairNote({ dropped = [], shapes = {}, titleFrom, zoneSources = [], zoneMisses = [], dates }) {
   const parts = titleFrom && titleFrom !== 'model' ? [`title=${titleFrom}`] : [];
   if (dates?.parsed) parts.push('dates=parsed');
   if (dates?.yearInferred) parts.push('year=inferred');
   if (zoneSources.length) parts.push(`zones=${zoneSources.join(',')}`);
   if (zoneSources.includes('fallback')) parts.push('zone=fallback');
   if (zoneMisses.length) parts.push(`zone_miss=${zoneMisses.join(',')}`);
-  if (assumedEnds.length) parts.push(`assumed=${assumedEnds.join(',')}`);
   if (dropped.length) parts.push(`dropped=${[...new Set(dropped)].join(',')}`);
   for (const [field, shape] of Object.entries(shapes)) parts.push(`shape_${field}=${shape}`);
   return parts.length ? ` ${parts.join(' ')}` : '';
@@ -1168,21 +1285,23 @@ function readNote({ read }) {
 
 // ── Templates read in code (round 7, utils/tripMailTemplates.js)
 
-// Aurigny's legs as valid bookings: airports, zones and places from the
-// table, titles from the fields. { bookings } or { miss: reason }; a leg the
-// schema refuses (the table missing a code) is a miss for the whole email.
+// Aurigny's legs as one valid booking, a segment per leg in time order:
+// airports, zones and places from the table, the title from the first leg's
+// fields. { booking } or { miss: reason }; a leg the schema refuses (the
+// table missing a code) is a miss for the whole email.
 function fromAurigny(text) {
   const read = aurignyLegs(text);
   if (read.miss) return read;
-  const bookings = [];
+  const legs = [];
   for (const leg of read.legs) {
-    const booking = applyAirports(leg);
-    booking.title = titleFromFields(booking).title ?? 'Flight';
-    const parsed = CreateBookingSchema.safeParse(booking);
+    const flat = applyAirports(leg);
+    flat.title = titleFromFields(flat).title ?? 'Flight';
+    const parsed = checkFlat(flat);
     if (!parsed.success) return { miss: 'schema-invalid' };
-    bookings.push(parsed.data);
+    legs.push(parsed.data);
   }
-  return { bookings };
+  const booking = joinBodies(legs);
+  return booking ? { booking } : { miss: 'schema-invalid' };
 }
 
 // Booking.com's printed fields over the model's answer (or alone, when the
@@ -1211,11 +1330,11 @@ function fromBookingCom(stay, raw, modelError, subject, emailText, receivedAt) {
   return { result, model };
 }
 
-// A tour the model couldn't read (C9): an activity from its trip name and
-// printed date range, the first day 09:00 to the last 18:00 (both assumed),
-// placed by a printed Destination ('City, Country', or one name), else the
-// fallback. { booking, flags, zone, ref } or null. Multi-day tours become
-// proper multi-segment bookings in #768; this only stops them being bare.
+// A tour the model couldn't read (C9): a `tour` booking with one date-only
+// stay from its printed start date to its end date (no times invented, #768),
+// placed by a printed Destination ('City, Country', or one name: the stay's
+// city and country, and its zone), else the fallback zone. { booking (a
+// body), flags, zone, ref } or null. #760 replaces this with the real stops.
 function fromTour(subject, emailText, sender) {
   const tour = tourActivity(emailText);
   if (!tour) return null;
@@ -1228,50 +1347,52 @@ function fromTour(subject, emailText, sender) {
     ['country', () => (known ?? city) && zoneForCountry(known ?? city)],
     ['fallback', () => NONE_ZONE],
   ].map(([from, get]) => [from, get()]).find(([, zone]) => zone);
-  const b = {
-    type: 'activity',
-    ...(sender && { provider: clip(sender, 200) }),
-    start_local: `${tour.start}T09:00`, start_tz: tz,
-    end_local: `${tour.end}T18:00`, end_tz: tz,
-  };
+  const b = { type: 'tour', ...(sender && { provider: clip(sender, 200) }) };
   const ref = fixReference(b, `${subject ?? ''}\n${emailText.slice(0, MAX_EMAIL_CHARS)}`);
+  // the trip's name (a tour type builds no title from fields)
   b.title = titleFromFields(b, { modelTitle: tour.name }).title ?? clip(tour.name, TITLE_MAX);
+  const place = { ...(city && { city: clip(city, 100) }), ...(country && { country: clip(country, 100) }) };
+  b.segments = [{
+    kind: 'stay', start_date: tour.start, start_time: null, start_tz: tz,
+    end_date: tour.end, end_time: null, end_tz: tz,
+    ...(Object.keys(place).length && { start_place: place }),
+  }];
   const parsed = CreateBookingSchema.safeParse(b);
   if (!parsed.success) return null;
-  const flags = [{ field: 'start_local', reason: 'time-assumed' }, { field: 'end_local', reason: 'time-assumed' }];
-  if (ZONE_REASONS[zoneFrom]) flags.push({ field: 'start_tz', reason: ZONE_REASONS[zoneFrom] }, { field: 'end_tz', reason: ZONE_REASONS[zoneFrom] });
-  return { booking: parsed.data, flags, zone: zoneFrom, ref };
+  const zoneFlags = ZONE_REASONS[zoneFrom] ? ['start_tz', 'end_tz'].map((field) => ({ field, reason: ZONE_REASONS[zoneFrom] })) : [];
+  return { booking: parsed.data, flags: { booking: [], segments: [zoneFlags] }, zone: zoneFrom, ref };
 }
 
 // ── Extract
 
-// The fallback draft: type other, titled with the subject, at the received
-// time in London. The mail check also uses it when the database refuses a booking.
+// The fallback draft: type other, one `other` segment titled with the
+// subject, at the received time in London. The mail check also uses it when
+// the database refuses a booking.
 export function noneBooking(subject, receivedAt) {
-  const body = { type: 'other', title: subjectTitle(subject), start_local: londonLocal(receivedAt), start_tz: NONE_ZONE };
-  const parsed = CreateBookingSchema.safeParse(body);
-  return parsed.success ? parsed.data : CreateBookingSchema.parse({ ...body, title: NONE_TITLE });
+  const flat = { type: 'other', title: subjectTitle(subject), start_local: londonLocal(receivedAt), start_tz: NONE_ZONE };
+  const parsed = CreateBookingSchema.safeParse(bodyOf(flat));
+  return parsed.success ? parsed.data : CreateBookingSchema.parse(bodyOf({ ...flat, title: NONE_TITLE }));
 }
 
 /**
- * One booking from a forwarded email. receivedAt (ISO string or Date, default
+ * The bookings in a forwarded email. receivedAt (ISO string or Date, default
  * now) dates the fallback draft. Never throws for bad email or model output.
- * The booking has no status or source: the caller saves it as a draft from email.
- * One booking per email: count is how many valid bookings the markup held
- * (1 otherwise); with more than one, the first is returned and its notes say
- * how many there were. flags: the review flags for the draft ([] from markup).
- * marker: the extract log line, exactly as logged (markers only, never content).
- * A template that reads several bookings (Aurigny's legs) counts them the
- * same way, and also hands them all back as bookings.
- * @returns {Promise<{ method: 'schema'|'template:aurigny'|'template:booking'|'template:tour'|'model'|'none', booking: object, bookings?: object[], count: number, flags: object[], marker: string }>}
+ * Each booking is a CreateBookingSchema body (its segments inside) with no
+ * status or source: the caller saves it as a draft from email. flags: its
+ * review flags, { booking: [], segments: [[] per segment] } (none from
+ * markup or Aurigny). Markup gives one booking per reservation number; every
+ * other path one booking. marker: the extract log line, exactly as logged
+ * (markers only, never content), always ending ' bookings=N segments=N'.
+ * @returns {Promise<{ method: 'schema'|'template:aurigny'|'template:booking'|'template:tour'|'model'|'none', bookings: { booking: object, flags: { booking: object[], segments: object[][] } }[], marker: string }>}
  */
-export async function extractBooking({ subject, html, text, receivedAt } = {}, { ollama = callOllama } = {}) {
+export async function extractBookings({ subject, html, text, receivedAt } = {}, { ollama = callOllama } = {}) {
   const markup = html ? fromMarkup(String(html)) : null;
   if (markup) {
-    const marker = `${LOG} method=schema source=${markup.source} type=${markup.booking.type} found=${markup.count}${airportNote(markup.booking)}`;
+    const bookings = markup.bodies.map((booking) => ({ booking, flags: noFlags(booking) }));
+    const [head] = markup.bodies;
+    const marker = `${LOG} method=schema source=${markup.source} type=${head.type} found=${markup.count}${airportNote(flatView(head))}${countNote(bookings)}`;
     logger.info(marker);
-    const booking = markup.count > 1 ? { ...markup.booking, notes: manyNote(markup.count) } : markup.booking;
-    return { method: 'schema', booking, count: markup.count, flags: [], marker };
+    return { method: 'schema', bookings, marker };
   }
 
   const emailText = emailTextFor({ html, text });
@@ -1281,16 +1402,16 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
   const senderProvider = senderAsProvider(sender);
   let marker;
   let none;
+  const one = (booking, flags) => [{ booking, flags }];
 
   if (isAurigny({ subject, text: seen, sender })) {
     const aurigny = fromAurigny(seen);
-    if (aurigny.bookings) {
-      const [first] = aurigny.bookings;
-      const count = aurigny.bookings.length;
-      marker = `${LOG} method=template:aurigny type=flight legs=${count}${airportNote(first)} ref=${first.reference ? 'email' : 'none'}`;
+    if (aurigny.booking) {
+      const { booking } = aurigny;
+      const bookings = one(booking, noFlags(booking));
+      marker = `${LOG} method=template:aurigny type=flight legs=${booking.segments.length}${airportNote(flatView(booking))} ref=${booking.reference ? 'email' : 'none'}${countNote(bookings)}`;
       logger.info(marker);
-      const booking = count > 1 ? { ...first, notes: manyNote(count) } : first;
-      return { method: 'template:aurigny', booking, bookings: aurigny.bookings, count, flags: [], marker };
+      return { method: 'template:aurigny', bookings, marker };
     }
     logger.info(`${LOG} template=aurigny-miss reason=${aurigny.miss}`);
   }
@@ -1318,9 +1439,10 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
     }
     const { result, model } = read;
     if (result.booking) {
-      marker = `${LOG} method=template:booking type=${result.booking.type} model=${model}${readNote(result)}${repairNote(result)}`;
+      const bookings = one(result.booking, result.flags);
+      marker = `${LOG} method=template:booking type=${result.booking.type} model=${model}${readNote(result)}${repairNote(result)}${countNote(bookings)}`;
       logger.info(marker);
-      return { method: 'template:booking', booking: result.booking, count: 1, flags: result.flags, marker };
+      return { method: 'template:booking', bookings, marker };
     }
     logger.info(`${LOG} template=booking-miss reason=${result.reason}`);
   }
@@ -1336,26 +1458,29 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
       result = { reason: `model-error err=${err?.name ?? 'Error'}` };
     }
     if (result.booking) {
+      const bookings = one(result.booking, result.flags);
       // airports_ignored: legs whose model code wasn't used (never the codes)
       const ignored = result.airportsIgnored?.length ? ` airports_ignored=${result.airportsIgnored.join(',')}` : '';
-      marker = `${LOG} method=model type=${result.booking.type}${airportNote(result.booking)}${ignored}${codesNote(result)}${readNote(result)}${repairNote(result)}`;
+      marker = `${LOG} method=model type=${result.booking.type}${airportNote(result.flat)}${ignored}${codesNote(result)}${readNote(result)}${repairNote(result)}${countNote(bookings)}`;
       logger.info(marker);
-      return { method: 'model', booking: result.booking, count: 1, flags: result.flags, marker };
+      return { method: 'model', bookings, marker };
     }
     const reason = result.fields ? `${result.reason} fields=${result.fields}` : result.reason;
     none = { reason, tail: repairNote(result), level: 'info' };
   }
   const tour = fromTour(subject, seen, senderProvider);
   if (tour) {
-    marker = `${LOG} method=template:tour type=activity ref=${tour.ref} zones=${tour.zone},${tour.zone} assumed=start,end model=${none.reason.split(' ')[0]}`;
+    const bookings = one(tour.booking, tour.flags);
+    marker = `${LOG} method=template:tour type=tour ref=${tour.ref} zones=${tour.zone},${tour.zone} model=${none.reason.split(' ')[0]}${countNote(bookings)}`;
     logger.info(marker);
-    return { method: 'template:tour', booking: tour.booking, count: 1, flags: tour.flags, marker };
+    return { method: 'template:tour', bookings, marker };
   }
   // The plain draft still carries the reference and the sender the email prints (round 7)
   const booking = noneBooking(subject, receivedAt);
   const ref = fixReference(booking, `${subject ?? ''}\n${emailText.slice(0, MAX_EMAIL_CHARS)}`);
   if (senderProvider) booking.provider = clip(senderProvider, 200);
-  marker = `${LOG} method=none reason=${none.reason} ref=${ref}${none.tail}`;
+  const bookings = one(booking, noneFlags(booking));
+  marker = `${LOG} method=none reason=${none.reason} ref=${ref}${none.tail}${countNote(bookings)}`;
   logger[none.level](marker);
-  return { method: 'none', booking, count: 1, flags: noneFlags(booking), marker };
+  return { method: 'none', bookings, marker };
 }

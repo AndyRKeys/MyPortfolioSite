@@ -1,0 +1,34 @@
+<!-- Made-up booking email (#768 tests): no real person, airline booking or reference. A return under one number, the return leg first. -->
+<html><head>
+<script type="application/ld+json">
+[{
+  "@context": "http://schema.org",
+  "@type": "FlightReservation",
+  "reservationNumber": "TEST41",
+  "provider": { "@type": "Organization", "name": "Example Air" },
+  "reservationFor": {
+    "@type": "Flight",
+    "flightNumber": "124",
+    "airline": { "@type": "Airline", "name": "Example Air", "iataCode": "EX" },
+    "departureAirport": { "@type": "Airport", "name": "Barcelona El Prat", "iataCode": "BCN" },
+    "departureTime": "2027-03-19T18:30:00+01:00",
+    "arrivalAirport": { "@type": "Airport", "name": "London Gatwick", "iataCode": "LGW" },
+    "arrivalTime": "2027-03-19T19:55:00+00:00"
+  }
+}, {
+  "@context": "http://schema.org",
+  "@type": "FlightReservation",
+  "reservationNumber": "TEST41",
+  "provider": { "@type": "Organization", "name": "Example Air" },
+  "reservationFor": {
+    "@type": "Flight",
+    "flightNumber": "123",
+    "airline": { "@type": "Airline", "name": "Example Air", "iataCode": "EX" },
+    "departureAirport": { "@type": "Airport", "name": "London Gatwick", "iataCode": "LGW" },
+    "departureTime": "2027-03-12T14:05:00+00:00",
+    "arrivalAirport": { "@type": "Airport", "name": "Barcelona El Prat", "iataCode": "BCN" },
+    "arrivalTime": "2027-03-12T17:20:00+01:00"
+  }
+}]
+</script>
+</head><body><p>Your return flights EX123 and EX124 are confirmed.</p></body></html>

@@ -460,7 +460,7 @@ export const REVIEW_REASONS = [
   'zone-country',   // the zone came from the country only
   'zone-model',     // the zone is the model's own guess
   'zone-offset',    // the zone came from a UTC offset printed with the time
-  'time-assumed',   // the email gave a date only
+  'time-assumed',   // old rows only: the reader no longer assumes a time (#768), and migration 016 cleared them
   'time-unknown',   // no time found: the start is when the email arrived
   'date-check',     // a date read in code looks wrong: weekday mismatch, far-off inferred year, or past (PR #764 round 3)
   'title-subject',  // the title came from the email subject

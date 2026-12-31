@@ -22,7 +22,8 @@
  *                 Booking.com sender, or 'Confirmation:' plus Check-in and
  *                 Check-out lines.
  *   tourActivity  a tour operator's email the model couldn't read: a trip
- *                 name and a printed date range make an activity.
+ *                 name, a printed date range and destination, which the
+ *                 reader makes a `tour` booking with one date-only stay.
  *
  * Pure functions, no logging: the caller logs method and miss markers only,
  * never a value.
@@ -108,9 +109,10 @@ function route(line) {
 }
 
 /**
- * Aurigny's legs as booking bodies (no zones or places: the caller takes
- * them from the airport table), or { miss: reason } when any leg doesn't
- * read: no-legs, date, route, times.
+ * Aurigny's legs, each a flat flight (one booking's fields with one leg's
+ * times; no zones or places: the caller takes them from the airport table
+ * and joins the legs into one booking), or { miss: reason } when any leg
+ * doesn't read: no-legs, date, route, times.
  * @returns {{ legs: object[] } | { miss: string }}
  */
 export function aurignyLegs(text) {
@@ -190,7 +192,8 @@ function windowTimes(window) {
 
 // The check-in or check-out line as a human date and time the model's
 // reader understands ('Wednesday, 10 March 2027 14:00'), or the bare date
-// when no window is printed; null when the date doesn't read
+// when no window is printed (read as date-only: no time is assumed, #768);
+// null when the date doesn't read
 function checkTime(text, word, pick, receivedAt) {
   const m = CHECK_RE(word).exec(text);
   if (!m) return null;

@@ -11,10 +11,10 @@
 // the subject, the received time, the masked sender, then the body text
 // exactly as the extractor gives it to the model, with a
 // `--- model reads up to here ---` line at the 12,000-character cut.
-// --extract also runs the real extractBooking (the local model, never
+// --extract also runs the real extractBookings (the local model, never
 // Anthropic) and prints the model's reasoning (TRIPS_OLLAMA_THINK=on only),
-// its raw reply, the email's airport-code candidates, the booking, the review
-// flags and the extract log marker.
+// its raw reply, the email's airport-code candidates, each booking (with its
+// segments) and its review flags, and the extract log marker.
 //
 // Everything printed goes through redactText (utils/redactText.js): email
 // addresses, phone, card and account numbers and URL queries are masked;
@@ -30,7 +30,7 @@ import { UUID_RE } from '../utils/uuid.js';
 import { fetchMessage as graphFetchMessage } from '../utils/tripMailGraph.js';
 import { emailAirportCodes } from '../utils/tripMailAirports.js';
 import {
-  extractBooking, askOllama, emailTextFor, scrubMarkers, ollamaSettings, MAX_EMAIL_CHARS,
+  extractBookings, askOllama, emailTextFor, scrubMarkers, ollamaSettings, MAX_EMAIL_CHARS,
 } from '../utils/tripMailExtract.js';
 
 export const CUT_LINE = '--- model reads up to here ---';
@@ -70,7 +70,7 @@ export async function runView(opts) {
 }
 
 async function view({
-  argv, env = process.env, db, fetchMessage = graphFetchMessage, extract = extractBooking, ask = askOllama,
+  argv, env = process.env, db, fetchMessage = graphFetchMessage, extract = extractBookings, ask = askOllama,
   print = console.log, printError,
 }) {
   if (!isDev(env)) {
@@ -141,10 +141,14 @@ async function view({
   else out(`(not asked: method=${result.method})`);
   out('== Airport-code candidates in the email');
   out(json(emailAirportCodes(msg.subject, emailTextFor({ html: msg.html, text: msg.text }).slice(0, MAX_EMAIL_CHARS))));
-  out(`== Booking (method=${result.method}, count=${result.count})`);
-  out(json(result.booking));
-  out('== Review flags');
-  out(json(result.flags ?? []));
+  const bookings = result.bookings ?? [];
+  out(`== Bookings (method=${result.method}, ${bookings.length})`);
+  for (const [i, { booking, flags }] of bookings.entries()) {
+    out(`-- Booking ${i + 1} of ${bookings.length}`);
+    out(json(booking));
+    out('-- Review flags (booking, then each segment)');
+    out(json(flags ?? { booking: [], segments: [] }));
+  }
   out('== Log marker');
   out(result.marker ?? '');
   return 0;
