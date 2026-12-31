@@ -17,7 +17,7 @@
 // Exit 0: both read right. 1: a miss (a wrong field, a plain draft, an error
 // or over the time limit: the model timeout, TRIPS_OLLAMA_TIMEOUT_MS, plus 30 s,
 // so 90 s by default). 2: Ollama unreachable, or the model isn't pulled there.
-// The deploy wrapper allows 2 × that, at least 240 s.
+// The deploy wrapper allows 2 × that + 30 s, at least 240 s.
 import { pathToFileURL } from 'node:url';
 import { extractBooking, ollamaSettings } from '../../utils/tripMailExtract.js';
 
