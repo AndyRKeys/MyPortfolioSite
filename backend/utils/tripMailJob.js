@@ -150,13 +150,16 @@ async function logRow(client, msg, { outcome, reason = null, sender = null, book
   return rows[0]?.id ?? null;
 }
 
-// A booking already held with the same (non-null) reference and first-segment start date
-async function findDuplicate(client, booking) {
+// A booking already held with the same (non-null) reference and first-segment
+// start date, not one filed from this same message: two bookings of one email
+// may share both (findImported has already turned away a message held before)
+async function findDuplicate(client, msg, booking) {
   if (!booking.reference) return null;
   const { rows } = await client.query(
     `SELECT b.id FROM trip_bookings b JOIN trip_segments s ON s.booking_id = b.id AND s.position = 0
-     WHERE b.reference = $1 AND s.start_date = $2::date ORDER BY b.created_at LIMIT 1`,
-    [booking.reference, booking.segments[0].start_date],
+     WHERE b.reference = $1 AND s.start_date = $2::date AND b.source_message_id IS DISTINCT FROM $3
+     ORDER BY b.created_at LIMIT 1`,
+    [booking.reference, booking.segments[0].start_date, msg.internetMessageId],
   );
   return rows[0]?.id ?? null;
 }
@@ -216,7 +219,7 @@ async function fileMessage(db, msg, read, rereadLogId) {
       firstDuplicate = heldId;
     } else {
       for (const { booking, flags } of read.bookings) {
-        const dupId = rereadLogId ? null : await findDuplicate(client, booking);
+        const dupId = rereadLogId ? null : await findDuplicate(client, msg, booking);
         if (dupId) {
           counts.duplicate += 1;
           firstDuplicate ??= dupId;

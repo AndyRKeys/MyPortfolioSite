@@ -688,6 +688,13 @@ describe('trip booking queries', () => {
     expect(flagsAfterEdit(null, before, before)).toEqual([]);
   });
 
+  it('flagsAfterEdit compares days by value, not key order (stored JSONB reads back {lines, offset})', () => {
+    const flags = [{ field: 'days', reason: 'dropped' }];
+    const before = { days: [{ lines: ['Walk the old town'], offset: 0 }] };
+    expect(flagsAfterEdit(flags, before, { days: [{ offset: 0, lines: ['Walk the old town'] }] })).toEqual(flags);
+    expect(flagsAfterEdit(flags, before, { days: [{ offset: 1, lines: ['Walk the old town'] }] })).toEqual([]);
+  });
+
   it('segmentFlagsAfterEdit compares places by their six columns, details by key, and drops details the kind lacks', () => {
     const flags = [{ field: 'start_place', reason: 'zone-country' }, { field: 'details.seat', reason: 'dropped' },
       { field: 'end_time', reason: 'time-assumed' }];

@@ -1209,27 +1209,33 @@ const SEGMENT_KEYS = ['start_local', 'start_tz', 'end_local', 'end_tz', 'start_p
 const pick = (obj, keys) => Object.fromEntries(keys.filter((k) => k in obj).map((k) => [k, obj[k]]));
 
 // The model's answer as bookings, each { type, title, flats, listed,
-// dropped }: flats are its segments read flat (the booking's fields with one
-// segment's, the segment's kind as the type); listed when they came from a
-// segments list; dropped counts the listed segments that can't be read so
-// (not an object, or no kind and a booking type that is no kind: a tour's
-// stop must say it is a stay). Read: { bookings: [...] }; one booking with
-// segments; today's flat booking, and a listed booking with no segments
-// list, as one segment.
+// dropped, capped }: flats are its segments read flat (the booking's fields
+// with one segment's, the segment's kind as the type); listed when they came
+// from a segments list, the first SEGMENTS_MAX listed only (capped counts the
+// rest, cut before any repair); dropped counts the listed segments that
+// can't be read so (not an object, or no kind and a booking type that is no
+// kind: a tour's stop must say it is a stay). Read: { bookings: [...] }; one
+// booking with segments; today's flat booking, and a listed booking with no
+// segments list, as one segment (a tour's as one stay, as fromTour reads
+// one, the booking keeping type tour).
 function modelBookings(value) {
   const list = Array.isArray(value.bookings) ? value.bookings : [value];
   return list.map((b) => {
-    if (!isObject(b)) return { flats: [], listed: false, dropped: 0 };
-    if (!Array.isArray(b.segments)) return { type: b.type, title: b.title, flats: [b], listed: false, dropped: 0 };
+    if (!isObject(b)) return { flats: [], listed: false, dropped: 0, capped: 0 };
+    if (!Array.isArray(b.segments)) {
+      const flat = b.type === 'tour' ? { ...b, type: 'stay' } : b;
+      return { type: b.type, title: b.title, flats: [flat], listed: false, dropped: 0, capped: 0 };
+    }
     const fields = pick(b, BODY_KEYS);
     const flats = [];
     let dropped = 0;
-    for (const segment of b.segments) {
+    const capped = Math.max(0, b.segments.length - SEGMENTS_MAX);
+    for (const segment of b.segments.slice(0, SEGMENTS_MAX)) {
       const kind = isObject(segment) ? segment.kind ?? (SEGMENT_KINDS.includes(b.type) ? b.type : null) : null;
       if (kind == null) dropped += 1;
       else flats.push({ ...pick(segment, SEGMENT_KEYS), ...fields, type: kind });
     }
-    return { type: b.type, title: b.title, flats, listed: true, dropped };
+    return { type: b.type, title: b.title, flats, listed: true, dropped, capped };
   });
 }
 
@@ -1303,7 +1309,7 @@ function fromModelOutput(raw, subject, emailText, receivedAt) {
     bookings.push(joined.entry);
     heads.push(joined.head);
     head ??= joined.head;
-    capped += joined.capped;
+    capped += joined.capped + read.capped;
   }
   if (!bookings.length) return { ...(failed ?? { reason: 'model-no-booking' }), segmentDropped, bookingsCapped };
   if (bookings.length > 1) {

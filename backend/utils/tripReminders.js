@@ -259,8 +259,12 @@ export async function tripsSummaryLine(db, now, zone) {
   const today = localClock(now, zone).date;
   const items = [];
   for (const tour of await toursOn(db, today)) {
-    const item = tourDayFor(tour, today);
-    if (item) items.push(item);
+    try {
+      const item = tourDayFor(tour, today);
+      if (item) items.push(item);
+    } catch (err) {
+      logger.warn({ err: err?.message }, `${LOG} skipped — kind=trip-summary booking=${tour.id} reason=bad-tour-day`);
+    }
   }
   for (const r of rows) {
     try {

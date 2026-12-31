@@ -1939,6 +1939,33 @@ describe('the model reads a list of bookings, each with segments (#768)', () => 
     expect(flags.segments).toHaveLength(3);
   });
 
+  it('a tour with no segments list (flat, or listed): one date-only stay with its city and country, type tour kept', async () => {
+    const flatTour = { type: 'tour', title: 'Sample Coast Tour', provider: 'Example Tours', start_local: '2027-06-10', end_local: '2027-06-17', start_place: { city: 'Porto', country: 'Portugal' } };
+    for (const reply of [flatTour, { bookings: [flatTour] }]) {
+      const result = await run(reply);
+      expect(result.method).toBe('model');
+      expect(result.bookings).toHaveLength(1);
+      const [{ booking, flags }] = result.bookings;
+      valid(booking);
+      expect(booking).toMatchObject({ type: 'tour', title: 'Sample Coast Tour' });
+      expect(booking.segments).toHaveLength(1);
+      expect(booking.segments[0]).toMatchObject({ kind: 'stay', start_date: '2027-06-10', start_time: null, end_date: '2027-06-17', end_time: null });
+      expect(JSON.stringify(booking.segments[0].start_place)).toMatch(/Porto/);
+      expect(JSON.stringify(booking.segments[0].start_place)).toMatch(/Portugal/);
+      expect(flags.segments).toHaveLength(1);
+    }
+  });
+
+  it('a segments list over 60 is cut before repair: only 60 are read, the cut still counted', async () => {
+    const segments = Array.from({ length: 65 }, (_, i) => ({ kind: 'activity', start_local: `2027-01-01T${String(1 + Math.floor(i / 4)).padStart(2, '0')}:${String((i % 4) * 15).padStart(2, '0')}`, start_place: { city: 'Porto', country: 'PT' } }));
+    segments[62] = { kind: 'activity', start_local: 'soon' };
+    const result = await run({ bookings: [{ type: 'activity', title: 'Sample classes', segments }] });
+    const [{ booking }] = result.bookings;
+    expect(booking.segments).toHaveLength(60);
+    expect(booking.segments.at(-1).start_time).toBe('15:45');
+    expect(result.marker).toMatch(/bookings=1 segments=60 segments_capped=5$/);
+  });
+
   it('booking notes are kept for one segment and for several', async () => {
     const one = await run({ bookings: [{ ...HOTEL, notes: 'Late arrival' }] });
     expect(one.bookings[0].booking.notes).toBe('Late arrival');
@@ -1947,15 +1974,16 @@ describe('the model reads a list of bookings, each with segments (#768)', () => 
     expect(two.bookings[0].booking.segments).toHaveLength(2);
   });
 
-  it('more than 60 segments: the earliest 60, counted on the marker', async () => {
+  it('more than 60 segments: the first 60 listed (cut before repair), in time order, counted on the marker', async () => {
     const segments = Array.from({ length: 61 }, (_, i) => ({ kind: 'activity', start_local: `2027-01-01T${String(1 + Math.floor(i / 4)).padStart(2, '0')}:${String((i % 4) * 15).padStart(2, '0')}`, start_place: { city: 'Porto', country: 'PT' } }));
     const result = await run({ bookings: [{ type: 'activity', title: 'Sample classes', segments: segments.reverse() }] });
     const [{ booking, flags }] = result.bookings;
     valid(booking);
     expect(booking.segments).toHaveLength(60);
     expect(flags.segments).toHaveLength(60);
-    expect(booking.segments[0].start_time).toBe('01:00');
-    expect(booking.segments.at(-1).start_time).toBe('15:45');
+    // listed latest first: the earliest (01:00) is the 61st, cut
+    expect(booking.segments[0].start_time).toBe('01:15');
+    expect(booking.segments.at(-1).start_time).toBe('16:00');
     expect(result.marker).toMatch(/bookings=1 segments=60 segments_capped=1$/);
   });
 

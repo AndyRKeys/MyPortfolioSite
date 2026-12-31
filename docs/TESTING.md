@@ -371,7 +371,7 @@ npx vitest run tests/routes/trips.test.js               # expect: 69 passed
 npx vitest run tests/utils/tripZone.test.js             # expect: 6 passed
 # Trip push messages: title, local time and place only (never reference, address or notes), tap URLs;
 # a multi-segment title ('Flight to Lisbon · LIS → LGW'), date-only summary items, the tour-day item
-npx vitest run tests/utils/tripReminders.test.js        # expect: 20 passed
+npx vitest run tests/utils/tripReminders.test.js        # expect: 21 passed
 # Real PostgreSQL: trips, cascade delete, drafts, accept, migrations 011, 013, 014; bookings with
 # segments (#768): read back in position order with untimed sides at local 00:00, bookings in
 # real-time order, the end check (a timed end by instant, a date-only end by local date, even across zones), the
@@ -379,7 +379,7 @@ npx vitest run tests/utils/tripReminders.test.js        # expect: 20 passed
 # changed), Shift dates across DST and onto 29 February, matchTrip on the first segment's date;
 # review flags per booking and per segment: stored only for email drafts (unknown reasons refused),
 # a changed field or clear_flags clears its flags only, a detail flag the kind has no box for dropped
-npx vitest run --config vitest.db.config.js tests/db/trips.db.test.js            # expect: 43 passed
+npx vitest run --config vitest.db.config.js tests/db/trips.db.test.js            # expect: 44 passed
 # Real PostgreSQL: which zone wins, over segments (started, ended, first segment, default; drafts
 # never count); a date-only stay after a late landing, a date-only stay on an overnight flight's
 # landing day (one change, at landing), a date-only end ended at its 00:00, a tour crossing a zone
@@ -425,7 +425,7 @@ npx vitest run tests/utils/tripMailJob.test.js          # expect: 39 passed
 # with only a debug marker, never in a log line or push, and updated on a re-read. Links filled on
 # rows already logged (round 5): a row without one filled from the listing, one with a link, a
 # non-Outlook link and a requeued row left alone, one UPDATE per run, nothing imported, count-only log
-npx vitest run --config vitest.db.config.js tests/db/tripMail.db.test.js         # expect: 48 passed
+npx vitest run --config vitest.db.config.js tests/db/tripMail.db.test.js         # expect: 49 passed
 # Forwarded emails routes (#763 pulled into #764), DB faked: login, Check now (counts, the real
 # source, the latch cleared, 409 while running or busy, 429 on the 7th in a minute even for the
 # admin JWT; round 6: Read again has its own trips-mail-reread limit, the 7th passes and the 61st
@@ -467,7 +467,7 @@ npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js       
 # No-thinking fallback: "does not support thinking" (any case) retried once with think: false and its
 # answer used; remembered per model (a second email goes straight to false, one warning); other 400s
 # and a failed retry not retried; no retry with think off; the error body never logged
-npx vitest run tests/utils/tripMailExtract.test.js      # expect: 300 passed
+npx vitest run tests/utils/tripMailExtract.test.js      # expect: 302 passed
 # The redaction for the dev mail viewer (round 6): emails in every form, phones (+, leading 0,
 # brackets, layouts), cards, IBANs and URL queries masked; times, dates, flight numbers, prices,
 # postcodes, references, an 8-digit confirmation and masked cards kept; a long mixed email.

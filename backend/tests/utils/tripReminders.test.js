@@ -161,6 +161,17 @@ describe('tripsSummaryLine', () => {
     expect(await tripsSummaryLine(db, new Date('2027-03-12T07:30:00Z'), 'Europe/London')).toBe('Trips: Hotel X check-in 15:00');
   });
 
+  it('a tour with a malformed day entry is left out, the other tours and segments still listed', async () => {
+    const stay = { kind: 'stay', position: 0, start_date: '2027-03-11', end_date: '2027-03-14', start_city: 'Riverton', start_place_name: 'Riverton' };
+    const tours = [
+      { id: 'cccccccc-2222-4333-8444-555555555555', days: [null], segments: [stay] },
+      { id: 'dddddddd-2222-4333-8444-555555555555', days: [], segments: [stay] },
+    ];
+    const rows = [{ ...flight, kind: 'stay', start_time: '15:00', booking_title: 'Hotel X', segment_count: 1, position: 0 }];
+    const db = { query: vi.fn().mockResolvedValueOnce({ rows }).mockResolvedValueOnce({ rows: tours }).mockResolvedValue({ rows: [] }) };
+    expect(await tripsSummaryLine(db, new Date('2027-03-12T07:30:00Z'), 'Europe/London')).toBe('Trips: Day 2 · Riverton, Hotel X check-in 15:00');
+  });
+
   it('only bad bookings: null', async () => {
     const bad = { ...flight, booking_title: 'Flight BA123', segment_count: 1, position: 0, start_time: 'garbage' };
     const db = { query: vi.fn().mockResolvedValueOnce({ rows: [bad] }).mockResolvedValue({ rows: [] }) };

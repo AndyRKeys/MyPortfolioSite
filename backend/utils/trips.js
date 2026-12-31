@@ -204,6 +204,11 @@ const daysOrNull = (days) => (Array.isArray(days) && days.length ? JSON.stringif
 // ── Review flags (migration 014; booking and segment flags since #768)
 
 const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+// Day lines in one key order ({ offset, lines }), none as null: stored JSONB
+// reads back { lines, offset }, a request sends { offset, lines }
+const normalDays = (days) => (Array.isArray(days) && days.length
+  ? days.map((d) => ({ offset: d?.offset, lines: d?.lines })) : null);
+const sameField = (field, a, b) => (field === 'days' ? same(normalDays(a), normalDays(b)) : same(a, b));
 
 // Whether a flagged segment field's value differs between two full column
 // sets: 'start_place' and 'end_place' by their six columns, 'details.<key>' by
@@ -228,7 +233,7 @@ export function flagsAfterEdit(flags, before, after, clearFlags = []) {
   if (clearFlags.includes('*')) return [];
   const cleared = new Set(clearFlags);
   return (Array.isArray(flags) ? flags : []).filter((f) => BOOKING_REVIEW_FIELDS.has(f.field) && !cleared.has(f.field)
-    && !(Object.hasOwn(after, f.field) && !same(before[f.field], after[f.field])));
+    && !(Object.hasOwn(after, f.field) && !sameField(f.field, before[f.field], after[f.field])));
 }
 
 // One segment's flags left after an edit: a field whose value changed loses
