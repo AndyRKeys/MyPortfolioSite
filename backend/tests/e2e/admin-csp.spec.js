@@ -17,8 +17,9 @@
  *      path behind #330). Before #758 the old script looked for the field on
  *      /admin/ and silently skipped this every run.
  *   3. Nominatim reverse geocode — the same fetch the travel page makes
- *   4. Trips pages (#731) — the list, and a throwaway trip with a placed
- *      booking so its map loads OpenStreetMap tiles (img-src)
+ *   4. Trips pages (#731) — the list, and a throwaway trip with a booking
+ *      placed at both ends so its map loads OpenStreetMap tiles (img-src)
+ *      and draws its markers and route line
  *
  * Outside services: CSP is checked when the request is made, so a slow or
  * failing Nominatim or tile server doesn't hide a violation and only warns.
@@ -109,9 +110,15 @@ test('4 — Trips list and a trip with its map have no CSP violations', async ({
     tripId = (await trip.json()).id;
     const booking = await request.post(`/api/trips/${tripId}/bookings`, {
       headers,
+      // One segment placed at both ends (#768), so the map draws its markers and route line
       data: {
-        type: 'stay', title: 'CSP check', start_local: '2099-06-01T15:00', start_tz: 'Europe/London',
-        start_place: { name: 'London', lat: 51.5074, lng: -0.1278 },
+        type: 'transport', title: 'CSP check',
+        segments: [{
+          kind: 'transport', start_date: '2099-06-01', start_time: '15:00', start_tz: 'Europe/London',
+          end_date: '2099-06-01', end_time: '17:00', end_tz: 'Europe/London',
+          start_place: { name: 'London', lat: 51.5074, lng: -0.1278 },
+          end_place: { name: 'Oxford', lat: 51.752, lng: -1.2577 },
+        }],
       },
     });
     expect(booking.status(), 'adding its booking').toBe(201);
