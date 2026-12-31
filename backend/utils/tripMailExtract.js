@@ -479,22 +479,62 @@ export function ollamaSettings(env = process.env) {
   };
 }
 
+// Models that answered "does not support thinking" this boot: asked with
+// think: false from then on, until a restart. One warning per model.
+const cannotThink = new Set();
+const NO_THINK_RE = /does not support thinking/i;
+
+/** Whether this model refused think: true since boot (the smoke check notes it). */
+export function modelCannotThink(model) {
+  return cannotThink.has(model);
+}
+
+/** Forgets the no-thinking fallback (tests only). */
+export function resetThinkFallbackForTests() {
+  cannotThink.clear();
+}
+
+async function postGenerate(host, body, timeoutMs) {
+  return fetch(`${host}/api/generate`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+}
+
+// Ollama's 400 for think: true on a model that can't think. The body is only
+// matched, never logged.
+async function refusedThinking(res) {
+  if (res.status !== 400 || typeof res.text !== 'function') return false;
+  const text = await res.text().catch(() => '');
+  return NO_THINK_RE.test(String(text).slice(0, 2000));
+}
+
 // One prompt to Ollama's /api/generate, JSON mode, temperature 0 (the same
 // email reads the same). { response, thinking }: with think on, Ollama hands
 // the reasoning back separately; only the dev viewer (scripts/trip-mail-view.js)
 // ever shows it, redacted. It is never logged or stored. Throws on failure.
+// With think on, a model that says it "does not support thinking" is asked
+// the same request once more with think: false, and remembered (per model,
+// until a restart) so later emails skip straight to think: false; any other
+// error is thrown as before, never retried.
 // Logged at debug: the model's name, think and the timeout only.
 export async function askOllama(prompt, { env = process.env } = {}) {
-  const { host, model, think, timeoutMs } = ollamaSettings(env);
+  const { host, model, think: wanted, timeoutMs } = ollamaSettings(env);
+  const think = wanted && !cannotThink.has(model);
   logger.debug(`${LOG} asking the local model — model=${model} think=${think ? 'on' : 'off'} timeout_ms=${timeoutMs}`);
-  const res = await fetch(`${host}/api/generate`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    // think off by default: a thinking model (granite4.2) can reason for
-    // minutes; TRIPS_OLLAMA_THINK=on trades that time for accuracy
-    body: JSON.stringify({ model, prompt, format: 'json', stream: false, think, options: { temperature: 0 } }),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  // think off by default: a thinking model (granite4.2) can reason for
+  // minutes; TRIPS_OLLAMA_THINK=on trades that time for accuracy
+  const body = { model, prompt, format: 'json', stream: false, think, options: { temperature: 0 } };
+  let res = await postGenerate(host, body, timeoutMs);
+  if (!res.ok && think && await refusedThinking(res)) {
+    if (!cannotThink.has(model)) {
+      cannotThink.add(model);
+      logger.warn(`${LOG} model can't think, retried without — model=${model}`);
+    }
+    res = await postGenerate(host, { ...body, think: false }, timeoutMs);
+  }
   if (!res.ok) throw new Error(`Ollama answered HTTP ${res.status}`);
   const data = await res.json();
   return {

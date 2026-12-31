@@ -121,3 +121,23 @@ describe('trip-model-smoke: the per-email time limit follows the model timeout (
     expect(smokeTimeoutMs({ TRIPS_OLLAMA_TIMEOUT_MS: '5' })).toBe(90_000);
   });
 });
+
+describe('trip-model-smoke: a model that can\'t think (round 6 fallback)', () => {
+  it('still reports ok, with the same note', async () => {
+    const lines = [];
+    const code = await runSmoke({
+      extract: async (email) => (email === CASES[0].email ? GOOD.flight : GOOD.hotel),
+      probe: async () => ({ ok: true }), log: (l) => lines.push(l), timeoutMs: 1000, model: 'plain-model', think: true,
+      cannotThink: () => true,
+    });
+    expect(code).toBe(0);
+    expect(lines).toContain("[trip-model-smoke] note — model can't think, retried without — model=plain-model");
+    expect(lines.at(-1)).toBe('[trip-model-smoke] status=ok passed=2 total=2');
+  });
+
+  it('no note when the model thought, or think is off', async () => {
+    const lines = [];
+    await runSmoke({ extract: async () => GOOD.flight, probe: async () => ({ ok: true }), log: (l) => lines.push(l), timeoutMs: 1000, model: 'm', think: true, cannotThink: () => false });
+    expect(lines.join('\n')).not.toMatch(/can't think/);
+  });
+});

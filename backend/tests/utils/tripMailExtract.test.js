@@ -15,7 +15,7 @@ vi.mock('../../utils/logger.js', () => ({
 
 import { logger } from '../../utils/logger.js';
 import {
-  extractBooking, callOllama, askOllama, ollamaSettings, buildPrompt, offsetZone, emailTextFor, scrubMarkers, MAX_EMAIL_CHARS, EMAIL_START, EMAIL_END,
+  extractBooking, callOllama, askOllama, ollamaSettings, modelCannotThink, resetThinkFallbackForTests, buildPrompt, offsetZone, emailTextFor, scrubMarkers, MAX_EMAIL_CHARS, EMAIL_START, EMAIL_END,
 } from '../../utils/tripMailExtract.js';
 import { CreateBookingSchema } from '../../middleware/validate.js';
 
@@ -1242,6 +1242,96 @@ describe('extractBooking hands back its log marker (for the dev viewer)', () => 
   ])('%s: marker is exactly the line logged', async (_name, email, ollama) => {
     const result = await extractBooking(email, { ollama });
     expect(extractLines()).toEqual([result.marker]);
+  });
+});
+
+// ── No-thinking fallback (round 6, owner-approved)
+
+describe('a model that can\'t think: one retry without, remembered per model', () => {
+  const NO_THINK = (model) => ({ ok: false, status: 400, text: async () => JSON.stringify({ error: `"${model}" does not support thinking` }) });
+  const OK = (response = '{"type":"other"}') => ({ ok: true, status: 200, json: async () => ({ response }) });
+  const bodies = (f) => f.mock.calls.map((c) => JSON.parse(c[1].body));
+  const fallbackWarns = () => logger.warn.mock.calls.flat().map(String).filter((l) => l.includes("model can't think"));
+  afterEach(() => resetThinkFallbackForTests());
+
+  it('retries the same request once with think: false and uses that answer', async () => {
+    process.env.TRIPS_OLLAMA_THINK = 'on';
+    process.env.TRIPS_OLLAMA_MODEL = 'plain-model';
+    const f = vi.fn().mockResolvedValueOnce(NO_THINK('plain-model')).mockResolvedValueOnce(OK('{"a":1}'));
+    vi.stubGlobal('fetch', f);
+    await expect(callOllama('PROMPT')).resolves.toBe('{"a":1}');
+    expect(bodies(f).map((b) => b.think)).toEqual([true, false]);
+    const [first, second] = bodies(f);
+    expect({ ...second, think: true }).toEqual(first);
+    expect(modelCannotThink('plain-model')).toBe(true);
+    expect(fallbackWarns()).toEqual(["[trips/mail] extract — model can't think, retried without — model=plain-model"]);
+  });
+
+  it('matches the error case-insensitively', async () => {
+    process.env.TRIPS_OLLAMA_THINK = 'on';
+    const f = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 400, text: async () => '{"error":"Model Does Not Support Thinking"}' })
+      .mockResolvedValueOnce(OK());
+    vi.stubGlobal('fetch', f);
+    await callOllama('P');
+    expect(f).toHaveBeenCalledTimes(2);
+  });
+
+  it('a second email goes straight to think: false, with only one warning across both', async () => {
+    process.env.TRIPS_OLLAMA_THINK = 'on';
+    process.env.TRIPS_OLLAMA_MODEL = 'plain-model';
+    const f = vi.fn().mockResolvedValueOnce(NO_THINK('plain-model')).mockResolvedValue(OK());
+    vi.stubGlobal('fetch', f);
+    await extractBooking({ subject: 'Fwd: one', text: 'one' });
+    await extractBooking({ subject: 'Fwd: two', text: 'two' });
+    expect(bodies(f).map((b) => b.think)).toEqual([true, false, false]);
+    expect(fallbackWarns()).toHaveLength(1);
+    expect(logger.debug.mock.calls.flat().join('\n')).toContain('model=plain-model think=off');
+  });
+
+  it('is remembered per model: another model still asks with think: true', async () => {
+    process.env.TRIPS_OLLAMA_THINK = 'on';
+    process.env.TRIPS_OLLAMA_MODEL = 'plain-model';
+    const f = vi.fn().mockResolvedValueOnce(NO_THINK('plain-model')).mockResolvedValue(OK());
+    vi.stubGlobal('fetch', f);
+    await callOllama('P');
+    process.env.TRIPS_OLLAMA_MODEL = 'thinking-model';
+    await callOllama('P');
+    expect(bodies(f).map((b) => [b.model, b.think])).toEqual([['plain-model', true], ['plain-model', false], ['thinking-model', true]]);
+  });
+
+  it('other 400s are not retried', async () => {
+    process.env.TRIPS_OLLAMA_THINK = 'on';
+    const f = vi.fn().mockResolvedValue({ ok: false, status: 400, text: async () => '{"error":"invalid format"}' });
+    vi.stubGlobal('fetch', f);
+    await expect(callOllama('P')).rejects.toThrow(/HTTP 400/);
+    expect(f).toHaveBeenCalledTimes(1);
+    expect(fallbackWarns()).toEqual([]);
+  });
+
+  it('a failed retry throws as today (one retry only)', async () => {
+    process.env.TRIPS_OLLAMA_THINK = 'on';
+    const f = vi.fn().mockResolvedValueOnce(NO_THINK('m')).mockResolvedValueOnce({ ok: false, status: 503, text: async () => '' });
+    vi.stubGlobal('fetch', f);
+    await expect(callOllama('P')).rejects.toThrow(/HTTP 503/);
+    expect(f).toHaveBeenCalledTimes(2);
+  });
+
+  it('with think off there is no retry path', async () => {
+    const f = vi.fn().mockResolvedValue(NO_THINK('llama3.1:8b'));
+    vi.stubGlobal('fetch', f);
+    await expect(callOllama('P')).rejects.toThrow(/HTTP 400/);
+    expect(f).toHaveBeenCalledTimes(1);
+    expect(bodies(f)[0].think).toBe(false);
+    expect(fallbackWarns()).toEqual([]);
+  });
+
+  it('never logs the error body', async () => {
+    process.env.TRIPS_OLLAMA_THINK = 'on';
+    const f = vi.fn().mockResolvedValue({ ok: false, status: 400, text: async () => '{"error":"bad thing SECRET-BODY"}' });
+    vi.stubGlobal('fetch', f);
+    await callOllama('P').catch(() => {});
+    expect(allLogs()).not.toContain('SECRET-BODY');
   });
 });
 

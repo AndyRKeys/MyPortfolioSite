@@ -12,6 +12,7 @@
 //   [trip-model-smoke] model=granite4.2:3b think=off limit_ms=90000
 //   [trip-model-smoke] flight ok ms=4210
 //   [trip-model-smoke] hotel miss ms=3900 missing=end_local,flags
+//   [trip-model-smoke] note — model can't think, retried without — model=…   (think=on only; still a pass)
 //   [trip-model-smoke] status=miss passed=1 total=2
 //
 // Exit 0: both read right. 1: a miss (a wrong field, a plain draft, an error
@@ -19,7 +20,7 @@
 // so 90 s by default). 2: Ollama unreachable, or the model isn't pulled there.
 // The deploy wrapper allows 2 × that + 30 s, at least 240 s.
 import { pathToFileURL } from 'node:url';
-import { extractBooking, ollamaSettings } from '../../utils/tripMailExtract.js';
+import { extractBooking, ollamaSettings, modelCannotThink } from '../../utils/tripMailExtract.js';
 
 const PREFIX = '[trip-model-smoke]';
 const SLACK_MS = 30_000;
@@ -109,7 +110,7 @@ export function smokeTimeoutMs(env = process.env) {
 
 // Exit code: 0 all read right, 1 a miss, 2 Ollama not there. extract and probe
 // are injected so the unit test needs no model.
-export async function runSmoke({ extract, probe, log = console.log, timeoutMs = smokeTimeoutMs(), model, think = false }) {
+export async function runSmoke({ extract, probe, log = console.log, timeoutMs = smokeTimeoutMs(), model, think = false, cannotThink = () => false }) {
   log(`${PREFIX} model=${model} think=${think ? 'on' : 'off'} limit_ms=${timeoutMs}`);
   const reach = await probe();
   if (!reach.ok) {
@@ -130,6 +131,8 @@ export async function runSmoke({ extract, probe, log = console.log, timeoutMs = 
     if (missing.length) log(`${PREFIX} ${c.name} miss ms=${ms} missing=${missing.join(',')}`);
     else { passed += 1; log(`${PREFIX} ${c.name} ok ms=${ms}`); }
   }
+  // think=on with a model that can't think: the reader retried without (still a pass), said once
+  if (think && cannotThink(model)) log(`${PREFIX} note — model can't think, retried without — model=${model}`);
   const status = passed === CASES.length ? 'ok' : 'miss';
   log(`${PREFIX} status=${status} passed=${passed} total=${CASES.length}`);
   return status === 'ok' ? 0 : 1;
@@ -156,6 +159,6 @@ async function probeOllama() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const code = await runSmoke({ extract: (email) => extractBooking(email), probe: probeOllama, model: ollamaModel(), think: ollamaSettings().think });
+  const code = await runSmoke({ extract: (email) => extractBooking(email), probe: probeOllama, model: ollamaModel(), think: ollamaSettings().think, cannotThink: modelCannotThink });
   process.exit(code);
 }
