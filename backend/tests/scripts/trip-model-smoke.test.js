@@ -5,7 +5,7 @@
  * how it judges an answer, what it prints and its exit code.
  */
 import { describe, it, expect } from 'vitest';
-import { CASES, missingFields, runSmoke } from '../../scripts/tests/trip-model-smoke.js';
+import { CASES, missingFields, runSmoke, smokeTimeoutMs } from '../../scripts/tests/trip-model-smoke.js';
 
 const flightCase = CASES.find((c) => c.name === 'flight');
 const hotelCase = CASES.find((c) => c.name === 'hotel');
@@ -68,7 +68,7 @@ describe('trip-model-smoke: lines and exit code', () => {
   it('all pass → one ok line per email and exit 0', async () => {
     const h = harness();
     expect(await h.run()).toBe(0);
-    expect(h.lines[0]).toBe('[trip-model-smoke] model=test-model');
+    expect(h.lines[0]).toMatch(/^\[trip-model-smoke\] model=test-model think=off limit_ms=\d+$/);
     expect(h.lines[1]).toMatch(/^\[trip-model-smoke\] flight ok ms=\d+$/);
     expect(h.lines[2]).toMatch(/^\[trip-model-smoke\] hotel ok ms=\d+$/);
     expect(h.lines.at(-1)).toBe('[trip-model-smoke] status=ok passed=2 total=2');
@@ -98,5 +98,26 @@ describe('trip-model-smoke: lines and exit code', () => {
       expect(h.seen).toEqual([]);
       expect(h.lines.at(-1)).toBe(`[trip-model-smoke] status=unavailable reason=${reason}`);
     }
+  });
+});
+
+describe('trip-model-smoke: the per-email time limit follows the model timeout (round 6)', () => {
+  it('is the model timeout plus 30 s: 90 s by default', () => {
+    expect(smokeTimeoutMs({})).toBe(90_000);
+    expect(smokeTimeoutMs({ TRIPS_OLLAMA_THINK: 'off', TRIPS_OLLAMA_TIMEOUT_MS: '60000' })).toBe(90_000);
+  });
+
+  it('scales with a longer timeout for thinking', () => {
+    expect(smokeTimeoutMs({ TRIPS_OLLAMA_THINK: 'on', TRIPS_OLLAMA_TIMEOUT_MS: '300000' })).toBe(330_000);
+  });
+
+  it('the first line says the model, think and the per-email limit', async () => {
+    const lines = [];
+    await runSmoke({ extract: async () => ({}), probe: async () => ({ ok: true }), log: (l) => lines.push(l), timeoutMs: 330_000, model: 'm', think: true });
+    expect(lines[0]).toBe('[trip-model-smoke] model=m think=on limit_ms=330000');
+  });
+
+  it('an out-of-range timeout falls back to 60 s, so 90 s', () => {
+    expect(smokeTimeoutMs({ TRIPS_OLLAMA_TIMEOUT_MS: '5' })).toBe(90_000);
   });
 });

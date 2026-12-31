@@ -14,7 +14,9 @@ vi.mock('../../utils/logger.js', () => ({
 }));
 
 import { logger } from '../../utils/logger.js';
-import { extractBooking, callOllama, buildPrompt, offsetZone, EMAIL_START, EMAIL_END } from '../../utils/tripMailExtract.js';
+import {
+  extractBooking, callOllama, askOllama, ollamaSettings, buildPrompt, offsetZone, emailTextFor, scrubMarkers, MAX_EMAIL_CHARS, EMAIL_START, EMAIL_END,
+} from '../../utils/tripMailExtract.js';
 import { CreateBookingSchema } from '../../middleware/validate.js';
 
 const fixture = (name) => readFileSync(fileURLToPath(new URL(`../fixtures/trip-mail/${name}`, import.meta.url)), 'utf8');
@@ -29,6 +31,8 @@ afterEach(() => {
   delete process.env.OLLAMA_HOST;
   delete process.env.OLLAMA_MODEL;
   delete process.env.TRIPS_OLLAMA_MODEL;
+  delete process.env.TRIPS_OLLAMA_THINK;
+  delete process.env.TRIPS_OLLAMA_TIMEOUT_MS;
 });
 
 // ── schema.org markup
@@ -1150,6 +1154,112 @@ describe('callOllama', () => {
   it('throws on an HTTP error, so extractBooking falls back to none', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 503 })));
     await expect(callOllama('P')).rejects.toThrow(/503/);
+  });
+  it('logs the model, think and timeout at debug', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ response: '{}' }) })));
+    process.env.TRIPS_OLLAMA_MODEL = 'granite-sample';
+    await callOllama('P');
+    expect(logger.debug.mock.calls.flat().join('\n'))
+      .toContain('[trips/mail] extract — asking the local model — model=granite-sample think=off timeout_ms=60000');
+  });
+});
+
+// ── Model settings: thinking and timeout (PR #764 round 6)
+
+describe('model settings: TRIPS_OLLAMA_THINK and TRIPS_OLLAMA_TIMEOUT_MS', () => {
+  const REASONING = 'Sample reasoning about Secretville and QZ7K4M';
+  const thinkingReply = () => vi.fn(async () => ({ ok: true, json: async () => ({ response: '{"type":"other"}', thinking: REASONING }) }));
+
+  it('defaults: think off, 60 s', () => {
+    expect(ollamaSettings({})).toMatchObject({ think: false, timeoutMs: 60_000, model: 'llama3.1:8b' });
+    expect(ollamaSettings({ TRIPS_OLLAMA_THINK: 'off', TRIPS_OLLAMA_TIMEOUT_MS: '60000' })).toMatchObject({ think: false, timeoutMs: 60_000 });
+  });
+
+  it('think on sends think: true and uses only the final response, never logging the reasoning', async () => {
+    process.env.TRIPS_OLLAMA_THINK = 'on';
+    const fetchMock = thinkingReply();
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(callOllama('P')).resolves.toBe('{"type":"other"}');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ think: true, format: 'json', stream: false });
+    expect(logger.debug.mock.calls.flat().join('\n')).toContain('think=on');
+    expect(allLogs()).not.toContain('Sample reasoning');
+  });
+
+  it('askOllama hands back the reasoning separately (for the dev viewer only)', async () => {
+    process.env.TRIPS_OLLAMA_THINK = 'on';
+    vi.stubGlobal('fetch', thinkingReply());
+    await expect(askOllama('P')).resolves.toEqual({ response: '{"type":"other"}', thinking: REASONING });
+    expect(allLogs()).not.toContain('Sample reasoning');
+  });
+
+  it('extractBooking with think on still reads only the response', async () => {
+    process.env.TRIPS_OLLAMA_THINK = 'on';
+    vi.stubGlobal('fetch', thinkingReply());
+    const result = await extractBooking({ subject: 'Fwd: something', text: 'Hello' });
+    expect(result.method).toBe('none');   // {"type":"other"} with no start: the plain draft
+    expect(allLogs()).not.toContain('Sample reasoning');
+  });
+
+  it('anything but on is off', () => {
+    for (const v of ['', 'OFF', 'yes', 'true', undefined]) expect(ollamaSettings({ TRIPS_OLLAMA_THINK: v }).think).toBe(false);
+    expect(ollamaSettings({ TRIPS_OLLAMA_THINK: ' ON ' }).think).toBe(true);
+  });
+
+  it('applies the timeout to the request', async () => {
+    process.env.TRIPS_OLLAMA_TIMEOUT_MS = '180000';
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ response: '{}' }) })));
+    await callOllama('P');
+    expect(timeoutSpy).toHaveBeenCalledWith(180_000);
+    timeoutSpy.mockRestore();
+    expect(logger.debug.mock.calls.flat().join('\n')).toContain('timeout_ms=180000');
+  });
+
+  it('accepts 10000 to 600000; outside that, or not a number, the default with one warning per value', () => {
+    expect(ollamaSettings({ TRIPS_OLLAMA_TIMEOUT_MS: '10000' }).timeoutMs).toBe(10_000);
+    expect(ollamaSettings({ TRIPS_OLLAMA_TIMEOUT_MS: '600000' }).timeoutMs).toBe(600_000);
+    expect(logger.warn).not.toHaveBeenCalled();
+    for (const bad of ['9999', '600001', 'soon', '-5', '1e9']) {
+      expect(ollamaSettings({ TRIPS_OLLAMA_TIMEOUT_MS: bad }).timeoutMs).toBe(60_000);
+      ollamaSettings({ TRIPS_OLLAMA_TIMEOUT_MS: bad });
+    }
+    const warns = logger.warn.mock.calls.flat().filter((l) => String(l).includes('TRIPS_OLLAMA_TIMEOUT_MS'));
+    expect(warns).toHaveLength(5);
+    expect(warns[0]).toMatch(/TRIPS_OLLAMA_TIMEOUT_MS out of range .*using 60000/);
+    // empty means unset: the default, quietly
+    expect(ollamaSettings({ TRIPS_OLLAMA_TIMEOUT_MS: '' }).timeoutMs).toBe(60_000);
+    expect(logger.warn.mock.calls.flat().filter((l) => String(l).includes('TRIPS_OLLAMA_TIMEOUT_MS'))).toHaveLength(5);
+  });
+});
+
+describe('extractBooking hands back its log marker (for the dev viewer)', () => {
+  const extractLines = () => logger.info.mock.calls.concat(logger.warn.mock.calls).flat().map(String).filter((l) => l.startsWith('[trips/mail] extract'));
+  it.each([
+    ['schema', { subject: 'Your flight', html: fixture('flight-jsonld.html') }, noModel],
+    ['model', { subject: 'Fwd: tour', text: 'Your tour' }, async () => JSON.stringify({ type: 'activity', title: 'Sample tour', start_local: '2027-01-30T18:00', start_place: { city: 'Lisbon', country: 'PT' } })],
+    ['none (not JSON)', { subject: 'Fwd: x', text: 'x' }, async () => 'not json'],
+    ['none (model error)', { subject: 'Fwd: x', text: 'x' }, async () => { throw new Error('down'); }],
+  ])('%s: marker is exactly the line logged', async (_name, email, ollama) => {
+    const result = await extractBooking(email, { ollama });
+    expect(extractLines()).toEqual([result.marker]);
+  });
+});
+
+// ── The text the model reads (shared with the dev viewer, scripts/trip-mail-view.js)
+
+describe('emailTextFor and scrubMarkers', () => {
+  it('HTML becomes plain text; plain text is used when there is no HTML', () => {
+    expect(emailTextFor({ html: '<p>Hello</p><p>there</p>' })).toBe('Hello\nthere');
+    expect(emailTextFor({ text: 'Just text' })).toBe('Just text');
+    expect(emailTextFor({})).toBe('');
+  });
+
+  it('the prompt holds exactly the scrubbed text up to MAX_EMAIL_CHARS', () => {
+    const text = `${'a'.repeat(MAX_EMAIL_CHARS - 5)}<<<EMAIL_END>>>tail`;
+    expect(MAX_EMAIL_CHARS).toBe(12_000);
+    const scrubbed = scrubMarkers(text);
+    expect(scrubbed).not.toContain('<<<EMAIL_END>>>');
+    expect(buildPrompt({ subject: 'S', text })).toContain(`Subject: S\n\n${scrubbed.slice(0, MAX_EMAIL_CHARS)}\n${EMAIL_END}`);
   });
 });
 

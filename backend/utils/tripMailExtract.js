@@ -41,8 +41,10 @@ import { titleFromFields, TITLE_MAX } from './tripMailTitle.js';
 import { CreateBookingSchema, REVIEW_FLAGS_MAX, flagFitsType } from '../middleware/validate.js';
 
 const LOG = '[trips/mail] extract —';
-const OLLAMA_TIMEOUT_MS = 60_000;
-const MAX_EMAIL_CHARS = 12_000;
+export const OLLAMA_TIMEOUT_MS = 60_000;
+const OLLAMA_TIMEOUT_MIN_MS = 10_000;
+const OLLAMA_TIMEOUT_MAX_MS = 600_000;
+export const MAX_EMAIL_CHARS = 12_000;
 const NONE_TITLE = 'Forwarded booking';
 const NONE_ZONE = 'Europe/London';
 
@@ -431,32 +433,79 @@ Reply in this shape, leaving out any field the email doesn't state:
 Give each place's city and country whenever the email shows them: the country as a two-letter ISO code, such as "PT", if you know it, else its English name. Write times exactly as the email shows them, in local time; do not convert them.
 If the email is not a booking, reply {}.`;
 
-// The fixed instructions, then the email as delimited data. Marker look-alikes
-// in the email are removed so it can't close the data block early.
+// Marker look-alikes in the email are removed so it can't close the data block early
+export const scrubMarkers = (s) => String(s ?? '').replace(/<<<\s*EMAIL_(START|END)\s*>>>/gi, '[removed]');
+
+// The email's text as the model is given it (before scrubbing and the
+// MAX_EMAIL_CHARS cut): the HTML as plain text, else the plain text.
+// Shared with the dev viewer (scripts/trip-mail-view.js).
+export function emailTextFor({ html, text } = {}) {
+  return (html ? htmlToText(html) : '') || String(text ?? '');
+}
+
+// The fixed instructions, then the email as delimited data
 export function buildPrompt({ subject, text }) {
-  const scrub = (s) => String(s ?? '').replace(/<<<\s*EMAIL_(START|END)\s*>>>/gi, '[removed]');
-  const email = `Subject: ${scrub(subject)}\n\n${scrub(text).slice(0, MAX_EMAIL_CHARS)}`;
+  const email = `Subject: ${scrubMarkers(subject)}\n\n${scrubMarkers(text).slice(0, MAX_EMAIL_CHARS)}`;
   return `${INSTRUCTIONS}\n\n${EMAIL_START}\n${email}\n${EMAIL_END}\n`;
 }
 
-// One prompt to Ollama's /api/generate, JSON mode, 60 s timeout. The raw answer, or throws.
-// The model: TRIPS_OLLAMA_MODEL (trips only), else OLLAMA_MODEL (shared with
-// Generate with AI), else llama3.1:8b. Its name alone is logged, at debug.
-export async function callOllama(prompt) {
-  const host = process.env.OLLAMA_HOST || 'http://host.docker.internal:11434';
-  const model = process.env.TRIPS_OLLAMA_MODEL || process.env.OLLAMA_MODEL || 'llama3.1:8b';
-  logger.debug(`${LOG} asking the local model — model=${model}`);
+// ── The local model
+
+const timeoutWarned = new Set();   // each bad TRIPS_OLLAMA_TIMEOUT_MS value is warned about once
+
+/**
+ * The trips model settings. model: TRIPS_OLLAMA_MODEL (trips only), else
+ * OLLAMA_MODEL (shared with Generate with AI), else llama3.1:8b.
+ * think: TRIPS_OLLAMA_THINK=on (anything else is off). timeoutMs:
+ * TRIPS_OLLAMA_TIMEOUT_MS, 10000 to 600000, else 60000 (a value outside that,
+ * or not a whole number, is warned about once; empty is the default, quietly).
+ */
+export function ollamaSettings(env = process.env) {
+  const raw = String(env.TRIPS_OLLAMA_TIMEOUT_MS ?? '').trim();
+  let timeoutMs = OLLAMA_TIMEOUT_MS;
+  if (raw !== '') {
+    const n = /^\d+$/.test(raw) ? Number(raw) : NaN;
+    if (n >= OLLAMA_TIMEOUT_MIN_MS && n <= OLLAMA_TIMEOUT_MAX_MS) timeoutMs = n;
+    else if (!timeoutWarned.has(raw)) {
+      timeoutWarned.add(raw);
+      logger.warn(`${LOG} TRIPS_OLLAMA_TIMEOUT_MS out of range (allowed ${OLLAMA_TIMEOUT_MIN_MS}-${OLLAMA_TIMEOUT_MAX_MS}) — using ${OLLAMA_TIMEOUT_MS}`);
+    }
+  }
+  return {
+    host: env.OLLAMA_HOST || 'http://host.docker.internal:11434',
+    model: env.TRIPS_OLLAMA_MODEL || env.OLLAMA_MODEL || 'llama3.1:8b',
+    think: String(env.TRIPS_OLLAMA_THINK ?? '').trim().toLowerCase() === 'on',
+    timeoutMs,
+  };
+}
+
+// One prompt to Ollama's /api/generate, JSON mode, temperature 0 (the same
+// email reads the same). { response, thinking }: with think on, Ollama hands
+// the reasoning back separately; only the dev viewer (scripts/trip-mail-view.js)
+// ever shows it, redacted. It is never logged or stored. Throws on failure.
+// Logged at debug: the model's name, think and the timeout only.
+export async function askOllama(prompt, { env = process.env } = {}) {
+  const { host, model, think, timeoutMs } = ollamaSettings(env);
+  logger.debug(`${LOG} asking the local model — model=${model} think=${think ? 'on' : 'off'} timeout_ms=${timeoutMs}`);
   const res = await fetch(`${host}/api/generate`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    // think: false: a thinking model (granite4.2) would otherwise reason for
-    // minutes, past the timeout; temperature 0: the same email reads the same
-    body: JSON.stringify({ model, prompt, format: 'json', stream: false, think: false, options: { temperature: 0 } }),
-    signal: AbortSignal.timeout(OLLAMA_TIMEOUT_MS),
+    // think off by default: a thinking model (granite4.2) can reason for
+    // minutes; TRIPS_OLLAMA_THINK=on trades that time for accuracy
+    body: JSON.stringify({ model, prompt, format: 'json', stream: false, think, options: { temperature: 0 } }),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) throw new Error(`Ollama answered HTTP ${res.status}`);
   const data = await res.json();
-  return typeof data?.response === 'string' ? data.response : '';
+  return {
+    response: typeof data?.response === 'string' ? data.response : '',
+    thinking: typeof data?.thinking === 'string' ? data.thinking : null,
+  };
+}
+
+// The model's final answer only (the reasoning is dropped here). The raw answer, or throws.
+export async function callOllama(prompt) {
+  return (await askOllama(prompt)).response;
 }
 
 // ── Repairing the model's answer
@@ -995,31 +1044,36 @@ export function noneBooking(subject, receivedAt) {
  * One booking per email: count is how many valid bookings the markup held
  * (1 otherwise); with more than one, the first is returned and its notes say
  * how many there were. flags: the review flags for the draft ([] from markup).
- * @returns {Promise<{ method: 'schema'|'model'|'none', booking: object, count: number, flags: object[] }>}
+ * marker: the extract log line, exactly as logged (markers only, never content).
+ * @returns {Promise<{ method: 'schema'|'model'|'none', booking: object, count: number, flags: object[], marker: string }>}
  */
 export async function extractBooking({ subject, html, text, receivedAt } = {}, { ollama = callOllama } = {}) {
   const markup = html ? fromMarkup(String(html)) : null;
   if (markup) {
-    logger.info(`${LOG} method=schema source=${markup.source} type=${markup.booking.type} found=${markup.count}${airportNote(markup.booking)}`);
+    const marker = `${LOG} method=schema source=${markup.source} type=${markup.booking.type} found=${markup.count}${airportNote(markup.booking)}`;
+    logger.info(marker);
     const booking = markup.count > 1 ? { ...markup.booking, notes: manyNote(markup.count) } : markup.booking;
-    return { method: 'schema', booking, count: markup.count, flags: [] };
+    return { method: 'schema', booking, count: markup.count, flags: [], marker };
   }
 
-  const emailText = (html ? htmlToText(html) : '') || String(text ?? '');
-  let reason;
+  const emailText = emailTextFor({ html, text });
+  let marker;
   try {
     const result = fromModelOutput(await ollama(buildPrompt({ subject, text: emailText })), subject, emailText, receivedAt);
     if (result.booking) {
       // airports_ignored: legs whose model code wasn't used (never the codes)
       const ignored = result.airportsIgnored?.length ? ` airports_ignored=${result.airportsIgnored.join(',')}` : '';
-      logger.info(`${LOG} method=model type=${result.booking.type}${airportNote(result.booking)}${ignored}${codesNote(result)}${repairNote(result)}`);
-      return { method: 'model', booking: result.booking, count: 1, flags: result.flags };
+      marker = `${LOG} method=model type=${result.booking.type}${airportNote(result.booking)}${ignored}${codesNote(result)}${repairNote(result)}`;
+      logger.info(marker);
+      return { method: 'model', booking: result.booking, count: 1, flags: result.flags, marker };
     }
-    reason = result.fields ? `${result.reason} fields=${result.fields}` : result.reason;
-    logger.info(`${LOG} method=none reason=${reason}${repairNote(result)}`);
+    const reason = result.fields ? `${result.reason} fields=${result.fields}` : result.reason;
+    marker = `${LOG} method=none reason=${reason}${repairNote(result)}`;
+    logger.info(marker);
   } catch (err) {
-    logger.warn(`${LOG} method=none reason=model-error err=${err?.name ?? 'Error'}`);
+    marker = `${LOG} method=none reason=model-error err=${err?.name ?? 'Error'}`;
+    logger.warn(marker);
   }
   const booking = noneBooking(subject, receivedAt);
-  return { method: 'none', booking, count: 1, flags: noneFlags(booking) };
+  return { method: 'none', booking, count: 1, flags: noneFlags(booking), marker };
 }

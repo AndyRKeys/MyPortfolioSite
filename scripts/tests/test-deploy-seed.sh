@@ -161,6 +161,31 @@ assert "an unexpected exit code (137) is a crash even with a status line" '[[ "$
 SMOKE_OUT='' SMOKE_RC=0 DEPLOY_ENV=dev smoke
 assert "exit 0 with no status line is a crash, not a pass" '[[ "$OUT" == *"status=warn reason=crash exit=0"* ]] && [[ "$OUT" != *"status=ok"* ]]'
 
+# The wrapper's limit follows the model timeout: 2 × (TRIPS_OLLAMA_TIMEOUT_MS + 30 s), at least 240 s (round 6)
+budget() { OUT=$(bash -c 'source "$1"; _trip_smoke_budget_s' _ "$ROOT/scripts/deploy/deploy-lib-tests.sh" 2>&1); }
+TRIPS_OLLAMA_TIMEOUT_MS= budget;       assert "budget: unset → 240 s (the floor)" '[ "$OUT" = 240 ]'
+TRIPS_OLLAMA_TIMEOUT_MS=60000 budget;  assert "budget: 60 s → 240 s" '[ "$OUT" = 240 ]'
+TRIPS_OLLAMA_TIMEOUT_MS=300000 budget; assert "budget: 300 s → 660 s" '[ "$OUT" = 660 ]'
+TRIPS_OLLAMA_TIMEOUT_MS=600000 budget; assert "budget: 600 s (the most) → 1260 s" '[ "$OUT" = 1260 ]'
+TRIPS_OLLAMA_TIMEOUT_MS=5 budget;      assert "budget: out of range → the default, 240 s" '[ "$OUT" = 240 ]'
+TRIPS_OLLAMA_TIMEOUT_MS=soon budget;   assert "budget: not a number → 240 s" '[ "$OUT" = 240 ]'
+
+# timeout is faked too (recording its limit) so the limit the step passes is seen
+cat > "$WORK/bin/timeout" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$1" > "$SMOKE_LIMIT"
+shift
+exec "$@"
+FAKE
+chmod +x "$WORK/bin/timeout"
+export SMOKE_LIMIT="$WORK/smoke-limit"
+SMOKE_OUT='[trip-model-smoke] model=m think=on limit_ms=330000\n[trip-model-smoke] status=ok passed=2 total=2' SMOKE_RC=0 DEPLOY_ENV=dev TRIPS_OLLAMA_TIMEOUT_MS=300000 smoke
+assert "a 300 s model timeout runs the step under timeout 660" '[ "$(cat "$SMOKE_LIMIT")" = 660 ] && [[ "$OUT" == *"status=ok passed=2 total=2"* ]]'
+SMOKE_OUT='' SMOKE_RC=124 DEPLOY_ENV=dev TRIPS_OLLAMA_TIMEOUT_MS=300000 smoke
+assert "its timeout warning names the scaled limit, still warning only" '[[ "$OUT" == *"timed out after 660 s"* ]] && [[ "$OUT" == *"RC=0"* ]]'
+SMOKE_OUT='' SMOKE_RC=124 DEPLOY_ENV=dev smoke
+assert "by default the limit is 240 s" '[ "$(cat "$SMOKE_LIMIT")" = 240 ] && [[ "$OUT" == *"timed out after 240 s"* ]]'
+
 SMOKE_OUT='x' SMOKE_RC=0 DEPLOY_ENV=dev SKIP_VITEST=1 smoke
 assert "--skip-vitest leaves it out, said so" '[ ! -e "$SMOKE_ARGS" ] && [[ "$OUT" == *"STATUS trip-model-smoke engine=ollama status=skipped reason=skip-flag"* ]]'
 

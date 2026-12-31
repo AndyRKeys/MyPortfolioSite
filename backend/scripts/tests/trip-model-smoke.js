@@ -9,17 +9,20 @@
 // in scripts/deploy/deploy-lib-tests.sh). One line per email, field names only,
 // never a value from the email or the answer:
 //
+//   [trip-model-smoke] model=granite4.2:3b think=off limit_ms=90000
 //   [trip-model-smoke] flight ok ms=4210
 //   [trip-model-smoke] hotel miss ms=3900 missing=end_local,flags
 //   [trip-model-smoke] status=miss passed=1 total=2
 //
 // Exit 0: both read right. 1: a miss (a wrong field, a plain draft, an error
-// or over 90 s). 2: Ollama unreachable, or the model isn't pulled there.
+// or over the time limit: the model timeout, TRIPS_OLLAMA_TIMEOUT_MS, plus 30 s,
+// so 90 s by default). 2: Ollama unreachable, or the model isn't pulled there.
+// The deploy wrapper allows 2 × that, at least 240 s.
 import { pathToFileURL } from 'node:url';
-import { extractBooking } from '../../utils/tripMailExtract.js';
+import { extractBooking, ollamaSettings } from '../../utils/tripMailExtract.js';
 
 const PREFIX = '[trip-model-smoke]';
-const TIMEOUT_MS = 90_000;
+const SLACK_MS = 30_000;
 const PROBE_TIMEOUT_MS = 5_000;
 
 // ── The emails (made up: no real booking, airline or hotel)
@@ -99,10 +102,15 @@ function withTimeout(promise, ms) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+/** The per-email time limit: the model timeout (thinking may need a longer one) plus 30 s. */
+export function smokeTimeoutMs(env = process.env) {
+  return ollamaSettings(env).timeoutMs + SLACK_MS;
+}
+
 // Exit code: 0 all read right, 1 a miss, 2 Ollama not there. extract and probe
 // are injected so the unit test needs no model.
-export async function runSmoke({ extract, probe, log = console.log, timeoutMs = TIMEOUT_MS, model }) {
-  log(`${PREFIX} model=${model}`);
+export async function runSmoke({ extract, probe, log = console.log, timeoutMs = smokeTimeoutMs(), model, think = false }) {
+  log(`${PREFIX} model=${model} think=${think ? 'on' : 'off'} limit_ms=${timeoutMs}`);
   const reach = await probe();
   if (!reach.ok) {
     log(`${PREFIX} status=unavailable reason=${reach.reason}`);
@@ -129,8 +137,8 @@ export async function runSmoke({ extract, probe, log = console.log, timeoutMs = 
 
 // ── Ollama as the mail check uses it
 
-const ollamaHost = () => process.env.OLLAMA_HOST || 'http://host.docker.internal:11434';
-const ollamaModel = () => process.env.TRIPS_OLLAMA_MODEL || process.env.OLLAMA_MODEL || 'llama3.1:8b';
+const ollamaHost = () => ollamaSettings().host;
+const ollamaModel = () => ollamaSettings().model;
 
 // Ollama answers and has the model pulled ('llama3.1' means 'llama3.1:latest')
 async function probeOllama() {
@@ -148,6 +156,6 @@ async function probeOllama() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const code = await runSmoke({ extract: (email) => extractBooking(email), probe: probeOllama, model: ollamaModel() });
+  const code = await runSmoke({ extract: (email) => extractBooking(email), probe: probeOllama, model: ollamaModel(), think: ollamaSettings().think });
   process.exit(code);
 }
