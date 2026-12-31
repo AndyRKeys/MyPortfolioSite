@@ -146,13 +146,24 @@ export function initTrip() {
             tripId: trip.id,
             mode,
             at,
-            onSaved: (saved, { shifted } = {}) => finish(shifted ? shiftedText(saved.title, shifted)
-                : mode === 'accept' ? `Accepted "${saved.title}".` : `Saved "${saved.title}".`),
+            onSaved: (saved, { shifted } = {}) => (shifted ? reopenShifted(saved, mode, shifted)
+                : finish(mode === 'accept' ? `Accepted "${saved.title}".` : `Saved "${saved.title}".`)),
             onDeleted: () => finish(`Deleted "${booking.title}".`),
             onCancel: () => { close(); render(); },
         });
         render();
         editor.focus();
+    }
+
+    // After Shift dates the form opens again on the fresh booking, in the same
+    // mode, so a draft can still be checked and accepted straight away
+    async function reopenShifted(saved, mode, days) {
+        close();
+        if (await load()) {
+            const fresh = bookings.find(b => b.id === saved.id);
+            if (fresh) await open(fresh, mode);
+        }
+        status.textContent = shiftedText(saved.title, days);
     }
 
     addButton.addEventListener('click', async () => {

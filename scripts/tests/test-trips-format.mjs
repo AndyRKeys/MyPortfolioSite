@@ -7,7 +7,7 @@ import {
     mailCheckText, mailOutcome, mailReasonText, mailReceivedText, flagText, flagsByField, flagSummaryText, flagBadgeText, zoneKey,
     outlookLink, OUTLOOK_HOSTS, segmentRowTitle, stayPlace, tourDayText,
     flagsForSegment, flagCount, shiftPreview, placeFromSegment, placeColumns, bookingChanges, linesFromText, daysFromTexts,
-    mailBookingsText, SEGMENT_KINDS, BOOKING_TYPES, shiftedText, routeLines,
+    mailBookingsText, SEGMENT_KINDS, BOOKING_TYPES, shiftedText, routeLines, segmentError, endBeforeStart, same,
 } from '../../resources/js/admin/trips/format.js';
 import { OUTLOOK_HOSTS as SERVER_OUTLOOK_HOSTS } from '../../backend/utils/tripMailLink.js';
 import { bookingDayNumber, bookingLastDate, buildDays, dayBoxes, nightsCovered } from '../../resources/js/admin/trips/days.js';
@@ -352,4 +352,30 @@ test('routeLines: one dashed line per segment with both points, never joining se
     ]);
     assert.deepEqual(routeLines([bk({}, [hotel])]), []);
     assert.deepEqual(routeLines([]), []);
+});
+
+test('segmentError: a 400 naming a segment, its 0-based index and field (Task 10 fix 1)', () => {
+    assert.deepEqual(segmentError('segments.1.end_time: Must be a time, as HH:MM'), { index: 1, field: 'end_time', text: 'Must be a time, as HH:MM' });
+    assert.deepEqual(segmentError('title: Title is required; segments.0.details.seat: Must be 200 characters or fewer'),
+        { index: 0, field: 'details.seat', text: 'Must be 200 characters or fewer' });
+    assert.deepEqual(segmentError('segments.2.start_place.name: Must be 200 characters or fewer').field, 'start_place.name');
+    for (const other of ["The end can't be before the start", 'segments: A booking needs at least one segment', 'title: x', '', null, undefined]) {
+        assert.equal(segmentError(other), null, String(other));
+    }
+});
+
+test('endBeforeStart: a timed end before a timed start in the same zone only (Task 10 fix 1)', () => {
+    const item = { start_date: '2027-04-10', start_time: '10:00', start_tz: 'Europe/London', end_date: '2027-04-10', end_time: '09:00', end_tz: 'europe/london' };
+    assert.equal(endBeforeStart(item), true);
+    assert.equal(endBeforeStart({ ...item, end_date: '2027-04-11' }), false);
+    assert.equal(endBeforeStart({ ...item, end_time: '10:00' }), false);
+    assert.equal(endBeforeStart({ ...item, end_tz: 'America/New_York' }), false, 'other zones: the server decides');
+    assert.equal(endBeforeStart({ ...item, end_time: null }), false);
+    assert.equal(endBeforeStart({ ...item, start_time: null }), false);
+});
+
+test('same: request values compared, null and undefined as one', () => {
+    assert.equal(same({ a: [1] }, { a: [1] }), true);
+    assert.equal(same(null, undefined), true);
+    assert.equal(same('a', 'b'), false);
 });

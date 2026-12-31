@@ -11,15 +11,15 @@ import { tripsApi, showError } from './api.js';
 import { dayBoxes } from './days.js';
 import {
     BOOKING_TYPES, SEGMENT_KINDS, bookingChanges, bookingSpan, dateRangeText, dayLabel, daysFromTexts, flagsForSegment, linesFromText,
-    shiftPreview,
+    same, segmentError, shiftPreview,
 } from './format.js';
 import { buildFlagMarks, buildFlagSummary, buildSegmentCard, field, textInput, trimmed } from './segment-editor.js';
 
-// The API's limits (backend/middleware/validate.js)
-const SEGMENTS_MAX = 60;
-const LINES_MAX = 20;
-const LINE_MAX = 300;
-const SHIFT_MAX = 366;
+// The API's limits, kept in step by hand (no build step to share them)
+const SEGMENTS_MAX = 60;   // twin of validate.js SEGMENTS_MAX
+const LINES_MAX = 20;      // twin of validate.js DaysSchema lines .max(20)
+const LINE_MAX = 300;      // twin of validate.js dayLine .max(300)
+const SHIFT_MAX = 366;     // twin of validate.js ShiftBookingSchema days ±366
 
 // The kind a new segment starts with: the booking type's, a tour's stops are stays
 const kindFor = type => (type === 'tour' ? 'stay' : SEGMENT_KINDS.includes(type) ? type : 'other');
@@ -94,7 +94,8 @@ function shiftDays(text) {
 // 'check' is an unfiled draft opened from the Trips page: saved like 'edit',
 // never accepted (that needs a trip) and never looked up on the map unless
 // Find on map is pressed. at: a segment id to open the form at, or 'days'.
-// onSaved(saved, { shifted }) (shifted: the day count, after Shift dates),
+// onSaved(saved, { shifted }) (shifted: the day count, after Shift dates; the
+// page then opens the form again on the fresh booking in the same mode),
 // onDeleted or onCancel is called once the form is finished with.
 export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 'add', at = null, onSaved, onDeleted, onCancel }) {
     const root = el(booking ? 'li' : 'div', { className: 'trip-editor' });
@@ -157,7 +158,12 @@ export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 
                 if (i < 0 || j < 0 || j >= cards.length) return;
                 [cards[i], cards[j]] = [cards[j], cards[i]];
                 placeCards();
-                card.element.querySelector(step < 0 ? '.trip-segment-up' : '.trip-segment-down')?.focus();
+                // The same button again, else (now at the top or bottom) the other one, else the card
+                const pressed = card.element.querySelector(step < 0 ? '.trip-segment-up' : '.trip-segment-down');
+                const other = card.element.querySelector(step < 0 ? '.trip-segment-down' : '.trip-segment-up');
+                const target = [pressed, other].find(button => button && !button.disabled);
+                if (target) target.focus();
+                else card.focus();
             },
         });
         return card;
@@ -224,9 +230,11 @@ export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 
         segments: cards.map(c => c.read()),
     });
     const before = read();
-    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     // Only what changed, so an edit made elsewhere isn't undone; the segments go whole
     const changes = () => bookingChanges(before, read());
+    // What Shift dates compares with: points the accept-mode map lookup found
+    // are not "other changes" (they still save with the next save)
+    let shiftBase = before;
 
     function problem() {
         if (!title.value.trim()) return [title, 'Type a title first.'];
@@ -245,6 +253,7 @@ export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 
     async function send(request, onDone) {
         const focused = document.activeElement;
         message.textContent = '';
+        cards.forEach(c => c.clearError());
         setBusy(true);
         let result;
         try {
@@ -252,10 +261,21 @@ export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 
         } catch (err) {
             setBusy(false);
             if (document.activeElement === document.body) focused?.focus();
-            showError(message, err, 'booking');
+            showSendError(err);
             return;
         }
         onDone(result);
+    }
+
+    // A 400 naming one segment ("segments.1.end_time: …", 0-based) goes on
+    // that card, with its field focused; anything else under the form
+    function showSendError(err) {
+        const found = err.status === 400 ? segmentError(err.message) : null;
+        const card = found ? cards[found.index] : null;
+        if (!card) { showError(message, err, 'booking'); return; }
+        const text = `Segment ${found.index + 1}: ${found.text}`;
+        message.textContent = `${text} Fix it, then save again.`;
+        card.showError(found.field, text);
     }
 
     // Looks right: clears one field's flags without changing its value
@@ -342,7 +362,7 @@ export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 
         go.addEventListener('click', () => {
             const n = shiftDays(count.value);
             if (!n || save.disabled) return;
-            if (Object.keys(changes()).length) {
+            if (Object.keys(bookingChanges(shiftBase, read())).length) {
                 message.textContent = 'Save or cancel your other changes before shifting the dates.';
                 return;
             }
@@ -367,6 +387,7 @@ export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 
             status.textContent = "Couldn't look up the addresses on the map. You can still accept it, or try Find on map.";
         } finally {
             setBusy(false);
+            shiftBase = read();   // the form was inert: only the lookup changed it
         }
     }
     if (mode === 'accept') sending = findMissingPoints();

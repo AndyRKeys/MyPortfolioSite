@@ -8,7 +8,7 @@
 import { el } from '../../utils/dom.js';
 import { NOMINATIM_URL } from '../../config.js';
 import {
-    SEGMENT_KINDS, browserZone, flagSummaryText, flagText, flagsByField, placeColumns, placeFromSegment, segmentLabel, typeInfo, zoneKey,
+    SEGMENT_KINDS, browserZone, endBeforeStart, flagSummaryText, flagText, flagsByField, placeColumns, placeFromSegment, segmentLabel, typeInfo, zoneKey,
 } from './format.js';
 
 const ZONE_LIST_ID = 'trip-zones';
@@ -383,7 +383,7 @@ export function buildSegmentCard(segment, { kind = 'other', flags = [], onLooksR
     const kindSelect = el('select', { name: 'kind' });
     SEGMENT_KINDS.forEach(value => kindSelect.append(el('option', { value, textContent: typeInfo(value).label })));
     kindSelect.value = SEGMENT_KINDS.includes(segment?.kind) ? segment.kind : SEGMENT_KINDS.includes(kind) ? kind : 'other';
-    let kindChosen = Boolean(segment);   // a new card follows the booking type until its kind is picked
+    let kindChosen = Boolean(segment?.id);   // a new card (even a seeded one) follows the booking type until its kind is picked
 
     const zone = browserZone();
     const startDate = dateInput(segment?.start_date, 'start_date');
@@ -439,7 +439,9 @@ export function buildSegmentCard(segment, { kind = 'other', flags = [], onLooksR
         labels.startDate, timeBox(labels.startTime, startTime), labels.startTz,
         labels.endDate, timeBox(labels.endTime, endTime), labels.endTz,
         startPlace.root, endPlace.root, fold);
-    element.append(head, fields);
+    // A server answer about this segment (a 400 naming segments.<i>.<field>)
+    const error = el('p', { className: 'form-error trip-segment-error' });   // the form's own alert says it too
+    element.append(head, fields, error);
 
     // Review flags: on a stored segment that has them
     const marks = flags.length && id ? buildFlagMarks(flags, onLooksRight, onFlagsChange) : null;
@@ -520,6 +522,7 @@ export function buildSegmentCard(segment, { kind = 'other', flags = [], onLooksR
         if (endTime.value && !endDate.value) return [endDate, `An end time needs an end date (${name}).`];
         if (endDate.value && !endTz.value.trim()) return [endTz, `Choose the time zone ${name} ends in.`];
         if (endDate.value && endDate.value < startDate.value) return [endDate, `${name[0].toUpperCase()}${name.slice(1)} can't end before it starts.`];
+        if (endBeforeStart(read())) return [endTime, `${name[0].toUpperCase()}${name.slice(1)} can't end before it starts.`];
         return null;
     }
 
@@ -562,6 +565,21 @@ export function buildSegmentCard(segment, { kind = 'other', flags = [], onLooksR
             }
             return found;
         },
+        // Shows a server message on the card and focuses the field it names
+        // (a path from segmentError: 'end_time', 'details.seat', 'start_place.city')
+        showError(fieldPath, text) {
+            error.textContent = text;
+            const [side, part] = fieldPath.split('.');
+            let name = fieldPath;
+            if (side === 'details') { name = `detail_${part}`; fold.open = true; }
+            if (side === 'start_place' || side === 'end_place') {
+                const which = side.slice(0, -'_place'.length);
+                name = { address: `${which}_address`, city: `${which}_city`, country: `${which}_country` }[part] ?? `${which}_place_name`;
+            }
+            const input = element.querySelector(`[name="${name}"]`);
+            (input && !input.closest('[hidden]') ? input : kindSelect).focus();
+        },
+        clearError: () => { error.textContent = ''; },
         focus: () => kindSelect.focus(),
         scrollIntoView: () => element.scrollIntoView({ block: 'nearest' }),
     };

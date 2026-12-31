@@ -162,13 +162,22 @@ export function initTripsList() {
         status.textContent = text;
     }
 
+    // After Shift dates the Check form opens again on the fresh draft
+    async function reopenShifted(saved, days) {
+        editor = null;
+        const fresh = (await load()) ? drafts.find(d => d.id === saved.id && !d.trip_id) : null;
+        if (fresh) await openCheck(fresh);
+        status.textContent = shiftedText(saved.title, days);
+    }
+
     async function openCheck(draft) {
         await editor?.settled();
         if (!mayCloseEditor()) return;
         clearMessages();
         editor = buildBookingEditor(draft, {
             mode: 'check',
-            onSaved: (saved, { shifted } = {}) => finishCheck(`${shifted ? shiftedText(saved.title, shifted) : `Saved "${saved.title}".`} Add it to a trip to accept it.`),
+            onSaved: (saved, { shifted } = {}) => (shifted ? reopenShifted(saved, shifted)
+                : finishCheck(`Saved "${saved.title}". Add it to a trip to accept it.`)),
             onDeleted: () => finishCheck(`Deleted "${draft.title}".`),
             onCancel: () => { editor = null; render(); },
         });
@@ -236,6 +245,7 @@ export function initTripsList() {
             trips = data.trips;
             drafts = data.drafts;
             render();
+            return true;
         } catch (err) {
             const box = el('div', { className: 'form-error', role: 'alert' });
             const reason = el('span');
@@ -244,6 +254,7 @@ export function initTripsList() {
             box.append("Couldn't load your trips. ", reason, again);
             list.replaceChildren(box);
             showError(reason, err, 'trip');
+            return false;
         }
     }
 

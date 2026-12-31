@@ -244,7 +244,9 @@ export function daysFromTexts(entries) {
 }
 
 const BOOKING_EDIT_FIELDS = ['type', 'title', 'provider', 'reference', 'notes', 'days'];
-const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+// Whether two request values are the same (null and undefined count as one)
+export const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 // The update body for an edit: each booking field that changed, and the
 // whole segment list (the server replaces it) when any segment changed, moved,
@@ -254,6 +256,26 @@ export function bookingChanges(before, now) {
     for (const key of BOOKING_EDIT_FIELDS) if (!same(before[key], now[key])) out[key] = now[key] ?? null;
     if (!same(before.segments, now.segments)) out.segments = now.segments;
     return out;
+}
+
+// A segment item whose timed end is before its timed start in the same zone
+// (both times set, zoneKey equal). Other zones, and date-only sides, are the
+// server's check (the end check in backend/utils/trips.js).
+export function endBeforeStart(item) {
+    if (!item.start_time || !item.end_time || !item.end_date || zoneKey(item.start_tz) !== zoneKey(item.end_tz)) return false;
+    return `${item.end_date}T${item.end_time}` < `${item.start_date}T${item.start_time}`;
+}
+
+// A 400 from the booking routes that names a segment ("segments.1.end_time:
+// Must be a time, as HH:MM", 0-based, the first of several "; "-joined
+// issues): { index, field, text }, or null when no issue names a segment.
+// field is the rest of the path: 'end_time', 'details.seat', 'start_place.name'.
+export function segmentError(message) {
+    for (const issue of String(message ?? '').split('; ')) {
+        const match = /^segments\.(\d+)\.([a-z_][\w.]*): (.+)$/s.exec(issue);
+        if (match) return { index: Number(match[1]), field: match[2], text: match[3] };
+    }
+    return null;
 }
 
 // ── Forwarded emails (Check now, the mail log, Read again)
