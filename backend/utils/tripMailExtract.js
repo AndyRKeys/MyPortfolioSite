@@ -333,12 +333,13 @@ function joinBodies(bodies, { type } = {}) {
 const noFlags = (body) => ({ booking: [], segments: body.segments.map(() => []) });
 
 // ' bookings=N segments=N' for the extract log line, then ' time_only_filled=N'
-// (the model's bare clock times given their leg's printed date),
+// and ' time_only_missed=N' (the model's bare clock times given their leg's
+// printed date, and left as they were),
 // ' segment_dropped=N' (the model's segments that failed), ' segments_capped=N'
 // (cut at SEGMENTS_MAX) and ' bookings_capped=N' (cut at BOOKINGS_MAX) when not 0: counts only
-function countNote(bookings, { timeOnlyFilled = 0, segmentDropped = 0, capped = 0, bookingsCapped = 0 } = {}) {
+function countNote(bookings, { timeOnlyFilled = 0, timeOnlyMissed = 0, segmentDropped = 0, capped = 0, bookingsCapped = 0 } = {}) {
   const segments = bookings.reduce((n, { booking }) => n + booking.segments.length, 0);
-  const extra = `${timeOnlyFilled ? ` time_only_filled=${timeOnlyFilled}` : ''}`
+  const extra = `${timeOnlyFilled ? ` time_only_filled=${timeOnlyFilled}` : ''}${timeOnlyMissed ? ` time_only_missed=${timeOnlyMissed}` : ''}`
     + `${segmentDropped ? ` segment_dropped=${segmentDropped}` : ''}${capped ? ` segments_capped=${capped}` : ''}`
     + `${bookingsCapped ? ` bookings_capped=${bookingsCapped}` : ''}`;
   return ` bookings=${bookings.length} segments=${segments}${extra}`;
@@ -1084,63 +1085,137 @@ function endBeforeStart(b, zones) {
 // ── Time-only flight legs (#768)
 //
 // Small models sometimes give a leg's times as bare clock times ('08:40')
-// with no date. The date is then read from the email: the leg runs from its
-// flight number as printed (once only; 'EY 62' or 'EY62') to the next printed
-// number of another leg the model gave or of the same airline (so a reply
-// that lists only some legs never borrows a later leg's dates), else the end.
-// Its worded dates (humanDatesIn, a missing year inferred from receivedAt as
-// for any human-style date) give the start the first and the end the next,
-// else the start's. No flight number, no single printed leg or no date: the
-// value stays, for the schema to refuse. Logged as a count only.
+// with no date. The date is then read from the email, once per email
+// (timeOnlyPlan), and only where the layout proves it; anything else is
+// refused, never guessed (the value stays, for the schema to refuse):
+//   1. the leg is its flight number printed exactly once as a token (a line
+//      start or space before it; 'EY 62' or 'EY62'); its window runs to the
+//      next printed flight-number token of any airline (never an aircraft
+//      name like A320 or B787, nor a word right after Airbus, Boeing or
+//      Embraer), else at most 8 lines;
+//   2. a worded date in the 2 lines before the number (dates printed above
+//      the legs) refuses that leg;
+//   3. the window's first worded date is the start's, the next the end's;
+//      with one only, the end takes it only when its time is later than the
+//      start's, else the end is left for the usual repair;
+//   4. filled starts must not go backwards in print order and an arrival may
+//      be at most 2 days after its departure: any breach refuses every fill;
+//   5. every filled date is flagged date-check. A missing year is inferred
+//      from receivedAt as for any human-style date (humanDatesIn).
+// Logged as counts only: time_only_filled=N, time_only_missed=N.
 
-// A printed flight number as a global regex (code, optional space, the digits
-// with any leading zeros; any digits with anyDigits), or null when the value
-// has no flight number's shape
-function printedNumberRe(number, { anyDigits = false } = {}) {
-  const m = typeof number === 'string' ? /^([A-Z0-9]{2})\s?0*(\d{1,4})$/.exec(number.trim().toUpperCase()) : null;
-  const digits = anyDigits ? String.raw`\d{1,4}` : `0*${m?.[2]}`;
-  return m ? new RegExp(`(?<![A-Za-z0-9])${m[1]}[ \\t]?${digits}(?![A-Za-z0-9]|[.:,]\\d)`, 'g') : null;
+const LEG_TOKEN_RE = /(?<=^|\s)([A-Z]{2}|[A-Z]\d|\d[A-Z])[ \t]?(\d{1,4})(?![A-Za-z0-9])/gm;
+const AIRCRAFT_RE = /^(?:A2|A3|B7)\d{2}$/;
+const AFTER_MAKER_RE = /(?:airbus|boeing|embraer)\s+$/i;
+const TOKEN_NOT_AFTER_RE = /^(?:\s\d[A-Z]{2}\b|[.:,]\d)/;   // a postcode's first half, a time or a price
+const LEG_WINDOW_LINES = 8;
+const LEG_LINES_BEFORE = 2;
+const LEG_SPAN_DAYS = 2;
+
+const legKey = (code, digits) => `${code}${Number(digits)}`;
+
+// The printed flight-number tokens in the text, in order: [{ key, index, end }]
+function legTokens(text) {
+  const tokens = [];
+  for (const m of text.matchAll(LEG_TOKEN_RE)) {
+    const [printed, code, digits] = m;
+    const end = m.index + printed.length;
+    if (AIRCRAFT_RE.test(printed) || AFTER_MAKER_RE.test(text.slice(Math.max(0, m.index - 10), m.index))) continue;
+    if (TOKEN_NOT_AFTER_RE.test(text.slice(end, end + 5))) continue;
+    tokens.push({ key: legKey(code, digits), index: m.index, end });
+  }
+  return tokens;
 }
 
-// The worded dates of one leg in the text, or null when the leg isn't printed exactly once
-function legDates(number, text, legNumbers, receivedAt) {
-  const re = printedNumberRe(number);
-  const hits = re ? [...text.matchAll(re)] : [];
-  if (hits.length !== 1) return null;
-  const from = hits[0].index + hits[0][0].length;
-  const sameAirline = printedNumberRe(number, { anyDigits: true }).exec(text.slice(from));
-  let to = sameAirline ? from + sameAirline.index : text.length;
-  for (const other of legNumbers) {
-    const otherRe = printedNumberRe(other);
-    if (!otherRe || otherRe.source === re.source) continue;
-    for (const m of text.matchAll(otherRe)) if (m.index >= from && m.index < to) to = m.index;
+// The index just past the nth line after the one holding index (or the end)
+function linesAfter(text, index, n) {
+  let pos = index;
+  for (let i = 0; i <= n; i += 1) {
+    const nl = text.indexOf('\n', pos);
+    if (nl < 0) return text.length;
+    pos = nl + 1;
   }
-  return humanDatesIn(text.slice(from, to), receivedAt);
+  return pos - 1;
 }
 
-// A flight's bare clock times given their leg's printed dates, in place:
-// returns { start_local?, end_local? } → { yearInferred, dateCheck } for each one filled
-function fillTimeOnly(b, emailText, receivedAt, legNumbers) {
-  const filled = {};
-  if (b.type !== 'flight' || !isObject(b.details) || !isFlightNumber(b.details.flight_number)) return filled;
-  const times = Object.fromEntries(ENDS.map((end) => [end, parseClockTime(b[`${end}_local`])]));
-  if (!times.start && !times.end) return filled;
-  const dates = legDates(b.details.flight_number, String(emailText ?? '').slice(0, MAX_EMAIL_CHARS), legNumbers, receivedAt);
-  if (!dates?.length) return filled;
-  const picked = { start: dates[0], end: dates[1] ?? dates[0] };
-  for (const end of ENDS) {
-    if (!times[end]) continue;
-    const { date, yearInferred, dateCheck } = picked[end];
-    b[`${end}_local`] = `${date}T${times[end]}`;
-    filled[`${end}_local`] = { yearInferred, dateCheck };
+// The start of the nth line before the one holding index
+function linesBefore(text, index, n) {
+  let pos = text.lastIndexOf('\n', index - 1) + 1;
+  for (let i = 0; i < n && pos > 0; i += 1) pos = text.lastIndexOf('\n', pos - 2) + 1;
+  return pos;
+}
+
+// A model local value's time: a bare clock time, else the time of 'YYYY-MM-DDTHH:MM'
+const timePart = (value) => parseClockTime(value) ?? (typeof value === 'string' ? MODEL_TIME_RE.exec(value.trim())?.[2] ?? null : null);
+
+const dayNumber = (date) => Date.parse(`${date}T00:00:00Z`) / (24 * 60 * 60 * 1000);
+
+/**
+ * The time-only fills for one email's model segments (after the caps):
+ * { fills: Map(flat → { start_local?, end_local? } each { local:
+ * 'YYYY-MM-DDTHH:MM', yearInferred }), filled, missed } (counts of bare clock
+ * times given a date, and left as they were), refused naming why every fill
+ * was refused (order, span) or null.
+ */
+function timeOnlyPlan(flats, subject, emailText, receivedAt) {
+  const seen = String(emailText ?? '').slice(0, MAX_EMAIL_CHARS);
+  const bare = (flat) => ENDS.filter((end) => parseClockTime(flat[`${end}_local`]));
+  const total = flats.reduce((n, flat) => n + bare(flat).length, 0);
+  const none = (refused = null) => ({ fills: new Map(), filled: 0, missed: total, refused });
+  if (!total) return none();
+  // each candidate's flight number as the email fixing will leave it (fixFlightNumber)
+  const fixText = `${subject ?? ''}\n${seen}`;
+  const candidates = [];
+  for (const flat of flats) {
+    if (flat.type !== 'flight' || !bare(flat).length || !isObject(flat.details)) continue;
+    const probe = { type: 'flight', details: { ...flat.details } };
+    fixFlightNumber(probe, fixText);
+    const number = probe.details.flight_number;
+    const m = isFlightNumber(number) ? /^([A-Z0-9]{2})\s?(\d{1,4})$/.exec(number.trim().toUpperCase()) : null;
+    if (m) candidates.push({ flat, key: legKey(m[1], m[2]) });
   }
-  return filled;
+  if (!candidates.length) return none();
+  const tokens = legTokens(seen);
+  const claims = new Map();
+  for (const { key } of candidates) claims.set(key, (claims.get(key) ?? 0) + 1);
+  const legs = [];
+  for (const { flat, key } of candidates) {
+    const printed = tokens.filter((t) => t.key === key);
+    if (claims.get(key) !== 1 || printed.length !== 1) continue;
+    const [token] = printed;
+    if (humanDatesIn(seen.slice(linesBefore(seen, token.index, LEG_LINES_BEFORE), token.index), receivedAt).length) continue;
+    const next = tokens.find((t) => t.index >= token.end);
+    const dates = humanDatesIn(seen.slice(token.end, next ? next.index : linesAfter(seen, token.index, LEG_WINDOW_LINES)), receivedAt);
+    if (!dates.length) continue;
+    const fill = {};
+    const [startClock, endClock] = [parseClockTime(flat.start_local), parseClockTime(flat.end_local)];
+    if (startClock) fill.start_local = { local: `${dates[0].date}T${startClock}`, yearInferred: dates[0].yearInferred };
+    const startTime = timePart(flat.start_local);
+    const endDate = dates[1] ?? (startTime && endClock > startTime ? dates[0] : null);
+    if (endClock && endDate) fill.end_local = { local: `${endDate.date}T${endClock}`, yearInferred: endDate.yearInferred };
+    if (Object.keys(fill).length) legs.push({ flat, index: token.index, fill });
+  }
+  // the fills must hold together: starts in print order, arrivals within 2 days
+  legs.sort((a, b) => a.index - b.index);
+  let last = -Infinity;
+  for (const { flat, fill } of legs) {
+    const start = fill.start_local?.local ?? flat.start_local;
+    const startDay = typeof start === 'string' && /^\d{4}-\d{2}-\d{2}/.test(start) ? dayNumber(start.slice(0, 10)) : null;
+    if (fill.start_local) {
+      if (startDay < last) return none('order');
+      last = startDay;
+    }
+    if (fill.end_local && startDay !== null && dayNumber(fill.end_local.local.slice(0, 10)) - startDay > LEG_SPAN_DAYS) return none('span');
+  }
+  const fills = new Map(legs.map(({ flat, fill }) => [flat, fill]));
+  const filled = legs.reduce((n, { fill }) => n + Object.keys(fill).length, 0);
+  return { fills, filled, missed: total - filled, refused: null };
 }
 
 // Picked model keys tidied, places read for zones, times normalised and
-// placed in zones, and the title tidied. legNumbers: every flight number the
-// model gave in this email, where a time-only leg's printed leg ends.
-function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = null, legNumbers = [] } = {}) {
+// placed in zones, and the title tidied. timeOnly: this segment's fills from
+// timeOnlyPlan ({ start_local?, end_local? }), each flagged date-check.
+function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = null, timeOnly = null } = {}) {
   const b = Object.fromEntries(BOOKING_KEYS.filter((k) => value[k] != null).map((k) => [k, value[k]]));
   tidyEmpty(b);
   const read = emailFields(b, subject, emailText);
@@ -1152,21 +1227,20 @@ function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = n
   const offsets = {};
   // Human-style dates read in code: whether any was, whether a year was
   // inferred, and the fields whose printed weekday didn't match (date-check)
-  // timeOnly: how many bare clock times took their leg's printed date
-  const dates = { parsed: false, yearInferred: false, check: [], timeOnly: 0 };
+  const dates = { parsed: false, yearInferred: false, check: [] };
   const noteHuman = (t, field) => {
     if (!t.human) return;
     dates.parsed = true;
     dates.yearInferred ||= t.human.yearInferred;
     if (t.human.dateCheck) dates.check.push(field);
   };
-  const filled = fillTimeOnly(b, emailText, receivedAt, legNumbers);
   for (const end of ENDS) {
     const key = `${end}_local`;
+    const fill = timeOnly?.[key];
+    if (fill) b[key] = fill.local;
     if (b[key] == null) continue;
     const t = modelTime(b[key], receivedAt);
-    noteHuman(filled[key] ? { human: filled[key] } : t, key);
-    if (filled[key]) dates.timeOnly += 1;
+    noteHuman(fill ? { human: { yearInferred: fill.yearInferred, dateCheck: true } } : t, key);
     const unprintedMidnight = !t.dateOnly && typeof t.local === 'string' && t.local.endsWith('T00:00')
       && !PRINTED_MIDNIGHT_RE.test(`${subject ?? ''}\n${emailText ?? ''}`);
     b[key] = unprintedMidnight ? t.local.slice(0, 10) : t.local;
@@ -1346,20 +1420,21 @@ function fromModelOutput(raw, subject, emailText, receivedAt) {
   let head = null;
   let failed = null;
   let segmentDropped = 0;
-  let timeOnlyFilled = 0;
   let capped = 0;
   const heads = [];
   const listed = modelBookings(value);
-  // every flight number the model gave: where a time-only leg's printed leg ends
-  const legNumbers = listed.flatMap((r) => r.flats).map((f) => (isObject(f.details) ? f.details.flight_number : null)).filter(isFlightNumber);
+  const kept = listed.slice(0, BOOKINGS_MAX);
+  // bare clock times dated from their printed legs, once for the email
+  const timeOnly = timeOnlyPlan(kept.flatMap((r) => r.flats), subject, emailText, receivedAt);
+  if (timeOnly.refused) logger.debug(`${LOG} time-only refused — reason=${timeOnly.refused} time_only_missed=${timeOnly.missed}`);
+  const timeOnlyCounts = { timeOnlyFilled: timeOnly.filled, timeOnlyMissed: timeOnly.missed };
   const bookingsCapped = Math.max(0, listed.length - BOOKINGS_MAX);
   if (bookingsCapped) logger.debug(`${LOG} capped — source=model bookings_capped=${bookingsCapped}`);
-  for (const read of listed.slice(0, BOOKINGS_MAX)) {
+  for (const read of kept) {
     const results = [];
     let dropped = read.dropped;
     for (const flat of read.flats) {
-      const result = fromValue(flat, subject, emailText, receivedAt, { legNumbers });
-      timeOnlyFilled += result.dates?.timeOnly ?? 0;
+      const result = fromValue(flat, subject, emailText, receivedAt, { timeOnly: timeOnly.fills.get(flat) });
       if (result.booking) results.push(result);
       else {
         failed ??= result;
@@ -1377,7 +1452,7 @@ function fromModelOutput(raw, subject, emailText, receivedAt) {
     head ??= joined.head;
     capped += joined.capped + read.capped;
   }
-  if (!bookings.length) return { ...(failed ?? { reason: 'model-no-booking' }), timeOnlyFilled, segmentDropped, bookingsCapped };
+  if (!bookings.length) return { ...(failed ?? { reason: 'model-no-booking' }), ...timeOnlyCounts, segmentDropped, bookingsCapped };
   if (bookings.length > 1) {
     bookings.forEach((entry, i) => {
       if (heads[i].read?.ref !== 'email') return;
@@ -1385,7 +1460,7 @@ function fromModelOutput(raw, subject, emailText, receivedAt) {
       heads[i].read.ref = 'none';
     });
   }
-  return { bookings, head, timeOnlyFilled, segmentDropped, capped, bookingsCapped };
+  return { bookings, head, ...timeOnlyCounts, segmentDropped, capped, bookingsCapped };
 }
 
 // A model-shaped value (the model's answer, or a template's fields over it)

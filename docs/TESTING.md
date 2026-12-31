@@ -469,9 +469,12 @@ npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js       
 # and a failed retry not retried; no retry with think off; the error body never logged.
 # Time-only model legs (#768): four legs given as bare clock times take their dates from their own
 # printed leg (flight-legs-timeonly.txt, made up: an overnight arrival on the printed next date, "XQ845"
-# matching "XQ 845", year=inferred, time_only_filled=N); a printed weekday mismatch flagged date-check; a
-# flight number not printed, none, printed twice, or a leg with no date still refused; full dates unchanged
-npx vitest run tests/utils/tripMailExtract.test.js      # expect: 308 passed
+# matching "XQ 845", year=inferred, time_only_filled=N, every filled date flagged date-check); a flight number
+# not printed, none, printed twice, or a leg with no date still refused (time_only_missed=N); full dates
+# unchanged. Fix round 1: dates printed above the numbers refused; a partner airline's number ends a leg;
+# A320 is no flight number; a footer date past the 8-line window unused; one date gives the end only when
+# later; starts going backwards or a 3-day arrival refuse every fill; one number claimed twice refused
+npx vitest run tests/utils/tripMailExtract.test.js      # expect: 314 passed
 # The redaction for the dev mail viewer (round 6): emails in every form, phones (+, leading 0,
 # brackets, layouts), cards, IBANs and URL queries masked; times, dates, flight numbers, prices,
 # postcodes, references, an 8-digit confirmation and masked cards kept; a long mixed email.
@@ -502,8 +505,9 @@ npx vitest run tests/utils/tripMailAirports.test.js     # expect: 102 passed
 # from the received date across a year end (this year or next only; 29 Feb), never moved: a weekday
 # mismatch, an inferred date 330+ days out or a printed date before receipt sets dateCheck; nonsense refused.
 # #768: humanDatesIn finds worded dates in running text in order (never times, durations or aircraft);
-# parseClockTime reads a bare clock time (08:40, 8.40 pm, seconds) and refuses anything with a date
-npx vitest run tests/utils/tripMailDates.test.js        # expect: 53 passed
+# 100,000 characters under 1 s; parseClockTime reads a bare clock time (08:40, 8.40 pm, seconds) and
+# refuses anything with a date
+npx vitest run tests/utils/tripMailDates.test.js        # expect: 54 passed
 # Titles from the fields for each type, their fallbacks, the room type never a stay's title, a booking
 # site (OTA_PROVIDERS) never a title or part of one, provider prefixes stripped from activity names
 npx vitest run tests/utils/tripMailTitle.test.js        # expect: 47 passed

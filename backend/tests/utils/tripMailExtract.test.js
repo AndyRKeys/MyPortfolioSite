@@ -2171,8 +2171,10 @@ describe('time-only model legs take their dates from the email (#768)', () => {
     valid(booking);
     expect(booking.type).toBe('flight');
     expect(booking.segments.map(dated)).toEqual(EXPECTED);
-    // dates printed with a matching weekday and no year: inferred, nothing to check
-    expect(flags.segments.flat()).not.toContainEqual(expect.objectContaining({ reason: 'date-check' }));
+    // every date read from the email this way is flagged for the owner to check (fix round 1)
+    for (const segmentFlags of flags.segments) {
+      expect(segmentFlags).toEqual(expect.arrayContaining([{ field: 'start_date', reason: 'date-check' }, { field: 'end_date', reason: 'date-check' }]));
+    }
     expect(result.marker).toMatch(/ dates=parsed year=inferred /);
     expect(result.marker).toMatch(/ bookings=1 segments=4 time_only_filled=8$/);
     expect(allLogs()).not.toMatch(/XQ ?\d|QZX4TP|Manchester|Doha|Singapore|12 Jan|2027-01/);
@@ -2191,6 +2193,7 @@ describe('time-only model legs take their dates from the email (#768)', () => {
     expect(result.method).toBe('none');
     expect(result.marker).toMatch(/reason=model-invalid fields=start_local,end_local .*shape_start=99:99 shape_end=99:99/);
     expect(result.marker).not.toMatch(/time_only_filled/);
+    expect(result.marker).toMatch(/ time_only_missed=2/);
   });
 
   it('a time-only leg with no flight number, or one printed twice (no unique leg): refused', async () => {
@@ -2213,6 +2216,75 @@ describe('time-only model legs take their dates from the email (#768)', () => {
     const result = await run(reply(full));
     expect(result.method).toBe('model');
     expect(result.bookings[0].booking.segments.map(dated)).toEqual(EXPECTED);
-    expect(result.marker).not.toMatch(/time_only_filled|year=inferred|dates=parsed/);
+    expect(result.marker).not.toMatch(/time_only|year=inferred|dates=parsed/);
+  });
+
+  // ── Fix round 1: layouts where a leg's dates can't be proved are refused, never guessed
+  const runText = (t, segments) => extractBookings({ subject: 'Fwd: x', text: t, receivedAt: RECEIVED }, { ollama: async () => JSON.stringify(reply(segments)) });
+  const LEG_LINES = (number, from, to, dep, arr, dates) => [`${number} Example Airways`, `${from} ${to}`, `${dep} 7h 05m Non-stop`, arr, ...(dates ? [`${dates}`] : []), 'Sample Airport'];
+
+  it('(A) dates printed above each flight number: every leg refused, no footer date borrowed', async () => {
+    const t = ['Your itinerary', 'Tue 12 Jan', ...LEG_LINES('XQ 301', 'MAN', 'DOH', '21:05', '07:10'),
+      'Sat 23 Jan', ...LEG_LINES('XQ 302', 'DOH', 'MAN', '08:00', '12:45'), 'Booked on Sun 20 Dec 2026'].join('\n');
+    const result = await runText(t, [TIME_ONLY[0], TIME_ONLY[3]]);
+    expect(result.method).toBe('none');
+    expect(result.marker).not.toMatch(/time_only_filled/);
+    expect(result.marker).toMatch(/ time_only_missed=4/);
+  });
+
+  it('(B2) a partial reply next to a partner airline\'s leg: the window stops at the partner\'s number, so no date is borrowed', async () => {
+    const t = [...LEG_LINES('XQ 301', 'MAN', 'DOH', '21:05', '07:10'), 'Connection: 2h 10m in Doha',
+      ...LEG_LINES('QR 845', 'DOH', 'SIN', '09:20', '21:40', 'Wed 13 Jan Boeing 787 Wed 13 Jan')].join('\n');
+    const result = await runText(t, [TIME_ONLY[0]]);
+    expect(result.method).toBe('none');
+    expect(result.marker).toMatch(/ time_only_missed=2/);
+  });
+
+  it('(C) an aircraft name like A320 is no flight number: A3 601 keeps its printed arrival date', async () => {
+    const t = ['A3 601 Aegean Airlines', 'Athens Singapore', 'ATH SIN', '10:00 13h 00m Non-stop', '16:00',
+      'Tue 12 Jan Airbus A320 Wed 13 Jan', 'Athens International Airport'].join('\n');
+    const result = await runText(t, [{ kind: 'flight', start_local: '10:00', end_local: '16:00', details: { flight_number: 'A3 601', airline: 'Aegean Airlines', departure_airport: 'ATH', arrival_airport: 'SIN' } }]);
+    expect(result.method).toBe('model');
+    expect(result.bookings[0].booking.segments[0]).toMatchObject({ start_date: '2027-01-12', start_time: '10:00', end_date: '2027-01-13', end_time: '16:00' });
+  });
+
+  it('a footer date after the last leg is beyond its 8-line window: that leg is missed, the others fill', async () => {
+    const t = text.replace('Sun 24 Jan Airbus A350 Sun 24 Jan\n', '').replace('Thank you for flying with Example Airways.', '\n\n\n\n\nBooked on Sun 20 Dec 2026');
+    const result = await run(reply(TIME_ONLY));
+    const footer = await runText(t, TIME_ONLY);
+    expect(result.marker).toMatch(/ time_only_filled=8/);
+    expect(footer.method).toBe('model');
+    expect(footer.bookings[0].booking.segments.map(dated)).toEqual(EXPECTED.slice(0, 3));
+    expect(footer.marker).toMatch(/ time_only_filled=6 time_only_missed=2 segment_dropped=1/);
+  });
+
+  it('one date in a leg: the end takes it only when its time is later than the start\'s', async () => {
+    const sameDay = text.replace('Wed 13 Jan Boeing 787 Wed 13 Jan', 'Wed 13 Jan Boeing 787');
+    const r1 = await runText(sameDay, [TIME_ONLY[1]]);
+    expect(r1.bookings[0].booking.segments[0]).toMatchObject({ start_date: '2027-01-13', end_date: '2027-01-13', end_time: '21:40' });
+    const overnight = text.replace('Tue 12 Jan Airbus A350 Wed 13 Jan', 'Tue 12 Jan Airbus A350');
+    const r2 = await runText(overnight, [TIME_ONLY[0]]);
+    expect(r2.method).toBe('model');
+    const [segment] = r2.bookings[0].booking.segments;
+    expect(segment).toMatchObject({ start_date: '2027-01-12', start_time: '21:05' });
+    expect(segment.end_date ?? null).toBeNull();          // left as the model gave it: the repair drops it
+    expect(r2.marker).toMatch(/ time_only_filled=1 time_only_missed=1/);
+  });
+
+  it('starts going backwards in print order, or an arrival over 2 days after departure: every fill in the email refused', async () => {
+    const backwards = text.replace('Sat 23 Jan Boeing 787 Sun 24 Jan', 'Mon 11 Jan Boeing 787 Sun 24 Jan');
+    const r1 = await runText(backwards, TIME_ONLY);
+    expect(r1.method).toBe('none');
+    expect(r1.marker).toMatch(/ time_only_missed=8/);
+    const longSpan = text.replace('Tue 12 Jan Airbus A350 Wed 13 Jan', 'Tue 12 Jan Airbus A350 Fri 15 Jan');
+    const r2 = await runText(longSpan, TIME_ONLY);
+    expect(r2.method).toBe('none');
+    expect(r2.marker).toMatch(/ time_only_missed=8/);
+  });
+
+  it('two segments with the same flight number: neither is filled', async () => {
+    const result = await run(reply([TIME_ONLY[0], { ...TIME_ONLY[0] }]));
+    expect(result.method).toBe('none');
+    expect(result.marker).toMatch(/ time_only_missed=4/);
   });
 });

@@ -121,6 +121,15 @@ describe('humanDatesIn and parseClockTime (#768 time-only legs)', () => {
     expect(humanDatesIn('21:05 7h 05m Non-stop\n07:10\nAirbus A350 XQ 301', RECEIVED)).toEqual([]);
   });
 
+  it('reads 100,000 characters of mixed text quickly', () => {
+    const chunk = 'Tue 12 Jan Airbus A350 12 12 12 Jan Jan 7h 05m 21:05 Mon, ';
+    const big = chunk.repeat(Math.ceil(100_000 / chunk.length)).slice(0, 100_000);
+    const t0 = performance.now();
+    const found = humanDatesIn(big, RECEIVED);
+    expect(performance.now() - t0).toBeLessThan(1000);
+    expect(found.length).toBeGreaterThan(1000);
+  });
+
   it('flags a weekday that does not match', () => {
     expect(humanDatesIn('Mon 12 Jan', RECEIVED)[0]).toMatchObject({ date: '2027-01-12', dateCheck: true });
   });
