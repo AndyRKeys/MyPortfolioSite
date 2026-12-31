@@ -34,14 +34,15 @@ const call = (method, path) => request(app)[method](path).set('Authorization', `
 const COUNTS = { checked: 2, imported: 1, rejected: 0, unreadable: 1, duplicate: 0 };
 const SECRET_TITLE = 'Flight to Secretville ABC123';
 
-let runHits;   // what the run limiter's store says this request is
+let runHits;     // what the Check now limiter's store says this request is
+let rereadHits;  // and the Read again limiter's
 let spies;
 // The pool answers the rate-limit store and the log queries by their text
 function answer(handler) {
   mockQuery.mockImplementation(async (sql, params) => {
     const text = String(sql);
     if (/rate_limits/.test(text)) {
-      const count = params?.[1] === 'trips-mail-run' ? runHits : 1;
+      const count = { 'trips-mail-run': runHits, 'trips-mail-reread': rereadHits }[params?.[1]] ?? 1;
       return { rows: [{ count, window_start: new Date() }] };
     }
     return handler(text, params) ?? { rows: [] };
@@ -53,6 +54,7 @@ function clientAnswers(handler) {
 
 beforeEach(() => {
   runHits = 1;
+  rereadHits = 1;
   answer(() => null);
   mockClientQuery.mockReset().mockResolvedValue({ rows: [] });
   mockConnect.mockReset().mockResolvedValue({ query: mockClientQuery, release: vi.fn() });
@@ -230,10 +232,26 @@ describe('POST /trips/mail/log/:id/reread', () => {
     expect(res.body).toEqual({ queued: true });
   });
 
-  it('shares the run limit with Check now', async () => {
+  it('has its own looser limit (60 a minute, admin JWT included), not Check now\'s 6', async () => {
     withRow(locked());
     runHits = 7;
-    expect((await call('post', `/trips/mail/log/${ID}/reread`)).status).toBe(429);
+    rereadHits = 7;
+    expect((await call('post', `/trips/mail/log/${ID}/reread`)).status).toBe(200);
+    rereadHits = 60;
+    expect((await call('post', `/trips/mail/log/${ID}/reread`)).status).toBe(200);
+    mockConnect.mockClear();
+    rereadHits = 61;
+    const res = await call('post', `/trips/mail/log/${ID}/reread`);
+    expect(res.status).toBe(429);
     expect(mockConnect).not.toHaveBeenCalled();
+    expect(loggedText(spies)).toMatch(/\[rateLimit\] Blocked — trips-mail-reread limit \(60\/1 min\)/);
+  });
+
+  it('a Read again never counts against Check now\'s budget', async () => {
+    withRow(locked());
+    await call('post', `/trips/mail/log/${ID}/reread`);
+    const keys = mockQuery.mock.calls.filter(([sql]) => /rate_limits/.test(String(sql))).map(([, p]) => p?.[1]);
+    expect(keys).toContain('trips-mail-reread');
+    expect(keys).not.toContain('trips-mail-run');
   });
 });

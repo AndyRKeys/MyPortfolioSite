@@ -8,8 +8,9 @@
  *   POST /log/:id/reread      Read again: the row becomes `requeued` (its old
  *                             draft is kept), then the check runs; the check
  *                             reads it once more and adds a new draft
- * Check now and Read again share a tighter run limit that applies to the admin
- * JWT too (the default skip would exempt the only caller who gets past
+ * Check now has a tight run limit (6 a minute) and Read again a looser one of
+ * its own (60 a minute: it only marks a row); both apply to the admin JWT too
+ * (the default skip would exempt the only caller who gets past
  * authenticate). One run at a time: 409 from Check now while one is going;
  * Read again is still queued then (202) and that run or the next one reads it.
  *
@@ -34,6 +35,7 @@ import { runTripMailCheck, isTripMailCheckRunning } from '../utils/tripMailJob.j
 import {
   TRIPS_RATE_WINDOW_MS, TRIPS_RATE_LIMIT, TRIPS_MAIL_LOOKBACK_DAYS,
   TRIPS_MAIL_RUN_RATE_WINDOW_MS, TRIPS_MAIL_RUN_RATE_LIMIT, TRIPS_MAIL_LOG_MAX,
+  TRIPS_MAIL_REREAD_RATE_WINDOW_MS, TRIPS_MAIL_REREAD_RATE_LIMIT,
 } from '../utils/constants.js';
 
 const LOG = '[trips/mail]';
@@ -54,6 +56,16 @@ const tripsMailRunLimit = rateLimit(rateLimiterOptions({
   windowMs: TRIPS_MAIL_RUN_RATE_WINDOW_MS,
   limit:    TRIPS_MAIL_RUN_RATE_LIMIT,
   keyType:  'trips-mail-run',
+  skip:     exemptIfServiceAccount,
+}));
+
+// Read again only marks the row `requeued` and starts a run only when none is
+// going (the single-run guard), so pressing it on several emails is cheap:
+// 60 a minute, admin JWT included, its own budget (never Check now's)
+const tripsMailRereadLimit = rateLimit(rateLimiterOptions({
+  windowMs: TRIPS_MAIL_REREAD_RATE_WINDOW_MS,
+  limit:    TRIPS_MAIL_REREAD_RATE_LIMIT,
+  keyType:  'trips-mail-reread',
   skip:     exemptIfServiceAccount,
 }));
 
@@ -130,7 +142,7 @@ class Refused extends Error {
   }
 }
 
-router.post('/log/:id/reread', tripsRateLimit, tripsMailRunLimit, resolveUser, authenticate, requireUuid(), noStore, async (req, res, next) => {
+router.post('/log/:id/reread', tripsRateLimit, tripsMailRereadLimit, resolveUser, authenticate, requireUuid(), noStore, async (req, res, next) => {
   const { id } = req.params;
   try {
     await withTransaction(async (client) => {
