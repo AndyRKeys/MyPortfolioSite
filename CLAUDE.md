@@ -333,6 +333,10 @@ bash -c 'source /home/modnar3/MyPortfolioSite-dev/scripts/deploy/deploy-lib.sh &
 
 `.env.example` and `.env.dev-server.example` files are templates with no real secrets and can be read freely.
 
+### Trip emails (owner's real bookings)
+
+AI helpers may read forwarded trip emails **only** to debug trip extraction, **only** when the owner has asked for a problem to be looked into, and **only** through `backend/scripts/trip-mail-view.js` on dev (`docker compose exec backend node scripts/trip-mail-view.js <trip_mail_log id> [--extract]`). It is dev-only and print-only, and masks email addresses, phone numbers, card and account numbers and link query strings; names and booking references stay visible by the owner's choice. Never read the mailbox any other way (no direct Graph calls, no other scripts), and never copy anything from an email into the repo, issues, PRs, commits, logs, memory or test fixtures: fixtures are made up in the same layout, and findings are described as patterns, not content. Full rule: [docs/AI.md](docs/AI.md) → Security.
+
 ### Debugging & Logging
 
 **Build observability into every change — it is part of the implementation, not a follow-up.** Deployment bugs and blind debugging have been the biggest recent time sink (ops-first priority — `docs/ROADMAP.md` §3.5).
