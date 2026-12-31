@@ -836,91 +836,163 @@ export const WORKSPACE_ROUTINES = [
   { title: 'Review Dependabot pull requests', interval_unit: 'week', interval_count: 2, due: 5, tags: ['site'], active: false },
 ];
 
-// Trips (#731): one past, one future, so the Trips page has both lists, the
-// timeline shows its zone labels and the map several markers. `start` / `end`
-// are days from today's UK date; a booking's `day` is days from its trip's
-// start, at local `time` in `tz` (`checkin` likewise, in the start zone).
+// Trips (#731, segments #768): one past, one future, so the Trips page has
+// both lists, the timeline shows its zone labels and the map several markers.
+// `start` / `end` are days from today's UK date. Each booking lists its
+// segments: a segment's `day` is days from its trip's start, at local `time`
+// (none: date-only) in `tz` (`checkin` likewise, in the start zone). A
+// booking's `days` are its day lines, `offset` from its first segment's date.
 // Places carry lat/lng: nothing is geocoded when seeding.
 //
-// Safe on dev: no trip covers today or tomorrow, and every booking and check-in
-// is either past or over 30 days ahead — beyond the longest lead time (7 days)
-// and upcoming window (30) — so no trip push, reminder or zone change fires by
-// itself. References are SAMPLE1, SAMPLE2 …; places are public ones.
+// Safe on dev: no trip covers today or tomorrow, and every segment and
+// check-in is either past or over 30 days ahead — beyond the longest lead time
+// (7 days) and upcoming window (30) — so no trip push, reminder or zone change
+// fires by itself. A tour's stays are date-only, so they never push anyway.
+// References are SAMPLE1, SAMPLE2 …; providers, hotels and flight numbers are
+// made up; places are public ones.
 // A booking with `draft` is saved as an emailed draft (status draft, source
-// email) with `draft.flags` as its review flags (migration 014), so the
+// email) with `draft.flags` ({ booking, segments }) as its review flags, so the
 // flagged fields can be seen on dev; drafts never fire a push or reminder.
+const LGW = { name: 'London Gatwick (LGW)', lat: 51.1537, lng: -0.1821 };
+const LIS = { name: 'Lisbon Airport (LIS)', lat: 38.7742, lng: -9.1342 };
+const LHR = { name: 'London Heathrow (LHR)', lat: 51.4700, lng: -0.4543 };
+
 export const TRIP_SAMPLES = [
   {
     title: 'Long weekend in Lisbon', start: -70, end: -66,
     note: 'Sample trip: four nights by the river, trams and custard tarts.',
     bookings: [
       { type: 'flight', title: 'Flight to Lisbon', provider: 'Sample Airways', reference: 'SAMPLE1',
-        start: { day: 0, time: '07:10', tz: 'Europe/London', place: { name: 'London Gatwick (LGW)', lat: 51.1537, lng: -0.1821 } },
-        end:   { day: 0, time: '09:55', tz: 'Europe/Lisbon', place: { name: 'Lisbon Airport (LIS)', lat: 38.7742, lng: -9.1342 } },
-        details: { airline: 'Sample Airways', flight_number: 'SA 1234', seat: '14C', terminal: 'South' },
-        checkin: { day: -1, time: '07:10' } },
+        segments: [
+          { kind: 'flight',
+            start: { day: 0, time: '07:10', tz: 'Europe/London', place: LGW },
+            end:   { day: 0, time: '09:55', tz: 'Europe/Lisbon', place: LIS },
+            details: { airline: 'Sample Airways', flight_number: 'SA 1234', seat: '14C', terminal: 'South' },
+            checkin: { day: -1, time: '07:10' } },
+        ] },
       { type: 'stay', title: 'Hotel by Praça do Comércio', provider: 'Sample Hotels', reference: 'SAMPLE2',
-        start: { day: 0, time: '15:00', tz: 'Europe/Lisbon',
-          place: { name: 'Praça do Comércio', address: 'Praça do Comércio, 1100-148 Lisboa, Portugal', lat: 38.7075, lng: -9.1364 } },
-        end:   { day: 4, time: '11:00', tz: 'Europe/Lisbon' },
-        details: { room_type: 'Double room, river view' } },
+        segments: [
+          { kind: 'stay',
+            start: { day: 0, time: '15:00', tz: 'Europe/Lisbon',
+              place: { name: 'Praça do Comércio', address: 'Praça do Comércio, 1100-148 Lisboa, Portugal', lat: 38.7075, lng: -9.1364 } },
+            end:   { day: 4, time: '11:00', tz: 'Europe/Lisbon' },
+            details: { room_type: 'Double room, river view' } },
+        ] },
       { type: 'activity', title: 'Castelo de São Jorge', reference: 'SAMPLE3',
-        start: { day: 1, time: '10:00', tz: 'Europe/Lisbon',
-          place: { name: 'Castelo de São Jorge', address: 'R. de Santa Cruz do Castelo, 1100-129 Lisboa, Portugal', lat: 38.7139, lng: -9.1335 } },
-        end:   { day: 1, time: '13:00', tz: 'Europe/Lisbon' },
-        notes: 'Tram 28 up the hill; walk back down through Alfama.' },
+        notes: 'Tram 28 up the hill; walk back down through Alfama.',
+        segments: [
+          { kind: 'activity',
+            start: { day: 1, time: '10:00', tz: 'Europe/Lisbon',
+              place: { name: 'Castelo de São Jorge', address: 'R. de Santa Cruz do Castelo, 1100-129 Lisboa, Portugal', lat: 38.7139, lng: -9.1335 } },
+            end:   { day: 1, time: '13:00', tz: 'Europe/Lisbon' } },
+        ] },
       { type: 'flight', title: 'Flight home from Lisbon', provider: 'Sample Airways', reference: 'SAMPLE4',
-        start: { day: 4, time: '18:30', tz: 'Europe/Lisbon', place: { name: 'Lisbon Airport (LIS)', lat: 38.7742, lng: -9.1342 } },
-        end:   { day: 4, time: '21:05', tz: 'Europe/London', place: { name: 'London Gatwick (LGW)', lat: 51.1537, lng: -0.1821 } },
-        details: { airline: 'Sample Airways', flight_number: 'SA 1235', seat: '15A' },
-        checkin: { day: 3, time: '18:30' } },
+        segments: [
+          { kind: 'flight',
+            start: { day: 4, time: '18:30', tz: 'Europe/Lisbon', place: LIS },
+            end:   { day: 4, time: '21:05', tz: 'Europe/London', place: LGW },
+            details: { airline: 'Sample Airways', flight_number: 'SA 1235', seat: '15A' },
+            checkin: { day: 3, time: '18:30' } },
+        ] },
     ],
   },
   {
     title: 'Tokyo and Kyoto', start: 45, end: 55,
-    note: 'Sample trip: five nights in Tokyo, the bullet train, then Kyoto.',
+    note: 'Sample trip: three nights in Tokyo, then a small-group tour of Kyoto, Fukuoka and Osaka.',
     bookings: [
-      { type: 'flight', title: 'Flight to Tokyo', provider: 'Sample Airways', reference: 'SAMPLE5',
-        start: { day: 0, time: '19:00', tz: 'Europe/London', place: { name: 'London Heathrow (LHR)', lat: 51.4700, lng: -0.4543 } },
-        end:   { day: 1, time: '16:45', tz: 'Asia/Tokyo', place: { name: 'Tokyo Haneda (HND)', lat: 35.5494, lng: 139.7798 } },
-        details: { airline: 'Sample Airways', flight_number: 'SA 7', seat: '32K', terminal: '5' },
-        checkin: { day: -1, time: '19:00' } },
+      // One booking, two flights: out to Tokyo, home from Osaka
+      { type: 'flight', title: 'Return flight to Japan', provider: 'Sample Airways', reference: 'SAMPLE5',
+        segments: [
+          { kind: 'flight',
+            start: { day: 0, time: '19:00', tz: 'Europe/London', place: LHR },
+            end:   { day: 1, time: '16:45', tz: 'Asia/Tokyo', place: { name: 'Tokyo Haneda (HND)', lat: 35.5494, lng: 139.7798 } },
+            details: { airline: 'Sample Airways', flight_number: 'SA 7', seat: '32K', terminal: '5' },
+            checkin: { day: -1, time: '19:00' } },
+          { kind: 'flight',
+            start: { day: 10, time: '11:00', tz: 'Asia/Tokyo', place: { name: 'Kansai International (KIX)', lat: 34.4320, lng: 135.2304 } },
+            end:   { day: 10, time: '16:30', tz: 'Europe/London', place: LHR },
+            details: { airline: 'Sample Airways', flight_number: 'SA 8', seat: '31K' },
+            checkin: { day: 9, time: '11:00' } },
+        ] },
       { type: 'stay', title: 'Hotel in Shinjuku', provider: 'Sample Hotels', reference: 'SAMPLE6',
-        start: { day: 1, time: '18:00', tz: 'Asia/Tokyo',
-          place: { name: 'Shinjuku', address: 'Nishi-Shinjuku, Shinjuku City, Tokyo, Japan', lat: 35.6896, lng: 139.6922 } },
-        end:   { day: 6, time: '10:00', tz: 'Asia/Tokyo' },
-        details: { room_type: 'Twin room' } },
+        segments: [
+          { kind: 'stay',
+            start: { day: 1, time: '18:00', tz: 'Asia/Tokyo',
+              place: { name: 'Shinjuku', address: 'Nishi-Shinjuku, Shinjuku City, Tokyo, Japan', lat: 35.6896, lng: 139.6922 } },
+            end:   { day: 4, time: '10:00', tz: 'Asia/Tokyo' },
+            details: { room_type: 'Twin room' } },
+        ] },
       { type: 'activity', title: 'Sensō-ji and Asakusa', reference: 'SAMPLE7',
-        start: { day: 3, time: '09:00', tz: 'Asia/Tokyo',
-          place: { name: 'Sensō-ji', address: '2-3-1 Asakusa, Taito City, Tokyo, Japan', lat: 35.7148, lng: 139.7967 } },
-        end:   { day: 3, time: '12:00', tz: 'Asia/Tokyo' },
-        notes: 'Go early, before the crowds.' },
+        notes: 'Go early, before the crowds.',
+        segments: [
+          { kind: 'activity',
+            start: { day: 2, time: '09:00', tz: 'Asia/Tokyo',
+              place: { name: 'Sensō-ji', address: '2-3-1 Asakusa, Taito City, Tokyo, Japan', lat: 35.7148, lng: 139.7967 } },
+            end:   { day: 2, time: '12:00', tz: 'Asia/Tokyo' } },
+        ] },
       { type: 'activity', title: 'Fwd: Your tea ceremony booking', reference: 'SAMPLE12',
-        start: { day: 4, time: '09:00', tz: 'Asia/Tokyo',
-          place: { name: 'Sample tea house', address: 'Asakusa, Taito City, Tokyo, Japan', lat: 35.7119, lng: 139.7983 } },
-        draft: { flags: [
-          { field: 'title', reason: 'title-subject' },
-          { field: 'start_local', reason: 'time-assumed' },
-          { field: 'start_tz', reason: 'zone-country' },
-        ] } },
-      { type: 'transport', title: 'Shinkansen to Kyoto', provider: 'Sample Rail', reference: 'SAMPLE8',
-        start: { day: 6, time: '11:33', tz: 'Asia/Tokyo', place: { name: 'Tokyo Station', lat: 35.6812, lng: 139.7671 } },
-        end:   { day: 6, time: '13:48', tz: 'Asia/Tokyo', place: { name: 'Kyoto Station', lat: 34.9858, lng: 135.7588 } },
-        notes: 'Seats on the right for Mount Fuji.' },
-      { type: 'stay', title: 'Ryokan in Gion', provider: 'Sample Hotels', reference: 'SAMPLE9',
-        start: { day: 6, time: '15:00', tz: 'Asia/Tokyo',
-          place: { name: 'Gion', address: 'Gionmachi, Higashiyama Ward, Kyoto, Japan', lat: 35.0037, lng: 135.7788 } },
-        end:   { day: 10, time: '10:00', tz: 'Asia/Tokyo' },
-        details: { room_type: 'Japanese-style room' } },
+        segments: [
+          { kind: 'activity',
+            start: { day: 3, time: '09:00', tz: 'Asia/Tokyo',
+              place: { name: 'Sample tea house', address: 'Asakusa, Taito City, Tokyo, Japan', lat: 35.7119, lng: 139.7983 } } },
+        ],
+        draft: { flags: {
+          booking: [{ field: 'title', reason: 'title-subject' }],
+          segments: [[
+            { field: 'start_time', reason: 'time-unknown' },
+            { field: 'start_tz', reason: 'zone-country' },
+          ]],
+        } } },
+      // A tour: a timed joining meeting, three date-only stays on consecutive
+      // nights, an internal flight, a date-only transfer and day lines
+      { type: 'tour', title: 'Kyoto, Fukuoka and Osaka small-group tour', provider: 'Sample Tours', reference: 'SAMPLE13',
+        notes: 'Luggage goes ahead by van between hotels.',
+        segments: [
+          { kind: 'activity',
+            start: { day: 4, time: '11:00', tz: 'Asia/Tokyo', place: { name: 'Tokyo Station', lat: 35.6812, lng: 139.7671 } },
+            end:   { day: 4, time: '11:30', tz: 'Asia/Tokyo' } },
+          { kind: 'stay',
+            start: { day: 4, tz: 'Asia/Tokyo',
+              place: { name: 'Sample Ryokan Higashiyama', city: 'Kyoto', country: 'Japan', lat: 35.0037, lng: 135.7788 } },
+            end:   { day: 7, tz: 'Asia/Tokyo' } },
+          { kind: 'flight',
+            start: { day: 7, time: '13:10', tz: 'Asia/Tokyo', place: { name: 'Osaka Itami (ITM)', lat: 34.7855, lng: 135.4382 } },
+            end:   { day: 7, time: '14:25', tz: 'Asia/Tokyo', place: { name: 'Fukuoka Airport (FUK)', lat: 33.5859, lng: 130.4510 } },
+            details: { airline: 'Sample Air Japan', flight_number: 'SJ 501' } },
+          { kind: 'stay',
+            start: { day: 7, tz: 'Asia/Tokyo',
+              place: { name: 'Sample Hotel Hakata', city: 'Fukuoka', country: 'Japan', lat: 33.5902, lng: 130.4207 } },
+            end:   { day: 9, tz: 'Asia/Tokyo' } },
+          { kind: 'transport',
+            start: { day: 9, tz: 'Asia/Tokyo', place: { name: 'Hakata Station', lat: 33.5897, lng: 130.4207 } },
+            end:   { day: 9, tz: 'Asia/Tokyo', place: { name: 'Shin-Osaka Station', lat: 34.7334, lng: 135.5001 } } },
+          { kind: 'stay',
+            start: { day: 9, tz: 'Asia/Tokyo',
+              place: { name: 'Sample Hotel Namba', city: 'Osaka', country: 'Japan', lat: 34.6659, lng: 135.5013 } },
+            end:   { day: 10, tz: 'Asia/Tokyo' } },
+        ],
+        days: [
+          { offset: 0, lines: ['Meet the group by the Marunouchi exit', 'Bullet train to Kyoto, welcome dinner'] },
+          { offset: 1, lines: ['Fushimi Inari before breakfast', 'Afternoon in Arashiyama'] },
+          { offset: 2, lines: ['Free day'] },
+          { offset: 3, lines: ['Fly to Fukuoka', 'Evening at the yatai food stalls'] },
+          { offset: 5, lines: ['Shinkansen to Osaka', 'Dōtonbori at night'] },
+          { offset: 6, lines: ['Tour ends after breakfast'] },
+        ] },
       { type: 'car', title: 'Car hire for a day in Nara', provider: 'Sample Car Hire', reference: 'SAMPLE10',
-        start: { day: 8, time: '09:00', tz: 'Asia/Tokyo', place: { name: 'Kyoto Station', lat: 34.9858, lng: 135.7588 } },
-        end:   { day: 8, time: '19:00', tz: 'Asia/Tokyo', place: { name: 'Kyoto Station', lat: 34.9858, lng: 135.7588 } },
-        details: { pickup_instructions: 'Desk by the Hachijo exit; bring the driving licence and an international driving permit.' } },
-      { type: 'flight', title: 'Flight home from Osaka', provider: 'Sample Airways', reference: 'SAMPLE11',
-        start: { day: 10, time: '11:00', tz: 'Asia/Tokyo', place: { name: 'Kansai International (KIX)', lat: 34.4320, lng: 135.2304 } },
-        end:   { day: 10, time: '16:30', tz: 'Europe/London', place: { name: 'London Heathrow (LHR)', lat: 51.4700, lng: -0.4543 } },
-        details: { airline: 'Sample Airways', flight_number: 'SA 8', seat: '31K' },
-        checkin: { day: 9, time: '11:00' } },
+        segments: [
+          { kind: 'car',
+            start: { day: 6, time: '09:00', tz: 'Asia/Tokyo', place: { name: 'Kyoto Station', lat: 34.9858, lng: 135.7588 } },
+            end:   { day: 6, time: '19:00', tz: 'Asia/Tokyo', place: { name: 'Kyoto Station', lat: 34.9858, lng: 135.7588 } },
+            details: { pickup_instructions: 'Desk by the Hachijo exit; bring the driving licence and an international driving permit.' } },
+        ] },
+      { type: 'transport', title: 'Airport train to Kansai', provider: 'Sample Rail', reference: 'SAMPLE8',
+        notes: 'Reserved seats; the train leaves from platform 11.',
+        segments: [
+          { kind: 'transport',
+            start: { day: 10, time: '07:45', tz: 'Asia/Tokyo', place: { name: 'Shin-Osaka Station', lat: 34.7334, lng: 135.5001 } },
+            end:   { day: 10, time: '08:40', tz: 'Asia/Tokyo', place: { name: 'Kansai International (KIX)', lat: 34.4320, lng: 135.2304 } } },
+        ] },
     ],
   },
 ];

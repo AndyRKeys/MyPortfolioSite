@@ -473,7 +473,7 @@ A trip in the admin Trips area (#731, migration `011`). Admin only: never in `/a
 | `start_date` / `end_date` | `DATE NOT NULL` | CHECK `end_date >= start_date` (a one-day trip has both the same) |
 | `note` | `TEXT` | |
 | `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
-| `is_sample` | `BOOLEAN NOT NULL DEFAULT false` | Dev sample data (#616, migration `012`); a sample trip's bookings go with it (`ON DELETE CASCADE`), so bookings have no flag |
+| `is_sample` | `BOOLEAN NOT NULL DEFAULT false` | Dev sample data (#616, migration `012`); a sample trip's bookings, and their segments, go with it (`ON DELETE CASCADE`), so bookings and segments have no flag |
 
 ---
 
