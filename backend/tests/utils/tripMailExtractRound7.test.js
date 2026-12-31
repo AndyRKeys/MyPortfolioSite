@@ -164,9 +164,23 @@ describe('the provider from the forwarded header (C7)', () => {
   });
 
   it('a stay whose provider is its own hotel takes the sender\'s name', async () => {
-    const text = 'From: Example Stays Group <hello@example.com>\nYour stay';
+    const text = 'From: Example Hotels Group <hello@example.com>\nYour stay';
     const { booking } = await extractBooking({ subject: 'Fwd: stay', text }, { ollama: model({ ...STAY, provider: 'example lodge' }) });
-    expect(booking.provider).toBe('Example Stays Group');
+    expect(booking.provider).toBe('Example Hotels Group');
+  });
+
+  it('a sender that looks like a person is never the provider (batch review)', async () => {
+    const text = 'From: Sam Example <sam@example.com>\nYour stay';
+    const { booking } = await extractBooking({ subject: 'Fwd: stay', text }, { ollama: model({ ...STAY, provider: 'Example Lodge' }) });
+    expect(booking.provider).toBe('Example Lodge');
+    const none = await extractBooking({ subject: 'Fwd: odd', text: 'From: Sam Example <sam@example.com>\nBooking reference: AB12345' }, { ollama: async () => 'x' });
+    expect(none.booking).not.toHaveProperty('provider');
+  });
+
+  it('in a forward chain the innermost (last) From wins', async () => {
+    const text = 'From: Sam Example <sam@example.com>\nSent: today\n---\nFrom: Booking.com <noreply@example.com>\nYour stay';
+    const { booking } = await extractBooking({ subject: 'Fwd: stay', text }, { ollama: model({ ...STAY, provider: 'Example Lodge' }) });
+    expect(booking.provider).toBe('Booking.com');
   });
 
   it('a stay with its own provider keeps it', async () => {
@@ -428,12 +442,12 @@ describe('the tour fallback (C9)', () => {
     expect(method).toBe('template:tour');
     valid(booking);
     expect(booking).toMatchObject({
-      type: 'activity', title: 'Activity · Example Adventures · Mekong Explorer', provider: 'Example Adventures', reference: 'EA123456',
+      type: 'activity', title: 'Activity · Example Adventure Tours · Mekong Explorer', provider: 'Example Adventure Tours', reference: 'EA123456',
       start_local: '2027-01-30T09:00', start_tz: 'Asia/Vientiane', end_local: '2027-02-11T18:00', end_tz: 'Asia/Vientiane',
     });
     expect(flags).toEqual([{ field: 'start_local', reason: 'time-assumed' }, { field: 'end_local', reason: 'time-assumed' }]);
     expect(marker).toMatch(/method=template:tour type=activity ref=email zones=city,city assumed=start,end/);
-    expect(allLogs()).not.toMatch(/Mekong|Luang|EA123456|Example Adventures/);
+    expect(allLogs()).not.toMatch(/Mekong|Luang|EA123456|Example Adventure Tours/);
   });
 
   it('"Trip Date: Jan 15 - 27, 2027" and a country only: the country\'s zone, flagged', async () => {

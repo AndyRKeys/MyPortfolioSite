@@ -23,6 +23,8 @@
  * never the value.
  */
 
+import { isBookingSite } from './tripMailTitle.js';
+
 const NAME_MAX = 80;
 
 // ── The forwarded sender
@@ -31,12 +33,37 @@ const ADDRESS = String.raw`[ \t]*(?:mailto:)?[^\s@<>[\]()]+@[^\s<>[\]()]+[ \t]*`
 const FROM_RE = new RegExp(String.raw`^[ \t>]*From:[ \t]*"?([^"\n<[@]{1,${NAME_MAX}}?)"?[ \t]*[<[(]${ADDRESS}[>\])]`, 'm');
 const WROTE_RE = new RegExp(String.raw`\bOn [^\n]{0,160}?,[ \t]*"?([^",\n<[@]{1,${NAME_MAX}}?)"?[ \t]*[<[]${ADDRESS}[>\]][ \t]*\n?[ \t]*wrote:`);
 
-/** The forwarded block's sender display name, or null when none is printed with an address. */
+const FROM_ALL_RE = new RegExp(FROM_RE.source, 'gm');
+const WROTE_ALL_RE = new RegExp(WROTE_RE.source, 'g');
+const SENDER_TEXT_MAX = 20_000;
+
+/**
+ * The forwarded block's sender display name, or null when none is printed
+ * with an address. In a forward chain the innermost (last) one wins: the
+ * original sender, not a person who forwarded it on.
+ */
 export function forwardedSender(text) {
   if (typeof text !== 'string' || !text) return null;
-  const found = [FROM_RE.exec(text), WROTE_RE.exec(text)].filter(Boolean).sort((a, b) => a.index - b.index)[0];
+  const t = text.slice(0, SENDER_TEXT_MAX);
+  const found = [...t.matchAll(FROM_ALL_RE), ...t.matchAll(WROTE_ALL_RE)].sort((a, b) => b.index - a.index)[0];
   const name = found?.[1].replace(/\s+/g, ' ').trim();
   return name || null;
+}
+
+// Words in a company's name, never a person's
+const BRAND_WORDS = /\b(?:airways|airlines?|air|travel|tours?|hotels?|booking|resorts?|hostels?|rail|ferries|holidays|cruises|adventures)\b/i;
+
+/**
+ * The sender's name when it can be a provider, else null: a known booking
+ * site, a name with a brand word (Airways, Air, Travel, Tours, Hotel(s),
+ * Booking, Resort, Hostel, Rail, Ferries, Holidays…) or a single word
+ * (Aurigny, Jet2.com). Never two or more plain words, which may be a person.
+ */
+export function senderAsProvider(name) {
+  if (typeof name !== 'string' || !name.trim()) return null;
+  const n = name.trim();
+  if (isBookingSite(n) || BRAND_WORDS.test(n) || !/\s/.test(n)) return n;
+  return null;
 }
 
 // ── The booking reference

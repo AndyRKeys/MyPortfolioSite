@@ -1,9 +1,9 @@
 ---------- Forwarded message ---------
-From: Example Adventures <hello@example.com>
+From: Example Adventure Tours <hello@example.com>
 Subject: Your adventure is booked
 
 Hi Sam,
-Thanks for booking with Example Adventures.
+Thanks for booking with Example Adventure Tours.
 Booking number: EA123456
 Trip: Mekong Explorer
 Dates: 30 Jan 2027 - 11 Feb 2027

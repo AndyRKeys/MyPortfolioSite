@@ -4,7 +4,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
-  forwardedSender, emailReference, airlineCodeFor, emailFlightNumber, isFlightNumber, cleanFare,
+  forwardedSender, senderAsProvider, emailReference, airlineCodeFor, emailFlightNumber, isFlightNumber, cleanFare,
 } from '../../utils/tripMailFields.js';
 
 describe('forwardedSender', () => {
@@ -28,8 +28,9 @@ describe('forwardedSender', () => {
     expect(forwardedSender(text)).toBeNull();
   });
 
-  it('the first forwarded From wins', () => {
-    expect(forwardedSender('From: First Co <a@example.com>\n\nFrom: Second Co <b@example.com>')).toBe('First Co');
+  it('the innermost (last) forwarded From wins', () => {
+    expect(forwardedSender('From: First Co <a@example.com>\n\nFrom: Second Co <b@example.com>')).toBe('Second Co');
+    expect(forwardedSender('From: Sam Example <a@example.com>\nOn Mon, 1 Mar 2027, Example Air <x@example.com> wrote:')).toBe('Example Air');
   });
 });
 
@@ -172,5 +173,16 @@ describe('emailFlightNumber: postcodes, prices and look-alikes (batch review)', 
     expect(emailFlightNumber('Example Air JQ 501', 'Example Air')).toBe('JQ 501');
     expect(emailFlightNumber('Example Air, flight JQ 501', 'Example Air')).toBeNull();
     expect(emailFlightNumber('Example Air flight 3K501', 'Example Air')).toBeNull();
+  });
+});
+
+describe('senderAsProvider (batch review)', () => {
+  it.each(['Booking.com', 'Aurigny', 'Jet2.com', 'Example Air', 'Example Airways', 'Example Airlines', 'Example Travel', 'Example Tours',
+    'Example Hotel', 'Example Hotels Group', 'Example Resort', 'Example Hostel', 'Example Rail', 'Example Ferries', 'Example Holidays',
+    'Expedia', 'Example Booking Team'])('%s is a brand', (name) => {
+    expect(senderAsProvider(name)).toBe(name);
+  });
+  it.each(['Sam Example', 'Jo Smith', 'Mary Ann Example', '', null])('%s is not', (name) => {
+    expect(senderAsProvider(name)).toBeNull();
   });
 });

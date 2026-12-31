@@ -44,7 +44,7 @@ import {
 import { emailAirportCodes } from './tripMailAirports.js';
 import { parseHumanDate } from './tripMailDates.js';
 import { titleFromFields, TITLE_MAX, isBookingSite } from './tripMailTitle.js';
-import { forwardedSender, emailReference, emailFlightNumber, isFlightNumber, cleanFare, airlineCodeFor } from './tripMailFields.js';
+import { forwardedSender, emailReference, emailFlightNumber, isFlightNumber, cleanFare, airlineCodeFor, senderAsProvider } from './tripMailFields.js';
 import { isAurigny, aurignyLegs, isBookingCom, bookingComStay, tourActivity } from './tripMailTemplates.js';
 import { CreateBookingSchema, REVIEW_FLAGS_MAX, flagFitsType } from '../middleware/validate.js';
 
@@ -801,8 +801,10 @@ function fixFlightNumber(b, text) {
 }
 
 // The provider: a booking site on the forwarded From line, else the sender's
-// name when the model gave a stay's own hotel as its provider
-function fixProvider(b, sender) {
+// name (when it isn't a person's: senderAsProvider) when the model gave a
+// stay's own hotel as its provider
+function fixProvider(b, rawSender) {
+  const sender = senderAsProvider(rawSender);
   if (!sender) return;
   if (isBookingSite(sender)) { b.provider = clip(sender, 200); return; }
   const same = (x) => typeof x === 'string' && typeof b.provider === 'string'
@@ -1276,6 +1278,7 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
   // the templates read what the model would (the first MAX_EMAIL_CHARS)
   const seen = emailText.slice(0, MAX_EMAIL_CHARS);
   const sender = forwardedSender(seen);
+  const senderProvider = senderAsProvider(sender);
   let marker;
   let none;
 
@@ -1342,7 +1345,7 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
     const reason = result.fields ? `${result.reason} fields=${result.fields}` : result.reason;
     none = { reason, tail: repairNote(result), level: 'info' };
   }
-  const tour = fromTour(subject, seen, sender);
+  const tour = fromTour(subject, seen, senderProvider);
   if (tour) {
     marker = `${LOG} method=template:tour type=activity ref=${tour.ref} zones=${tour.zone},${tour.zone} assumed=start,end model=${none.reason.split(' ')[0]}`;
     logger.info(marker);
@@ -1351,7 +1354,7 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
   // The plain draft still carries the reference and the sender the email prints (round 7)
   const booking = noneBooking(subject, receivedAt);
   const ref = fixReference(booking, `${subject ?? ''}\n${emailText.slice(0, MAX_EMAIL_CHARS)}`);
-  if (sender) booking.provider = clip(sender, 200);
+  if (senderProvider) booking.provider = clip(senderProvider, 200);
   marker = `${LOG} method=none reason=${none.reason} ref=${ref}${none.tail}`;
   logger[none.level](marker);
   return { method: 'none', booking, count: 1, flags: noneFlags(booking), marker };
