@@ -197,3 +197,38 @@ describe('redactText: speed (bounded quantifiers)', () => {
     expect(timed(big)).toBeLessThan(1000);
   });
 });
+
+// ── "name at domain.tld" (only the @ written as a word; found in real forwarded To: names)
+
+describe('redactText: "local at domain.tld"', () => {
+  it.each([
+    ['in a forwarded To: display name', 'To: Sam - sam.sample at example.com <sam.sample@example.com>', 'To: Sam - [email] [email]'],
+    ['upper-case AT', 'SAM.SAMPLE AT EXAMPLE.CO.UK', '[email]'],
+    ['a digit in the local part', 'sam2 at example.org', '[email]'],
+    ['an underscore', 'sam_sample at mail.example.net', '[email]'],
+    ['a hyphen', 'sam-sample at example.io', '[email]'],
+    ['(at) with a real dot', 'sam.sample (at) example.com', '[email]'],
+    ['[at] with a real dot', 'sam.sample [at] example.com', '[email]'],
+  ])('%s', (_name, input, expected) => {
+    expect(redactText(input)).toBe(expected);
+  });
+
+  it.each([
+    ['meet at a gate', 'meet at gate 5'],
+    ['a time', 'arrive at 10.30'],
+    ['no local part before at', 'Booked at Booking.com'],
+    ['a plain word before at', 'stay at Hotel.com'],
+    ['a terminal', 'check in at T2.'],
+    ['a word then a dotted brand', 'Breakfast at Example.com included'],
+    ['a number before at', 'Room 12 at Hotel.com'],
+    ['a letters-only local part (the chosen boundary: kept, like prose)', 'sam at example.com'],
+  ])('keeps %s', (_name, input) => {
+    expect(redactText(input)).toBe(input);
+  });
+
+  it('stays fast on 100k of "a.b at "', () => {
+    const t = performance.now();
+    redactText('a.b at '.repeat(15_000));
+    expect(performance.now() - t).toBeLessThan(1000);
+  });
+});

@@ -447,8 +447,10 @@ npx vitest run tests/utils/tripMailExtract.test.js      # expect: 190 passed
 # postcodes, references, an 8-digit confirmation and masked cards kept; a long mixed email.
 # Review fixes: %40, &#64;, full-width @ (also in URL paths), "at ... dot" words, schemeless URLs,
 # 00-led and (212)-style numbers masked; a dotted Booking.com number, Luhn-failing e-tickets kept;
-# lower-case IBANs; 100k-character hostile runs and a 350k mixed text each under 1 s
-npx vitest run tests/utils/redactText.test.js           # expect: 91 passed
+# lower-case IBANs; 100k-character hostile runs and a 350k mixed text each under 1 s.
+# "sam.sample at example.com" (the @ as a word) masked; "meet at gate 5", "arrive at 10.30",
+# "at Booking.com", "stay at Hotel.com", "check in at T2." and a plain "sam at example.com" kept
+npx vitest run tests/utils/redactText.test.js           # expect: 107 passed
 # fetchMessage (round 6): one GET of /me/messages filtered by internetMessageId (quotes doubled),
 # the job's fields, Mail.Read; not found, Graph and token refusals as MailCheckError
 npx vitest run tests/utils/tripMailGraph.test.js        # expect: 5 passed

@@ -6,7 +6,8 @@
  * Replaced:
  *   - email addresses → [email]: plain, <in brackets>, mailto:, with @ written
  *     as %40, &#64;, &commat; or a full-width ＠, "name [at] domain [dot] com"
- *     and "name at domain dot com" (both words needed)
+ *     and "name at domain dot com" (both words needed); "sam.sample at example.com"
+ *     (the @ as a word) when the local part holds a dot, digit, _, + or -
  *   - phone numbers → [phone]: a leading + or 00 (international), a leading 0
  *     then 9 or more digits, a bracketed 2-5 digit area code then a phone
  *     layout, or a space- or dash-separated phone layout (202-555-0143).
@@ -52,6 +53,14 @@ const WORD_RE = new RegExp(
   `(?<![${LOCAL_CH}])[A-Za-z0-9._%+-]{0,63}[A-Za-z][ \\t]{1,3}at[ \\t]{1,3}[A-Za-z][A-Za-z0-9-]{0,62}`
   + `(?:[ \\t]{1,3}dot[ \\t]{1,3}[A-Za-z][A-Za-z0-9-]{0,62}){1,5}${END}`, 'gi');
 
+// "sam.sample at example.com": only the @ as a word, the domain's dots real.
+// To keep prose like "stay at Hotel.com" or "check in at T2." the local part
+// must hold a letter and a dot, digit, underscore, plus or hyphen (a plain
+// "sam at example.com" is therefore kept), and the last label is 2-24 letters
+const AT_WORD_RE = new RegExp(
+  `(?<![${LOCAL_CH}])(?=[${LOCAL_CH}]{0,63}[._+\\d-])(?=[${LOCAL_CH}]{0,63}[A-Za-z])[${LOCAL_CH}]{1,64}`
+  + `[ \\t]{1,3}at[ \\t]{1,3}${LABEL}(?:\\.${LABEL}){0,9}\\.[A-Za-z]{2,24}${END}`, 'gi');
+
 function redactEmails(s) {
   return s
     .replace(MAILTO_RE, '[email]')
@@ -59,7 +68,8 @@ function redactEmails(s) {
     .replace(EMAIL_RE, '[email]')
     .replace(SPACED_EMAIL_RE, '[email]')
     .replace(BRACKETED_RE, '[email]')
-    .replace(WORD_RE, '[email]');
+    .replace(WORD_RE, '[email]')
+    .replace(AT_WORD_RE, '[email]');
 }
 
 // ── URLs
