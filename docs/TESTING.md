@@ -467,7 +467,7 @@ npx vitest run tests/scripts/trip-mail-view.test.js     # expect: 22 passed
 # Review probes: upper-case cities after an arrow (ABU DHABI), SURNAME/GIVEN names, "to"/"from" in
 # prose, To: JOE BLOGGS, clock and currency words, Kos (KGS); 200,000-character inputs under 0.4 s.
 # Round 5: a clock word after a time ("18:40 IST", "6:00 pm EST") is never a code; Istanbul (IST) is
-npx vitest run tests/utils/tripMailAirports.test.js     # expect: 94 passed
+npx vitest run tests/utils/tripMailAirports.test.js     # expect: 102 passed
 # Human-style dates: each style, 2- and 4-digit years, 12 am/pm, day-first numeric dates, the year
 # from the received date across a year end (this year or next only; 29 Feb), never moved: a weekday
 # mismatch, an inferred date 330+ days out or a printed date before receipt sets dateCheck; nonsense refused
@@ -481,6 +481,26 @@ npx vitest run tests/utils/tripMailLink.test.js         # expect: 17 passed
 # round 6: the per-email limit is the model timeout + 30 s (90 s by default) and the first line says it;
 # a model that can't think still passes, with a "model can't think, retried without" note
 npx vitest run tests/scripts/trip-model-smoke.test.js   # expect: 15 passed
+# Round 7 (deterministic reading): the Aurigny template (one-way, return counted 2 with every leg
+# handed back, terminal letter after the origin only, next-day arrival, Paris CDG, 2-digit years,
+# impossible dates, an unknown name or missing time line or one bad leg falling back to the model with
+# template=aurigny-miss); the Booking.com stay template (windows first/last, 12-hour times, no window
+# → assumed, the printed [+HH] offset flagged zone-offset, the model filling the rest and never
+# overriding, a failed model kept, Booking.com named only when the email does); the tour fallback
+# (three date-range styles, Destination city/country/none); flight numbers from the email (missing,
+# digits only, SMART to the fare), fare clean-up, the provider from the forwarded From line, references
+# from the email (also on method=none drafts); short airport names (code-from-city, codes=name);
+# alpha-3 countries, Guernsey as a city, Luang Prabang; logs carry markers only
+npx vitest run tests/utils/tripMailExtractRound7.test.js   # expect: 61 passed
+# The in-code field readers: forwarded sender (From line, Proton's "wrote:"), references (never a PIN,
+# receipt or card), airline names to codes, flight-number shape, printed flight numbers, fare clean-up
+npx vitest run tests/utils/tripMailFields.test.js         # expect: 88 passed
+# Codes in columns ('LHR AUH' alone on a line; time line then code line, twice, per block), a bracket
+# straight after a word, and round 7's currencies (LAK, KHR, MMK…) never codes
+npx vitest run tests/utils/tripMailAirportsRound7.test.js # expect: 18 passed
+# ISO alpha-3 countries (upper case only), Guernsey/Jersey/Isle of Man as cities, Luang Prabang's
+# spellings, short airport names (Heathrow, Changi…) and the ones an email prints
+npx vitest run tests/utils/airportsRound7.test.js         # expect: 47 passed
 # The airport table: AUH/DXB Asia/Dubai, LHR, JFK, NRT, SIN; bad codes null; every entry's zone valid;
 # a missing or broken file gives an empty table with one warning; airport names and cities to codes
 # (exact names only, never a guess between a city's airports)
