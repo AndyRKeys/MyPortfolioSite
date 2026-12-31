@@ -350,6 +350,15 @@ describe('UpdateBookingSchema', () => {
     const r = UpdateBookingSchema.safeParse({ segments: [segment({ id: SEG_ID }), segment({ id: SEG_ID })] });
     expect(r.success).toBe(false);
     expect(r.error.issues[0].path).toEqual(['segments', 1, 'id']);
+    // the same id in another case is the same segment
+    expect(UpdateBookingSchema.safeParse({ segments: [segment({ id: SEG_ID }), segment({ id: SEG_ID.toUpperCase() })] }).success).toBe(false);
+  });
+
+  it('lower-cases segment ids, in the list and in clear_flags, as PostgreSQL prints them', () => {
+    const r = UpdateBookingSchema.parse({ segments: [segment({ id: SEG_ID.toUpperCase() })],
+      clear_flags: [`${SEG_ID.toUpperCase()}:start_tz`, 'title', '*'] });
+    expect(r.segments[0].id).toBe(SEG_ID.toLowerCase());
+    expect(r.clear_flags).toEqual([`${SEG_ID.toLowerCase()}:start_tz`, 'title', '*']);
   });
 
   it('checks each sent segment, with its segments.<i> path', () => {

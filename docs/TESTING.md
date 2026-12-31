@@ -359,7 +359,9 @@ Trips are admin only, so every check is about the owner's data staying private (
 ```bash
 # Inside the backend container, with DEPLOY_ENV=dev as on the dev server
 # Trip and booking bodies: types, local times, IANA zones, places, per-type details, unknown keys refused
-npx vitest run tests/utils/tripSchemas.test.js          # expect: 43 passed
+npx vitest run tests/utils/tripSchemas.test.js          # expect: 76 passed
+# Segment helpers (#768): the nights a stay covers, a booking's day number, segment titles for pushes
+npx vitest run tests/utils/tripSegments.test.js         # expect: 11 passed
 # Local wall-clock time plus zone: formatting, the zone label when it differs from the current zone, bad input
 npx vitest run tests/utils/tripTime.test.js             # expect: 36 passed
 # /api/trips (mocked DB): limiter before auth, 401 without a login, no-store reads, bad ids 400,
@@ -369,12 +371,14 @@ npx vitest run tests/routes/trips.test.js               # expect: 49 passed
 npx vitest run tests/utils/tripZone.test.js             # expect: 6 passed
 # Trip push messages: title, local time and place only (never reference, address or notes), tap URLs
 npx vitest run tests/utils/tripReminders.test.js        # expect: 14 passed
-# Real PostgreSQL: trips and bookings end to end, cascade delete, drafts, migrations 011, 013, 014;
-# review flags: stored only for email drafts (unknown reasons refused), in every read ([] when none),
-# a PATCH clears the changed fields' flags only, clear_flags (one field or *, never empty), accept
-# clears all, a client can't add flags, a detail flag the type has no box for is never stored and a
-# new type drops it
-npx vitest run --config vitest.db.config.js tests/db/trips.db.test.js            # expect: 34 passed
+# Real PostgreSQL: trips, cascade delete, drafts, accept, migrations 011, 013, 014; bookings with
+# segments (#768): read back in position order with untimed sides at local 00:00, bookings in
+# real-time order, the end check (a timed end by instant, a date-only end by local day), the
+# segment-list replace (reorder, update by id, delete, insert; a foreign id refused with nothing
+# changed), Shift dates across DST and onto 29 February, matchTrip on the first segment's date;
+# review flags per booking and per segment: stored only for email drafts (unknown reasons refused),
+# a changed field or clear_flags clears its flags only, a detail flag the kind has no box for dropped
+npx vitest run --config vitest.db.config.js tests/db/trips.db.test.js            # expect: 36 passed
 # Real PostgreSQL: which zone wins (booking started, ended, first booking, default; drafts never count)
 npx vitest run --config vitest.db.config.js tests/db/tripZone.db.test.js         # expect: 15 passed
 # Real PostgreSQL: booking and check-in reminders exactly once, lead times, switches, a missed tick

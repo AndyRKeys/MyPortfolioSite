@@ -11,14 +11,23 @@
  * - notification_sends.kind widened with the five trip kinds, both on a
  *   database built from schema.sql and on one upgraded from migration 010.
  * - The local-time-plus-zone to UTC conversion the reminder code relies on.
- * - The /trips API (Task 3): booking order by real time, matchTrip, trip
- *   order, deleting a trip with its bookings, accepting a draft, unfiling.
+ * - The /trips API (Task 3): trip order, deleting a trip with its bookings,
+ *   accepting a draft, PATCH on a trip.
+ * - Trip segments (#768, migration 016): the queries in utils/trips.js read
+ *   and write bookings with their segments (insert, read back in order, the
+ *   real-time end check, the segment-list replace, Shift dates, matchTrip on
+ *   the first segment, review flags per booking and per segment).
  */
 import { describe, it, expect, beforeEach, beforeAll, afterAll } from 'vitest';
 import { readFile, readdir } from 'fs/promises';
 import pg from 'pg';
 import { api, pool, resetWorkspace, auditRows } from './helpers.js';
-import { matchTrip, listTrips, insertBooking } from '../../utils/trips.js';
+import { withTransaction } from '../../db/transaction.js';
+import { CreateBookingSchema } from '../../middleware/validate.js';
+import {
+  matchTrip, listTrips, insertBooking, getTrip, getBooking, listDrafts, lockBooking, updateBooking,
+  replaceSegments, shiftBooking, flagsAfterEdit, segmentFlagsAfterEdit,
+} from '../../utils/trips.js';
 
 const sqlFile = (path) => readFile(new URL(`../../db/${path}`, import.meta.url), 'utf8');
 const TRIP_KINDS = ['trip-booking', 'trip-checkin', 'trip-upcoming', 'trip-mail', 'trip-summary'];
@@ -30,12 +39,18 @@ async function addTrip(name = 'Lisbon', start = '2027-05-01', end = '2027-05-07'
   return rows[0].id;
 }
 
-async function addBooking({ tripId = null, type = 'flight', status = 'confirmed', source = 'manual', messageId = null,
-  startLocal = '2027-05-01 09:30', startTz = 'Europe/London', endLocal = null, endTz = null } = {}) {
+// A booking row and one segment, straight into the tables
+async function addBooking({ tripId = null, type = 'flight', kind = type === 'tour' ? 'stay' : type, status = 'confirmed',
+  source = 'manual', messageId = null, startDate = '2027-05-01', startTime = '09:30', startTz = 'Europe/London',
+  endDate = null, endTime = null, endTz = null } = {}) {
   const { rows } = await pool.query(
-    `INSERT INTO trip_bookings (trip_id, type, status, title, start_local, start_tz, end_local, end_tz, source, source_message_id)
-     VALUES ($1, $2, $3, 'Booking', $4, $5, $6, $7, $8, $9) RETURNING id`,
-    [tripId, type, status, startLocal, startTz, endLocal, endTz, source, messageId]);
+    `INSERT INTO trip_bookings (trip_id, type, status, title, source, source_message_id)
+     VALUES ($1, $2, $3, 'Booking', $4, $5) RETURNING id`,
+    [tripId, type, status, source, messageId]);
+  await pool.query(
+    `INSERT INTO trip_segments (booking_id, position, kind, start_date, start_time, start_tz, end_date, end_time, end_tz)
+     VALUES ($1, 0, $2, $3, $4, $5, $6, $7, $8)`,
+    [rows[0].id, kind, startDate, startTime, startTz, endDate, endTime, endTz]);
   return rows[0].id;
 }
 
@@ -83,26 +98,30 @@ describe('trip tables', () => {
     await expect(addBooking({ type: 'boat' })).rejects.toMatchObject({ code: '23514' });
     await expect(addBooking({ status: 'pending' })).rejects.toMatchObject({ code: '23514' });
     await expect(addBooking({ source: 'fax' })).rejects.toMatchObject({ code: '23514' });
-    for (const type of ['flight', 'transport', 'stay', 'car', 'activity', 'other']) {
+    await expect(addBooking({ kind: 'tour' })).rejects.toMatchObject({ code: '23514' });
+    for (const type of ['flight', 'transport', 'stay', 'car', 'activity', 'tour', 'other']) {
       await expect(addBooking({ type })).resolves.toBeTruthy();
     }
     await expect(addBooking({ status: 'draft', source: 'email' })).resolves.toBeTruthy();
   });
 
-  it('defaults status to confirmed, source to manual and details to {}', async () => {
+  it('defaults status to confirmed, source to manual and a segment\'s details to {}', async () => {
     const id = await addBooking();
     await pool.query(`UPDATE trip_bookings SET status = DEFAULT, source = DEFAULT WHERE id = $1`, [id]);
-    const { rows } = await pool.query('SELECT status, source, details FROM trip_bookings WHERE id = $1', [id]);
+    const { rows } = await pool.query(
+      'SELECT b.status, b.source, s.details FROM trip_bookings b JOIN trip_segments s ON s.booking_id = b.id WHERE b.id = $1', [id]);
     expect(rows[0]).toEqual({ status: 'confirmed', source: 'manual', details: {} });
   });
 
-  it('needs an end zone exactly when there is an end time', async () => {
-    await expect(addBooking({ endLocal: '2027-05-01 12:00' })).rejects.toMatchObject({ code: '23514' });
+  it('needs an end zone exactly when there is an end date, and an end date for an end time', async () => {
+    await expect(addBooking({ endDate: '2027-05-01' })).rejects.toMatchObject({ code: '23514' });
     await expect(addBooking({ endTz: 'Europe/Lisbon' })).rejects.toMatchObject({ code: '23514' });
-    await expect(addBooking({ endLocal: '2027-05-01 12:00', endTz: 'Europe/Lisbon' })).resolves.toBeTruthy();
+    await expect(addBooking({ endTime: '12:00', endTz: 'Europe/Lisbon' })).rejects.toMatchObject({ code: '23514' });
+    await expect(addBooking({ endDate: '2027-05-01', endTz: 'Europe/Lisbon' })).resolves.toBeTruthy();
+    await expect(addBooking({ endDate: '2027-05-01', endTime: '12:00', endTz: 'Europe/Lisbon' })).resolves.toBeTruthy();
   });
 
-  it('deletes a trip\'s bookings with the trip', async () => {
+  it('deletes a trip\'s bookings, and their segments, with the trip', async () => {
     const tripId = await addTrip();
     await addBooking({ tripId });
     await addBooking({ tripId });
@@ -110,6 +129,7 @@ describe('trip tables', () => {
     await pool.query('DELETE FROM trips WHERE id = $1', [tripId]);
     const { rows } = await pool.query('SELECT id FROM trip_bookings');
     expect(rows.map((r) => r.id)).toEqual([unfiled]);
+    expect((await pool.query('SELECT booking_id FROM trip_segments')).rows).toEqual([{ booking_id: unfiled }]);
   });
 
   it('keeps the mail log row but clears booking_id when its booking is deleted', async () => {
@@ -153,12 +173,13 @@ describe('trip tables', () => {
     expect(await kindChecks(pool)).toEqual(['notification_sends_kind_check']);
   });
 
-  it('turns local time plus zone into UTC with AT TIME ZONE (BST and GMT)', async () => {
-    await addBooking({ startLocal: '2027-07-01 12:00', startTz: 'Europe/London' });
-    await addBooking({ startLocal: '2027-01-15 12:00', startTz: 'Europe/London' });
-    const { rows } = await pool.query(
-      'SELECT (start_local AT TIME ZONE start_tz) AS at FROM trip_bookings ORDER BY start_local');
-    expect(rows.map((r) => r.at.toISOString())).toEqual(['2027-01-15T12:00:00.000Z', '2027-07-01T11:00:00.000Z']);
+  it('turns local time plus zone into UTC in trip_segment_times (BST and GMT; date-only at local 00:00)', async () => {
+    await addBooking({ startDate: '2027-07-01', startTime: '12:00', startTz: 'Europe/London' });
+    await addBooking({ startDate: '2027-01-15', startTime: '12:00', startTz: 'Europe/London' });
+    await addBooking({ startDate: '2027-07-02', startTime: null, startTz: 'Europe/London' });
+    const { rows } = await pool.query('SELECT start_at, start_timed FROM trip_segment_times ORDER BY start_at');
+    expect(rows.map((r) => [r.start_at.toISOString(), r.start_timed])).toEqual([
+      ['2027-01-15T12:00:00.000Z', true], ['2027-07-01T11:00:00.000Z', true], ['2027-07-01T23:00:00.000Z', false]]);
   });
 });
 
@@ -261,9 +282,10 @@ describe('migration 013 on a database at migration 012', () => {
     expect((await upgradePool.query('SELECT outcome, booking_id FROM trip_mail_log')).rows).toEqual([{ outcome: 'imported', booking_id: b.id }]);
 
     await upgradePool.query(`UPDATE trip_mail_log SET outcome = 'requeued', booking_id = NULL`);
+    // schema.sql carries migration 016 too: the booking's times are on its segment now
     await upgradePool.query(
-      `INSERT INTO trip_bookings (type, status, title, start_local, start_tz, source, source_message_id)
-       VALUES ('flight', 'draft', 'Again', '2027-05-01 09:30', 'Europe/London', 'email', '<held@mail.test>')`);
+      `INSERT INTO trip_bookings (type, status, title, source, source_message_id)
+       VALUES ('flight', 'draft', 'Again', 'email', '<held@mail.test>')`);
     await expect(upgradePool.query(`UPDATE trip_mail_log SET outcome = 'bounced'`)).rejects.toMatchObject({ code: '23514' });
     expect((await upgradePool.query('SELECT count(*)::int AS n FROM trip_bookings')).rows[0].n).toBe(2);
   });
@@ -319,7 +341,7 @@ describe('migration 014 on a database at migration 013', () => {
   });
 });
 
-// ── The /trips API
+// ── The /trips API (trip routes; the booking routes' cases are #768 Task 4's)
 describe('/trips API', () => {
   beforeEach(async () => {
     await resetWorkspace();
@@ -327,82 +349,15 @@ describe('/trips API', () => {
   });
 
   const createTrip = async (body) => (await api('post', '/trips').send(body).expect(201)).body;
-  const createBooking = async (tripId, body) => {
-    const res = await api('post', `/trips/${tripId}/bookings`).send(body);
-    if (res.status !== 201) throw new Error(`create failed: ${res.status} ${JSON.stringify(res.body)}`);
-    return res.body;
-  };
   const NYC = { name: 'New York', start_date: '2027-06-01', end_date: '2027-06-10' };
 
-  it('creates a trip and a booking, mapping places to columns and keeping local times as text', async () => {
+  it('creates a trip', async () => {
     const trip = await createTrip({ ...NYC, note: 'first visit' });
     expect(trip).toMatchObject({ ...NYC, note: 'first visit', booking_count: 0, draft_count: 0 });
-    const b = await createBooking(trip.id, {
-      type: 'flight', title: 'LHR to JFK', start_local: '2027-06-01T22:00', start_tz: 'Europe/London',
-      end_local: '2027-06-02T01:10', end_tz: 'America/New_York',
-      start_place: { name: 'Heathrow', address: 'Hounslow', lat: 51.47, lng: -0.45 },
-      details: { flight_number: 'BA117', colour: 'red' },
-    });
-    expect(b).toMatchObject({
-      trip_id: trip.id, status: 'confirmed', source: 'manual', start_local: '2027-06-01T22:00', end_local: '2027-06-02T01:10',
-      start_place_name: 'Heathrow', start_address: 'Hounslow', start_lat: 51.47, start_lng: -0.45, end_place_name: null,
-      details: { flight_number: 'BA117' },
-    });
-    expect(new Date(b.start_utc).toISOString()).toBe('2027-06-01T21:00:00.000Z');
-    expect(new Date(b.end_utc).toISOString()).toBe('2027-06-02T05:10:00.000Z');
     expect(await auditRows()).toEqual([
       // actor: the test token has no user id, so audit.js records its sub (no title, reference or place)
       { action: 'trips.trip.create', entity_type: 'trip', entity_id: trip.id, detail: { actor: 'db-test' } },
-      { action: 'trips.booking.create', entity_type: 'trip_booking', entity_id: b.id, detail: { actor: 'db-test', type: 'flight' } },
     ]);
-  });
-
-  it('orders a trip\'s bookings by real time, across zones', async () => {
-    const trip = await createTrip(NYC);
-    await createBooking(trip.id, { type: 'other', title: 'London breakfast', start_local: '2027-06-02T08:00', start_tz: 'Europe/London' });
-    await createBooking(trip.id, {
-      type: 'flight', title: 'LHR to JFK', start_local: '2027-06-01T22:00', start_tz: 'Europe/London',
-      end_local: '2027-06-02T01:10', end_tz: 'America/New_York' });
-    await createBooking(trip.id, { type: 'other', title: 'Paris dinner', start_local: '2027-06-01T21:30', start_tz: 'Europe/Paris' });
-    const { body } = await api('get', `/trips/${trip.id}`).expect(200);
-    expect(body.trip).toMatchObject({ ...NYC, booking_count: 3 });
-    expect(body.bookings.map((b) => b.title)).toEqual(['Paris dinner', 'LHR to JFK', 'London breakfast']);
-  });
-
-  it('refuses a booking that ends before it starts in real time, and allows one that only looks backwards', async () => {
-    const trip = await createTrip(NYC);
-    // Lands at 01:10 New York, 06:10 London: after a 22:00 London start, though 01:10 < 22:00
-    await createBooking(trip.id, { type: 'flight', title: 'ok', start_local: '2027-06-01T22:00', start_tz: 'Europe/London',
-      end_local: '2027-06-02T01:10', end_tz: 'America/New_York' });
-    // 16:30 New York is 21:30 London: before a 22:00 London start
-    const res = await api('post', `/trips/${trip.id}/bookings`).send({ type: 'flight', title: 'bad',
-      start_local: '2027-06-01T22:00', start_tz: 'Europe/London', end_local: '2027-06-01T16:30', end_tz: 'America/New_York' });
-    expect(res.status).toBe(400);
-    const { rows } = await pool.query('SELECT count(*)::int AS n FROM trip_bookings');
-    expect(rows[0].n).toBe(1);
-  });
-
-  it('matchTrip picks the shorter of two overlapping trips and returns null outside both', async () => {
-    const long = await createTrip({ name: 'Summer', start_date: '2027-06-01', end_date: '2027-06-30' });
-    const short = await createTrip({ name: 'Weekend', start_date: '2027-06-12', end_date: '2027-06-14' });
-    expect(await matchTrip(pool, '2027-06-13T09:00', 'Europe/London')).toBe(short.id);
-    expect(await matchTrip(pool, '2027-06-14T23:30', 'Europe/London')).toBe(short.id);
-    expect(await matchTrip(pool, '2027-06-20T09:00', 'Europe/London')).toBe(long.id);
-    expect(await matchTrip(pool, '2027-07-01T09:00', 'Europe/London')).toBeNull();
-    expect(await matchTrip(pool, '2027-05-31T23:59', 'Europe/London')).toBeNull();
-  });
-
-  it('insertBooking files a draft with no trip, and refuses a confirmed booking with no trip', async () => {
-    const body = { type: 'other', title: 'x', start_local: '2027-06-02T10:00', start_tz: 'Europe/London' };
-    const client = await pool.connect();
-    try {
-      const id = await insertBooking(client, null, body, { status: 'draft', source: 'email', sourceMessageId: '<i1@mail.test>' });
-      expect((await pool.query('SELECT trip_id, status, source FROM trip_bookings WHERE id = $1', [id])).rows[0])
-        .toEqual({ trip_id: null, status: 'draft', source: 'email' });
-      await expect(insertBooking(client, null, body)).rejects.toMatchObject({ status: 400 });
-    } finally {
-      client.release();
-    }
   });
 
   it('lists current and upcoming trips first by start date, then past trips newest first', async () => {
@@ -415,20 +370,19 @@ describe('/trips API', () => {
       .toEqual(['Current', 'Ends today', 'Soon', 'Later', 'Recent', 'Old']);
   });
 
-  it('deleting a trip with 3 bookings returns bookings: 3 and removes them', async () => {
+  it('deleting a trip with 3 bookings returns bookings: 3 and removes them and their segments', async () => {
     const trip = await createTrip(NYC);
-    for (const title of ['a', 'b', 'c']) {
-      await createBooking(trip.id, { type: 'other', title, start_local: '2027-06-02T10:00', start_tz: 'Europe/London' });
-    }
+    for (let i = 0; i < 3; i++) await addBooking({ tripId: trip.id, type: 'other' });
     expect((await api('delete', `/trips/${trip.id}`).expect(200)).body).toEqual({ deleted: true, bookings: 3 });
     expect((await pool.query('SELECT count(*)::int AS n FROM trip_bookings')).rows[0].n).toBe(0);
+    expect((await pool.query('SELECT count(*)::int AS n FROM trip_segments')).rows[0].n).toBe(0);
     await api('get', `/trips/${trip.id}`).expect(404);
   });
 
   it('accepts a draft once, and lists drafts with their trip name', async () => {
     const trip = await createTrip(NYC);
     const draftId = await addBooking({ tripId: trip.id, type: 'stay', status: 'draft', source: 'email', messageId: '<d1@mail.test>' });
-    const unfiled = await addBooking({ status: 'draft', source: 'email', messageId: '<d2@mail.test>' });
+    const unfiled = await addBooking({ status: 'draft', source: 'email', messageId: '<d2@mail.test>', startDate: '2027-05-02' });
     const list = (await api('get', '/trips').expect(200)).body;
     expect(list.trips[0]).toMatchObject({ name: 'New York', booking_count: 0, draft_count: 1 });
     expect(list.drafts.map((d) => [d.id, d.trip_name])).toEqual([[draftId, 'New York'], [unfiled, null]]);
@@ -441,143 +395,318 @@ describe('/trips API', () => {
       .toEqual([{ action: 'trips.booking.accept', entity_type: 'trip_booking', entity_id: draftId, detail: { actor: 'db-test', type: 'stay' } }]);
   });
 
-  it('only a draft may be moved to no trip; a draft may be filed on a trip', async () => {
-    const trip = await createTrip(NYC);
-    const confirmed = await createBooking(trip.id, { type: 'other', title: 'x', start_local: '2027-06-02T10:00', start_tz: 'Europe/London' });
-    expect((await api('patch', `/trips/bookings/${confirmed.id}`).send({ trip_id: null })).status).toBe(400);
-    expect((await pool.query('SELECT trip_id FROM trip_bookings WHERE id = $1', [confirmed.id])).rows[0].trip_id).toBe(trip.id);
-
-    const draft = await addBooking({ tripId: trip.id, status: 'draft', source: 'email', messageId: '<d3@mail.test>' });
-    expect((await api('patch', `/trips/bookings/${draft}`).send({ trip_id: null }).expect(200)).body.trip_id).toBeNull();
-    expect((await api('patch', `/trips/bookings/${draft}`).send({ trip_id: trip.id }).expect(200)).body.trip_id).toBe(trip.id);
-    const missing = '99999999-9999-4999-8999-999999999999';
-    expect((await api('patch', `/trips/bookings/${draft}`).send({ trip_id: missing })).status).toBe(400);
-  });
-
-  it('PATCH re-parses details for the type: changing type drops keys the new type lacks', async () => {
-    const trip = await createTrip(NYC);
-    const b = await createBooking(trip.id, { type: 'flight', title: 'x', start_local: '2027-06-02T10:00', start_tz: 'Europe/London',
-      details: { flight_number: 'BA117', seat: '12A' } });
-    // details sent without type: only the stored type's keys are kept
-    const kept = (await api('patch', `/trips/bookings/${b.id}`).send({ details: { seat: '14C', room_type: 'double' } }).expect(200)).body;
-    expect(kept.details).toEqual({ seat: '14C' });
-    const stay = (await api('patch', `/trips/bookings/${b.id}`).send({ type: 'stay' }).expect(200)).body;
-    expect(stay).toMatchObject({ type: 'stay', details: {} });
-    // a partial update leaves other fields alone; a sent place replaces the whole place
-    const placed = (await api('patch', `/trips/bookings/${b.id}`).send({ start_place: { name: 'Hotel' } }).expect(200)).body;
-    expect(placed).toMatchObject({ title: 'x', start_local: '2027-06-02T10:00', start_place_name: 'Hotel', start_lat: null });
-  });
-
-  it('PATCH refuses an end before the start, using the stored start', async () => {
-    const trip = await createTrip(NYC);
-    const b = await createBooking(trip.id, { type: 'other', title: 'x', start_local: '2027-06-02T10:00', start_tz: 'Europe/London' });
-    const res = await api('patch', `/trips/bookings/${b.id}`).send({ end_local: '2027-06-02T09:00', end_tz: 'Europe/London' });
-    expect(res.status).toBe(400);
-    expect((await api('get', `/trips/${trip.id}`)).body.bookings[0].end_local).toBeNull();
-  });
-
   it('PATCH trip refuses an end date before the stored start date', async () => {
     const trip = await createTrip(NYC);
     expect((await api('patch', `/trips/${trip.id}`).send({ end_date: '2027-05-01' })).status).toBe(400);
     expect((await api('patch', `/trips/${trip.id}`).send({ end_date: '2027-06-03' }).expect(200)).body)
       .toMatchObject({ start_date: '2027-06-01', end_date: '2027-06-03' });
   });
-  // ── Review flags (migration 014)
+});
 
-  const FLAGS = [
-    { field: 'title', reason: 'title-subject' },
-    { field: 'start_tz', reason: 'zone-fallback' },
-    { field: 'end_local', reason: 'time-assumed' },
-    { field: 'details.seat', reason: 'dropped' },
-  ];
-  const DRAFT = { type: 'flight', title: 'Fwd: your flight', start_local: '2027-06-02T10:00', start_tz: 'Europe/London',
-    end_local: '2027-06-02T18:00', end_tz: 'Europe/London', details: { flight_number: 'XX1' } };
-  async function addFlaggedDraft(tripId = null, flags = FLAGS) {
-    return insertBooking(pool, tripId, DRAFT, { status: 'draft', source: 'email', sourceMessageId: `<f${Math.random()}@mail.test>`, reviewFlags: flags });
-  }
-  const storedFlags = async (id) => (await pool.query('SELECT review_flags FROM trip_bookings WHERE id = $1', [id])).rows[0].review_flags;
+// ── Bookings with segments (#768): the queries in utils/trips.js
+describe('trip booking queries', () => {
+  beforeEach(async () => {
+    await resetWorkspace();
+    await pool.query('TRUNCATE trips, trip_bookings, trip_mail_log CASCADE');
+  });
 
-  it('insertBooking stores review flags only for an email draft, and refuses unknown reasons', async () => {
-    const trip = await createTrip(NYC);
-    const draft = await addFlaggedDraft();
-    expect(await storedFlags(draft)).toEqual(FLAGS);
-    const manual = await insertBooking(pool, trip.id, DRAFT, { reviewFlags: FLAGS });
-    expect(await storedFlags(manual)).toBeNull();
-    await expect(insertBooking(pool, null, DRAFT, { status: 'draft', source: 'email', reviewFlags: [{ field: 'title', reason: 'made-up' }] }))
+  const seg = (over = {}) => ({ kind: 'other', start_date: '2027-06-02', start_time: '10:00', start_tz: 'Europe/London', ...over });
+  // As the route passes it: CreateBookingSchema's output
+  const body = (over = {}) => CreateBookingSchema.parse({ type: 'other', title: 'x', segments: [seg()], ...over });
+  const insert = (tripId, b, opts) => withTransaction((client) => insertBooking(client, tripId, b, opts));
+  const segmentRows = async (bookingId) => (await pool.query(
+    `SELECT id, position, kind, to_char(start_date, 'YYYY-MM-DD') AS start_date, to_char(start_time, 'HH24:MI') AS start_time,
+            details, review_flags
+     FROM trip_segments WHERE booking_id = $1 ORDER BY position`, [bookingId])).rows;
+  const segmentCount = async () => (await pool.query('SELECT count(*)::int AS n FROM trip_segments')).rows[0].n;
+  // The stored segments as update items (the editor sends the whole list back)
+  const asItems = (segments) => segments.map((s) => ({ id: s.id, kind: s.kind, start_date: s.start_date, start_time: s.start_time,
+    start_tz: s.start_tz, end_date: s.end_date, end_time: s.end_time, end_tz: s.end_tz }));
+  const replace = (id, items, opts) => withTransaction(async (client) => {
+    const stored = await lockBooking(client, id);
+    return replaceSegments(client, id, items, stored.segments, opts);
+  });
+  const shift = (id, days) => withTransaction((client) => shiftBooking(client, id, days));
+  const NYC = ['New York', '2027-06-01', '2027-06-10'];
+
+  it('inserts a three-segment booking and reads it back through getTrip: order, positions, untimed sides', async () => {
+    const tripId = await addTrip(...NYC);
+    const id = await insert(tripId, body({
+      type: 'tour', title: 'Northern tour', provider: 'Example Tours', days: [{ offset: 1, lines: ['Morning: walk'] }],
+      segments: [
+        seg({ kind: 'stay', start_date: '2027-06-03', start_time: null, end_date: '2027-06-05', end_tz: 'Europe/London',
+          start_place: { name: 'Hotel Example', address: '1 Sample Street', city: 'Riverton', country: 'United Kingdom', lat: 51.5, lng: -0.1 } }),
+        seg({ kind: 'transport', start_date: '2027-06-05', start_time: '08:15', end_date: '2027-06-05', end_time: '11:40', end_tz: 'Europe/London',
+          end_place: { name: 'Sample Station' } }),
+        seg({ kind: 'stay', start_date: '2027-06-05', start_time: null, end_date: '2027-06-07', end_tz: 'Europe/London' }),
+      ],
+    }));
+    const { trip, bookings } = await getTrip(tripId);
+    expect(trip).toMatchObject({ booking_count: 1 });
+    expect(bookings).toHaveLength(1);
+    const b = bookings[0];
+    expect(b).toMatchObject({ id, trip_id: tripId, trip_name: 'New York', type: 'tour', status: 'confirmed', title: 'Northern tour',
+      provider: 'Example Tours', reference: null, notes: null, days: [{ offset: 1, lines: ['Morning: walk'] }], review_flags: [],
+      source: 'manual', source_message_id: null, start_date: '2027-06-03' });
+    // the first segment is date-only: its instant is local 00:00 (BST); the latest end is the last stay's check-out day
+    expect(b.start_utc.toISOString()).toBe('2027-06-02T23:00:00.000Z');
+    expect(b.end_utc.toISOString()).toBe('2027-06-06T23:00:00.000Z');
+    expect(b.segments.map((s) => [s.position, s.kind, s.start_date, s.start_time])).toEqual([
+      [0, 'stay', '2027-06-03', null], [1, 'transport', '2027-06-05', '08:15'], [2, 'stay', '2027-06-05', null]]);
+    expect(b.segments[0]).toMatchObject({ booking_id: id, start_tz: 'Europe/London', end_date: '2027-06-05', end_time: null,
+      end_tz: 'Europe/London', start_place_name: 'Hotel Example', start_address: '1 Sample Street', start_city: 'Riverton',
+      start_country: 'United Kingdom', start_lat: 51.5, start_lng: -0.1, end_place_name: null, details: {}, review_flags: [] });
+    expect(b.segments[1]).toMatchObject({ end_time: '11:40', end_place_name: 'Sample Station', end_city: null, start_place_name: null });
+    expect(b.segments[1].start_utc.toISOString()).toBe('2027-06-05T07:15:00.000Z');
+    expect(b.segments[1].end_utc.toISOString()).toBe('2027-06-05T10:40:00.000Z');
+    expect((await getBooking(id)).segments.map((s) => s.position)).toEqual([0, 1, 2]);
+  });
+
+  it('orders bookings by their first segment in real time, across zones', async () => {
+    const tripId = await addTrip(...NYC);
+    await insert(tripId, body({ title: 'London breakfast', segments: [seg({ start_time: '08:00' })] }));
+    await insert(tripId, body({ type: 'flight', title: 'LHR to JFK', segments: [seg({ kind: 'flight', start_date: '2027-06-01',
+      start_time: '22:00', end_date: '2027-06-02', end_time: '01:10', end_tz: 'America/New_York' })] }));
+    await insert(tripId, body({ title: 'Paris dinner', segments: [seg({ start_date: '2027-06-01', start_time: '21:30', start_tz: 'Europe/Paris' })] }));
+    // date-only on 2 June in New York: 04:00 UTC, between the flight and breakfast in London
+    await insert(tripId, body({ title: 'NY day', segments: [seg({ start_time: null, start_tz: 'America/New_York' })] }));
+    expect((await getTrip(tripId)).bookings.map((b) => b.title)).toEqual(['Paris dinner', 'LHR to JFK', 'NY day', 'London breakfast']);
+  });
+
+  it('refuses a segment ending before it starts in real time, and allows one that only looks backwards', async () => {
+    const tripId = await addTrip(...NYC);
+    const flight = (endDate) => body({ type: 'flight', segments: [seg({ kind: 'flight', start_date: '2027-06-01', start_time: '22:00',
+      end_date: endDate, end_time: '21:00', end_tz: 'America/New_York' })] });
+    // 21:00 New York on the same date is 02:00 London the next day: after a 22:00 London start, though 21:00 < 22:00
+    await insert(tripId, flight('2027-06-01'));
+    // 21:00 New York the day before is before the start: refused, nothing written
+    await expect(insert(tripId, flight('2027-05-31'))).rejects.toMatchObject({ status: 400, message: "The end can't be before the start" });
+    // one bad segment among good ones refuses the whole booking
+    await expect(insert(tripId, body({ segments: [seg(), seg({ start_date: '2027-06-05', end_date: '2027-06-04', end_tz: 'Europe/London' })] })))
+      .rejects.toMatchObject({ status: 400 });
+    expect((await pool.query('SELECT count(*)::int AS n FROM trip_bookings')).rows[0].n).toBe(1);
+    expect(await segmentCount()).toBe(1);
+  });
+
+  it('allows a date-only end on the day the segment starts, even after a start time (a migrated assumed time)', async () => {
+    const tripId = await addTrip(...NYC);
+    // a stay ending on its start day, and a 09:00 start whose cleared end time left the end date-only on the same day
+    const id = await insert(tripId, body({ type: 'stay', segments: [
+      seg({ kind: 'stay', start_time: null, end_date: '2027-06-02', end_tz: 'Europe/London' }),
+      seg({ start_time: '09:00', end_date: '2027-06-02', end_time: null, end_tz: 'Europe/London' }),
+    ] }));
+    expect((await getBooking(id)).segments.map((s) => [s.start_time, s.end_date, s.end_time]))
+      .toEqual([[null, '2027-06-02', null], ['09:00', '2027-06-02', null]]);
+    // and stays editable: a new start time on the second keeps its date-only end
+    const stored = (await getBooking(id)).segments;
+    await replace(id, asItems(stored).map((item, i) => (i === 1 ? { ...item, start_time: '09:30' } : item)));
+    expect((await getBooking(id)).segments[1]).toMatchObject({ start_time: '09:30', end_date: '2027-06-02', end_time: null });
+    // a date-only end the day before is still refused
+    await expect(insert(tripId, body({ segments: [seg({ start_time: null, end_date: '2027-06-01', end_tz: 'Europe/London' })] })))
+      .rejects.toMatchObject({ status: 400 });
+  });
+
+  it('insertBooking files a draft with no trip, refuses a confirmed booking with no trip, and one with no segments', async () => {
+    const id = await insert(null, body(), { status: 'draft', source: 'email', sourceMessageId: '<i1@mail.test>' });
+    expect((await pool.query('SELECT trip_id, status, source, days FROM trip_bookings WHERE id = $1', [id])).rows[0])
+      .toEqual({ trip_id: null, status: 'draft', source: 'email', days: null });
+    await expect(insert(null, body())).rejects.toMatchObject({ status: 400 });
+    const tripId = await addTrip(...NYC);
+    await expect(insert(tripId, { ...body(), segments: [] })).rejects.toMatchObject({ status: 400 });
+    // days: [] is stored as NULL
+    const noDays = await insert(tripId, body({ days: [] }));
+    expect((await getBooking(noDays)).days).toBeNull();
+  });
+
+  it('replaceSegments reorders, updates by id, deletes and inserts in one list', async () => {
+    const tripId = await addTrip(...NYC);
+    const id = await insert(tripId, body({ segments: [
+      seg({ start_place: { name: 'A' } }), seg({ start_date: '2027-06-03', start_place: { name: 'B' } }),
+      seg({ start_date: '2027-06-04', start_place: { name: 'C' } })] }));
+    const [a, b, c] = (await getBooking(id)).segments;
+    // swap A and B (positions 0 and 1 trade without a unique error), move B's date, drop C, add D
+    const result = await replace(id, [
+      { ...asItems([b])[0], start_date: '2027-06-05' },
+      { ...asItems([a])[0], id: a.id.toUpperCase() },
+      seg({ start_date: '2027-06-06', start_place: { name: 'D' } }),
+    ]);
+    expect(result).toMatchObject({ inserted: 1, updated: 2, deleted: 1 });
+    const after = (await getBooking(id)).segments;
+    expect(after.map((s) => [s.position, s.start_place_name, s.start_date])).toEqual([
+      [0, 'B', '2027-06-05'], [1, 'A', '2027-06-02'], [2, 'D', '2027-06-06']]);
+    expect(after.slice(0, 2).map((s) => s.id)).toEqual([b.id, a.id]);
+    expect(after.map((s) => s.id)).not.toContain(c.id);
+    // a sent place replaces the whole side; an unsent one is kept
+    await replace(id, [{ ...asItems([after[0]])[0], start_place: { name: 'B2' } }, ...asItems(after.slice(1))]);
+    expect((await getBooking(id)).segments.map((s) => s.start_place_name)).toEqual(['B2', 'A', 'D']);
+  });
+
+  it('replaceSegments refuses a foreign or stale id, and an end before the start, changing nothing', async () => {
+    const tripId = await addTrip(...NYC);
+    const id = await insert(tripId, body({ segments: [seg(), seg({ start_date: '2027-06-03' })] }));
+    const other = await insert(tripId, body());
+    const foreign = (await getBooking(other)).segments[0].id;
+    const before = await segmentRows(id);
+    const items = asItems((await getBooking(id)).segments);
+    await expect(replace(id, [items[1], { ...items[0], id: foreign }]))
+      .rejects.toMatchObject({ status: 400, message: 'Segment not found on this booking' });
+    await expect(replace(id, [items[0], { ...items[1], id: '99999999-9999-4999-8999-999999999999' }]))
+      .rejects.toMatchObject({ status: 400 });
+    await expect(replace(id, [items[1], { ...items[0], end_date: '2027-06-01', end_tz: 'Europe/London' }]))
+      .rejects.toMatchObject({ status: 400, message: "The end can't be before the start" });
+    await expect(replace(id, [])).rejects.toMatchObject({ status: 400 });
+    expect(await segmentRows(id)).toEqual(before);
+    expect((await getBooking(other)).segments).toHaveLength(1);
+  });
+
+  it('replaceSegments clears a segment field\'s flags when its value changes or clear_flags names it', async () => {
+    const reviewFlags = { booking: [{ field: 'title', reason: 'title-subject' }], segments: [
+      [{ field: 'start_date', reason: 'date-check' }, { field: 'start_tz', reason: 'zone-fallback' }, { field: 'details.seat', reason: 'dropped' }],
+      [{ field: 'start_place', reason: 'zone-country' }]] };
+    const id = await insert(null, body({ type: 'flight', segments: [
+      seg({ kind: 'flight', details: { flight_number: 'XX1' } }), seg({ start_date: '2027-06-03', start_place: { name: 'P' } })] }),
+    { status: 'draft', source: 'email', reviewFlags });
+    let [s0, s1] = (await getBooking(id)).segments;
+    expect(s0.review_flags.map((f) => f.field)).toEqual(['start_date', 'start_tz', 'details.seat']);
+    // the same values: nothing cleared; a new date clears start_date's flag only; clear_flags names start_tz on s0
+    const result = await replace(id, [{ ...asItems([s0])[0], start_date: '2027-06-01' }, asItems([s1])[0]],
+      { clearFlags: [`${s0.id.toUpperCase()}:start_tz`, `${s1.id}:end_date`] });
+    expect(result.flagsCleared).toBe(2);
+    [s0, s1] = (await getBooking(id)).segments;
+    expect(s0.review_flags).toEqual([{ field: 'details.seat', reason: 'dropped' }]);
+    expect(s1.review_flags).toEqual([{ field: 'start_place', reason: 'zone-country' }]);
+    // a seat clears its flag (details compare key by key); a new place name clears the place's
+    await replace(id, [{ ...asItems([s0])[0], details: { flight_number: 'XX1', seat: '1A' } }, { ...asItems([s1])[0], start_place: { name: 'Q' } }]);
+    [s0, s1] = (await getBooking(id)).segments;
+    expect([s0.review_flags, s1.review_flags]).toEqual([[], []]);
+    expect((await segmentRows(id)).map((s) => s.review_flags)).toEqual([null, null]);
+    expect((await getBooking(id)).review_flags).toEqual([{ field: 'title', reason: 'title-subject' }]);
+  });
+
+  it('shiftBooking moves dates across a DST change and onto 29 February, keeping times and zones', async () => {
+    const tripId = await addTrip('Spring', '2027-03-01', '2028-03-31');
+    const flags = { booking: [], segments: [[{ field: 'start_date', reason: 'date-check' }, { field: 'start_tz', reason: 'zone-model' }], []] };
+    // the last Sunday of March 2027 is the 28th: a Saturday 01:30 London → 23:30 Paris flight moves onto it
+    const id = await insert(tripId, body({ type: 'flight', segments: [
+      seg({ kind: 'flight', start_date: '2027-03-27', start_time: '01:30', end_date: '2027-03-27', end_time: '23:30', end_tz: 'Europe/Paris',
+        details: { flight_number: 'XX1', checkin_opens: '2027-03-26T01:30' } }),
+      seg({ kind: 'stay', start_date: '2027-03-27', start_time: null, end_date: '2027-03-29', end_tz: 'Europe/Paris' }),
+    ] }), { status: 'draft', source: 'email', reviewFlags: flags });
+    expect(await shift(id, 1)).toBe(true);
+    let [flight, stay] = (await getBooking(id)).segments;
+    expect(flight).toMatchObject({ start_date: '2027-03-28', start_time: '01:30', start_tz: 'Europe/London', end_date: '2027-03-28',
+      end_time: '23:30', end_tz: 'Europe/Paris', details: { flight_number: 'XX1', checkin_opens: '2027-03-27T01:30' },
+      review_flags: [{ field: 'start_tz', reason: 'zone-model' }] });
+    // 01:30 doesn't exist that night in London (01:00 → 02:00): PostgreSQL reads it at the offset before the change
+    // (GMT); 23:30 in Paris is CEST by then
+    expect(flight.start_utc.toISOString()).toBe('2027-03-28T01:30:00.000Z');
+    expect(flight.end_utc.toISOString()).toBe('2027-03-28T21:30:00.000Z');
+    expect(stay).toMatchObject({ start_date: '2027-03-28', start_time: null, end_date: '2027-03-30', review_flags: [] });
+
+    // 2028 is a leap year: 28 February + 1 is the 29th
+    const leap = await insert(tripId, body({ type: 'flight', segments: [seg({ kind: 'flight', start_date: '2028-02-28',
+      start_time: '07:00', end_date: '2028-02-28', end_time: '09:00', end_tz: 'Europe/London', details: { checkin_opens: '2028-02-27T07:00' } })] }));
+    expect(await shift(leap, 1)).toBe(true);
+    [flight] = (await getBooking(leap)).segments;
+    expect(flight).toMatchObject({ start_date: '2028-02-29', start_time: '07:00', end_date: '2028-02-29', end_time: '09:00',
+      details: { checkin_opens: '2028-02-28T07:00' } });
+    // and back
+    expect(await shift(leap, -1)).toBe(true);
+    expect((await getBooking(leap)).segments[0]).toMatchObject({ start_date: '2028-02-28', details: { checkin_opens: '2028-02-27T07:00' } });
+    expect(await shift('99999999-9999-4999-8999-999999999999', 1)).toBe(false);
+  });
+
+  it('matchTrip picks the shorter of two overlapping trips by the first segment\'s date, never a sample trip', async () => {
+    const long = await addTrip('Summer', '2027-06-01', '2027-06-30');
+    const short = await addTrip('Weekend', '2027-06-12', '2027-06-14');
+    expect(await matchTrip(pool, '2027-06-13')).toBe(short);
+    expect(await matchTrip(pool, '2027-06-14')).toBe(short);
+    expect(await matchTrip(pool, '2027-06-20')).toBe(long);
+    expect(await matchTrip(pool, '2027-07-01')).toBeNull();
+    expect(await matchTrip(pool, '2027-05-31')).toBeNull();
+    await pool.query('UPDATE trips SET is_sample = true WHERE id = $1', [short]);
+    expect(await matchTrip(pool, '2027-06-13')).toBe(long);
+  });
+
+  it('deleting a booking deletes its segments', async () => {
+    const tripId = await addTrip(...NYC);
+    const id = await insert(tripId, body({ segments: [seg(), seg()] }));
+    const kept = await insert(tripId, body());
+    await pool.query('DELETE FROM trip_bookings WHERE id = $1', [id]);
+    expect((await pool.query('SELECT booking_id FROM trip_segments')).rows).toEqual([{ booking_id: kept }]);
+  });
+
+  it('listDrafts reads every draft with its segments, in real-time order', async () => {
+    const tripId = await addTrip(...NYC);
+    const later = await insert(tripId, body({ segments: [seg({ start_date: '2027-06-05' })] }), { status: 'draft', source: 'email' });
+    const sooner = await insert(null, body({ segments: [seg({ start_date: '2027-06-03' }), seg({ start_date: '2027-06-04' })] }),
+      { status: 'draft', source: 'email' });
+    await insert(tripId, body());
+    const drafts = await listDrafts();
+    expect(drafts.map((d) => [d.id, d.trip_name, d.segments.length])).toEqual([[sooner, null, 2], [later, 'New York', 1]]);
+  });
+
+  // ── Review flags (migration 014; split into booking and segment by #768)
+
+  it('insertBooking stores review flags only for an email booking, per booking and per segment', async () => {
+    const tripId = await addTrip(...NYC);
+    const flags = { booking: [{ field: 'title', reason: 'title-subject' }],
+      segments: [[{ field: 'start_tz', reason: 'zone-fallback' }, { field: 'details.seat', reason: 'dropped' }]] };
+    const draft = await insert(null, body({ type: 'flight', segments: [seg({ kind: 'flight' })] }), { status: 'draft', source: 'email', reviewFlags: flags });
+    const read = await getBooking(draft);
+    expect(read.review_flags).toEqual(flags.booking);
+    expect(read.segments[0].review_flags).toEqual(flags.segments[0]);
+    const manual = await insert(tripId, body({ type: 'flight', segments: [seg({ kind: 'flight' })] }), { reviewFlags: flags });
+    expect((await getBooking(manual)).review_flags).toEqual([]);
+    expect((await segmentRows(manual))[0].review_flags).toBeNull();
+    // none: NULL; a details flag for a key the segment's kind doesn't have is left out
+    const stay = await insert(null, body({ segments: [seg({ kind: 'stay' })] }), { status: 'draft', source: 'email',
+      reviewFlags: { booking: [], segments: [[{ field: 'details.seat', reason: 'dropped' }]] } });
+    expect((await pool.query('SELECT review_flags FROM trip_bookings WHERE id = $1', [stay])).rows[0].review_flags).toBeNull();
+    expect((await segmentRows(stay))[0].review_flags).toBeNull();
+    // an unknown reason, or a segment field on the booking, is a bug: refused
+    await expect(insert(null, body(), { status: 'draft', source: 'email', reviewFlags: { booking: [{ field: 'title', reason: 'made-up' }] } }))
       .rejects.toThrow();
-    const none = await addFlaggedDraft(null, []);
-    expect(await storedFlags(none)).toBeNull();
-    // a details flag for a key the booking's type doesn't have is never stored: the page couldn't show it
-    const stay = await insertBooking(pool, null, { ...DRAFT, type: 'stay', details: {} },
-      { status: 'draft', source: 'email', reviewFlags: [{ field: 'details.seat', reason: 'dropped' }, { field: 'title', reason: 'title-subject' }] });
-    expect(await storedFlags(stay)).toEqual([{ field: 'title', reason: 'title-subject' }]);
+    await expect(insert(null, body(), { status: 'draft', source: 'email', reviewFlags: { booking: [{ field: 'start_tz', reason: 'zone-model' }] } }))
+      .rejects.toThrow();
   });
 
-  it('reads include review_flags: the drafts list, the trip and one booking ([] when none)', async () => {
-    const trip = await createTrip(NYC);
-    const draft = await addFlaggedDraft(trip.id);
-    const plain = await createBooking(trip.id, { type: 'other', title: 'x', start_local: '2027-06-03T10:00', start_tz: 'Europe/London' });
-    const list = (await api('get', '/trips').expect(200)).body;
-    expect(list.drafts[0]).toMatchObject({ id: draft, review_flags: FLAGS });
-    const { bookings } = (await api('get', `/trips/${trip.id}`).expect(200)).body;
-    expect(bookings.map((b) => [b.id, b.review_flags])).toEqual([[draft, FLAGS], [plain.id, []]]);
-    expect(plain.review_flags).toEqual([]);
+  it('flagsAfterEdit keeps a booking field\'s flags unless its value changed or clear_flags names it', () => {
+    const flags = [{ field: 'title', reason: 'title-subject' }, { field: 'reference', reason: 'dropped' }, { field: 'notes', reason: 'dropped' }];
+    const before = { title: 'Fwd: flight', reference: 'ABC123', notes: null, days: null };
+    expect(flagsAfterEdit(flags, before, { ...before })).toEqual(flags);
+    expect(flagsAfterEdit(flags, before, { ...before, title: 'Flight' }).map((f) => f.field)).toEqual(['reference', 'notes']);
+    expect(flagsAfterEdit(flags, before, { ...before }, ['reference', 'abc:start_tz']).map((f) => f.field)).toEqual(['title', 'notes']);
+    expect(flagsAfterEdit(flags, before, { ...before }, ['*'])).toEqual([]);
+    expect(flagsAfterEdit(null, before, before)).toEqual([]);
   });
 
-  it('PATCH clears the flags of the fields whose value it changes, and keeps the rest', async () => {
-    const draft = await addFlaggedDraft();
-    // the same value is not a change: its flag stays
-    let b = (await api('patch', `/trips/bookings/${draft}`).send({ title: DRAFT.title, start_tz: 'Europe/London' }).expect(200)).body;
-    expect(b.review_flags).toEqual(FLAGS);
-    b = (await api('patch', `/trips/bookings/${draft}`).send({ title: 'Flight XX1' }).expect(200)).body;
-    expect(b.review_flags).toEqual(FLAGS.slice(1));
-    // details compare key by key: a new flight number leaves the seat's flag; a seat clears it
-    b = (await api('patch', `/trips/bookings/${draft}`).send({ details: { flight_number: 'XX2' } }).expect(200)).body;
-    expect(b.review_flags.map((f) => f.field)).toEqual(['start_tz', 'end_local', 'details.seat']);
-    b = (await api('patch', `/trips/bookings/${draft}`).send({ details: { flight_number: 'XX2', seat: '1A' } }).expect(200)).body;
-    expect(b.review_flags.map((f) => f.field)).toEqual(['start_tz', 'end_local']);
-    b = (await api('patch', `/trips/bookings/${draft}`).send({ end_local: '2027-06-02T19:00', end_tz: 'Europe/London' }).expect(200)).body;
-    expect(b.review_flags).toEqual([{ field: 'start_tz', reason: 'zone-fallback' }]);
-    b = (await api('patch', `/trips/bookings/${draft}`).send({ start_tz: 'Europe/Paris' }).expect(200)).body;
-    expect(b.review_flags).toEqual([]);
-    expect(await storedFlags(draft)).toBeNull();
+  it('segmentFlagsAfterEdit compares places by their six columns, details by key, and drops details the kind lacks', () => {
+    const flags = [{ field: 'start_place', reason: 'zone-country' }, { field: 'details.seat', reason: 'dropped' },
+      { field: 'end_time', reason: 'time-assumed' }];
+    const before = { kind: 'flight', start_place_name: 'P', start_city: 'Riverton', end_time: '10:00', details: { seat: '1A', airline: 'X' } };
+    expect(segmentFlagsAfterEdit(flags, before, { ...before, details: { seat: '1A', airline: 'Y' } })).toEqual(flags);
+    expect(segmentFlagsAfterEdit(flags, before, { ...before, start_city: 'Elsewhere' }).map((f) => f.field)).toEqual(['details.seat', 'end_time']);
+    expect(segmentFlagsAfterEdit(flags, before, { ...before, end_time: null }).map((f) => f.field)).toEqual(['start_place', 'details.seat']);
+    expect(segmentFlagsAfterEdit(flags, before, { ...before, kind: 'stay', details: {} }).map((f) => f.field)).toEqual(['start_place', 'end_time']);
+    expect(segmentFlagsAfterEdit(flags, before, before, ['end_time'])).toHaveLength(2);
+    expect(segmentFlagsAfterEdit(flags, before, before, ['*'])).toEqual([]);
   });
 
-  it('a new type drops the details flags it has no box for, so the badge never counts what the form can\'t show', async () => {
-    const draft = await addFlaggedDraft(null, [{ field: 'details.seat', reason: 'dropped' }, { field: 'start_tz', reason: 'zone-fallback' }]);
-    const b = (await api('patch', `/trips/bookings/${draft}`).send({ type: 'stay' }).expect(200)).body;
-    expect(b.review_flags).toEqual([{ field: 'start_tz', reason: 'zone-fallback' }]);
-  });
-
-  it('clear_flags clears one field\'s flags, or all with *, without changing a value', async () => {
-    const draft = await addFlaggedDraft(null, [...FLAGS, { field: 'start_tz', reason: 'zone-country' }]);
-    let b = (await api('patch', `/trips/bookings/${draft}`).send({ clear_flags: ['start_tz'] }).expect(200)).body;
-    expect(b.review_flags.map((f) => f.field)).toEqual(['title', 'end_local', 'details.seat']);
-    expect(b).toMatchObject({ title: DRAFT.title, start_tz: 'Europe/London' });
-    b = (await api('patch', `/trips/bookings/${draft}`).send({ clear_flags: ['*'] }).expect(200)).body;
-    expect(b.review_flags).toEqual([]);
-    expect(await storedFlags(draft)).toBeNull();
-    expect((await auditRows()).filter((r) => r.action === 'trips.booking.update').map((r) => r.detail))
-      .toEqual([{ actor: 'db-test', type: 'flight' }, { actor: 'db-test', type: 'flight' }]);
-  });
-
-  it('a client cannot add flags, and clear_flags takes field names only', async () => {
-    const trip = await createTrip(NYC);
-    const made = await createBooking(trip.id, { ...DRAFT, review_flags: FLAGS });
-    expect(made.review_flags).toEqual([]);
-    const draft = await addFlaggedDraft(null, FLAGS.slice(0, 1));
-    const b = (await api('patch', `/trips/bookings/${draft}`).send({ review_flags: FLAGS, notes: 'x' }).expect(200)).body;
-    expect(b.review_flags).toEqual(FLAGS.slice(0, 1));
-    for (const bad of [['x'.repeat(65)], 'title', [{ field: 'title' }], Array(41).fill('title'), []]) {
-      expect((await api('patch', `/trips/bookings/${draft}`).send({ clear_flags: bad })).status).toBe(400);
-    }
-  });
-
-  it('accepting a draft clears all its flags', async () => {
-    const trip = await createTrip(NYC);
-    const draft = await addFlaggedDraft(trip.id);
-    const accepted = (await api('post', `/trips/bookings/${draft}/accept`).expect(200)).body;
-    expect(accepted).toMatchObject({ status: 'confirmed', review_flags: [] });
-    expect(await storedFlags(draft)).toBeNull();
+  it('updateBooking writes the booking columns, days [] and no flags as NULL', async () => {
+    const tripId = await addTrip(...NYC);
+    const id = await insert(null, body(), { status: 'draft', source: 'email', reviewFlags: { booking: [{ field: 'title', reason: 'title-subject' }] } });
+    await withTransaction(async (client) => {
+      const stored = await lockBooking(client, id);
+      expect(stored).toMatchObject({ id, trip_id: null, type: 'other', title: 'x', review_flags: [{ field: 'title', reason: 'title-subject' }] });
+      expect(stored.segments).toHaveLength(1);
+      const after = { ...stored, trip_id: tripId, type: 'tour', title: 'Tour', provider: 'P', reference: 'R', notes: 'N', days: [] };
+      await updateBooking(client, id, { ...after, review_flags: flagsAfterEdit(stored.review_flags, stored, after) });
+    });
+    const b = await getBooking(id);
+    expect(b).toMatchObject({ trip_id: tripId, trip_name: 'New York', type: 'tour', title: 'Tour', provider: 'P', reference: 'R', notes: 'N',
+      days: null, review_flags: [] });
+    expect((await pool.query('SELECT review_flags FROM trip_bookings WHERE id = $1', [id])).rows[0].review_flags).toBeNull();
+    expect(await withTransaction((client) => lockBooking(client, '99999999-9999-4999-8999-999999999999'))).toBeNull();
   });
 });

@@ -398,9 +398,10 @@ function parseDetails(segment, ctx) {
 export const SegmentSchema = segmentFields.superRefine(segmentEndRules).transform(parseDetails);
 
 // In an update's list: with the id of one of the booking's segments it
-// updates that segment, without one it is inserted
+// updates that segment, without one it is inserted. Ids are lower-cased, as
+// PostgreSQL prints a uuid, so they compare as strings with stored ids.
 export const SegmentUpdateSchema = segmentFields
-  .extend({ id: z.guid('Must be a segment id').optional() })
+  .extend({ id: z.guid('Must be a segment id').transform(id => id.toLowerCase()).optional() })
   .superRefine(segmentEndRules)
   .transform(parseDetails);
 
@@ -508,10 +509,16 @@ function isClearFlag(item) {
   return z.guid().safeParse(item.slice(0, colon)).success && SEGMENT_REVIEW_FIELDS.has(item.slice(colon + 1));
 }
 
-// clear_flags: the fields whose flags go without changing their value ("Looks right")
+// clear_flags: the fields whose flags go without changing their value ("Looks
+// right"). A segment id is lower-cased, as PostgreSQL prints a uuid.
+const lowerSegmentId = (item) => {
+  const colon = item.indexOf(':');
+  return colon < 0 ? item : `${item.slice(0, colon).toLowerCase()}${item.slice(colon)}`;
+};
 const clearFlags = z.array(
   z.string('Must be a field name').trim().min(1, 'Must be a field name').max(120, 'Must be 120 characters or fewer')
-    .refine(isClearFlag, 'Must be a booking field, <segment id>:<segment field>, or *'),
+    .refine(isClearFlag, 'Must be a booking field, <segment id>:<segment field>, or *')
+    .transform(lowerSegmentId),
   'Must be a list of field names',
 ).min(1, 'Name at least one field').max(REVIEW_FLAGS_MAX, `At most ${REVIEW_FLAGS_MAX} fields`).optional();
 
