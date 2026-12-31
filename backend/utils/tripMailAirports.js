@@ -177,14 +177,34 @@ function labelFor(line, index) {
 //
 // A table laid out in columns comes through as plain text with each cell on
 // its own line or side by side: 'LHR AUH' alone on a line is a pair (both
-// plain codes, as strong as an arrow). So is a time line followed by a code
+// plain codes) when a times line or another codes line is within 2 lines (a
+// banner like HOT TUB or SPA BAR has neither); it ranks like a dash or 'to'
+// pair, so an arrow or bracket pair beats it. So is a time line followed by a code
 // line, twice or more within a block ('14:35\nLPQ\n…\n19:55\nSGN'): the
 // block's first and last such codes are the departure and arrival. A block
 // ends after BLOCK_GAP lines without another time-and-code.
 const COLUMN_PAIR_RE = /^\s*([A-Z]{3})\s+([A-Z]{3})\s*$/;
 const TIME_LINE_RE = /^\s*\d{1,2}[:.]\d{2}\s*(?:[ap]\.?m\.?)?\s*$/i;
 const CODE_LINE_RE = /^\s*([A-Z]{3})\s*$/;
+// one to four times alone on a line: '21:30', '21:30 08:35', '21:30 - 08:35'
+const TIMES_LINE_RE = /^\s*(?:\d{1,2}[:.]\d{2}\s*(?:[ap]\.?m\.?)?\s*(?:[-–—]\s*)?){1,4}$/i;
 const BLOCK_GAP = 8;
+const COLUMN_REACH = 2;
+
+const isCodesLine = (line) => {
+  const c = COLUMN_PAIR_RE.exec(line);
+  if (c) return isPlainCode(c[1]) && isPlainCode(c[2]);
+  const one = CODE_LINE_RE.exec(line);
+  return Boolean(one) && isPlainCode(one[1]);
+};
+
+// Whether a times line or another codes line is within COLUMN_REACH lines of line i
+function anchored(lines, i) {
+  for (let j = Math.max(0, i - COLUMN_REACH); j <= Math.min(lines.length - 1, i + COLUMN_REACH); j += 1) {
+    if (j !== i && (TIMES_LINE_RE.test(lines[j]) || isCodesLine(lines[j]))) return true;
+  }
+  return false;
+}
 
 function columnPairs(lines) {
   const pairs = [];
@@ -196,7 +216,7 @@ function columnPairs(lines) {
   };
   lines.forEach((line, i) => {
     const c = COLUMN_PAIR_RE.exec(line);
-    if (c && c[1] !== c[2] && isPlainCode(c[1]) && isPlainCode(c[2])) pairs.push({ from: c[1], to: c[2], rank: 2, at: i });
+    if (c && c[1] !== c[2] && isPlainCode(c[1]) && isPlainCode(c[2]) && anchored(lines, i)) pairs.push({ from: c[1], to: c[2], rank: 1, at: i });
     const code = i > 0 && TIME_LINE_RE.test(lines[i - 1]) ? CODE_LINE_RE.exec(line)?.[1] : null;
     if (!code || !isPlainCode(code)) return;
     if (block.length && i - block.at(-1).at > BLOCK_GAP) close();

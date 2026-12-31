@@ -54,3 +54,26 @@ describe('emailAirportCodes: currencies that are never codes (round 7)', () => {
     expect(read('LAK → KHR rate')).toMatchObject({ start: null, end: null });
   });
 });
+
+describe('emailAirportCodes: column pairs need a time or code nearby (batch review)', () => {
+  it.each(['HOT TUB', 'BIG FAN', 'SPA BAR', 'ASK BOB', 'HOT TUB\nEY 12', 'Relax\nSPA BAR\nOpen daily'])('a banner %j gives nothing', (text) => {
+    expect(read(text)).toMatchObject({ start: null, end: null });
+  });
+
+  it('a codes line beside a times line still pairs, either side', () => {
+    expect(read('LHR AUH\n21:30 08:35')).toMatchObject({ start: 'LHR', end: 'AUH' });
+    expect(read('21:30\n\nLHR AUH')).toMatchObject({ start: 'LHR', end: 'AUH' });
+  });
+
+  it('a codes line beside another code line pairs', () => {
+    expect(read('LHR AUH\nAUH BKK')).toMatchObject({ start: 'LHR', end: 'AUH', legsSeen: 2 });
+  });
+
+  it('a codes line three lines from a time does not pair', () => {
+    expect(read('LHR AUH\nx\ny\n21:30')).toMatchObject({ start: null, end: null });
+  });
+
+  it('an arrow pair beats a column pair', () => {
+    expect(read('LHR AUH\n21:30 08:35\nConnection DOH → BKK')).toMatchObject({ start: 'DOH', end: 'BKK' });
+  });
+});
