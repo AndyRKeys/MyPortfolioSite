@@ -2056,3 +2056,57 @@ describe('the prompt asks for bookings with segments (#768)', () => {
     expect(prompt).toContain('{"bookings": []}');
   });
 });
+
+describe('at most 20 bookings per email (#768)', () => {
+  const booking = (n) => ({
+    type: 'other', title: `Sample item ${n}`, reference: `TESTREF${n}`,
+    segments: [{ kind: 'other', start_local: `2027-02-${String(1 + n).padStart(2, '0')}T10:00`, start_place: { city: 'Porto', country: 'PT' } }],
+  });
+
+  it('a model reply with 22 bookings: the first 20 in order, bookings_capped=2, counts only in logs', async () => {
+    const reply = { bookings: Array.from({ length: 22 }, (_, i) => booking(i)) };
+    const result = await extractBookings({ subject: 's', html: '<p>x</p>' }, { ollama: async () => JSON.stringify(reply) });
+    expect(result.method).toBe('model');
+    expect(result.bookings.map(({ booking: b }) => b.reference)).toEqual(Array.from({ length: 20 }, (_, i) => `TESTREF${i}`));
+    expect(result.marker).toMatch(/bookings=20 segments=20 bookings_capped=2$/);
+    expect(logger.debug.mock.calls.flat().join('\n')).toMatch(/\[trips\/mail\] extract — capped — source=model bookings_capped=2/);
+    expect(allLogs()).not.toMatch(/TESTREF|Sample item|Porto/);
+  });
+
+  it('22 markup reservations under 22 numbers: the first 20, bookings_capped=2', async () => {
+    const reservations = Array.from({ length: 22 }, (_, i) => ({
+      '@type': 'EventReservation', reservationNumber: `REF${i}`,
+      reservationFor: { name: 'Sample class', startDate: `2027-01-${String(1 + i).padStart(2, '0')}T09:00:00+00:00`, location: { name: 'Hall' } },
+    }));
+    const html = `<script type="application/ld+json">${JSON.stringify(reservations)}</script>`;
+    const result = await extractBookings({ subject: 's', html }, { ollama: noModel });
+    expect(result.bookings.map(({ booking: b }) => b.reference)).toEqual(Array.from({ length: 20 }, (_, i) => `REF${i}`));
+    expect(result.marker).toMatch(/found=22 bookings=20 segments=20 bookings_capped=2$/);
+    expect(logger.debug.mock.calls.flat().join('\n')).toMatch(/capped — source=jsonld bookings_capped=2/);
+    expect(allLogs()).not.toMatch(/REF\d/);
+  });
+});
+
+describe("the email's printed reference is used only when it yields one booking (#768)", () => {
+  const text = 'Your trip\nBooking reference: QX7RT2\nThanks';
+  const seg = (day) => ({ kind: 'other', start_local: `2027-02-${day}T10:00`, start_place: { city: 'Porto', country: 'PT' } });
+  const run = (reply) => extractBookings({ subject: 'Fwd: trip', text }, { ollama: async () => JSON.stringify(reply) });
+
+  it('two bookings without references: neither gets the email\'s', async () => {
+    const result = await run({ bookings: [{ type: 'other', title: 'Sample A', segments: [seg('01')] }, { type: 'other', title: 'Sample B', segments: [seg('02')] }] });
+    expect(result.bookings).toHaveLength(2);
+    for (const { booking } of result.bookings) expect(booking).not.toHaveProperty('reference');
+    expect(result.marker).toMatch(/ ref=none /);
+  });
+
+  it('two bookings, one with its own reference: that one keeps it, the other has none', async () => {
+    const result = await run({ bookings: [{ type: 'other', title: 'Sample A', reference: 'OWN123', segments: [seg('01')] }, { type: 'other', title: 'Sample B', segments: [seg('02')] }] });
+    expect(result.bookings.map(({ booking }) => booking.reference)).toEqual(['OWN123', undefined]);
+  });
+
+  it('one booking without a reference: the email\'s, as before', async () => {
+    const result = await run({ bookings: [{ type: 'other', title: 'Sample A', segments: [seg('01'), seg('03')] }] });
+    expect(result.bookings[0].booking.reference).toBe('QX7RT2');
+    expect(result.marker).toMatch(/ ref=email /);
+  });
+});

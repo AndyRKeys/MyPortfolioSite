@@ -439,7 +439,8 @@ npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js       
 # segment, every marker ending bookings=N segments=N; the model's list of bookings (a hotel and a car as two,
 # half junk: a booking with no valid segment dropped, an end before its start dropped, segment_dropped=N; one
 # booking object and the flat shape alike; a kindless segment takes the type, a tour keeps its own title; notes
-# kept; 60 segments at most, segments_capped=N; hostile keys dropped), every flag list passing the booking and
+# kept; 60 segments at most, segments_capped=N; 20 bookings at most, bookings_capped=N, model and markup;
+# the email's printed reference only for a single booking; hostile keys dropped), every flag list passing the booking and
 # segment flag schemas over the fixtures and canned replies; the model and its repair, the prompt, logs; flight airports from the
 # table (an invented arrival zone like Asia/Abu_Dhabi replaced by Asia/Dubai so the arrival is kept,
 # no zones but both codes, markup iataCode, an unknown code unchanged, a model code the email never

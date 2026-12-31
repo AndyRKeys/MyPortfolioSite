@@ -71,6 +71,8 @@ const OLLAMA_TIMEOUT_MAX_MS = 600_000;
 export const MAX_EMAIL_CHARS = 12_000;
 const NONE_TITLE = 'Forwarded booking';
 const NONE_ZONE = 'Europe/London';
+// At most this many bookings from one email (markup groups, the model's list): the first, in the order they come
+export const BOOKINGS_MAX = 20;
 
 export const EMAIL_START = '<<<EMAIL_START>>>';
 export const EMAIL_END = '<<<EMAIL_END>>>';
@@ -331,11 +333,12 @@ function joinBodies(bodies, { type } = {}) {
 const noFlags = (body) => ({ booking: [], segments: body.segments.map(() => []) });
 
 // ' bookings=N segments=N' for the extract log line, then ' segment_dropped=N'
-// (the model's segments that failed) and ' segments_capped=N' (cut at
-// SEGMENTS_MAX) when not 0: counts only
-function countNote(bookings, { segmentDropped = 0, capped = 0 } = {}) {
+// (the model's segments that failed), ' segments_capped=N' (cut at
+// SEGMENTS_MAX) and ' bookings_capped=N' (cut at BOOKINGS_MAX) when not 0: counts only
+function countNote(bookings, { segmentDropped = 0, capped = 0, bookingsCapped = 0 } = {}) {
   const segments = bookings.reduce((n, { booking }) => n + booking.segments.length, 0);
-  const extra = `${segmentDropped ? ` segment_dropped=${segmentDropped}` : ''}${capped ? ` segments_capped=${capped}` : ''}`;
+  const extra = `${segmentDropped ? ` segment_dropped=${segmentDropped}` : ''}${capped ? ` segments_capped=${capped}` : ''}`
+    + `${bookingsCapped ? ` bookings_capped=${bookingsCapped}` : ''}`;
   return ` bookings=${bookings.length} segments=${segments}${extra}`;
 }
 
@@ -521,9 +524,10 @@ function byReference(bodies) {
 
 // The valid reservations as bookings: one per reservation number, a segment
 // per reservation in time order (byReference, joinBodies). { source, count
-// (valid reservations), bodies, capped (segments cut at SEGMENTS_MAX) } from
-// the first source holding any, or null. A group the schema refuses once
-// joined is dropped, logged at debug (counts only).
+// (valid reservations), bodies (the first BOOKINGS_MAX), capped (segments
+// cut at SEGMENTS_MAX), bookingsCapped (bookings cut) } from the first source
+// holding any, or null. A group the schema refuses once joined is dropped,
+// and a cut is logged, at debug (counts only).
 function fromMarkup(html) {
   for (const [source, found] of [['jsonld', jsonLdReservations(html)], ['microdata', microdataReservations(html)]]) {
     const valid = [];
@@ -551,7 +555,11 @@ function fromMarkup(html) {
       if (joined.body) bodies.push(joined.body);
       else logger.debug(`${LOG} skipped — reason=group-invalid source=${source} segments=${group.length}`);
     }
-    if (bodies.length) return { source, count: valid.length, bodies, capped };
+    if (bodies.length) {
+      const bookingsCapped = Math.max(0, bodies.length - BOOKINGS_MAX);
+      if (bookingsCapped) logger.debug(`${LOG} capped — source=${source} bookings_capped=${bookingsCapped}`);
+      return { source, count: valid.length, bodies: bodies.slice(0, BOOKINGS_MAX), capped, bookingsCapped };
+    }
   }
   return null;
 }
@@ -1249,12 +1257,15 @@ function joinReadings(results, { type, title }, subject) {
   return { entry: { booking: body, flags: { booking: bookingFlags, segments } }, head, capped };
 }
 
-// The model's answer as valid bookings: each segment repaired and checked as
-// one flat reading (fromValue), the valid ones joined per booking; a booking
-// with none is dropped (logged at debug, counts only). { bookings: [{ booking,
-// flags }], head (the first booking's earliest reading, for the log line),
-// segmentDropped, capped }, or with no valid booking the first failed
-// reading's { reason, … } (else model-no-booking) and segmentDropped.
+// The model's answer as valid bookings: the first BOOKINGS_MAX it lists (a
+// cut logged at debug, before any repair), each segment repaired and checked
+// as one flat reading (fromValue), the valid ones joined per booking; a
+// booking with none is dropped (logged at debug, counts only). The email's
+// own printed reference (fixReference) stays only when one booking is read:
+// with several, whose it is can't be known. { bookings: [{ booking, flags }],
+// head (the first booking's earliest reading, for the log line),
+// segmentDropped, capped, bookingsCapped }, or with no valid booking the
+// first failed reading's { reason, … } (else model-no-booking) and the counts.
 function fromModelOutput(raw, subject, emailText, receivedAt) {
   let value;
   try {
@@ -1268,7 +1279,11 @@ function fromModelOutput(raw, subject, emailText, receivedAt) {
   let failed = null;
   let segmentDropped = 0;
   let capped = 0;
-  for (const read of modelBookings(value)) {
+  const heads = [];
+  const listed = modelBookings(value);
+  const bookingsCapped = Math.max(0, listed.length - BOOKINGS_MAX);
+  if (bookingsCapped) logger.debug(`${LOG} capped — source=model bookings_capped=${bookingsCapped}`);
+  for (const read of listed.slice(0, BOOKINGS_MAX)) {
     const results = [];
     let dropped = read.dropped;
     for (const flat of read.flats) {
@@ -1286,11 +1301,19 @@ function fromModelOutput(raw, subject, emailText, receivedAt) {
       continue;
     }
     bookings.push(joined.entry);
+    heads.push(joined.head);
     head ??= joined.head;
     capped += joined.capped;
   }
-  if (!bookings.length) return { ...(failed ?? { reason: 'model-no-booking' }), segmentDropped };
-  return { bookings, head, segmentDropped, capped };
+  if (!bookings.length) return { ...(failed ?? { reason: 'model-no-booking' }), segmentDropped, bookingsCapped };
+  if (bookings.length > 1) {
+    bookings.forEach((entry, i) => {
+      if (heads[i].read?.ref !== 'email') return;
+      delete entry.booking.reference;
+      heads[i].read.ref = 'none';
+    });
+  }
+  return { bookings, head, segmentDropped, capped, bookingsCapped };
 }
 
 // A model-shaped value (the model's answer, or a template's fields over it)
@@ -1497,8 +1520,8 @@ export function noneBooking(subject, receivedAt) {
  * markup or Aurigny). Markup gives one booking per reservation number, the
  * model one per booking it lists; every other path one booking. marker: the
  * extract log line, exactly as logged (markers only, never content), ending
- * ' bookings=N segments=N', then segment_dropped=N and segments_capped=N
- * when not 0.
+ * ' bookings=N segments=N', then segment_dropped=N, segments_capped=N and
+ * bookings_capped=N when not 0. At most BOOKINGS_MAX bookings, the first.
  * @returns {Promise<{ method: 'schema'|'template:aurigny'|'template:booking'|'template:tour'|'model'|'none', bookings: { booking: object, flags: { booking: object[], segments: object[][] } }[], marker: string }>}
  */
 export async function extractBookings({ subject, html, text, receivedAt } = {}, { ollama = callOllama } = {}) {
