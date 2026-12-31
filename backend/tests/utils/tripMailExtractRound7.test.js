@@ -326,3 +326,82 @@ describe('the Aurigny template (A)', () => {
     expect(extractLog()).toMatch(/template=aurigny-miss reason=/);
   });
 });
+
+describe('the Booking.com stay template (B)', () => {
+  const RECEIVED = '2027-01-02T18:40:00Z';
+  const SUBJECT = 'Fwd: Your booking is confirmed at Example Garden Lodge';
+  const read = (text, ollama = model({}), subject = SUBJECT) => extractBooking({ subject, text, receivedAt: RECEIVED }, { ollama });
+
+  it('reads the stay in code: reference, provider, hotel, check-in and check-out windows, room, address, zone', async () => {
+    const { method, booking, flags, marker } = await read(fixture('booking-com-stay.txt'));
+    expect(method).toBe('template:booking');
+    valid(booking);
+    expect(booking).toMatchObject({
+      type: 'stay', title: 'Example Garden Lodge', provider: 'Booking.com', reference: '1234567890',
+      start_local: '2027-03-10T14:00', start_tz: 'Asia/Bangkok',
+      end_local: '2027-03-12T12:00', end_tz: 'Asia/Bangkok',
+      start_place: { name: 'Example Garden Lodge', address: '12 Example Road, 50200 Chiang Mai, Thailand' },
+      details: { room_type: 'Standard Double Room' },
+    });
+    expect(flags).toEqual([]);
+    expect(marker).toMatch(/method=template:booking type=stay model=ok ref=email .*zones=city,start/);
+    expect(allLogs()).not.toMatch(/1234567890|Garden|Chiang|4821/);
+  });
+
+  it('the model fills what the template doesn\'t, and never overrides it', async () => {
+    const text = fixture('booking-com-stay.txt').replace(/^Your reservation.*\n/m, '');
+    const { booking } = await read(text, model({
+      type: 'stay', title: 'Wrong Hotel', reference: 'WRONG1', start_local: '2027-04-01T15:00',
+      details: { room_type: 'Deluxe Twin' }, notes: 'Breakfast included',
+    }));
+    expect(booking).toMatchObject({ title: 'Example Garden Lodge', reference: '1234567890', start_local: '2027-03-10T14:00', notes: 'Breakfast included' });
+    expect(booking.details.room_type).toBe('Deluxe Twin');
+  });
+
+  it('a model that fails: the template alone', async () => {
+    const { method, booking, marker } = await read(fixture('booking-com-stay.txt'), async () => { throw new Error('down'); });
+    expect(method).toBe('template:booking');
+    expect(booking.start_local).toBe('2027-03-10T14:00');
+    expect(marker).toMatch(/model=error/);
+  });
+
+  it('no window printed: the usual stay times, flagged time-assumed', async () => {
+    const text = fixture('booking-com-stay.txt').replace(' (14:00 - 23:00)', '').replace(' (05:00 - 12:00)', '');
+    const { booking, flags } = await read(text);
+    expect(booking).toMatchObject({ start_local: '2027-03-10T15:00', end_local: '2027-03-12T11:00' });
+    expect(flags).toEqual(expect.arrayContaining([
+      { field: 'start_local', reason: 'time-assumed' }, { field: 'end_local', reason: 'time-assumed' },
+    ]));
+  });
+
+  it('a 12-hour window', async () => {
+    const text = fixture('booking-com-stay.txt').replace('(14:00 - 23:00)', '(2:00 PM - 11:00 PM)').replace('(05:00 - 12:00)', '(5:00 AM - 12:00 PM)');
+    const { booking } = await read(text);
+    expect(booking).toMatchObject({ start_local: '2027-03-10T14:00', end_local: '2027-03-12T12:00' });
+  });
+
+  it('a city and country that place nothing: the printed offset, flagged zone-offset', async () => {
+    const text = fixture('booking-com-stay.txt').replace('in Chiang Mai is', 'in Springfield is')
+      .replace('50200 Chiang Mai, Thailand', '10100 Springfield, United States').replace('[+07]', '[-05]');
+    const { booking, flags } = await read(text);
+    expect(booking).toMatchObject({ start_tz: 'Etc/GMT+5', end_tz: 'Etc/GMT+5' });
+    expect(flags).toContainEqual({ field: 'start_tz', reason: 'zone-offset' });
+  });
+
+  it('the hotel from the "is expecting you" line when the subject doesn\'t name it', async () => {
+    const { booking } = await read(fixture('booking-com-stay.txt'), model({}), 'Fwd: Your booking');
+    expect(booking.title).toBe('Example Garden Lodge');
+  });
+
+  it('recognised without the sender by Confirmation plus Check-in and Check-out', async () => {
+    const text = fixture('booking-com-stay.txt').replace('From: Booking.com <noreply@example.com>', '');
+    expect((await read(text)).method).toBe('template:booking');
+  });
+
+  it('a check-in date that doesn\'t read: the model alone, logged as a miss', async () => {
+    const text = fixture('booking-com-stay.txt').replace('Check-in Wednesday, 10 March 2027', 'Check-in soon');
+    const { method } = await read(text, model({ type: 'stay', title: 'Example Garden Lodge', start_local: '2027-03-10T14:00' }));
+    expect(method).toBe('model');
+    expect(extractLog()).toMatch(/template=booking-miss reason=checkin/);
+  });
+});

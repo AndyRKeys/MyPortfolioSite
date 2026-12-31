@@ -45,7 +45,7 @@ import { emailAirportCodes } from './tripMailAirports.js';
 import { parseHumanDate } from './tripMailDates.js';
 import { titleFromFields, TITLE_MAX, isBookingSite } from './tripMailTitle.js';
 import { forwardedSender, emailReference, emailFlightNumber, isFlightNumber, cleanFare } from './tripMailFields.js';
-import { isAurigny, aurignyLegs } from './tripMailTemplates.js';
+import { isAurigny, aurignyLegs, isBookingCom, bookingComStay } from './tripMailTemplates.js';
 import { CreateBookingSchema, REVIEW_FLAGS_MAX, flagFitsType } from '../middleware/validate.js';
 
 const LOG = '[trips/mail] extract —';
@@ -937,7 +937,7 @@ function endBeforeStart(b, zones) {
 
 // Picked model keys tidied, places read for zones, times normalised and
 // placed in zones, and the title tidied
-function normalised(value, subject, emailText, receivedAt) {
+function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = null } = {}) {
   const b = Object.fromEntries(BOOKING_KEYS.filter((k) => value[k] != null).map((k) => [k, value[k]]));
   tidyEmpty(b);
   const read = emailFields(b, subject, emailText);
@@ -965,7 +965,7 @@ function normalised(value, subject, emailText, receivedAt) {
     const unprintedMidnight = !t.dateOnly && typeof t.local === 'string' && t.local.endsWith('T00:00')
       && !PRINTED_MIDNIGHT_RE.test(`${subject ?? ''}\n${emailText ?? ''}`);
     b[key] = unprintedMidnight ? t.local.slice(0, 10) : t.local;
-    offsets[end] = t.offsetTz ?? null;
+    offsets[end] = t.offsetTz ?? printedOffsetTz;
     dateOnly[end] = Boolean(t.dateOnly) || unprintedMidnight;
   }
   const zones = resolveZones(b, facts, offsets);
@@ -1055,7 +1055,13 @@ function fromModelOutput(raw, subject, emailText, receivedAt) {
     return { reason: 'model-not-json' };
   }
   if (!isObject(value)) return { reason: 'model-not-object' };
-  const { booking, raw: rawTimes, titleFrom: modelTitle, airportsIgnored, codes, zones, assumed, dropped, dates, facts, read } = normalised(value, subject, emailText, receivedAt);
+  return fromValue(value, subject, emailText, receivedAt);
+}
+
+// A model-shaped value (the model's answer, or a template's fields over it)
+// as a valid booking, repaired as the model's is, or { reason } why not
+function fromValue(value, subject, emailText, receivedAt, options = {}) {
+  const { booking, raw: rawTimes, titleFrom: modelTitle, airportsIgnored, codes, zones, assumed, dropped, dates, facts, read } = normalised(value, subject, emailText, receivedAt, options);
   let titleFrom = modelTitle;
   const shapes = {};
   for (let pass = 0; pass <= MAX_REPAIRS; pass += 1) {
@@ -1174,6 +1180,32 @@ function fromAurigny(text) {
   return { bookings };
 }
 
+// Booking.com's printed fields over the model's answer (or alone, when the
+// model failed or gave nothing usable): the template's values win, its place
+// and details are merged key by key, and the model's zones are dropped (the
+// zone comes from the city and country, else the printed offset).
+// { result, model: ok|error|unreadable }
+function fromBookingCom(stay, raw, modelError, subject, emailText, receivedAt) {
+  let value = null;
+  if (!modelError) {
+    try { value = JSON.parse(raw); } catch { value = null; }
+  }
+  const model = modelError ? 'error' : isObject(value) ? 'ok' : 'unreadable';
+  const given = isObject(value) ? value : {};
+  const merged = { ...given, ...stay.fields };
+  delete merged.start_tz;
+  delete merged.end_tz;
+  if (isObject(given.start_place) || stay.fields.start_place) merged.start_place = { ...(isObject(given.start_place) ? given.start_place : {}), ...stay.fields.start_place };
+  if (isObject(given.details) || stay.fields.details) merged.details = { ...(isObject(given.details) ? given.details : {}), ...stay.fields.details };
+  // the model's end, when the email prints none, never goes with the template's start
+  if (!stay.fields.end_local) delete merged.end_local;
+  const printedOffsetTz = stay.offset ? offsetZone(stay.offset) : null;
+  const result = fromValue(merged, subject, emailText, receivedAt, { printedOffsetTz });
+  // the template's reference is the email's own
+  if (result.read && stay.fields.reference) result.read.ref = 'email';
+  return { result, model };
+}
+
 // ── Extract
 
 // The fallback draft: type other, titled with the subject, at the received
@@ -1221,6 +1253,28 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
       return { method: 'template:aurigny', booking, bookings: aurigny.bookings, count, flags: [], marker };
     }
     logger.info(`${LOG} template=aurigny-miss reason=${aurigny.miss}`);
+  }
+
+  let stay = null;
+  if (isBookingCom({ text: emailText, sender })) {
+    stay = bookingComStay({ subject, text: emailText, receivedAt });
+    if (!stay) logger.info(`${LOG} template=booking-miss reason=checkin`);
+  }
+  if (stay) {
+    let raw = null;
+    let modelError = null;
+    try {
+      raw = await ollama(buildPrompt({ subject, text: emailText }));
+    } catch (err) {
+      modelError = err?.name ?? 'Error';
+    }
+    const { result, model } = fromBookingCom(stay, raw, modelError, subject, emailText, receivedAt);
+    if (result.booking) {
+      marker = `${LOG} method=template:booking type=${result.booking.type} model=${model}${readNote(result)}${repairNote(result)}`;
+      logger.info(marker);
+      return { method: 'template:booking', booking: result.booking, count: 1, flags: result.flags, marker };
+    }
+    logger.info(`${LOG} template=booking-miss reason=${result.reason}`);
   }
 
   try {

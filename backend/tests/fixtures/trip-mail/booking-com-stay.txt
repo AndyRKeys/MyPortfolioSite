@@ -1,0 +1,18 @@
+---------- Forwarded message ---------
+From: Booking.com <noreply@example.com>
+Date: Sat, 2 Jan 2027 at 18:40
+Subject: Your booking is confirmed at Example Garden Lodge
+To: <owner@example.com>
+
+Booking.com
+Confirmation: 1234567890
+PIN: 4821
+Thanks Sam! Your booking in Chiang Mai is confirmed.
+Example Garden Lodge is expecting you on Wed 10 Mar
+You can cancel for FREE until 1 March 2027 23:59 [+07].
+Check-in Wednesday, 10 March 2027 (14:00 - 23:00)
+Check-out Friday, 12 March 2027 (05:00 - 12:00)
+Your reservation 2 nights , Standard Double Room
+You booked for 2 adults
+Location 12 Example Road, 50200 Chiang Mai, Thailand
+Total price THB 3,456
