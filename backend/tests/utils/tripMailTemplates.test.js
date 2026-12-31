@@ -95,3 +95,26 @@ describe('aurignyLegs: never drops a leg silently (batch review)', () => {
     expect(aurignyLegs(`${base}Fare Rules\nGR0999 changes are subject to 01 Jan 30 rules`).legs).toHaveLength(1);
   });
 });
+
+describe('tourActivity: the labelled range first, and year ends (batch review)', () => {
+  const tour = (body) => tourActivity(`Trip Name: Example Explorer\n${body}`);
+
+  it('a range on a Dates line wins over an earlier one elsewhere', () => {
+    expect(tour('Booked on 1 - 2 Jan 2027\nDates: 30 Jan 2027 - 11 Feb 2027')).toMatchObject({ start: '2027-01-30', end: '2027-02-11' });
+    expect(tour('Ages 3 - 11 Feb 2027 welcome\nTravel dates: 5 Mar - 9 Mar 2027')).toMatchObject({ start: '2027-03-05', end: '2027-03-09' });
+    expect(tour('Offer 1 - 2 Jan 2027\nDeparture: Mar 3 - 9, 2027')).toMatchObject({ start: '2027-03-03', end: '2027-03-09' });
+    expect(tour('Offer 1 - 2 Jan 2027\nTrip Dates: 4 - 8 Apr 2027')).toMatchObject({ start: '2027-04-04', end: '2027-04-08' });
+  });
+
+  it('with no labelled line, a range anywhere', () => {
+    expect(tour('We go Mar 3 - Apr 2, 2027 together')).toMatchObject({ start: '2027-03-03', end: '2027-04-02' });
+  });
+
+  it.each([
+    ['Dates: 28 Dec - 3 Jan 2028', '2027-12-28', '2028-01-03'],
+    ['Dec 28 - Jan 3, 2028', '2027-12-28', '2028-01-03'],
+    ['Dates: 28 Dec 2027 - 3 Jan 2028', '2027-12-28', '2028-01-03'],
+  ])('a year end: %s', (body, start, end) => {
+    expect(tour(body)).toMatchObject({ start, end });
+  });
+});

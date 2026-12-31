@@ -260,23 +260,43 @@ const isoOf = (day, month, year) => {
   return p && !p.yearInferred ? p.date : null;
 };
 
-// The first printed trip date range as { start, end } 'YYYY-MM-DD', or null
-function dateRange(text) {
+const monthNo = (word) => MONTHS.indexOf(word.toLowerCase().slice(0, 3)) + 1;
+
+// The start's year when only the end's is printed: the year before when the
+// start month is after the end month (28 Dec - 3 Jan 2028 starts in 2027)
+function startYear(m1, m2, y1, y2) {
+  if (y1) return y1;
+  return m1 && m2 && monthNo(m1) > monthNo(m2) ? String(Number(y2) - 1) : y2;
+}
+
+// The first trip date range in text as { start, end } 'YYYY-MM-DD', or null
+function rangeIn(text) {
   const d = DMY_RANGE_RE.exec(text);
   if (d) {
     const [, d1, m1, y1, d2, m2, y2] = d;
-    const start = isoOf(d1, m1 ?? m2, y1 ?? y2);
+    const start = isoOf(d1, m1 ?? m2, startYear(m1, m2, y1, y2));
     const end = isoOf(d2, m2, y2);
     if (start && end && start <= end) return { start, end };
   }
   const m = MDY_RANGE_RE.exec(text);
   if (m) {
     const [, m1, d1, y1, m2, d2, y2] = m;
-    const start = isoOf(d1, m1, y1 ?? y2);
+    const start = isoOf(d1, m1, startYear(m1, m2, y1, y2));
     const end = isoOf(d2, m2 ?? m1, y2);
     if (start && end && start <= end) return { start, end };
   }
   return null;
+}
+
+// A range on a labelled line (Dates:, Trip Date(s):, Travel dates:,
+// Departure:) first; anywhere else only when no labelled line has one
+const RANGE_LINE_RE = /^\s*(?:dates?|trip\s+dates?|travel\s+dates?|departure)\s*:\s*(.+)$/gim;
+function dateRange(text) {
+  for (const [, line] of text.matchAll(RANGE_LINE_RE)) {
+    const found = rangeIn(line);
+    if (found) return found;
+  }
+  return rangeIn(text);
 }
 
 /**
