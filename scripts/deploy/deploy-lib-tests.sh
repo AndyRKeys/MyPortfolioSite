@@ -147,7 +147,7 @@ _trip_smoke_budget_s() {
 
 # check_trip_model_smoke <backend_service>
 # Dev only, warning only (#731): the local model reads two made-up booking
-# emails through the real extractBooking (backend/scripts/tests/trip-model-smoke.js).
+# emails through the real extractBookings (backend/scripts/tests/trip-model-smoke.js).
 # Its lines go to the deploy log; one [deploy:trip-model-smoke] line goes to the
 # report, and a miss or an unreachable Ollama adds a warning. Never rolls back,
 # never fails the deploy. Left out with --skip-vitest. Always returns 0.

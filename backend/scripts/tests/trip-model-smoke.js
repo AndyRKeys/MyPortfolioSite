@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Trips model smoke check (#731): does the local model still read a booking
-// email? Runs the real extractBooking (real Ollama, TRIPS_OLLAMA_MODEL else
-// OLLAMA_MODEL) on two made-up emails, inside the backend container:
+// email? Runs the real extractBookings (real Ollama, TRIPS_OLLAMA_MODEL else
+// OLLAMA_MODEL) on two made-up emails, inside the backend container, and
+// judges the first booking's first segment (#768):
 //
 //   docker compose exec backend node scripts/tests/trip-model-smoke.js
 //
@@ -11,7 +12,7 @@
 //
 //   [trip-model-smoke] model=granite4.2:3b think=off limit_ms=90000
 //   [trip-model-smoke] flight ok ms=4210
-//   [trip-model-smoke] hotel miss ms=3900 missing=end_local,flags
+//   [trip-model-smoke] hotel miss ms=3900 missing=end
 //   [trip-model-smoke] note — model can't think, retried without — model=…   (think=on only; still a pass)
 //   [trip-model-smoke] status=miss passed=1 total=2
 //
@@ -45,7 +46,7 @@ export const CASES = [
       ].join('\n'),
     },
     expect: {
-      type: 'flight', reference: 'QZ7K4M', startDate: '2027-03-14',
+      type: 'flight', reference: 'QZ7K4M', start: { date: '2027-03-14' },
       details: { departure_airport: 'LHR', arrival_airport: 'LIS' },
     },
   },
@@ -62,10 +63,10 @@ export const CASES = [
         '1 double room, 3 nights',
       ].join('\n'),
     },
-    // Dates only: the usual 15:00 in and 11:00 out, both flagged time-assumed
+    // Dates only: date-only check-in and check-out, no time assumed (#768)
     expect: {
-      type: 'stay', reference: 'HV-58213', startDate: '2027-03-15',
-      start: '2027-03-15T15:00', end: '2027-03-18T11:00', assumed: ['start_local', 'end_local'],
+      type: 'stay', reference: 'HV-58213',
+      start: { date: '2027-03-15', time: null }, end: { date: '2027-03-18', time: null },
     },
   },
 ];
@@ -74,23 +75,23 @@ export const CASES = [
 
 const refKey = (v) => String(v ?? '').replace(/[^a-z0-9]/gi, '').toUpperCase();
 
-// The names of the fields the answer got wrong ([] when right). Names only.
+// Whether a segment's side matches { date, time? } (time left out: any time)
+const sideIs = (segment, side, want) => segment?.[`${side}_date`] === want.date
+  && (!('time' in want) || (segment[`${side}_time`] ?? null) === want.time);
+
+// The names of the fields the first booking's first segment got wrong ([]
+// when right). Names only.
 export function missingFields({ expect: want }, result) {
   if (result?.method !== 'model') return ['method'];
-  const b = result.booking ?? {};
+  const b = result.bookings?.[0]?.booking ?? {};
+  const s = b.segments?.[0] ?? {};
   const missing = [];
   if (b.type !== want.type) missing.push('type');
   if (refKey(b.reference) !== refKey(want.reference)) missing.push('reference');
-  const start = String(b.start_local ?? '');
-  if (want.start ? start !== want.start : start.slice(0, 10) !== want.startDate) missing.push('start_local');
-  if (want.end && b.end_local !== want.end) missing.push('end_local');
+  if (!sideIs(s, 'start', want.start)) missing.push('start');
+  if (want.end && !sideIs(s, 'end', want.end)) missing.push('end');
   for (const [key, code] of Object.entries(want.details ?? {})) {
-    if (b.details?.[key] !== code) missing.push(key);
-  }
-  if (want.assumed) {
-    const flags = Array.isArray(result.flags) ? result.flags : [];
-    const ok = want.assumed.every((field) => flags.some((f) => f.field === field && f.reason === 'time-assumed'));
-    if (!ok) missing.push('flags');
+    if (s.details?.[key] !== code) missing.push(key);
   }
   return missing;
 }

@@ -10,17 +10,18 @@ import { CASES, missingFields, runSmoke, smokeTimeoutMs } from '../../scripts/te
 const flightCase = CASES.find((c) => c.name === 'flight');
 const hotelCase = CASES.find((c) => c.name === 'hotel');
 
+// extractBookings' shape (#768): the first booking's first segment is judged
+const read = (booking, segment) => ({ method: 'model', bookings: [{ booking: { ...booking, segments: [segment] }, flags: { booking: [], segments: [[]] } }] });
+
 const GOOD = {
-  flight: {
-    method: 'model',
-    booking: { type: 'flight', reference: 'qz7k4m', start_local: '2027-03-14T09:40', details: { departure_airport: 'LHR', arrival_airport: 'LIS', seat: '14C' } },
-    flags: [],
-  },
-  hotel: {
-    method: 'model',
-    booking: { type: 'stay', reference: 'HV 58213', start_local: '2027-03-15T15:00', end_local: '2027-03-18T11:00' },
-    flags: [{ field: 'start_local', reason: 'time-assumed' }, { field: 'end_local', reason: 'time-assumed' }],
-  },
+  flight: read(
+    { type: 'flight', reference: 'qz7k4m' },
+    { kind: 'flight', start_date: '2027-03-14', start_time: '09:40', details: { departure_airport: 'LHR', arrival_airport: 'LIS', seat: '14C' } },
+  ),
+  hotel: read(
+    { type: 'stay', reference: 'HV 58213' },
+    { kind: 'stay', start_date: '2027-03-15', start_time: null, end_date: '2027-03-18', end_time: null },
+  ),
 };
 
 function harness({ answers = GOOD, probe = async () => ({ ok: true }), timeoutMs } = {}) {
@@ -50,17 +51,27 @@ describe('trip-model-smoke: judging an answer', () => {
   });
 
   it('names each wrong field, never its value', () => {
-    const wrong = { method: 'model', booking: { type: 'flight', reference: 'NOPE', start_local: '2027-03-15T09:40', details: { departure_airport: 'LGW' } }, flags: [] };
-    expect(missingFields(flightCase, wrong)).toEqual(['reference', 'start_local', 'departure_airport', 'arrival_airport']);
+    const wrong = read({ type: 'flight', reference: 'NOPE' }, { kind: 'flight', start_date: '2027-03-15', start_time: '09:40', details: { departure_airport: 'LGW' } });
+    expect(missingFields(flightCase, wrong)).toEqual(['reference', 'start', 'departure_airport', 'arrival_airport']);
   });
 
-  it('the hotel: the type, the assumed 15:00 and 11:00, and both time-assumed flags', () => {
-    const wrong = { method: 'model', booking: { type: 'other', reference: 'HV58213', start_local: '2027-03-15T09:00', end_local: '2027-03-18T18:00' }, flags: [] };
-    expect(missingFields(hotelCase, wrong)).toEqual(['type', 'start_local', 'end_local', 'flags']);
+  it('the hotel: the type, and dates only, no time assumed (#768)', () => {
+    const wrong = read({ type: 'other', reference: 'HV58213' }, { kind: 'other', start_date: '2027-03-15', start_time: '15:00', end_date: '2027-03-18', end_time: '11:00' });
+    expect(missingFields(hotelCase, wrong)).toEqual(['type', 'start', 'end']);
+    const noEnd = read({ type: 'stay', reference: 'HV58213' }, { kind: 'stay', start_date: '2027-03-15', start_time: null });
+    expect(missingFields(hotelCase, noEnd)).toEqual(['end']);
+  });
+
+  it('reads the first booking\'s first segment only (#768)', () => {
+    const [first] = GOOD.hotel.bookings;
+    const second = { ...first, booking: { ...first.booking, segments: [...first.booking.segments, { kind: 'stay', start_date: '2030-01-01', start_time: '10:00' }] } };
+    const other = read({ type: 'car', reference: 'X' }, { kind: 'car', start_date: '2030-01-01' });
+    expect(missingFields(hotelCase, { method: 'model', bookings: [second, ...other.bookings] })).toEqual([]);
+    expect(missingFields(hotelCase, { method: 'model', bookings: [] })).toEqual(['type', 'reference', 'start', 'end']);
   });
 
   it('a plain draft (the model gave nothing usable) is a miss on method', () => {
-    expect(missingFields(flightCase, { method: 'none', booking: { type: 'other' }, flags: [] })).toEqual(['method']);
+    expect(missingFields(flightCase, { method: 'none', bookings: [] })).toEqual(['method']);
   });
 });
 
@@ -75,7 +86,7 @@ describe('trip-model-smoke: lines and exit code', () => {
   });
 
   it('a miss → its field names, the other email still runs, exit 1', async () => {
-    const h = harness({ answers: { ...GOOD, flight: { ...GOOD.flight, booking: { ...GOOD.flight.booking, reference: 'X9' } } } });
+    const h = harness({ answers: { ...GOOD, flight: { ...GOOD.flight, bookings: [{ ...GOOD.flight.bookings[0], booking: { ...GOOD.flight.bookings[0].booking, reference: 'X9' } }] } } });
     expect(await h.run()).toBe(1);
     expect(h.seen).toEqual(['flight', 'hotel']);
     expect(h.lines[1]).toMatch(/^\[trip-model-smoke\] flight miss ms=\d+ missing=reference$/);
