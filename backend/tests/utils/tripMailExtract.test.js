@@ -2248,14 +2248,53 @@ describe('time-only model legs take their dates from the email (#768)', () => {
     expect(result.bookings[0].booking.segments[0]).toMatchObject({ start_date: '2027-01-12', start_time: '10:00', end_date: '2027-01-13', end_time: '16:00' });
   });
 
-  it('a footer date after the last leg is beyond its 8-line window: that leg is missed, the others fill', async () => {
+  it('a footer date after the last leg is beyond its 8-line window: that leg has no date, so every fill is refused (round 2)', async () => {
     const t = text.replace('Sun 24 Jan Airbus A350 Sun 24 Jan\n', '').replace('Thank you for flying with Example Airways.', '\n\n\n\n\nBooked on Sun 20 Dec 2026');
     const result = await run(reply(TIME_ONLY));
     const footer = await runText(t, TIME_ONLY);
     expect(result.marker).toMatch(/ time_only_filled=8/);
-    expect(footer.method).toBe('model');
-    expect(footer.bookings[0].booking.segments.map(dated)).toEqual(EXPECTED.slice(0, 3));
-    expect(footer.marker).toMatch(/ time_only_filled=6 time_only_missed=2 segment_dropped=1/);
+    expect(footer.method).toBe('none');
+    expect(footer.marker).toMatch(/ time_only_missed=8 time_only_refused=undated /);
+  });
+
+  // ── Fix round 2: every printed leg must show its own date, and a date-above layout refuses the email
+  const XQ_ONLY = [leg('XQ 301', 'MAN', 'DOH', '21:05', '07:10')];
+  const BOTH = [leg('XQ 301', 'MAN', 'DOH', '21:05', '07:10'), leg('XQ 302', 'DOH', 'MAN', '08:00', '12:45')];
+
+  it('"Airbus" alone on the line before a partner\'s number never hides that number: no date borrowed', async () => {
+    const t = 'Booking reference: QZX4TP\nXQ 301 MAN DOH\n21:05 07:10\nAirbus\nQR 845 DOH SIN\n09:20 21:40\nThu 14 Jan Thu 14 Jan\n';
+    const result = await runText(t, XQ_ONLY);
+    expect(result.method).toBe('none');
+    expect(result.marker).toMatch(/ time_only_missed=2 time_only_refused=undated /);
+  });
+
+  it('a date heading 3 lines above each number: every fill refused', async () => {
+    const t = 'Booking reference: QZX4TP\nOutbound - Tue 12 Jan\nFlight\nDetails\nXQ 301 MAN DOH\n21:05 07:10\nReturn - Sat 23 Jan\nFlight\nDetails\nXQ 302 DOH MAN\n08:00 12:45\n';
+    for (const segments of [BOTH, XQ_ONLY]) {
+      const result = await runText(t, segments);
+      expect(result.method).toBe('none');
+      expect(result.marker).not.toMatch(/time_only_filled/);
+      expect(result.marker).toMatch(/ time_only_refused=(undated|above) /);
+    }
+  });
+
+  it('a date heading above, plain text with blank lines and as HTML: every fill refused', async () => {
+    const plain = 'Booking reference: QZX4TP\nOutbound\n\nTue 12 Jan\n\n\nXQ 301 Manchester (MAN) to Doha (DOH)\n\nDepart 21:05 Arrive 07:10\n\nReturn\n\nSat 23 Jan\n\n\nXQ 302 Doha (DOH) to Manchester (MAN)\n\nDepart 08:00 Arrive 12:45\n\n\n\n\n\n\n\n\n\nThanks\n';
+    const html = plain.split('\n').map((line) => `<p>${line}</p>`).join('');
+    for (const email of [{ text: plain }, { html }]) {
+      for (const segments of [BOTH, XQ_ONLY]) {
+        const result = await extractBookings({ subject: 'Fwd: x', ...email, receivedAt: RECEIVED }, { ollama: async () => JSON.stringify(reply(segments)) });
+        expect(result.method).toBe('none');
+        expect(result.marker).not.toMatch(/time_only_filled/);
+      }
+    }
+  });
+
+  it.each([['(QR 845)', 'Operated as (QR 845) DOH SIN'], ['Flight:QR845', 'Flight:QR845 DOH SIN']])('%s ends the leg before it: no date borrowed', async (_, line) => {
+    const t = `Booking reference: QZX4TP\nXQ 301 MAN DOH\n21:05 07:10\n${line}\n09:20 21:40\nThu 14 Jan Thu 14 Jan\n`;
+    const result = await runText(t, XQ_ONLY);
+    expect(result.method).toBe('none');
+    expect(result.marker).toMatch(/ time_only_refused=undated /);
   });
 
   it('one date in a leg: the end takes it only when its time is later than the start\'s', async () => {

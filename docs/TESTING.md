@@ -473,8 +473,11 @@ npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js       
 # not printed, none, printed twice, or a leg with no date still refused (time_only_missed=N); full dates
 # unchanged. Fix round 1: dates printed above the numbers refused; a partner airline's number ends a leg;
 # A320 is no flight number; a footer date past the 8-line window unused; one date gives the end only when
-# later; starts going backwards or a 3-day arrival refuse every fill; one number claimed twice refused
-npx vitest run tests/utils/tripMailExtract.test.js      # expect: 314 passed
+# later; starts going backwards or a 3-day arrival refuse every fill; one number claimed twice refused.
+# Round 2: a printed leg with no date of its own (a footer past the window, "Airbus" on the line above a
+# partner's number) or a date heading above the numbers (3+ lines, blank lines, HTML) refuses every fill
+# (time_only_refused=undated|above); "(QR 845)" and "Flight:QR845" end a leg
+npx vitest run tests/utils/tripMailExtract.test.js      # expect: 320 passed
 # The redaction for the dev mail viewer (round 6): emails in every form, phones (+, leading 0,
 # brackets, layouts), cards, IBANs and URL queries masked; times, dates, flight numbers, prices,
 # postcodes, references, an 8-digit confirmation and masked cards kept; a long mixed email.
