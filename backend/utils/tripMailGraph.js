@@ -12,6 +12,9 @@
  * token-request-failed or the token error), status, and notConfigured when
  * the token can't read mail (no Mail.Read consent, or Graph 403 / 401
  * ErrorAccessDenied).
+ *
+ * fetchMessage(internetMessageId) reads one message the same way, for the
+ * dev-only viewer (scripts/trip-mail-view.js): one GET, never the listing.
  */
 import { logger } from './logger.js';
 import { getGraphAccessToken } from './email.js';
@@ -50,6 +53,18 @@ async function graphGet(url, token, fetchImpl) {
   return body;
 }
 
+const MESSAGE_FIELDS = ['internetMessageId', 'receivedDateTime', 'from', 'subject', 'body', 'internetMessageHeaders', 'webLink'];
+
+// A Mail.Read access token, or MailCheckError (notConfigured for the no-consent codes)
+async function mailReadToken(getToken) {
+  try {
+    return await getToken(MAIL_READ_SCOPE);
+  } catch (err) {
+    const code = String(err?.message ?? '').split(':')[0].trim();
+    throw new MailCheckError(NO_CONSENT_ERRORS.includes(code) ? code : 'token-request-failed', { notConfigured: NO_CONSENT_ERRORS.includes(code) });
+  }
+}
+
 // A Graph message as the check uses it. from: the bare address (Ruling 17);
 // headers: Graph's [{ name, value }] in Graph's order (newest first).
 function toMessage(m) {
@@ -69,13 +84,7 @@ function toMessage(m) {
 /** The real source: the Trips folder under Inbox, read through Graph. */
 export const graphMailSource = Object.freeze({
   async list({ since, env = process.env, fetchImpl = globalThis.fetch, getToken = getGraphAccessToken }) {
-    let token;
-    try {
-      token = await getToken(MAIL_READ_SCOPE);
-    } catch (err) {
-      const code = String(err?.message ?? '').split(':')[0].trim();
-      throw new MailCheckError(NO_CONSENT_ERRORS.includes(code) ? code : 'token-request-failed', { notConfigured: NO_CONSENT_ERRORS.includes(code) });
-    }
+    const token = await mailReadToken(getToken);
     const name = String(env.TRIPS_MAIL_FOLDER || 'Trips').trim() || 'Trips';
     const filter = encodeURIComponent(`displayName eq '${name.replace(/'/g, "''")}'`);
     const folders = await graphGet(`${GRAPH}/me/mailFolders/inbox/childFolders?$filter=${filter}`, token, fetchImpl);
@@ -84,7 +93,7 @@ export const graphMailSource = Object.freeze({
 
     const params = [
       `$filter=${encodeURIComponent(`receivedDateTime ge ${since.toISOString().replace(/\.\d{3}Z$/, 'Z')}`)}`,
-      `$select=${['internetMessageId', 'receivedDateTime', 'from', 'subject', 'body', 'internetMessageHeaders', 'webLink'].join(',')}`,
+      `$select=${MESSAGE_FIELDS.join(',')}`,
       `$top=${PAGE_SIZE}`,
     ].join('&');
     let url = `${GRAPH}/me/mailFolders/${encodeURIComponent(folderId)}/messages?${params}`;
@@ -100,3 +109,25 @@ export const graphMailSource = Object.freeze({
     return messages;
   },
 });
+
+/**
+ * One message by its internetMessageId (trip_mail_log.message_id), read
+ * through Graph with Mail.Read: a single GET of /me/messages filtered on the
+ * id, with the check's own fields (the sender check's headers included).
+ * Read only; never lists the folder. The Message, or MailCheckError
+ * (no-message-id, message-not-found, Graph's code, or the token error).
+ */
+export async function fetchMessage(internetMessageId, { fetchImpl = globalThis.fetch, getToken = getGraphAccessToken } = {}) {
+  const id = String(internetMessageId ?? '');
+  if (!id) throw new MailCheckError('no-message-id');
+  const token = await mailReadToken(getToken);
+  const params = [
+    `$filter=${encodeURIComponent(`internetMessageId eq '${id.replace(/'/g, "''")}'`)}`,
+    `$select=${MESSAGE_FIELDS.join(',')}`,
+    '$top=1',
+  ].join('&');
+  const body = await graphGet(`${GRAPH}/me/messages?${params}`, token, fetchImpl);
+  const found = body?.value?.[0];
+  if (!found) throw new MailCheckError('message-not-found');
+  return toMessage(found);
+}

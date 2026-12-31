@@ -1,0 +1,190 @@
+/**
+ * backend/scripts/trip-mail-view.js (#731, PR #764 round 6): the dev-only,
+ * print-only viewer for one forwarded trip email. Graph, the database, the
+ * extractor and the model are injected: no real call. Everything printed is
+ * redacted (utils/redactText.js); nothing goes to the logger. Made-up data.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { runView, parseArgs, CUT_LINE } from '../../scripts/trip-mail-view.js';
+import { logger } from '../../utils/logger.js';
+import { MAX_EMAIL_CHARS, extractBooking } from '../../utils/tripMailExtract.js';
+
+const LOG_ID = '11111111-2222-4333-8444-555555555555';
+const MESSAGE_ID = '<sample-1@mail.example.test>';
+const HTML = [
+  '<p>Dear Sam Sample, booking ZQ7KXP.</p>',
+  '<p>Flight EY 12 from London Heathrow (LHR) to Abu Dhabi (AUH), departs 30 Jan 2027 18:40.</p>',
+  '<p>Questions: help@example-air.test or +971-2-123-4567. Card 4111 1111 1111 1111.</p>',
+  '<p><a href="https://x.test/m?t=1">Manage</a> https://book.example-air.test/manage?pnr=ZQ7KXP&sig=abc</p>',
+].join('');
+const MESSAGE = {
+  internetMessageId: MESSAGE_ID, receivedDateTime: '2027-01-02T09:00:00Z', from: 'sam.sample@example.org',
+  subject: 'Fwd: Your trip, ask sam.sample@example.org', html: HTML, text: null, headers: [], webLink: null,
+};
+const REPLY = JSON.stringify({ type: 'flight', title: 'Flight EY 12', reference: 'ZQ7KXP', notes: 'call +44 20 7946 0000', details: { departure_airport: 'LHR', arrival_airport: 'AUH' } });
+const BOOKING = { type: 'flight', title: 'Flight EY 12', reference: 'ZQ7KXP', start_local: '2027-01-30T18:40', start_tz: 'Europe/London', notes: 'email help@example-air.test' };
+
+function harness({ env = { DEPLOY_ENV: 'dev' }, row = { message_id: MESSAGE_ID, outcome: 'imported' }, message = MESSAGE, ask, extract } = {}) {
+  const lines = [];
+  const errors = [];
+  const db = { query: vi.fn(async () => ({ rows: row ? [row] : [] })) };
+  const fetchMessage = vi.fn(async () => message);
+  const askFn = ask ?? vi.fn(async () => ({ response: REPLY, thinking: 'Sample reasoning: the guest sam@example.org flies EY 12' }));
+  const extractFn = extract ?? vi.fn(async (email, { ollama }) => {
+    await ollama('PROMPT');
+    return { method: 'model', booking: BOOKING, count: 1, flags: [{ field: 'start_tz', reason: 'zone-fallback' }], marker: '[trips/mail] extract — method=model type=flight codes=email,email' };
+  });
+  const run = (argv) => runView({ argv, env, db, fetchMessage, extract: extractFn, ask: askFn, print: (l) => lines.push(l), printError: (l) => errors.push(l) });
+  return { lines, errors, db, fetchMessage, ask: askFn, extract: extractFn, run, out: () => lines.join('\n') };
+}
+
+let spies;
+beforeEach(() => { spies = ['debug', 'info', 'warn', 'error', 'fatal', 'trace'].map((l) => vi.spyOn(logger, l)); });
+afterEach(() => { vi.restoreAllMocks(); });
+const loggerCalls = () => spies.reduce((n, s) => n + s.mock.calls.length, 0);
+
+describe('parseArgs', () => {
+  it('takes a log id and an optional --extract', () => {
+    expect(parseArgs([LOG_ID])).toEqual({ id: LOG_ID, extract: false });
+    expect(parseArgs([LOG_ID, '--extract'])).toEqual({ id: LOG_ID, extract: true });
+    expect(parseArgs(['--extract', LOG_ID])).toEqual({ id: LOG_ID, extract: true });
+  });
+  it('refuses a missing or malformed id, or an unknown flag', () => {
+    expect(parseArgs([]).error).toMatch(/usage/i);
+    expect(parseArgs(['not-a-uuid']).error).toMatch(/usage/i);
+    expect(parseArgs([LOG_ID, '--write']).error).toMatch(/usage/i);
+  });
+});
+
+describe('the dev-only guard', () => {
+  it.each([[{ DEPLOY_ENV: 'prod' }], [{}], [{ DEPLOY_ENV: 'local' }]])('refuses outside dev (%o): exit 2, one line, nothing read', async (env) => {
+    const h = harness({ env });
+    expect(await h.run([LOG_ID])).toBe(2);
+    expect(h.errors).toHaveLength(1);
+    expect(h.errors[0]).toMatch(/refused.*DEPLOY_ENV=dev/);
+    expect(h.lines).toEqual([]);
+    expect(h.db.query).not.toHaveBeenCalled();
+    expect(h.fetchMessage).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the process itself is prod, whatever env says', async () => {
+    const before = process.env.DEPLOY_ENV;
+    process.env.DEPLOY_ENV = 'prod';
+    try {
+      const h = harness();
+      expect(await h.run([LOG_ID])).toBe(2);
+      expect(h.fetchMessage).not.toHaveBeenCalled();
+    } finally {
+      process.env.DEPLOY_ENV = before;
+    }
+  });
+});
+
+describe('viewing one email', () => {
+  it('looks up the row, fetches that one message and prints it redacted, with the model cut line', async () => {
+    const h = harness();
+    expect(await h.run([LOG_ID])).toBe(0);
+    expect(h.db.query).toHaveBeenCalledWith(expect.stringMatching(/FROM trip_mail_log WHERE id = \$1/), [LOG_ID]);
+    expect(h.fetchMessage).toHaveBeenCalledWith(MESSAGE_ID);
+    const out = h.out();
+    expect(out).toContain('Subject: Fwd: Your trip, ask [email]');
+    expect(out).toContain('Received: 2027-01-02T09:00:00Z');
+    expect(out).toContain('From: sa***@example.org');
+    expect(out).toContain('Dear Sam Sample, booking ZQ7KXP.');
+    expect(out).toContain('London Heathrow (LHR)');
+    expect(out).toContain(CUT_LINE);
+    expect(CUT_LINE).toBe('--- model reads up to here ---');
+    for (const gone of ['help@example-air.test', '123-4567', '4111', 'sig=abc', 'sam.sample@example.org']) expect(out).not.toContain(gone);
+    expect(out).toContain('https://book.example-air.test/manage?[…]');
+    expect(h.extract).not.toHaveBeenCalled();
+    expect(h.ask).not.toHaveBeenCalled();
+    expect(loggerCalls()).toBe(0);
+  });
+
+  it('shows where the 12,000-character cut falls in a long email, and the text past it', async () => {
+    const text = `${'a'.repeat(MAX_EMAIL_CHARS)}PAST-THE-CUT`;
+    const h = harness({ message: { ...MESSAGE, html: null, text } });
+    await h.run([LOG_ID]);
+    const out = h.out();
+    const cut = out.indexOf(CUT_LINE);
+    expect(cut).toBeGreaterThan(-1);
+    expect(out.indexOf('a'.repeat(MAX_EMAIL_CHARS))).toBeLessThan(cut);
+    expect(out.indexOf('PAST-THE-CUT')).toBeGreaterThan(cut);
+  });
+
+  it('an unknown log row: exit 1, no Graph call', async () => {
+    const h = harness({ row: null });
+    expect(await h.run([LOG_ID])).toBe(1);
+    expect(h.fetchMessage).not.toHaveBeenCalled();
+    expect(h.errors.join('\n')).toMatch(/no trip_mail_log row/);
+  });
+
+  it('a Graph failure: exit 1 with its code only', async () => {
+    const h = harness();
+    h.fetchMessage.mockRejectedValue(Object.assign(new Error('message-not-found'), { code: 'message-not-found' }));
+    expect(await h.run([LOG_ID])).toBe(1);
+    expect(h.errors.join('\n')).toMatch(/code=message-not-found/);
+  });
+});
+
+describe('--extract', () => {
+  it('runs the extractor and prints the reasoning, raw reply, airport candidates, booking, flags and marker, all redacted', async () => {
+    const h = harness();
+    expect(await h.run([LOG_ID, '--extract'])).toBe(0);
+    expect(h.extract).toHaveBeenCalledTimes(1);
+    const [email] = h.extract.mock.calls[0];
+    expect(email).toEqual({ subject: MESSAGE.subject, html: HTML, text: null, receivedAt: MESSAGE.receivedDateTime });
+    const out = h.out();
+    expect(out).toContain('Sample reasoning: the guest [email] flies EY 12');
+    expect(out).toContain('"reference":"ZQ7KXP"');
+    expect(out).toContain('[phone]');
+    expect(out).not.toContain('7946');
+    expect(out).toMatch(/"start": "LHR"[\s\S]*"end": "AUH"/);
+    expect(out).toContain('"reference": "ZQ7KXP"');
+    expect(out).not.toContain('help@example-air.test');
+    expect(out).toContain('zone-fallback');
+    expect(out).toContain('[trips/mail] extract — method=model type=flight codes=email,email');
+    expect(loggerCalls()).toBe(0);
+  });
+
+  it('with the real extractBooking: the prompt it sends holds the same cut text, and the marker matches its log line', async () => {
+    const reply = JSON.stringify({ type: 'flight', title: 'Flight EY 12', reference: 'ZQ7KXP', start_local: '2027-01-30T18:40', details: { departure_airport: 'LHR', arrival_airport: 'AUH' } });
+    const ask = vi.fn(async () => ({ response: reply, thinking: null }));
+    const h = harness({ ask, extract: extractBooking });
+    expect(await h.run([LOG_ID, '--extract'])).toBe(0);
+    expect(ask.mock.calls[0][0]).toContain('Dear Sam Sample, booking ZQ7KXP.');
+    const out = h.out();
+    expect(out).toContain('"departure_airport": "LHR"');
+    expect(out).toMatch(/== Log marker\n\[trips\/mail\] extract — method=model type=flight/);
+    expect(out).not.toContain('== Model reasoning');
+    // extractBooking's own marker line is the only thing logged: no email text
+    const logged = spies.flatMap((sp) => sp.mock.calls).flat().map(String).join('\n');
+    expect(logged).not.toMatch(/Sam Sample|ZQ7KXP|example-air|Heathrow/);
+  });
+
+  it('when markup was read the model was not asked: says so', async () => {
+    const h = harness({ extract: vi.fn(async () => ({ method: 'schema', booking: BOOKING, count: 1, flags: [], marker: 'm' })) });
+    await h.run([LOG_ID, '--extract']);
+    expect(h.out()).toMatch(/not asked/);
+  });
+
+  it('a model error is printed by kind only, never its message', async () => {
+    const ask = vi.fn(async () => { throw new Error('Ollama said sam@example.org'); });
+    const extract = vi.fn(async (email, { ollama }) => {
+      await ollama('P').catch(() => {});
+      return { method: 'none', booking: BOOKING, count: 1, flags: [], marker: 'm' };
+    });
+    const h = harness({ ask, extract });
+    expect(await h.run([LOG_ID, '--extract'])).toBe(0);
+    expect(h.out()).toMatch(/model error: Error/);
+    expect(h.out()).not.toContain('sam@example.org');
+  });
+});
+
+describe('print-only', () => {
+  it('imports nothing that writes files or sends anything', async () => {
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync(new URL('../../scripts/trip-mail-view.js', import.meta.url), 'utf8');
+    expect(src).not.toMatch(/node:fs|'fs'|writeFile|appendFile|createWriteStream|utils\/logger\.js|utils\/push\.js|sendMail|sendToAllDevices/);
+  });
+});
