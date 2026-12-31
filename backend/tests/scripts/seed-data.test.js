@@ -9,7 +9,7 @@ import {
   WORKSPACE_ROUTINES, TRIP_SAMPLES,
 } from '../../scripts/seed-data.js';
 import { SAMPLE_KINDS, SAMPLE_TYPES, sampleBookingBodies, day } from '../../utils/devSeed.js';
-import { CreateBookingSchema, BookingDetailsSchemas, ReviewFlagsSchema } from '../../middleware/validate.js';
+import { CreateBookingSchema, SegmentDetailsSchemas, SegmentReviewFlagsSchema } from '../../middleware/validate.js';
 import { ukDate } from '../../utils/ukDate.js';
 
 // Whole days from today's UK date to a YYYY-MM-DD date (negative = past)
@@ -89,7 +89,7 @@ describe('sample trips', () => {
         const parsed = CreateBookingSchema.safeParse(booking);
         expect(parsed.success, `${sample.title} / ${booking.title}: ${parsed.error?.message}`).toBe(true);
         expect(parsed.data.details).toEqual(booking.details);
-        expect(BookingDetailsSchemas[booking.type].parse(booking.details ?? {})).toEqual(booking.details ?? {});
+        expect(SegmentDetailsSchemas[booking.type].parse(booking.details ?? {})).toEqual(booking.details ?? {});
       }
     }
   });
@@ -136,7 +136,7 @@ describe('sample trips', () => {
     expect(drafts).toHaveLength(1);
     const { flags } = drafts[0].draft;
     expect(flags.length).toBeGreaterThanOrEqual(2);
-    expect(ReviewFlagsSchema.parse(flags)).toEqual(flags);
+    expect(SegmentReviewFlagsSchema.parse(flags)).toEqual(flags);
   });
 
   it('bookings use obviously fake references', () => {

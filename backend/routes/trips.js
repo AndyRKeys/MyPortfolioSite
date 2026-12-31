@@ -13,7 +13,7 @@ import { resolveUser } from '../middleware/resolveUser.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { noStore } from '../middleware/cacheHeaders.js';
 import {
-  validate, CreateTripSchema, UpdateTripSchema, CreateBookingSchema, UpdateBookingSchema, BookingDetailsSchemas,
+  validate, CreateTripSchema, UpdateTripSchema, CreateBookingSchema, UpdateBookingSchema, SegmentDetailsSchemas,
 } from '../middleware/validate.js';
 import { logAudit } from '../utils/audit.js';
 import { logger } from '../utils/logger.js';
@@ -173,7 +173,7 @@ router.patch('/bookings/:bookingId', tripsRateLimit, resolveUser, authenticate, 
         throw new TripRequestError(400, 'A confirmed booking must stay on a trip');
       }
       const after = { ...stored, ...bookingColumns(req.body) };
-      const parsed = BookingDetailsSchemas[after.type].safeParse(after.details ?? {});
+      const parsed = SegmentDetailsSchemas[after.type].safeParse(after.details ?? {});
       if (!parsed.success) throw new TripRequestError(400, `details: ${parsed.error.issues[0].message}`);
       after.details = parsed.data;
       after.review_flags = flagsAfterEdit(stored.review_flags, stored, after, req.body.clear_flags);

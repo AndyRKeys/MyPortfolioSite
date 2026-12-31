@@ -7,7 +7,7 @@
  */
 import { pool } from '../db/pool.js';
 import { ukDate } from './ukDate.js';
-import { ReviewFlagsSchema, flagFitsType } from '../middleware/validate.js';
+import { BookingReviewFlagsSchema, flagFitsKind } from '../middleware/validate.js';
 
 // ── Errors
 
@@ -145,7 +145,7 @@ const END_BEFORE_START = "The end can't be before the start";
 // input). A details flag for a key the booking's type lacks is left out: the
 // form couldn't show it, so it would be counted but never cleared.
 function storedFlags(flags, type) {
-  const parsed = ReviewFlagsSchema.parse(flags ?? []).filter((f) => flagFitsType(f.field, type));
+  const parsed = BookingReviewFlagsSchema.parse(flags ?? []).filter((f) => flagFitsKind(f.field, type));
   return parsed.length ? JSON.stringify(parsed) : null;
 }
 
@@ -176,14 +176,14 @@ export function flagsAfterEdit(flags, before, after, clearFlags = []) {
   const cleared = new Set(clearFlags);
   const type = after.type ?? before.type;
   return (Array.isArray(flags) ? flags : []).filter((f) =>
-    !cleared.has(f.field) && !fieldChanged(f.field, before, after) && flagFitsType(f.field, type));
+    !cleared.has(f.field) && !fieldChanged(f.field, before, after) && flagFitsKind(f.field, type));
 }
 
 // Inserts one booking inside the caller's transaction; returns its id. body is
 // CreateBookingSchema's output; tripId null only for a draft. The statement refuses an end before the start
 // in real time, and evaluates the start zone so PostgreSQL checks it.
 // reviewFlags ([{ field, reason }], from the mail check) are kept only for an
-// email booking, and must pass ReviewFlagsSchema.
+// email booking, and must pass BookingReviewFlagsSchema.
 export async function insertBooking(client, tripId, body, {
   status = 'confirmed', source = 'manual', sourceMessageId = null, reviewFlags = null,
 } = {}) {

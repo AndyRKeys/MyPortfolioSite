@@ -46,7 +46,7 @@ import { parseHumanDate } from './tripMailDates.js';
 import { titleFromFields, TITLE_MAX, isBookingSite } from './tripMailTitle.js';
 import { forwardedSender, emailReference, emailFlightNumber, isFlightNumber, cleanFare, airlineCodeFor, senderAsProvider } from './tripMailFields.js';
 import { isAurigny, aurignyLegs, isBookingCom, bookingComStay, tourActivity } from './tripMailTemplates.js';
-import { CreateBookingSchema, REVIEW_FLAGS_MAX, flagFitsType } from '../middleware/validate.js';
+import { CreateBookingSchema, REVIEW_FLAGS_MAX, flagFitsKind } from '../middleware/validate.js';
 
 const LOG = '[trips/mail] extract —';
 export const OLLAMA_TIMEOUT_MS = 60_000;
@@ -1036,7 +1036,7 @@ function reviewFlags({ booking, zones, assumed, titleFrom, airportsIgnored, mism
   // Only fields the form can mark for this type: never the bare details
   // object (a reply whose details weren't an object), details.? (a key not
   // safe to name) or a key the type lacks
-  return uniqueFlags(flags.filter((f) => flagFitsType(f.field, booking.type)));
+  return uniqueFlags(flags.filter((f) => flagFitsKind(f.field, booking.type)));
 }
 
 // The plain draft's flags: its title (the subject, or the default), its start
