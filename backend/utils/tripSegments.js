@@ -3,8 +3,9 @@
  *
  * Dates are 'YYYY-MM-DD' local dates, as the trip reads return them. The twin
  * of nightsCovered and bookingDayNumber for the admin page lives in
- * resources/js/admin/trips/days.js (the backend image doesn't ship resources/
- * and there is no build step, so the two are kept in step by hand).
+ * resources/js/admin/trips/days.js, and of segmentLabel in format.js (the
+ * backend image doesn't ship resources/ and there is no build step, so the two
+ * are kept in step by hand).
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -51,7 +52,7 @@ export function bookingDayNumber(booking, date) {
 // ── Titles
 
 // A segment's own label: the airports of a flight with both, else the start
-// place name, else "part N"
+// place name, else "part N". Twin: segmentLabel in resources/js/admin/trips/format.js
 function segmentLabel(segment) {
   const from = segment.details?.departure_airport;
   const to = segment.details?.arrival_airport;

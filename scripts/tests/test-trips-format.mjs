@@ -5,33 +5,136 @@ import assert from 'node:assert/strict';
 import {
     dayLabel, dateRangeText, zoneLabel, placePoint, directionsLinks, tripCountText, bookingCountText, deleteTripQuestion,
     mailCheckText, mailOutcome, mailReasonText, mailReceivedText, flagText, flagsByField, flagSummaryText, flagBadgeText, zoneKey,
-    outlookLink, OUTLOOK_HOSTS,
+    outlookLink, OUTLOOK_HOSTS, segmentRowTitle, stayPlace, tourDayText,
 } from '../../resources/js/admin/trips/format.js';
 import { OUTLOOK_HOSTS as SERVER_OUTLOOK_HOSTS } from '../../backend/utils/tripMailLink.js';
-import { groupByLocalDay } from '../../resources/js/admin/trips/timeline.js';
+import { bookingDayNumber, bookingLastDate, buildDays, nightsCovered } from '../../resources/js/admin/trips/days.js';
 
-const booking = (id, start_local, extra = {}) => ({ id, start_local, start_tz: 'Europe/London', ...extra });
+// Made-up bookings in the API's shape (#768): a booking with its segments
+let nextId = 0;
+const seg = (over = {}) => ({
+    id: `s${++nextId}`, position: 0, kind: 'other', start_date: '2027-04-10', start_time: null, start_tz: 'Europe/London',
+    end_date: null, end_time: null, end_tz: null, start_utc: '2027-04-09T23:00:00Z', end_utc: null,
+    start_place_name: null, start_city: null, details: {}, review_flags: null, ...over,
+});
+const bk = (over = {}, segments = [seg()]) => {
+    const segs = segments.map((s, i) => ({ ...s, position: i }));
+    return { id: `b${++nextId}`, type: 'other', status: 'confirmed', title: 'Sample', days: null, review_flags: null,
+        start_date: segs[0].start_date, segments: segs, ...over };
+};
+const dayOf = (days, date) => days.find(d => d.date === date);
 
-test('groupByLocalDay puts each booking under its own local start date', () => {
-    const stay = booking('stay', '2027-03-13T15:00');
-    const flight = booking('flight', '2027-03-14T22:00', { end_local: '2027-03-15T01:10', end_tz: 'America/New_York' });
-    const dinner = booking('dinner', '2027-03-14T23:30');
-    assert.deepEqual(groupByLocalDay([stay, flight, dinner]).map(g => [g.date, g.label, g.bookings.map(b => b.id)]), [
-        ['2027-03-13', 'Sat 13 Mar 2027', ['stay']],
-        ['2027-03-14', 'Sun 14 Mar 2027', ['flight', 'dinner']],
-    ]);
-    assert.deepEqual(groupByLocalDay([]), []);
+// A 13-day tour, 9–21 Apr 2027: a joining meeting, a three-night stay on days
+// 5–7, an overnight train on day 8, the farewell on day 13
+const tour = bk({ type: 'tour', title: 'Northern Highlights', days: [
+    { offset: 4, lines: ['Morning: guided walk of the old town', 'Afternoon: free time'] },
+    { offset: 5, lines: ['Evening: optional boat trip'] },
+    { offset: 7, lines: ['Night train north'] },
+] }, [
+    seg({ kind: 'activity', start_date: '2027-04-09', start_time: '18:00', start_utc: '2027-04-09T17:00:00Z' }),
+    seg({ kind: 'stay', start_date: '2027-04-13', end_date: '2027-04-16', end_tz: 'Europe/London', start_utc: '2027-04-12T23:00:00Z',
+        start_place_name: 'Hotel Example', start_city: 'Riverton' }),
+    seg({ kind: 'transport', start_date: '2027-04-16', start_time: '22:00', start_utc: '2027-04-16T21:00:00Z',
+        end_date: '2027-04-17', end_time: '08:00', end_tz: 'Europe/London' }),
+    seg({ kind: 'activity', start_date: '2027-04-21', end_date: '2027-04-21', end_tz: 'Europe/London', start_utc: '2027-04-20T23:00:00Z' }),
+]);
+
+test('nightsCovered and bookingDayNumber follow the backend twins (#768)', () => {
+    assert.deepEqual(nightsCovered({ start_date: '2027-04-12', end_date: '2027-04-14' }), ['2027-04-12', '2027-04-13']);
+    assert.deepEqual(nightsCovered({ start_date: '2027-04-12', end_date: null }), ['2027-04-12']);
+    assert.deepEqual(nightsCovered({ start_date: '2027-04-12', end_date: '2027-04-12' }), []);
+    assert.equal(bookingDayNumber(tour, '2027-04-09'), 1);
+    assert.equal(bookingDayNumber(tour, '2027-04-21'), 13);
+    assert.equal(bookingDayNumber(tour, '2027-04-22'), null);
+    assert.equal(bookingDayNumber(tour, '2027-04-08'), null);
+    assert.equal(bookingLastDate(tour), '2027-04-21');
 });
 
-test('groupByLocalDay repeats a day when real-time order goes back a local day', () => {
-    // Tokyo 08:00 on the 15th is 23:00Z on the 14th; Hawaii 12:00 on the 14th is 22:00Z the same day:
-    // sorted by start_utc, the Hawaii booking comes first, then Tokyo, then Hawaii again
-    const groups = groupByLocalDay([
-        booking('a', '2027-03-14T12:00', { start_tz: 'Pacific/Honolulu' }),
-        booking('b', '2027-03-15T08:00', { start_tz: 'Asia/Tokyo' }),
-        booking('c', '2027-03-14T14:00', { start_tz: 'Pacific/Honolulu' }),
+test('buildDays: a tour stay shows on each of its nights with that day\'s lines (#768)', () => {
+    const days = buildDays([tour]);
+    for (const [date, day, lines] of [['2027-04-13', 5, 2], ['2027-04-14', 6, 1], ['2027-04-15', 7, 0]]) {
+        const { stays } = dayOf(days, date);
+        assert.equal(stays.length, 1, date);
+        assert.deepEqual(stays[0].tourDay, { day, of: 13 }, date);
+        assert.equal(stays[0].lines.length, lines, date);
+        assert.equal(stays[0].segment.start_place_name, 'Hotel Example');
+    }
+    assert.equal(dayOf(days, '2027-04-16').stays.length, 0, 'the check-out day is not a stay night');
+    assert.equal(tourDayText(tour, dayOf(days, '2027-04-13').stays[0].tourDay), 'Tour · Northern Highlights, day 5 of 13');
+});
+
+test('buildDays: a tour day with no stay night keeps its lines on their own (#768)', () => {
+    const day = dayOf(buildDays([tour]), '2027-04-16');
+    assert.deepEqual(day.tourLines.map(t => [t.booking.id, t.day, t.lines]), [[tour.id, 8, ['Night train north']]]);
+    assert.deepEqual(day.timed.map(t => t.segment.kind), ['transport']);
+});
+
+test('buildDays: a hotel booked on its own the same night is a second block, neither flagged (#768)', () => {
+    const hotel = bk({ type: 'stay', title: 'Extra night' }, [seg({ kind: 'stay', start_date: '2027-04-14', start_utc: '2027-04-13T23:00:00Z',
+        end_date: '2027-04-15', end_tz: 'Europe/London', start_place_name: 'Riverton' })]);
+    const { stays } = dayOf(buildDays([tour, hotel]), '2027-04-14');
+    assert.deepEqual(stays.map(s => s.booking.title), ['Northern Highlights', 'Extra night']);
+    for (const stay of stays) assert.deepEqual(Object.keys(stay).sort(), ['booking', 'lines', 'segment', 'tourDay']);
+    assert.equal(stays[1].tourDay, null);
+    assert.deepEqual(stays[1].lines, []);
+});
+
+test('buildDays: a date-only car pickup is an all-day item, not a timed one (#768)', () => {
+    const car = bk({ type: 'car' }, [seg({ kind: 'car', start_date: '2027-05-02', end_date: '2027-05-05', end_tz: 'Europe/London' })]);
+    const days = buildDays([car]);
+    assert.deepEqual(days.map(d => d.date), ['2027-05-02']);
+    assert.deepEqual(days[0].allDay.map(a => a.booking.id), [car.id]);
+    assert.deepEqual([days[0].timed, days[0].stays], [[], []]);
+});
+
+test('buildDays: a flight landing 23:30 in Tokyo, then a date-only Tokyo stay from the next day (Review Focus 1)', () => {
+    const flight = bk({ type: 'flight' }, [seg({ kind: 'flight', start_date: '2027-04-10', start_time: '19:00', start_tz: 'Asia/Shanghai',
+        start_utc: '2027-04-10T11:00:00Z', end_date: '2027-04-10', end_time: '23:30', end_tz: 'Asia/Tokyo', end_utc: '2027-04-10T14:30:00Z' })]);
+    // 00:00 Tokyo on the 11th is 15:00Z on the 10th: before nothing, after the landing
+    const stay = bk({ type: 'stay' }, [seg({ kind: 'stay', start_date: '2027-04-11', start_tz: 'Asia/Tokyo', start_utc: '2027-04-10T15:00:00Z',
+        end_date: '2027-04-13', end_tz: 'Asia/Tokyo' })]);
+    const days = buildDays([stay, flight]);
+    assert.deepEqual(days.map(d => [d.date, d.timed.length, d.stays.length]), [
+        ['2027-04-10', 1, 0], ['2027-04-11', 0, 1], ['2027-04-12', 0, 1],
     ]);
-    assert.deepEqual(groups.map(g => g.date), ['2027-03-14', '2027-03-15', '2027-03-14']);
+    assert.equal(days[0].label, 'Sat 10 Apr 2027');
+});
+
+test('buildDays: timed items repeat a heading when real-time order goes back a local day', () => {
+    // Tokyo 08:00 on the 15th is 23:00Z on the 14th; Hawaii 12:00 on the 14th is 22:00Z the same day:
+    // in real-time order the Hawaii item comes first, then Tokyo, then Hawaii again
+    const a = bk({}, [seg({ start_date: '2027-03-14', start_time: '12:00', start_tz: 'Pacific/Honolulu', start_utc: '2027-03-14T22:00:00Z' })]);
+    const b = bk({}, [seg({ start_date: '2027-03-15', start_time: '08:00', start_tz: 'Asia/Tokyo', start_utc: '2027-03-14T23:00:00Z' })]);
+    const c = bk({}, [seg({ start_date: '2027-03-14', start_time: '14:00', start_tz: 'Pacific/Honolulu', start_utc: '2027-03-15T00:00:00Z' })]);
+    // A date-only item on the 14th goes on the first heading for that date, one on the 16th after the rest
+    const d = bk({}, [seg({ start_date: '2027-03-14' })]);
+    const e = bk({}, [seg({ start_date: '2027-03-16' })]);
+    const days = buildDays([a, b, c, d, e]);
+    assert.deepEqual(days.map(x => [x.date, x.timed.map(t => t.booking.id), x.allDay.map(t => t.booking.id)]), [
+        ['2027-03-14', [a.id], [d.id]], ['2027-03-15', [b.id], []], ['2027-03-14', [c.id], []], ['2027-03-16', [], [e.id]],
+    ]);
+    assert.deepEqual(buildDays([]), []);
+});
+
+test('stayPlace: the town, and the hotel when it is not just the town (as the morning summary)', () => {
+    assert.deepEqual(stayPlace({ start_city: 'Riverton', start_place_name: 'Hotel Example' }), { town: 'Riverton', hotel: 'Hotel Example' });
+    assert.deepEqual(stayPlace({ start_city: 'Riverton', start_place_name: 'Riverton' }), { town: 'Riverton', hotel: null });
+    assert.deepEqual(stayPlace({ start_city: null, start_place_name: 'Hotel Example' }), { town: 'Hotel Example', hotel: null });
+    assert.deepEqual(stayPlace({ start_city: ' ', start_place_name: null }), { town: null, hotel: null });
+});
+
+test('segmentRowTitle: the booking title, with the segment label when it has several (#768)', () => {
+    const one = bk({ title: 'Flight to Lisbon' });
+    assert.equal(segmentRowTitle(one, one.segments[0]), 'Flight to Lisbon');
+    const two = bk({ title: 'Flight to Lisbon' }, [
+        seg({ kind: 'flight', details: { departure_airport: 'LGW', arrival_airport: 'LIS' } }),
+        seg({ kind: 'transport', start_place_name: 'Example Station' }),
+    ]);
+    two.segments.push({ ...seg(), position: 2 });
+    assert.equal(segmentRowTitle(two, two.segments[0]), 'Flight to Lisbon · LGW → LIS');
+    assert.equal(segmentRowTitle(two, two.segments[1]), 'Flight to Lisbon · Example Station');
+    assert.equal(segmentRowTitle(two, two.segments[2]), 'Flight to Lisbon · part 3');
+    assert.equal(tourDayText(bk({ type: 'other', title: 'Walk' }), { day: 2, of: 3 }), 'Walk, day 2 of 3');
 });
 
 test('dayLabel and dateRangeText never move a date to another day', () => {
@@ -122,6 +225,8 @@ test('review flags: reason texts, grouped by field, summary and badge counts (#7
     assert.equal(flagBadgeText({ review_flags: flags }), '2 to check');
     assert.equal(flagBadgeText({ review_flags: [] }), '');
     assert.equal(flagBadgeText({}), '');
+    assert.equal(flagBadgeText({ review_flags: null, segments: [{ review_flags: flags }, { review_flags: null }] }), '2 to check');
+    assert.equal(flagBadgeText({ review_flags: [flags[1]], segments: [{ review_flags: [flags[1]] }] }), '2 to check');
 });
 
 test('zoneKey: one zone in any spelling compares equal, as the server stores it (#731)', () => {

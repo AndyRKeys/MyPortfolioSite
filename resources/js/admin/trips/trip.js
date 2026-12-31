@@ -49,9 +49,10 @@ export function initTrip() {
     const confirmed = () => bookings.filter(b => b.status === 'confirmed');
     const drafts = () => bookings.filter(b => b.status === 'draft');
 
-    function rowFor(booking, prevZone) {
+    // item: the part of the booking the timeline is drawing (a stay night, a segment row)
+    function rowFor(booking, prevZone, item) {
         if (editor?.bookingId === booking.id) return editor.root;
-        return buildBookingRow(booking, { prevZone, onEdit: open });
+        return buildBookingRow(booking, { prevZone, onEdit: open, item });
     }
 
     function buildDraftRow(draft) {

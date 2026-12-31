@@ -1,22 +1,49 @@
 // The trip's places on a map (#731): vendored Leaflet (loaded by trip.html)
-// and OpenStreetMap tiles, as the travel page uses. One marker per booking
-// with a place, at its start (or its end if only that has a point); a booking
-// with both gets a dashed line from start to end.
+// and OpenStreetMap tiles, as the travel page uses. One marker per segment
+// place, start and end (#768), coloured by the segment's kind (the
+// .trip-marker classes in styles.css). No route lines.
 import { el } from '../../utils/dom.js';
-import { localTime, placePoint, typeInfo } from './format.js';
+import { dayLabel, placePoint, segmentRowTitle, typeInfo } from './format.js';
 
 const TILE_URL = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
 const MAX_ZOOM = 13;
+const KINDS = ['flight', 'transport', 'stay', 'car', 'activity', 'other'];
 
 // The popup is built from DOM nodes, so a title is only ever text
-function popupFor(booking) {
+function popupFor(title, segment, which) {
+    const info = typeInfo(segment.kind);
+    const date = segment[`${which}_date`];
+    const time = segment[`${which}_time`];
     const box = el('div', { className: 'trip-map-popup' });
-    box.append(el('strong', { textContent: booking.title }));
-    box.append(el('span', { textContent: ` ${typeInfo(booking.type).label} · ${localTime(booking.start_local)}` }));
+    box.append(el('strong', { textContent: title }));
+    const when = date ? ` · ${which === 'start' ? info.start : info.end} ${dayLabel(date)}${time ? ` ${time}` : ''}` : '';
+    box.append(el('span', { textContent: `${info.label}${when}` }));
+    const name = segment[`${which}_place_name`];
+    if (name) box.append(el('span', { textContent: name }));
     return box;
 }
 
-// Returns { show(bookings) }. The container is hidden while no booking has a place.
+// A dot in the kind's colour, drawn by CSS (no inline style)
+function markerIcon(kind) {
+    return L.divIcon({ className: `trip-marker is-${KINDS.includes(kind) ? kind : 'other'}`, iconSize: [16, 16] });
+}
+
+// Each placed side of each segment: { title, segment, which, at }
+function placesOf(bookings) {
+    const places = [];
+    for (const booking of bookings) {
+        for (const segment of booking.segments ?? []) {
+            const title = segmentRowTitle(booking, segment);
+            for (const which of ['start', 'end']) {
+                const at = placePoint(segment, which);
+                if (at) places.push({ title, segment, which, at });
+            }
+        }
+    }
+    return places;
+}
+
+// Returns { show(bookings) }. The container is hidden while no segment has a place.
 export function createTripMap(container) {
     if (!window.L) {
         container.hidden = true;
@@ -28,11 +55,10 @@ export function createTripMap(container) {
     let shownKey = '';   // what is drawn now: redrawing the same places would undo a pan or zoom
 
     function show(bookings) {
-        const placed = bookings
-            .map(booking => ({ booking, start: placePoint(booking, 'start'), end: placePoint(booking, 'end') }))
-            .filter(p => p.start || p.end);
+        const placed = placesOf(bookings);
         container.hidden = !placed.length;
-        const key = JSON.stringify(placed.map(p => [p.booking.id, p.booking.title, p.booking.start_local, p.start, p.end]));
+        const key = JSON.stringify(placed.map(p => [p.segment.id, p.which, p.title, p.segment.kind,
+            p.segment[`${p.which}_date`], p.segment[`${p.which}_time`], p.segment[`${p.which}_place_name`], p.at]));
         if (!placed.length) { shownKey = ''; return; }
         if (key === shownKey) return;
         shownKey = key;
@@ -45,18 +71,12 @@ export function createTripMap(container) {
             layer = L.layerGroup().addTo(map);
         }
         layer.clearLayers();
-        const bounds = [];
-        for (const { booking, start, end } of placed) {
-            const at = start || end;
-            L.marker(at, { title: booking.title, alt: booking.title }).bindPopup(popupFor(booking)).addTo(layer);
-            bounds.push(at);
-            if (start && end) {
-                L.polyline([start, end], { weight: 2, dashArray: '6 6' }).addTo(layer);
-                bounds.push(end);
-            }
+        for (const { title, segment, which, at } of placed) {
+            L.marker(at, { icon: markerIcon(segment.kind), title, alt: title })
+                .bindPopup(popupFor(title, segment, which)).addTo(layer);
         }
         map.invalidateSize();
-        map.fitBounds(bounds, { padding: [30, 30], maxZoom: MAX_ZOOM });
+        map.fitBounds(placed.map(p => p.at), { padding: [30, 30], maxZoom: MAX_ZOOM });
     }
 
     return { show };

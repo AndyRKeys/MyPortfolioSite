@@ -7,13 +7,15 @@ const DAY_MONTH = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', day: 'nume
 const FULL_DAY = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' });
 const WEEKDAY = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', weekday: 'short' });
 
-// icon, what it is called, and the words for its times and places
+// icon, what it is called, and the words for its times and places: booking
+// types and segment kinds (#768: a segment's kind is one of these but tour)
 export const BOOKING_TYPES = {
     flight:    { label: 'Flight',    icon: '✈',  start: 'Departs',   end: 'Arrives',   from: 'From',     to: 'To' },
     transport: { label: 'Transport', icon: '🚆', start: 'Departs',   end: 'Arrives',   from: 'From',     to: 'To' },
     stay:      { label: 'Stay',      icon: '🏨', start: 'Check-in',  end: 'Check-out', from: 'Place',    to: 'Check-out place' },
     car:       { label: 'Car hire',  icon: '🚗', start: 'Pick-up',   end: 'Drop-off',  from: 'Pick-up',  to: 'Drop-off' },
     activity:  { label: 'Activity',  icon: '🎟', start: 'Starts',    end: 'Ends',      from: 'Place',    to: 'End place' },
+    tour:      { label: 'Tour',      icon: '🧭', start: 'Starts',    end: 'Ends',      from: 'Place',    to: 'End place' },
     other:     { label: 'Other',     icon: '📌', start: 'Starts',    end: 'Ends',      from: 'Place',    to: 'End place' },
 };
 
@@ -94,6 +96,38 @@ export function directionsLinks([lat, lng]) {
         { label: 'Directions', href: `geo:${lat},${lng}?q=${lat},${lng}` },
         { label: 'OpenStreetMap', href: `https://www.openstreetmap.org/directions?route=%3B${lat}%2C${lng}` },
     ];
+}
+
+// ── Stays, tour days and segment rows (#768)
+
+// Where a stay is: the town (place city, else place name) and the hotel (the
+// place name, when the city is set and the name is not just the town). The same
+// rule as the morning summary's tour day (tourDayFor, backend/utils/tripReminders.js).
+export function stayPlace(segment) {
+    const city = segment.start_city?.trim() || null;
+    const place = segment.start_place_name?.trim() || null;
+    return { town: city ?? place, hotel: city && place !== city ? place : null };
+}
+
+// "Tour · Northern Highlights, day 6 of 13"; "<title>, day 2 of 3" for a booking that isn't a tour
+export function tourDayText(booking, { day, of }) {
+    return `${booking.type === 'tour' ? 'Tour · ' : ''}${booking.title}, day ${day} of ${of}`;
+}
+
+// A segment's own label: the airports of a flight with both, else the start
+// place name, else "part N". The twin of segmentLabel in backend/utils/tripSegments.js.
+function segmentLabel(segment) {
+    const from = segment.details?.departure_airport;
+    const to = segment.details?.arrival_airport;
+    if (segment.kind === 'flight' && from && to) return `${from} → ${to}`;
+    if (segment.start_place_name) return segment.start_place_name;
+    return `part ${segment.position + 1}`;
+}
+
+// A segment row's title: the booking title, with the segment label after it
+// when the booking has several segments (segmentTitle on the server, uncut)
+export function segmentRowTitle(booking, segment) {
+    return (booking.segments?.length ?? 1) > 1 ? `${booking.title} · ${segmentLabel(segment)}` : booking.title;
 }
 
 // ── Counts
@@ -211,8 +245,10 @@ export function flagsByField(flags) {
 // "1 thing to check", "3 things to check"; '' for none
 export const flagSummaryText = n => (n ? `${plural(n, 'thing')} to check` : '');
 
-// "3 to check" for a booking's badge (fields, not reasons); '' for none
+// "3 to check" for a booking's badge (fields, not reasons), its own and its
+// segments' (#768); '' for none
 export function flagBadgeText(booking) {
-    const n = flagsByField(booking?.review_flags).size;
+    const n = flagsByField(booking?.review_flags).size
+        + (booking?.segments ?? []).reduce((sum, s) => sum + flagsByField(s.review_flags).size, 0);
     return n ? `${n} to check` : '';
 }

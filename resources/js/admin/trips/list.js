@@ -4,7 +4,8 @@ import { el } from '../../utils/dom.js';
 import { todayIso } from '../auth.js';
 import { tripsApi, showError } from './api.js';
 import { buildBookingEditor } from './booking-editor.js';
-import { bookingCountText, dateRangeText, isUpcoming, localDate, tripCountText } from './format.js';
+import { bookingLastDate } from './days.js';
+import { bookingCountText, dateRangeText, isUpcoming, tripCountText } from './format.js';
 import { buildDraftSummary } from './timeline.js';
 
 const byId = id => document.getElementById(id);
@@ -125,9 +126,8 @@ export function initTripsList() {
         if (dirty) { editor = null; render(); }   // the discarded edits go with their form
         clearMessages();
         forDraft = draft;
-        const date = localDate(draft.start_local);
-        const endDate = draft.end_local && localDate(draft.end_local) > date ? localDate(draft.end_local) : date;
-        fields.fill({ name: draft.title, start_date: date, end_date: endDate });
+        // The new trip spans the draft's segments (#768)
+        fields.fill({ name: draft.title, start_date: draft.start_date, end_date: bookingLastDate(draft) });
         newNote.textContent = `"${draft.title}" will be added to the new trip.`;
         newMore.open = true;
         newForm.scrollIntoView({ block: 'start' });
