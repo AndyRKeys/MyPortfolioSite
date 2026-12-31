@@ -232,3 +232,26 @@ describe('redactText: "local at domain.tld"', () => {
     expect(performance.now() - t).toBeLessThan(1000);
   });
 });
+
+describe('redactText: letters-only "name at <mail provider>"', () => {
+  it.each([
+    ['To: Sam - sam at gmail.com <x>', 'To: Sam - [email] <x>'],
+    ['samsample AT Outlook.com', '[email]'],
+    ['reach jo at yahoo.co.uk today', 'reach [email] today'],
+    ['sam at proton.me', '[email]'],
+  ])('%s', (input, expected) => {
+    expect(redactText(input)).toBe(expected);
+  });
+
+  it.each([
+    'stay at Hotel.com', 'meet at gate 5', 'at Booking.com', 'arrive at 10.30', 'book at expedia.com',
+  ])('prose stays: %s', (text) => {
+    expect(redactText(text)).toBe(text);
+  });
+
+  it('a long run stays fast', () => {
+    const t = performance.now();
+    redactText('ab at '.repeat(20000) + 'gmail');
+    expect(performance.now() - t).toBeLessThan(1000);
+  });
+});
