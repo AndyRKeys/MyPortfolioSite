@@ -101,7 +101,7 @@ describe('emailAirportCodes: labels and single codes', () => {
 
 describe('emailAirportCodes: the stoplist', () => {
   it('lists upper-case words that are also codes in the table', () => {
-    for (const word of ['THE', 'PAY', 'TAX', 'FEE', 'VAT', 'MAX', 'SEA', 'MON', 'JAN', 'GST', 'ETD', 'MRS', 'DUE', 'PDF', 'KGS']) {
+    for (const word of ['THE', 'PAY', 'TAX', 'FEE', 'VAT', 'MAX', 'SEA', 'MON', 'JAN', 'ETD', 'MRS', 'DUE', 'PDF', 'KGS']) {
       expect(CODE_STOPLIST.has(word)).toBe(true);
     }
     expect(lookupAirport('PAY')).not.toBeNull();   // the reason it is listed
@@ -237,5 +237,36 @@ describe('emailAirportCodes: time zones after a time', () => {
 
   it('a code after a time that is not a clock word is still read', () => {
     expect(read('EY 12 LHR 21:30 - 08:35 AUH')).toMatchObject({ start: 'LHR', end: 'AUH' });
+  });
+});
+
+// ── Batch review (PR #764): Gulf time in brackets, a zone bracketed after a
+// time, and "to" only as a whole word
+
+describe('emailAirportCodes: batch review fixes', () => {
+  it.each([
+    ['Gulf time in brackets after a time', 'Arrival 09:00 [GST] Dubai'],
+    ['Arabia time in brackets', 'Departure 23:10 (AST) Riyadh'],
+    ['Gulf time on its own in brackets', 'All times (GST)'],
+    ['Istanbul time zone in brackets after a time', 'Arrives 18:40 (IST)'],
+  ])('%s: not a code', (_, text) => {
+    expect(read(text)).toMatchObject({ start: null, end: null });
+  });
+
+  it('Istanbul in brackets after a name is still a code', () => {
+    expect(read('London (LHR) → Istanbul (IST)')).toMatchObject({ start: 'LHR', end: 'IST' });
+  });
+
+  it('the Etihad layout with Gulf time keeps its route', () => {
+    expect(read('LONDON HEATHROW (LHR) → ABU DHABI (AUH)\nDeparture 21:30 [GMT]\nArrival 08:35 [GST]'))
+      .toMatchObject({ start: 'LHR', end: 'AUH' });
+  });
+
+  it('"to" must be a whole word: "Today\'s deals" is no separator', () => {
+    expect(read("MAN Today's deals (BKK)")).not.toMatchObject({ start: 'MAN', end: 'BKK' });
+  });
+
+  it('"to" as a word still joins a pair', () => {
+    expect(read('Your flight\nLHR to AUH 21:30')).toMatchObject({ start: 'LHR', end: 'AUH' });
   });
 });

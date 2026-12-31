@@ -60,7 +60,7 @@ export const CODE_STOPLIST = new Set([
   // clocks, times, titles, totals and the like (review, PR #764); the clock
   // words that are minor airports are NEVER_CODES, and Istanbul (IST),
   // Maastricht (MST) and Phuket (HKT) are kept as codes except after a time
-  'AST', 'GST', 'MST', 'HKT', 'ETD', 'ETA', 'STA', 'ATD', 'ATA', 'MRS', 'DUE',
+  'MST', 'HKT', 'ETD', 'ETA', 'STA', 'ATD', 'ATA', 'MRS', 'DUE',
   'TOT', 'AMT', 'INC', 'LTD', 'PDF', 'COM', 'ORG', 'FAQ', 'HRS', 'DAY', 'APT', 'TER', 'RES', 'SEG', 'BKG',
   'KGS',   // kilograms, but also Kos: '(KGS)' still counts
 ]);
@@ -73,6 +73,9 @@ const NEVER_CODES = new Set([
   'OMR', 'NOK', 'DKK', 'PLN', 'TRY', 'MYR', 'IDR', 'PHP', 'MXN', 'BRL', 'ARS', 'CLP',
   // clock words that are only minor airports (round 5)
   'GMT', 'BST', 'CET', 'EST', 'EDT', 'CST', 'PST', 'PDT', 'JST', 'WET', 'SGT', 'ICT',
+  // Gulf and Arabia time, printed by UAE and Gulf airlines; as airports only
+  // Gustavus AK and Astoria OR (batch review, PR #764)
+  'GST', 'AST',
 ]);
 
 // Clock words: straight after a time ('18:40 IST', '6:00 pm EST') they are
@@ -81,13 +84,14 @@ const CLOCK_WORDS = new Set([
   'GMT', 'BST', 'CET', 'EST', 'EDT', 'CST', 'PST', 'PDT', 'JST', 'WET', 'SGT', 'ICT', 'IST', 'MST', 'HKT', 'AST', 'GST',
   'UTC', 'MSK', 'WIB', 'PHT', 'KST', 'EET', 'AET',
 ]);
-const AFTER_TIME_RE = /\d{1,2}[:.]\d{2}\s*(?:[ap]\.?m\.?)?\s*$/i;
+// a bracket may sit between the time and the word: '18:40 (IST)' is a zone
+const AFTER_TIME_RE = /\d{1,2}[:.]\d{2}\s*(?:[ap]\.?m\.?)?\s*[([]?\s*$/i;
 const clockAfterTime = (code, line, index) => CLOCK_WORDS.has(code) && AFTER_TIME_RE.test(line.slice(Math.max(0, index - 14), index));
 
 const W = String.raw`(?![\p{L}\p{N}])`;
 const TIME = String.raw`(?:\d{1,2}[:.]\d{2}\s*)?`;
 const ARROW = '(?:→|➔|⟶|->|=>|>|✈)';
-const DASH_TO = '(?:-|–|—|[Tt][Oo])';
+const DASH_TO = '(?:-|–|—|[Tt][Oo](?![\\p{L}]))';
 const TOKEN_RE = /(?<![\p{L}\p{N}])[A-Z]{3}(?![\p{L}\p{N}])/gu;
 // the separator, skipping a city name, up to a bracketed code
 const BRACKET_PAIR_RE = new RegExp(String.raw`^\s*[)\]]?\s*${TIME}(${ARROW}|${DASH_TO})\s*${TIME}([^\n()[\]→]{0,40}?)[([]\s*([A-Z]{3})\s*[)\]]`, 'u');

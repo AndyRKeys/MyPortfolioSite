@@ -257,7 +257,6 @@ async function checkMessage(raw, counts, deps, rereadLogId = null) {
   await pushOnce(mailMessage('Booking to check', body, url, filed.logId), filed.logId, deps);
 }
 
-// One "Trips email rejected" push per run, claimed on the run's first rejected log row
 // Rows logged before links were saved (or whose link Graph gave later) get
 // the link from this run's listing: one parameterised UPDATE, only Outlook's
 // own links (utils/tripMailLink.js), never over a link already there, never
@@ -289,6 +288,7 @@ async function fillLinks(db, messages, logged) {
   }
 }
 
+// One "Trips email rejected" push per run, claimed on the run's first rejected log row
 async function pushRejects(ids, deps) {
   if (!ids.length) return;
   const title = ids.length === 1 ? 'Trips email rejected' : `${ids.length} Trips emails rejected`;
