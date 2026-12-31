@@ -1,0 +1,130 @@
+/**
+ * utils/redactText.js (#731, PR #764 round 6): what the dev-only trip mail
+ * viewer (scripts/trip-mail-view.js) masks before it prints anything. Contact
+ * and payment details go; names, booking references, addresses, flight and
+ * hotel details stay (owner decision). All data made up.
+ */
+import { describe, it, expect } from 'vitest';
+import { redactText } from '../../utils/redactText.js';
+
+describe('redactText: email addresses', () => {
+  it.each([
+    ['plain', 'Write to sam.sample+trips@example.org today', 'Write to [email] today'],
+    ['angle brackets', 'From: Sam Sample <sam@example.org>', 'From: Sam Sample [email]'],
+    ['angle brackets, no dot in the domain', 'To: <owner@localhost>', 'To: [email]'],
+    ['mailto', 'Contact mailto:help@example-air.test?subject=Hi now', 'Contact [email] now'],
+    ['obfuscated [at] [dot]', 'Email sam [at] example [dot] com please', 'Email [email] please'],
+    ['obfuscated (at) (dot)', 'sam.sample(at)example(dot)co(dot)uk', '[email]'],
+    ['upper case', 'SAM@EXAMPLE.ORG', '[email]'],
+  ])('%s', (_name, input, expected) => {
+    expect(redactText(input)).toBe(expected);
+  });
+});
+
+describe('redactText: phone numbers', () => {
+  it.each([
+    ['international with spaces', 'Call +44 20 7946 0000 now', 'Call [phone] now'],
+    ['international with dashes', 'Tel: +971-2-123-4567.', 'Tel: [phone].'],
+    ['international with (0)', '+44 (0)20 7946 0000', '[phone]'],
+    ['international, no separators', '+441481700000', '[phone]'],
+    ['national with brackets', '(020) 7946 0000', '[phone]'],
+    ['leading 0, spaced', 'Mobile 07700 900123', 'Mobile [phone]'],
+    ['leading 0 then 9 digits, unspaced', 'tel 0123456789', 'tel [phone]'],
+    ['US layout with dashes', 'Desk 202-555-0143', 'Desk [phone]'],
+    ['US layout with dots', '202.555.0143', '[phone]'],
+    ['phone then a time', '+44 20 7946 0000 18:40', '[phone] 18:40'],
+    ['international with an extension', '+44 20 7946 0000/1', '[phone]'],
+    ['US with country code', 'Call 1-800-555-0199', 'Call [phone]'],
+    ['spaced 9 digits', 'Line 123 456 789', 'Line [phone]'],
+  ])('%s', (_name, input, expected) => {
+    expect(redactText(input)).toBe(expected);
+  });
+});
+
+describe('redactText: what it never touches', () => {
+  it.each([
+    ['times', 'Departs 18:40, arrives 06:05'],
+    ['slash dates', 'Check-in 30/01/2027, out 02/02/2027'],
+    ['ISO dates and times', '2027-01-30 and 2027-01-30T18:40'],
+    ['flight numbers', 'Flight EY 12 and BA1234 and EY0012'],
+    ['prices', 'Total GBP 1,234.56 or 12,345.00 or 1.234.567,00'],
+    ['postcodes', 'Harbour Road, St Peter Port GY1 1AA; London SW1A 1AA'],
+    ['booking references', 'Ref ZQ7KXP, hotel 88412093, PNR AB12CD, conf 5512345'],
+    ['an 8-digit number with no layout', 'Confirmation 88412093'],
+    ['masked card numbers', 'Paid with **** 1234 and XXXX-XXXX-XXXX-4321'],
+    ['names and addresses', 'Guest: Sam Sample, 12 Rua do Exemplo, Porto'],
+    ['seat, terminal, room', 'Seat 14C, Terminal 3, Room 512'],
+    ['a short number range', 'Nights: 3, guests 2, 10-12 March'],
+    ['a 9-digit run with no layout', 'Order 123456789'],
+    ['dates with a dash between', '2027-01-30 18:40 - 2027-02-02 11:00'],
+    ['a price with space thousands', 'EUR 1 234,56 or 12 345 678'],
+    ['a short leading-0 number', 'Gate 012, ref 0012, 75008 Paris'],
+  ])('%s', (_name, input) => {
+    expect(redactText(input)).toBe(input);
+  });
+});
+
+describe('redactText: cards and accounts', () => {
+  it.each([
+    ['grouped with spaces', 'Card 4111 1111 1111 1111 charged', 'Card [card] charged'],
+    ['grouped with dashes', '5500-0000-0000-0004', '[card]'],
+    ['ungrouped 16', '4111111111111111', '[card]'],
+    ['grouped, with 0-led groups', '4000 0566 5566 5556', '[card]'],
+    ['amex layout', '3782 822463 10005', '[card]'],
+    ['IBAN grouped', 'IBAN: GB82 WEST 1234 5698 7654 32', 'IBAN: [iban]'],
+    ['IBAN ungrouped', 'GB82WEST12345698765432', '[iban]'],
+  ])('%s', (_name, input, expected) => {
+    expect(redactText(input)).toBe(expected);
+  });
+});
+
+describe('redactText: URLs', () => {
+  it.each([
+    ['a query string', 'Manage: https://book.example-air.test/manage?pnr=ZQ7KXP&token=abc123 now', 'Manage: https://book.example-air.test/manage?[…] now'],
+    ['a fragment', 'https://example.test/login#token=xyz', 'https://example.test/login?[…]'],
+    ['no query: kept', 'See https://example.test/hotels/harbour-view.', 'See https://example.test/hotels/harbour-view.'],
+    ['long digits in the path are kept', 'https://example.test/b/4111111111111111/view', 'https://example.test/b/4111111111111111/view'],
+    ['an address in the path', 'https://example.test/unsub/sam@example.org', 'https://example.test/unsub/[email]'],
+    ['user info', 'https://sam:secret@example.test/x', 'https://[…]@example.test/x'],
+    ['in an angle-bracket link', '<https://example.test/x?id=1>', '<https://example.test/x?[…]>'],
+  ])('%s', (_name, input, expected) => {
+    expect(redactText(input)).toBe(expected);
+  });
+});
+
+describe('redactText: other input', () => {
+  it('null, undefined and numbers become text', () => {
+    expect(redactText(null)).toBe('');
+    expect(redactText(undefined)).toBe('');
+    expect(redactText(12)).toBe('12');
+  });
+
+  it('a long mixed confirmation email', () => {
+    const email = [
+      'From: Example Air <no-reply@example-air.test>',
+      'Dear Sam Sample,',
+      'Your booking reference is ZQ7KXP.',
+      'Flight EY 12 from London Heathrow (LHR) Terminal 4 to Abu Dhabi (AUH) Terminal A',
+      'Departs Sat 30 Jan 2027 at 18:40, arrives Sun 31 Jan 2027 at 06:05 (GST).',
+      'Passenger: Sam Sample, Seat 14C, Economy Smart.',
+      'Hotel confirmation 88412093 at Harbour View Hotel, 12 Corniche Road, Abu Dhabi.',
+      'Total paid: GBP 1,234.56 with Visa **** 1234 (card 4111 1111 1111 1111 on file).',
+      'Refunds go to IBAN GB82 WEST 1234 5698 7654 32.',
+      'Questions? Call +971-2-123-4567 or (020) 7946 0000, or email help [at] example-air [dot] test.',
+      'Manage your booking: https://book.example-air.test/manage?pnr=ZQ7KXP&last=Sample&sig=abc',
+      'Forwarded by sam.sample@example.org on 2027-01-02',
+    ].join('\n');
+    const out = redactText(email);
+    for (const gone of ['no-reply@example-air.test', 'sam.sample@example.org', 'help [at]', '4111', 'GB82', '7946', '123-4567', 'sig=abc', 'last=Sample']) {
+      expect(out).not.toContain(gone);
+    }
+    for (const kept of ['Sam Sample', 'ZQ7KXP.', 'EY 12', '(LHR)', '(AUH)', '18:40', '06:05', '30 Jan 2027', '14C', 'Economy Smart', '88412093',
+      '12 Corniche Road', '1,234.56', '**** 1234', 'https://book.example-air.test/manage?[…]', '2027-01-02']) {
+      expect(out).toContain(kept);
+    }
+    expect(out.match(/\[email\]/g)).toHaveLength(3);
+    expect(out.match(/\[phone\]/g)).toHaveLength(2);
+    expect(out).toContain('[card]');
+    expect(out).toContain('[iban]');
+  });
+});
