@@ -40,6 +40,7 @@ Schema changes are managed by a lightweight migration runner (`backend/db/migrat
 - `backend/db/migrations/013_trips_mail_reread.sql` — Read again (#731, #763): drops the UNIQUE on `trip_bookings.source_message_id` (`trip_bookings_source_message_id_key`, replaced by the plain index `trip_bookings_source_message_id`) and re-adds `trip_mail_log_outcome_check` with `requeued`. Re-runnable; `schema.sql` does the same after its `CREATE TABLE`s, so a database made before 013 converges when it is re-applied.
 - `backend/db/migrations/014_trips_review_flags.sql` — review flags (#731): the nullable `trip_bookings.review_flags` JSONB. Re-runnable; `schema.sql` adds it the same way (`ADD COLUMN IF NOT EXISTS`).
 - `backend/db/migrations/015_trips_mail_web_link.sql` — the link to each forwarded email (#731, #767 pulled into #764): the nullable `trip_mail_log.web_link` TEXT. Re-runnable; `schema.sql` adds it the same way (`ADD COLUMN IF NOT EXISTS`).
+- `backend/db/migrations/016_trip_segments.sql` — trip segments (#768): the new `trip_segments` table and `trip_segment_times` view; each flat booking copied into one segment with the booking's id (review flags on segment fields moved with it), then `trip_bookings`' times, places and `details` dropped; `trip_bookings.days`, `tour` on `trip_bookings_type_check`, and `trip_mail_log.booking_count`. Re-runnable: the copy and drops run only while `trip_bookings.start_local` exists; `schema.sql` holds the same guarded block, so a database made before 016 converges when it is re-applied.
 - `backend/db/migrate.js` — migration runner; call `runMigrations(pool)` on startup.
 - `backend/tests/utils/migrate.test.js` — Vitest suite for the runner.
 
@@ -478,28 +479,57 @@ A trip in the admin Trips area (#731, migration `011`). Admin only: never in `/a
 
 ### `trip_bookings`
 
-A flight, transport, stay, car, activity or other booking (#731, migration `011`). Times are the local wall-clock time plus the IANA zone where they happen, so a 09:30 flight from Lisbon stays 09:30 wherever the viewer is; `start_local AT TIME ZONE start_tz` gives the instant (reminders use this).
+A booking: the purchase, such as a flight, transport, stay, car, activity, tour or other booking (#731, migration `011`; reshaped by migration `016`, #768). Its times, places and details live on its segments (`trip_segments`, below): one for most bookings, several for a multi-leg flight or a tour. Its span is computed from its segments (earliest start, latest end), never stored.
 
 | Column | Type | Notes |
 |--------|------|-------|
 | `id` | `UUID PK` | |
 | `trip_id` | `UUID FK → trips(id)` | `ON DELETE CASCADE`. `NULL` for an unfiled draft |
-| `type` | `TEXT NOT NULL` | `flight`, `transport`, `stay`, `car`, `activity` or `other` (CHECK) |
+| `type` | `TEXT NOT NULL` | `flight`, `transport`, `stay`, `car`, `activity`, `tour` or `other` (CHECK `trip_bookings_type_check`; `tour` since migration 016). Labels and colours the booking; its segments' kinds drive behaviour |
 | `status` | `TEXT NOT NULL DEFAULT 'confirmed'` | `confirmed` or `draft` (CHECK); email imports start as `draft` |
 | `title` | `TEXT NOT NULL` | |
 | `provider` / `reference` | `TEXT` | Airline, hotel etc., and the booking reference. Never logged or audited |
-| `start_local` / `start_tz` | `TIMESTAMP NOT NULL` / `TEXT NOT NULL` | Local start time (no zone) and its IANA zone, e.g. `Europe/London` |
-| `end_local` / `end_tz` | `TIMESTAMP` / `TEXT` | Optional; CHECK both set or both `NULL` |
-| `start_place_name`, `start_address`, `start_lat`, `start_lng` | `TEXT`, `TEXT`, `DOUBLE PRECISION`, `DOUBLE PRECISION` | Where it starts. Addresses are never logged |
-| `end_place_name`, `end_address`, `end_lat`, `end_lng` | as above | Where it ends (flights, transport, car drop-off) |
 | `notes` | `TEXT` | |
-| `details` | `JSONB NOT NULL DEFAULT '{}'` | Type-specific fields, checked by the API per type: flight `airline`, `flight_number`, `seat`, `terminal`, `checkin_opens` (local time in the start zone), `departure_airport` and `arrival_airport` (IATA codes, three upper-case letters; looked up in the airport table, `backend/data/airports.json`, whose places have addresses like `City, CC`, the ISO country code, or just `CC` with no city), `fare` (the fare type or cabin, such as "Economy Smart", up to 60 characters; PR #764); stay `room_type`; car `pickup_instructions`. A new key needs no migration |
+| `days` | `JSONB` | Migration 016. A tour's day lines: `[{ "offset": 0, "lines": ["…"] }, …]`, `offset` in days from the booking's first segment's start date (offset 0 is day 1), so the lines move with the tour when its dates shift. Mostly for tours, allowed on any booking. `NULL` when there are none. Never logged |
 | `source` | `TEXT NOT NULL DEFAULT 'manual'` | `manual` or `email` (CHECK) |
 | `source_message_id` | `TEXT` | The email's Message-ID for an imported booking. `NULL` for manual bookings. Not unique since migration 013: Read again adds a new draft beside the first, so one email can be the source of several. The mail check's "already imported" lookup uses it (indexed) |
-| `review_flags` | `JSONB` | Migration 014. The values read from a forwarded email that the owner should check, each on its field: an array of `{ "field", "reason" }`, e.g. `{ "field": "start_tz", "reason": "zone-fallback" }`. `NULL` (or `[]`) means nothing to check; reads return `[]`. Fields: `title`, `provider`, `reference`, `notes`, `start_local`, `end_local`, `start_tz`, `end_tz`, `start_place`, `end_place`, `details.<key>` (a key of the booking's type only). Reasons: `zone-fallback`, `zone-country`, `zone-model`, `zone-offset`, `time-assumed`, `time-unknown`, `date-check`, `title-subject`, `title-default`, `code-unprinted`, `code-mismatch`, `code-from-city`, `flightno-email`, `dropped` (RUNBOOK §16). Set only by the mail check for `source = 'email'` drafts, checked by `ReviewFlagsSchema` (known fields and reasons, at most 40, each field and reason once). A request can only clear flags: a PATCH that changes a field's value clears that field's (a new type clears the detail flags it has no box for), `clear_flags` clears named fields (`["*"]` all), and accepting clears all |
+| `review_flags` | `JSONB` | Migration 014. The values read from a forwarded email that the owner should check, each on its field: an array of `{ "field", "reason" }`, e.g. `{ "field": "title", "reason": "title-subject" }`. `NULL` (or `[]`) means nothing to check; reads return `[]`. Since migration 016 only the booking's own fields: `title`, `provider`, `reference`, `notes`; flags on times, zones, places and details are on the segment. Reasons: `zone-fallback`, `zone-country`, `zone-model`, `zone-offset`, `time-assumed`, `time-unknown`, `date-check`, `title-subject`, `title-default`, `code-unprinted`, `code-mismatch`, `code-from-city`, `flightno-email`, `dropped` (RUNBOOK §16). Set only by the mail check for `source = 'email'` drafts, checked by `ReviewFlagsSchema` (known fields and reasons, at most 40, each field and reason once). A request can only clear flags: a PATCH that changes a field's value clears that field's, `clear_flags` clears named fields (`["*"]` all), and accepting clears all |
 | `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
 
 Indexes on `trip_id`, `status` and `source_message_id`.
+
+Before migration 016 a booking held its own times (`start_local`/`end_local` `TIMESTAMP` plus `start_tz`/`end_tz`), places and `details`. Migration 016 (and `schema.sql`, re-applied to a database made before it) copied each booking into one segment **with the booking's id**, so the `trip-booking` and `trip-checkin` claims already in `notification_sends` still match; then dropped those columns and their end CHECK.
+
+---
+
+### `trip_segments`
+
+One leg, night or stop of a booking (#768, migration `016`), in order. Times are the local wall-clock date and time plus the IANA zone where they happen, so a 09:30 flight from Lisbon stays 09:30 wherever the viewer is; `trip_segment_times` (below) gives the instants. Admin only, like the rest of Trips.
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `id` | `UUID PK` | A segment copied by migration 016 has its booking's id |
+| `booking_id` | `UUID NOT NULL FK → trip_bookings(id)` | `ON DELETE CASCADE`; indexed. Every booking has at least one segment, kept by the code that writes bookings (no trigger) |
+| `position` | `INT NOT NULL` | Order within the booking, from 0 (CHECK `>= 0`). UNIQUE (`booking_id`, `position`) as `trip_segments_booking_position`, `DEFERRABLE INITIALLY IMMEDIATE` so a reorder can swap two in one transaction |
+| `kind` | `TEXT NOT NULL` | `flight`, `transport`, `stay`, `car`, `activity` or `other` (CHECK; a tour stop is a `stay`) |
+| `start_date` / `start_time` / `start_tz` | `DATE NOT NULL` / `TIME` / `TEXT NOT NULL` | Local start date, time and its IANA zone, e.g. `Europe/London`. A `NULL` time means "that day, no time known" |
+| `end_date` / `end_time` / `end_tz` | `DATE` / `TIME` / `TEXT` | Optional; CHECK `end_tz` set exactly when `end_date` is, and `end_time` only with `end_date`. The end is not before the start in real time: checked by the insert and update SQL, not a CHECK (a date-only end counts as the start of that local day, so a stay ending on its start day is allowed) |
+| `start_place_name`, `start_address`, `start_city`, `start_country`, `start_lat`, `start_lng` | `TEXT` ×4, `DOUBLE PRECISION` ×2 | Where it starts. City and country are new in 016 (`NULL` on migrated segments). Addresses are never logged |
+| `end_place_name`, `end_address`, `end_city`, `end_country`, `end_lat`, `end_lng` | as above | Where it ends (flights, transport, car drop-off, a stay's town) |
+| `details` | `JSONB NOT NULL DEFAULT '{}'` | Kind-specific fields, checked by the API per kind: flight `airline`, `flight_number`, `seat`, `terminal`, `checkin_opens` (local time in the start zone), `departure_airport` and `arrival_airport` (IATA codes, three upper-case letters; looked up in the airport table, `backend/data/airports.json`, whose places have addresses like `City, CC`, the ISO country code, or just `CC` with no city), `fare` (the fare type or cabin, such as "Economy Smart", up to 60 characters; PR #764); stay `room_type`; car `pickup_instructions`. A new key needs no migration |
+| `review_flags` | `JSONB` | As on `trip_bookings`, for this segment's fields: `start_date`, `start_time`, `end_date`, `end_time`, `start_tz`, `end_tz`, `start_place`, `end_place`, `details.<key>`. Migration 016 moved each booking's flags on these fields here, `start_local` and `end_local` renamed `start_date` and `end_date`; a `time-assumed` flag cleared its time instead (the segment became date-only) and was dropped |
+| `created_at` / `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | Copied from the booking by migration 016 |
+
+### `trip_segment_times` (view)
+
+Each segment's instants, for reminders and ordering (#768, migration `016`; `CREATE OR REPLACE VIEW` in both files).
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `segment_id` / `booking_id` | `UUID` | |
+| `start_at` | `TIMESTAMPTZ` | `(start_date + COALESCE(start_time, '00:00')) AT TIME ZONE start_tz`: a date-only start counts as the start of that local day |
+| `end_at` | `TIMESTAMPTZ` | The same for the end; `NULL` with no end |
+| `start_timed` / `end_timed` | `BOOLEAN` | Whether that time is known (`start_time` / `end_time` not `NULL`) |
 
 ---
 
@@ -517,6 +547,7 @@ One row per forwarded booking email the mail check (`backend/utils/tripMailJob.j
 | `sender_masked` | `TEXT` | The sender with most of the address masked, at most 120 characters |
 | `booking_id` | `UUID FK → trip_bookings(id)` | The draft made (`imported`, `unreadable`) or the booking it duplicates (`duplicate`); `NULL` while `requeued` (the old draft is kept, just no longer pointed to). `ON DELETE SET NULL`: the log row outlives its booking |
 | `web_link` | `TEXT` | Migration 015. The email's link in Outlook on the web (Graph's `webLink`), for **Open email ↗** in Forwarded emails. Kept only when it is Outlook's own: https, host exactly `outlook.live.com`, `outlook.office.com`, `outlook.office365.com` or `outlook.office365.us`, no user or port, at most 2,048 characters (`utils/tripMailLink.js`); anything else is `NULL`, as are rows read before 015. Set on every outcome when the row is written, and again on a re-read (so Read again fills it in for an older row). Never logged, audited or pushed |
+| `booking_count` | `INT` | Migration 016. How many bookings the email's latest read saved, set on each read including Read again. `NULL` for rows read before 016 (shown as one) |
 | `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
 
 Index on `created_at` (for the 90-day clean-up).

@@ -446,33 +446,24 @@ CREATE TABLE IF NOT EXISTS trips (
 -- code. A sample trip's bookings are removed with it (ON DELETE CASCADE).
 ALTER TABLE trips ADD COLUMN IF NOT EXISTS is_sample BOOLEAN NOT NULL DEFAULT false;
 
+-- Its final shape since migration 016 (#768): the times, places and details
+-- live on trip_segments below. A database made before 016 still has the old
+-- columns; the guarded block after trip_segments moves them.
 CREATE TABLE IF NOT EXISTS trip_bookings (
   id                UUID             PRIMARY KEY DEFAULT gen_random_uuid(),
   trip_id           UUID             REFERENCES trips(id) ON DELETE CASCADE,
-  type              TEXT             NOT NULL CHECK (type IN ('flight', 'transport', 'stay', 'car', 'activity', 'other')),
+  type              TEXT             NOT NULL CHECK (type IN ('flight', 'transport', 'stay', 'car', 'activity', 'tour', 'other')),
   status            TEXT             NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed', 'draft')),
   title             TEXT             NOT NULL,
   provider          TEXT,
   reference         TEXT,
-  start_local       TIMESTAMP        NOT NULL,
-  start_tz          TEXT             NOT NULL,
-  end_local         TIMESTAMP,
-  end_tz            TEXT,
-  start_place_name  TEXT,
-  start_address     TEXT,
-  start_lat         DOUBLE PRECISION,
-  start_lng         DOUBLE PRECISION,
-  end_place_name    TEXT,
-  end_address       TEXT,
-  end_lat           DOUBLE PRECISION,
-  end_lng           DOUBLE PRECISION,
   notes             TEXT,
-  details           JSONB            NOT NULL DEFAULT '{}',
+  days              JSONB,
   source            TEXT             NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'email')),
   source_message_id TEXT,
+  review_flags      JSONB,
   created_at        TIMESTAMPTZ      NOT NULL DEFAULT NOW(),
-  updated_at        TIMESTAMPTZ      NOT NULL DEFAULT NOW(),
-  CHECK ((end_local IS NULL) = (end_tz IS NULL))
+  updated_at        TIMESTAMPTZ      NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS trip_bookings_trip_id ON trip_bookings (trip_id);
 CREATE INDEX IF NOT EXISTS trip_bookings_status  ON trip_bookings (status);
@@ -484,6 +475,109 @@ CREATE INDEX IF NOT EXISTS trip_bookings_source_message_id ON trip_bookings (sou
 -- emailed draft's owner should check; NULL or [] when there are none. Set
 -- only by the mail check for email drafts; requests can only clear them.
 ALTER TABLE trip_bookings ADD COLUMN IF NOT EXISTS review_flags JSONB;
+-- Day lines (migration 016): [{ offset, lines }] keyed by the day offset from
+-- the booking's first segment's start date; mostly for tours. 'tour' re-added
+-- by name so a database made before 016 allows it.
+ALTER TABLE trip_bookings ADD COLUMN IF NOT EXISTS days JSONB;
+ALTER TABLE trip_bookings DROP CONSTRAINT IF EXISTS trip_bookings_type_check;
+ALTER TABLE trip_bookings ADD CONSTRAINT trip_bookings_type_check
+  CHECK (type IN ('flight', 'transport', 'stay', 'car', 'activity', 'tour', 'other'));
+
+-- Trip segments (#768, migration 016): each leg, night or stop of a booking,
+-- in order from position 0. Local date, optional local time (NULL: that day,
+-- no time known) and IANA zone at each end. review_flags as on the booking,
+-- for this segment's fields.
+CREATE TABLE IF NOT EXISTS trip_segments (
+  id               UUID             PRIMARY KEY DEFAULT gen_random_uuid(),
+  booking_id       UUID             NOT NULL REFERENCES trip_bookings(id) ON DELETE CASCADE,
+  position         INT              NOT NULL CHECK (position >= 0),
+  kind             TEXT             NOT NULL CHECK (kind IN ('flight', 'transport', 'stay', 'car', 'activity', 'other')),
+  start_date       DATE             NOT NULL,
+  start_time       TIME,
+  start_tz         TEXT             NOT NULL,
+  end_date         DATE,
+  end_time         TIME,
+  end_tz           TEXT,
+  start_place_name TEXT,
+  start_address    TEXT,
+  start_city       TEXT,
+  start_country    TEXT,
+  start_lat        DOUBLE PRECISION,
+  start_lng        DOUBLE PRECISION,
+  end_place_name   TEXT,
+  end_address      TEXT,
+  end_city         TEXT,
+  end_country      TEXT,
+  end_lat          DOUBLE PRECISION,
+  end_lng          DOUBLE PRECISION,
+  details          JSONB            NOT NULL DEFAULT '{}',
+  review_flags     JSONB,
+  created_at       TIMESTAMPTZ      NOT NULL DEFAULT NOW(),
+  updated_at       TIMESTAMPTZ      NOT NULL DEFAULT NOW(),
+  CONSTRAINT trip_segments_booking_position UNIQUE (booking_id, position) DEFERRABLE INITIALLY IMMEDIATE,
+  CHECK ((end_date IS NULL) = (end_tz IS NULL)),
+  CHECK (end_time IS NULL OR end_date IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS trip_segments_booking_id ON trip_segments (booking_id);
+
+-- A database made before 016: copy each flat booking into one segment with
+-- the booking's id (so notification_sends claims still match), move the
+-- segment-field review flags (start_local/end_local become start_date/end_date;
+-- a time-assumed flag clears that time instead), then drop the moved columns.
+-- The same block as migration 016; skipped once start_local is gone.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = current_schema() AND table_name = 'trip_bookings' AND column_name = 'start_local') THEN
+    INSERT INTO trip_segments (id, booking_id, position, kind, start_date, start_time, start_tz, end_date, end_time, end_tz,
+                               start_place_name, start_address, start_lat, start_lng,
+                               end_place_name, end_address, end_lat, end_lng, details, review_flags, created_at, updated_at)
+    SELECT b.id, b.id, 0, b.type,
+           b.start_local::date,
+           CASE WHEN b.review_flags @> '[{"field": "start_local", "reason": "time-assumed"}]' THEN NULL ELSE b.start_local::time END,
+           b.start_tz,
+           b.end_local::date,
+           CASE WHEN b.review_flags @> '[{"field": "end_local", "reason": "time-assumed"}]' THEN NULL ELSE b.end_local::time END,
+           b.end_tz,
+           b.start_place_name, b.start_address, b.start_lat, b.start_lng,
+           b.end_place_name, b.end_address, b.end_lat, b.end_lng, b.details,
+           (SELECT jsonb_agg(CASE f->>'field'
+                               WHEN 'start_local' THEN jsonb_set(f, '{field}', '"start_date"')
+                               WHEN 'end_local'   THEN jsonb_set(f, '{field}', '"end_date"')
+                               ELSE f END ORDER BY n)
+              FROM jsonb_array_elements(CASE WHEN jsonb_typeof(b.review_flags) = 'array' THEN b.review_flags END)
+                   WITH ORDINALITY AS e(f, n)
+             WHERE (f->>'field' IN ('start_local', 'end_local') AND f->>'reason' <> 'time-assumed')
+                OR f->>'field' IN ('start_tz', 'end_tz', 'start_place', 'end_place')
+                OR f->>'field' LIKE 'details.%'),
+           b.created_at, b.updated_at
+      FROM trip_bookings b;
+
+    UPDATE trip_bookings b
+       SET review_flags = (SELECT jsonb_agg(f ORDER BY n)
+                             FROM jsonb_array_elements(b.review_flags) WITH ORDINALITY AS e(f, n)
+                            WHERE f->>'field' NOT IN ('start_local', 'end_local', 'start_tz', 'end_tz', 'start_place', 'end_place')
+                              AND f->>'field' NOT LIKE 'details.%')
+     WHERE jsonb_typeof(b.review_flags) = 'array';
+
+    ALTER TABLE trip_bookings
+      DROP CONSTRAINT IF EXISTS trip_bookings_check,
+      DROP COLUMN start_local, DROP COLUMN start_tz, DROP COLUMN end_local, DROP COLUMN end_tz,
+      DROP COLUMN start_place_name, DROP COLUMN start_address, DROP COLUMN start_lat, DROP COLUMN start_lng,
+      DROP COLUMN end_place_name, DROP COLUMN end_address, DROP COLUMN end_lat, DROP COLUMN end_lng,
+      DROP COLUMN details;
+  END IF;
+END $$;
+
+-- Each segment's instants: a date-only time counts as the start of that local day
+CREATE OR REPLACE VIEW trip_segment_times AS
+SELECT id AS segment_id,
+       booking_id,
+       (start_date + COALESCE(start_time, '00:00')) AT TIME ZONE start_tz AS start_at,
+       (end_date + COALESCE(end_time, '00:00')) AT TIME ZONE end_tz       AS end_at,
+       start_time IS NOT NULL                                             AS start_timed,
+       end_time IS NOT NULL                                               AS end_timed
+  FROM trip_segments;
 
 CREATE TABLE IF NOT EXISTS trip_mail_log (
   id            UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -499,6 +593,9 @@ CREATE INDEX IF NOT EXISTS trip_mail_log_created_at ON trip_mail_log (created_at
 -- web_link (migration 015): the email's Outlook on the web link, Outlook's own
 -- hosts only (utils/tripMailLink.js), else NULL; never logged
 ALTER TABLE trip_mail_log ADD COLUMN IF NOT EXISTS web_link TEXT;
+-- booking_count (migration 016): how many bookings the email's latest read
+-- saved; NULL for rows read before 016
+ALTER TABLE trip_mail_log ADD COLUMN IF NOT EXISTS booking_count INT;
 -- `requeued` (Read again, migration 013): re-added so a database made before
 -- 013 allows it when this file is re-applied (the inline CHECK keeps its name)
 ALTER TABLE trip_mail_log DROP CONSTRAINT IF EXISTS trip_mail_log_outcome_check;
