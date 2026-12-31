@@ -407,6 +407,7 @@ export const REVIEW_REASONS = [
   'code-unprinted', // the model's airport code isn't printed in the email: not used
   'code-mismatch',  // the email prints another airport code than the model's: the email's is used
   'code-from-city', // the airport code is the city's only airport in the table, not printed or named
+  'flightno-email', // the flight number was read from the email for an airline not in the known list (round 7)
   'dropped',        // the model's value failed the checks: the field is empty
 ];
 export const REVIEW_FLAGS_MAX = 40;

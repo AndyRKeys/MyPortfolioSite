@@ -13,8 +13,10 @@
  *                    phone (0 then 9+ digits), PIN, receipt or card number;
  *   airlineCodeFor   the two-character code of a known airline's name;
  *   emailFlightNumber the first flight number printed with that airline's
- *                    code (or, for an airline not known here, printed within
- *                    a few characters of its name);
+ *                    code (or, for an airline not known here, a two-letter
+ *                    code within a few characters of its name, with no space
+ *                    before the number unless the name is right before it);
+ *                    never a postcode (LS19 7TU), a time or a price (AU 120.00);
  *   cleanFare        null for a routing or refund word in the fare field
  *                    (Non-stop, Direct, Refundable, 1 stop…).
  * Pure functions, no logging: the caller logs where a value came from,
@@ -99,6 +101,22 @@ export function isFlightNumber(value) {
   return typeof value === 'string' && FLIGHT_NO_RE.test(value.trim());
 }
 
+const NOT_AFTER_RE = /^(?:\s\d[A-Z]{2}\b|[.:,]\d)/;
+
+// For an airline not in the list, a match counts when its code is two
+// letters, near the airline's name, and written with no space before the
+// number unless the name comes right before it ('Example Air JQ 501')
+function unknownAirlineNumber(text, spans, m) {
+  const [printed, code] = m;
+  if (!/^[A-Z]{2}$/.test(code)) return false;
+  const end = m.index + printed.length;
+  const spaced = /\s/.test(printed);
+  return spans.some(([from, to]) => {
+    if (spaced) return m.index >= to && /^\s{1,3}$/.test(text.slice(to, m.index));
+    return (m.index >= to && m.index - to <= NEAR_NAME) || (end <= from && from - end <= NEAR_NAME);
+  });
+}
+
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // Where an unknown airline's name is printed, as [start, end] ranges
@@ -122,9 +140,9 @@ export function emailFlightNumber(text, airline, { digits = null } = {}) {
     const [printed, code, number] = m;
     if (digits != null && Number(number) !== Number(digits)) continue;
     const end = m.index + printed.length;
-    const ok = codes.length ? codes.includes(code)
-      : spans.some(([from, to]) => (m.index >= to && m.index - to <= NEAR_NAME) || (end <= from && from - end <= NEAR_NAME));
-    if (ok) return printed;
+    // a postcode's first half (LS19 7TU, BA1 1AA), a time or a price (AU 120.00, EY 12:30)
+    if (NOT_AFTER_RE.test(text.slice(end, end + 5))) continue;
+    if (codes.length ? codes.includes(code) : unknownAirlineNumber(text, spans, m)) return printed;
   }
   return null;
 }

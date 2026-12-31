@@ -291,6 +291,7 @@ describe('review flags (#731, migration 014)', () => {
     expect(REVIEW_REASONS).toContain('time-unknown');
     expect(REVIEW_REASONS).toContain('code-mismatch');
     expect(REVIEW_REASONS).toContain('code-from-city');
+    expect(REVIEW_REASONS).toContain('flightno-email');
   });
 
   it('a flight\'s fare can be flagged, a stay\'s cannot', () => {

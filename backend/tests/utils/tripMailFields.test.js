@@ -148,3 +148,29 @@ describe('long input stays fast', () => {
     }
   });
 });
+
+describe('emailFlightNumber: postcodes, prices and look-alikes (batch review)', () => {
+  it.each([
+    ['Jet2.com Ltd, Leeds Bradford Airport, Leeds LS19 7TU', 'Jet2'],
+    ['Hotel, Bath BA1 1AA\nYour flight', 'British Airways'],
+    ['Jetstar Terminal T3 10:35', 'Jetstar'],
+    ['Jetstar AU 120.00', 'Jetstar'],
+    ['Hotel Jetstar Room A1 204', 'Jetstar'],
+    ['Jetstar seat 12A row 3', 'Jetstar'],
+    ['EY 12:30 boarding', 'Etihad'],
+    ['EY 1,200 miles', 'Etihad'],
+  ])('%j (%s) gives nothing', (text, airline) => {
+    expect(emailFlightNumber(text, airline)).toBeNull();
+  });
+
+  it('a real number before a postcode still reads', () => {
+    expect(emailFlightNumber('BA 117 London\nBath BA1 1AA', 'British Airways')).toBe('BA 117');
+  });
+
+  it('an unknown airline: two letters, no space unless the name is right before it', () => {
+    expect(emailFlightNumber('Example Air flight JQ501 on time', 'Example Air')).toBe('JQ501');
+    expect(emailFlightNumber('Example Air JQ 501', 'Example Air')).toBe('JQ 501');
+    expect(emailFlightNumber('Example Air, flight JQ 501', 'Example Air')).toBeNull();
+    expect(emailFlightNumber('Example Air flight 3K501', 'Example Air')).toBeNull();
+  });
+});

@@ -478,3 +478,18 @@ describe('the model is asked once', () => {
     expect(logger.warn.mock.calls.flat().join('\n')).toMatch(/method=none reason=model-error err=Error ref=none/);
   });
 });
+
+describe('flightno-email: a number read for an airline not in the list (batch review)', () => {
+  it('flagged for an unknown airline', async () => {
+    const { booking, flags } = await extractBooking({ subject: 'Fwd: flight', text: 'Example Air JQ 501 LHR → AUH' },
+      { ollama: model({ ...FLIGHT, details: { airline: 'Example Air' } }) });
+    expect(booking.details.flight_number).toBe('JQ 501');
+    expect(flags).toContainEqual({ field: 'details.flight_number', reason: 'flightno-email' });
+  });
+
+  it('not flagged for a known airline', async () => {
+    const { flags } = await extractBooking({ subject: 'Fwd: flight', text: 'EY 62 LHR → AUH' },
+      { ollama: model({ ...FLIGHT, details: { airline: 'Etihad' } }) });
+    expect(flags).not.toContainEqual(expect.objectContaining({ reason: 'flightno-email' }));
+  });
+});

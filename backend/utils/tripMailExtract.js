@@ -44,7 +44,7 @@ import {
 import { emailAirportCodes } from './tripMailAirports.js';
 import { parseHumanDate } from './tripMailDates.js';
 import { titleFromFields, TITLE_MAX, isBookingSite } from './tripMailTitle.js';
-import { forwardedSender, emailReference, emailFlightNumber, isFlightNumber, cleanFare } from './tripMailFields.js';
+import { forwardedSender, emailReference, emailFlightNumber, isFlightNumber, cleanFare, airlineCodeFor } from './tripMailFields.js';
 import { isAurigny, aurignyLegs, isBookingCom, bookingComStay, tourActivity } from './tripMailTemplates.js';
 import { CreateBookingSchema, REVIEW_FLAGS_MAX, flagFitsType } from '../middleware/validate.js';
 
@@ -792,7 +792,8 @@ function fixFlightNumber(b, text) {
       delete details.flight_number;
     }
     const printed = emailFlightNumber(text, details.airline, { digits });
-    if (printed) [details.flight_number, source] = [printed, 'email'];
+    // read for an airline not in the known list: a looser match, flagged
+    if (printed) [details.flight_number, source] = [printed, airlineCodeFor(details.airline) ? 'email' : 'email-unknown'];
     else if (digits) source = 'model';
   }
   if (b.details !== undefined || Object.keys(details).length) b.details = details;
@@ -1012,7 +1013,7 @@ function uniqueFlags(flags) {
 }
 
 // The model booking's flags, for the fields it still has (and the ones it lost)
-function reviewFlags({ booking, zones, assumed, titleFrom, airportsIgnored, mismatched = [], fromCity = [], dropped, dateChecks = [] }) {
+function reviewFlags({ booking, zones, assumed, titleFrom, airportsIgnored, mismatched = [], fromCity = [], dropped, dateChecks = [], flightno = null }) {
   // a title from the fields, the model or the provider is not flagged; the subject or the default is
   const flags = ['subject', 'default'].includes(titleFrom) ? [titleFlag(booking.title)] : [];
   for (const end of booking.end_local != null ? ENDS : ['start']) {
@@ -1028,6 +1029,7 @@ function reviewFlags({ booking, zones, assumed, titleFrom, airportsIgnored, mism
     flags.push({ field: `details.${LEG_KEYS[leg]}`, reason: mismatched.includes(leg) ? 'code-mismatch' : 'code-unprinted' });
   }
   for (const leg of fromCity) flags.push({ field: `details.${LEG_KEYS[leg]}`, reason: 'code-from-city' });
+  if (flightno === 'email-unknown' && booking.details?.flight_number != null) flags.push({ field: 'details.flight_number', reason: 'flightno-email' });
   for (const field of dropped) flags.push({ field, reason: 'dropped' });
   // Only fields the form can mark for this type: never the bare details
   // object (a reply whose details weren't an object), details.? (a key not
@@ -1068,7 +1070,7 @@ function fromValue(value, subject, emailText, receivedAt, options = {}) {
     const parsed = CreateBookingSchema.safeParse(booking);
     if (parsed.success) {
       const final = parsed.data;
-      const flags = reviewFlags({ booking: final, zones, assumed, titleFrom, airportsIgnored, mismatched: codes.mismatched, fromCity: codes.fromCity, dropped, dateChecks: dates.check });
+      const flags = reviewFlags({ booking: final, zones, assumed, titleFrom, airportsIgnored, mismatched: codes.mismatched, fromCity: codes.fromCity, dropped, dateChecks: dates.check, flightno: read?.flightno });
       return { booking: final, flags, dropped, shapes, titleFrom, airportsIgnored, codes, dates, read, ...zoneMarkers(final, zones, assumed, facts) };
     }
     const paths = parsed.error.issues.map((i) => (i.path.length ? i.path.map(String) : ['body']));
@@ -1158,7 +1160,8 @@ function codesNote({ booking, codes }) {
 // reference came from (round 7). Sources only, never the values.
 function readNote({ read }) {
   if (!read) return '';
-  return `${read.flightno ? ` flightno=${read.flightno}` : ''} ref=${read.ref}`;
+  const flightno = read.flightno === 'email-unknown' ? 'email' : read.flightno;
+  return `${flightno ? ` flightno=${flightno}` : ''} ref=${read.ref}`;
 }
 
 // ── Templates read in code (round 7, utils/tripMailTemplates.js)
