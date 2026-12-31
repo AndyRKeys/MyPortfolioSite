@@ -118,3 +118,24 @@ describe('tourActivity: the labelled range first, and year ends (batch review)',
     expect(tour(body)).toMatchObject({ start, end });
   });
 });
+
+// ── Revalidation on dev (PR #764): receipt layouts put several labels on one line
+
+describe('tourActivity: labels sharing a line', () => {
+  it('reads the trip name, destination and dates from one receipt line', () => {
+    const text = 'Customer Receipt\nReceipt Number: 123456789012 Participant: Sam Sample Trip Name: Example River Tour Destination: Springfield, Laos Trip Date: Mar 3 - 14, 2027 Trip Price:\nTotal $500.00';
+    expect(tourActivity(text)).toMatchObject({
+      name: 'Example River Tour', start: '2027-03-03', end: '2027-03-14', destination: 'Springfield, Laos',
+    });
+  });
+
+  it('still reads a trip name alone on its line', () => {
+    expect(tourActivity('Trip: Example Cycle Tour\nDates: 30 Jan 2027 - 11 Feb 2027')).toMatchObject({
+      name: 'Example Cycle Tour', start: '2027-01-30', end: '2027-02-11',
+    });
+  });
+
+  it('"Trip Price:" is not a trip name', () => {
+    expect(tourActivity('Trip Price: $500\nDates: 3 - 14 Mar 2027')).toBeNull();
+  });
+});

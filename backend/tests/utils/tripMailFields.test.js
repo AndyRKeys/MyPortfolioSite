@@ -186,3 +186,12 @@ describe('senderAsProvider (batch review)', () => {
     expect(senderAsProvider(name)).toBeNull();
   });
 });
+
+describe('emailReference: a # after the colon (revalidation on dev)', () => {
+  it.each([
+    ['Booking number: #1234567', '1234567'],
+    ['Booking reference: # QX7RTA', 'QX7RTA'],
+  ])('%s', (text, ref) => {
+    expect(emailReference(text)).toBe(ref);
+  });
+});

@@ -252,8 +252,12 @@ const DASH = String.raw`\s*(?:-|–|—|to)\s*`;
 const DMY_RANGE_RE = new RegExp(String.raw`\b(\d{1,2})(?:\s+(${MONTH_WORD}))?(?:\s+(20\d{2}))?${DASH}(\d{1,2})\s+(${MONTH_WORD})\s+(20\d{2})\b`, 'i');
 // 'Jan 15 - 27, 2027', 'Mar 3 - Apr 2, 2027'
 const MDY_RANGE_RE = new RegExp(String.raw`\b(${MONTH_WORD})\s+(\d{1,2})(?:,?\s+(20\d{2}))?${DASH}(?:(${MONTH_WORD})\s+)?(\d{1,2}),?\s+(20\d{2})\b`, 'i');
-const TRIP_NAME_RE = /^\s*Trip(?:\s+Name)?\s*:\s*(.{2,150}?)\s*$/im;
-const DESTINATION_RE = /^\s*Destination\s*:\s*(.{2,150}?)\s*$/im;
+// Labels may share a line, as on a receipt ('Participant: … Trip Name: … Destination: … Trip Date: …'):
+// a value then ends at the next known label and colon, or the line's end
+const RECEIPT_LABELS = '(?:trip[ \\t]+name|trip[ \\t]+dates?|trip[ \\t]+price|trip|destination|participants?|travell?ers?|receipt[ \\t]+number|booking[ \\t]+(?:number|reference)|dates?|travel[ \\t]+dates?|departure|price|total|amount)';
+const NEXT_LABEL = String.raw`(?=[ \t]+${RECEIPT_LABELS}[ \t]?:|[ \t]*$)`;
+const TRIP_NAME_RE = new RegExp(String.raw`(?:^|[ \t])Trip(?:[ \t]+Name)?[ \t]*:[ \t]*(\S.{1,149}?)${NEXT_LABEL}`, 'im');
+const DESTINATION_RE = new RegExp(String.raw`(?:^|[ \t])Destination[ \t]*:[ \t]*(\S.{1,149}?)${NEXT_LABEL}`, 'im');
 
 const isoOf = (day, month, year) => {
   const p = parseHumanDate(`${day} ${month} ${year}`);
@@ -290,7 +294,7 @@ function rangeIn(text) {
 
 // A range on a labelled line (Dates:, Trip Date(s):, Travel dates:,
 // Departure:) first; anywhere else only when no labelled line has one
-const RANGE_LINE_RE = /^\s*(?:dates?|trip\s+dates?|travel\s+dates?|departure)\s*:\s*(.+)$/gim;
+const RANGE_LINE_RE = /(?:^|[ \t])(?:dates?|trip[ \t]+dates?|travel[ \t]+dates?|departure)[ \t]*:[ \t]*(.+)$/gim;
 function dateRange(text) {
   for (const [, line] of text.matchAll(RANGE_LINE_RE)) {
     const found = rangeIn(line);

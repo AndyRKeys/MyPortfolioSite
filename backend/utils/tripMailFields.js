@@ -68,7 +68,7 @@ export function senderAsProvider(name) {
 
 // ── The booking reference
 
-const REF_RE = /\b(?:booking|confirmation|reservation)(?:[ \t]+(reference|number|no\.?|code))?(?:[ \t]+is)?([ \t]*[:#][ \t]*\n?[ \t]*|[ \t]+#?)([A-Za-z0-9]{1,20})(?![A-Za-z0-9])/gi;
+const REF_RE = /\b(?:booking|confirmation|reservation)(?:[ \t]+(reference|number|no\.?|code))?(?:[ \t]+is)?([ \t]*[:#][ \t]*\n?[ \t]*(?:#[ \t]?)?|[ \t]+#?)([A-Za-z0-9]{1,20})(?![A-Za-z0-9])/gi;
 const REF_VALUE_RE = /^[A-Z0-9]{5,12}$/;
 // capital words that follow a label but are not references
 const NOT_REFS = new Set(['CONFIRMED', 'CONFIRMATION', 'REFERENCE', 'NUMBER', 'DETAILS', 'BOOKING', 'RESERVATION',
