@@ -76,6 +76,12 @@ const NEVER_CODES = new Set([
   // Gulf and Arabia time, printed by UAE and Gulf airlines; as airports only
   // Gustavus AK and Astoria OR (batch review, PR #764)
   'GST', 'AST',
+  // more currencies that are only minor airports (round 7): kip, riel, kyat,
+  // rupee, won, krona, forint, leu, lev, hryvnia. The rest of the round's list
+  // (LKR, JPY, INR, TWD, NZD, CZK, SEK, EGP, KES, NGN) isn't in the table, and
+  // none of the list is a major airport, so none was left out
+  'LAK', 'KHR', 'MMK', 'NPR', 'KRW', 'ISK', 'HUF', 'RON', 'BGN', 'UAH',
+  'LKR', 'JPY', 'INR', 'TWD', 'NZD', 'CZK', 'SEK', 'EGP', 'KES', 'NGN',
 ]);
 
 // Clock words: straight after a time ('18:40 IST', '6:00 pm EST') they are
@@ -167,12 +173,49 @@ function labelFor(line, index) {
   return /^(?:depart|origin|leaving|from|dep)/i.test(last.word) ? 'dep' : 'arr';
 }
 
+// ── Codes in columns (round 7)
+//
+// A table laid out in columns comes through as plain text with each cell on
+// its own line or side by side: 'LHR AUH' alone on a line is a pair (both
+// plain codes, as strong as an arrow). So is a time line followed by a code
+// line, twice or more within a block ('14:35\nLPQ\n…\n19:55\nSGN'): the
+// block's first and last such codes are the departure and arrival. A block
+// ends after BLOCK_GAP lines without another time-and-code.
+const COLUMN_PAIR_RE = /^\s*([A-Z]{3})\s+([A-Z]{3})\s*$/;
+const TIME_LINE_RE = /^\s*\d{1,2}[:.]\d{2}\s*(?:[ap]\.?m\.?)?\s*$/i;
+const CODE_LINE_RE = /^\s*([A-Z]{3})\s*$/;
+const BLOCK_GAP = 8;
+
+function columnPairs(lines) {
+  const pairs = [];
+  let block = [];
+  const close = () => {
+    const [from, to] = [block[0]?.code, block.at(-1)?.code];
+    if (block.length >= 2 && from !== to) pairs.push({ from, to, rank: 2, at: block[0].at });
+    block = [];
+  };
+  lines.forEach((line, i) => {
+    const c = COLUMN_PAIR_RE.exec(line);
+    if (c && c[1] !== c[2] && isPlainCode(c[1]) && isPlainCode(c[2])) pairs.push({ from: c[1], to: c[2], rank: 2, at: i });
+    const code = i > 0 && TIME_LINE_RE.test(lines[i - 1]) ? CODE_LINE_RE.exec(line)?.[1] : null;
+    if (!code || !isPlainCode(code)) return;
+    if (block.length && i - block.at(-1).at > BLOCK_GAP) close();
+    block.push({ code, at: i });
+  });
+  close();
+  return pairs;
+}
+
 // Every strong code and pair, in document order
 function scan(text) {
   const pairs = [];
   const singles = [];
   const labelled = { dep: [], arr: [] };
-  for (const line of text.split('\n')) {
+  const lines = text.split('\n');
+  const columns = columnPairs(lines);
+  for (const p of columns) singles.push(p.from, p.to);
+  lines.forEach((line, i) => {
+    for (const p of columns) if (p.at === i) pairs.push({ from: p.from, to: p.to, rank: p.rank });
     let pairTail = null; // the second code of the pair just found, when it is the next token
     for (const m of line.matchAll(TOKEN_RE)) {
       const code = m[0];
@@ -198,7 +241,7 @@ function scan(text) {
       }
       if (strong) singles.push(code);
     }
-  }
+  });
   return { pairs, singles, labelled };
 }
 
