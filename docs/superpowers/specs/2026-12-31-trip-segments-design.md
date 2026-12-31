@@ -125,7 +125,7 @@ The routes and their middleware stay; the bodies change.
 - **The zone you're in (`currentZone`):** the same three rules, over segments of confirmed bookings instead of bookings. A date-only start counts as 00:00 local on that date; a date-only end as 00:00 local on the end date.
 - **Trip matching (mail):** the trip whose dates cover the booking's **first segment's** start date (shortest, then earliest created; never a sample trip), as today with the booking's start.
 - **Duplicates (mail):** same non-null reference and same first-segment start date → `duplicate`. A re-read still always adds a draft.
-- **Map:** a point per segment place (start and end), coloured by segment kind. No route lines in this issue.
+- **Map:** a point per segment place (start and end), coloured by segment kind, and a dashed line from start to end for each segment with both points placed (owner, 2026-12-31: keep the route lines). Separate segments are never joined to each other.
 
 ### The timeline
 

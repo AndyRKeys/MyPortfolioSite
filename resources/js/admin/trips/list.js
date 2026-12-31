@@ -5,7 +5,7 @@ import { todayIso } from '../auth.js';
 import { tripsApi, showError } from './api.js';
 import { buildBookingEditor } from './booking-editor.js';
 import { bookingLastDate } from './days.js';
-import { bookingCountText, dateRangeText, isUpcoming, tripCountText } from './format.js';
+import { bookingCountText, dateRangeText, isUpcoming, shiftedText, tripCountText } from './format.js';
 import { buildDraftSummary } from './timeline.js';
 
 const byId = id => document.getElementById(id);
@@ -168,7 +168,7 @@ export function initTripsList() {
         clearMessages();
         editor = buildBookingEditor(draft, {
             mode: 'check',
-            onSaved: saved => finishCheck(`Saved "${saved.title}". Add it to a trip to accept it.`),
+            onSaved: (saved, { shifted } = {}) => finishCheck(`${shifted ? shiftedText(saved.title, shifted) : `Saved "${saved.title}".`} Add it to a trip to accept it.`),
             onDeleted: () => finishCheck(`Deleted "${draft.title}".`),
             onCancel: () => { editor = null; render(); },
         });

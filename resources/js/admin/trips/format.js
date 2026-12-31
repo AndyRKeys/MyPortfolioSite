@@ -21,8 +21,18 @@ export const BOOKING_TYPES = {
 
 export const typeInfo = type => BOOKING_TYPES[type] || BOOKING_TYPES.other;
 
+// A segment's kinds: every booking type but tour (a tour stop is a stay), as
+// SEGMENT_KINDS in backend/middleware/validate.js
+export const SEGMENT_KINDS = Object.keys(BOOKING_TYPES).filter(type => type !== 'tour');
+
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const asDate = date => new Date(`${date}T00:00:00Z`);
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// A YYYY-MM-DD date moved by whole days, counted in UTC so no zone or DST change gets in the way
+export function addDays(date, days) {
+    return new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
+}
 
 // "Sun 14 Mar 2027"
 export function dayLabel(date) {
@@ -79,6 +89,33 @@ export function zoneKey(zone) {
     }
 }
 
+// ── A booking's span (#768)
+
+// Its first day (the first segment's start date) and last day (the latest
+// segment end date, or start date for a segment with no end), or null with no segments
+export function bookingSpan(booking) {
+    const segments = booking?.segments ?? [];
+    const first = booking?.start_date ?? segments[0]?.start_date ?? null;
+    if (!first) return null;
+    const last = segments.reduce((max, s) => {
+        const end = s.end_date ?? s.start_date;
+        return end > max ? end : max;
+    }, first);
+    return { first, last };
+}
+
+// Shift dates: the booking's first and last day once moved by `days` (every
+// segment moves by the same amount, as POST /bookings/:id/shift does)
+export function shiftPreview(booking, days) {
+    const span = bookingSpan(booking);
+    return span ? { first: addDays(span.first, days), last: addDays(span.last, days) } : null;
+}
+
+// The status line after Shift dates: 'Moved "X" 3 days later.'
+export function shiftedText(title, days) {
+    return `Moved "${title}" ${plural(Math.abs(days), 'day')} ${days > 0 ? 'later' : 'earlier'}.`;
+}
+
 // ── Places
 
 const isCoord = v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
@@ -88,6 +125,43 @@ export function placePoint(booking, which) {
     const lat = booking[`${which}_lat`];
     const lng = booking[`${which}_lng`];
     return isCoord(lat) && isCoord(lng) ? [Number(lat), Number(lng)] : null;
+}
+
+// A segment's flat place columns (start_place_name, start_address, start_city,
+// start_country, start_lat, start_lng) as the place a request sends ({ name,
+// address, city, country, lat, lng }), or null when none is set; placeColumns
+// is the way back. A point needs both coordinates.
+const PLACE_KEYS = { name: 'place_name', address: 'address', city: 'city', country: 'country' };
+
+export function placeFromSegment(segment, which) {
+    const place = {};
+    for (const [key, column] of Object.entries(PLACE_KEYS)) place[key] = segment[`${which}_${column}`] ?? null;
+    const point = placePoint(segment, which);
+    place.lat = point?.[0] ?? null;
+    place.lng = point?.[1] ?? null;
+    return Object.values(place).some(v => v !== null) ? place : null;
+}
+
+export function placeColumns(which, place) {
+    const out = {};
+    for (const [key, column] of Object.entries(PLACE_KEYS)) out[`${which}_${column}`] = place?.[key] ?? null;
+    out[`${which}_lat`] = place?.lat ?? null;
+    out[`${which}_lng`] = place?.lng ?? null;
+    return out;
+}
+
+// The map's route lines: one [start, end] pair of [lat, lng] per segment
+// with both points placed (and not the same point); separate segments are never joined
+export function routeLines(bookings) {
+    const lines = [];
+    for (const booking of bookings ?? []) {
+        for (const segment of booking.segments ?? []) {
+            const start = placePoint(segment, 'start');
+            const end = placePoint(segment, 'end');
+            if (start && end && (start[0] !== end[0] || start[1] !== end[1])) lines.push([start, end]);
+        }
+    }
+    return lines;
 }
 
 // Phone directions (geo:) and OpenStreetMap directions to a point. Never Google (spec anti-goal).
@@ -116,7 +190,7 @@ export function tourDayText(booking, { day, of }) {
 
 // A segment's own label: the airports of a flight with both, else the start
 // place name, else "part N". The twin of segmentLabel in backend/utils/tripSegments.js.
-function segmentLabel(segment) {
+export function segmentLabel(segment) {
     const from = segment.details?.departure_airport;
     const to = segment.details?.arrival_airport;
     if (segment.kind === 'flight' && from && to) return `${from} → ${to}`;
@@ -155,6 +229,33 @@ export function deleteTripQuestion(trip) {
         : `Delete "${trip.name}"? It has no bookings. This can't be undone.`;
 }
 
+// ── The booking editor (#768)
+
+// A day's box as its lines: one per line, trimmed, blank ones left out
+export const linesFromText = text => String(text ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+
+// The Days boxes ([offset, text] pairs) as the request's days, in day order;
+// null when no day has a line
+export function daysFromTexts(entries) {
+    const days = entries.map(([offset, text]) => ({ offset, lines: linesFromText(text) }))
+        .filter(day => day.lines.length)
+        .sort((a, b) => a.offset - b.offset);
+    return days.length ? days : null;
+}
+
+const BOOKING_EDIT_FIELDS = ['type', 'title', 'provider', 'reference', 'notes', 'days'];
+const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+// The update body for an edit: each booking field that changed, and the
+// whole segment list (the server replaces it) when any segment changed, moved,
+// came or went. before and now: { type, title, provider, reference, notes, days, segments }.
+export function bookingChanges(before, now) {
+    const out = {};
+    for (const key of BOOKING_EDIT_FIELDS) if (!same(before[key], now[key])) out[key] = now[key] ?? null;
+    if (!same(before.segments, now.segments)) out.segments = now.segments;
+    return out;
+}
+
 // ── Forwarded emails (Check now, the mail log, Read again)
 
 const MAIL_OUTCOMES = {
@@ -173,6 +274,10 @@ const MAIL_REASONS = {
     'auth-failed': "didn't pass Outlook's sender check",
 };
 export const mailReasonText = reason => (reason ? MAIL_REASONS[reason] || reason : '');
+
+// "3 bookings" when one email's latest read saved more than one; '' otherwise
+// (null for rows read before migration 016, shown as one)
+export const mailBookingsText = n => (n > 1 ? plural(n, 'booking') : '');
 
 // "Checked 2: 1 imported, 1 unreadable", "Checked: no new emails", "Mail isn't set up yet"
 export function mailCheckText(r) {
@@ -245,10 +350,21 @@ export function flagsByField(flags) {
 // "1 thing to check", "3 things to check"; '' for none
 export const flagSummaryText = n => (n ? `${plural(n, 'thing')} to check` : '');
 
-// "3 to check" for a booking's badge (fields, not reasons), its own and its
-// segments' (#768); '' for none
-export function flagBadgeText(booking) {
-    const n = flagsByField(booking?.review_flags).size
+// One segment's review flags ([] for none or no such segment)
+export function flagsForSegment(booking, segmentId) {
+    const flags = (booking?.segments ?? []).find(s => s.id === segmentId)?.review_flags;
+    return Array.isArray(flags) ? flags : [];
+}
+
+// How many fields are flagged (fields, not reasons), the booking's own and
+// its segments' (#768)
+export function flagCount(booking) {
+    return flagsByField(booking?.review_flags).size
         + (booking?.segments ?? []).reduce((sum, s) => sum + flagsByField(s.review_flags).size, 0);
+}
+
+// "3 to check" for a booking's badge; '' for none
+export function flagBadgeText(booking) {
+    const n = flagCount(booking);
     return n ? `${n} to check` : '';
 }

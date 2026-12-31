@@ -4135,6 +4135,32 @@ a.travel-card:visited {
 .trip-details { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
 .trip-details .full { grid-column: 1 / -1; }
 
+/* The booking form's segments, days and Shift dates (#768) */
+.trip-segments { display: grid; gap: 0.5rem; }
+.trip-segments-heading { margin: 0.5rem 0 0; font-size: 1rem; }
+.trip-segment-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.75rem; }
+.trip-segment { padding: 0.75rem; border: 1px solid var(--color-border); border-left: 3px solid var(--color-accent); border-radius: var(--radius-md); }
+.trip-segment-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.trip-segment-title { margin: 0; font-size: 0.95rem; overflow-wrap: anywhere; }
+.trip-segment-actions { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.trip-segment-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.trip-segment-fields .trip-segment-kind { grid-column: 1 / -1; max-width: 16rem; }
+.trip-time-field { display: grid; align-content: start; }
+.trip-time-hint { margin-top: 0.15rem; }
+.trip-segment-details > summary { cursor: pointer; font-weight: 600; font-size: 0.9rem; }
+.trip-segment-details .trip-details { margin-top: 0.5rem; }
+.trip-segment-add { justify-self: start; }
+.trip-place-town { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+.trip-days { display: grid; gap: 0.5rem; margin: 0; padding: 0.75rem; border: 1px solid var(--color-border); border-radius: var(--radius-md); }
+.trip-days legend { padding: 0 0.25rem; font-weight: 600; font-size: 0.9rem; }
+.trip-day-boxes { display: grid; gap: 0.5rem; }
+.trip-shift { display: grid; gap: 0.5rem; justify-items: start; }
+.trip-shift-panel { display: grid; gap: 0.5rem; margin: 0; padding: 0.75rem; border: 1px solid var(--color-border); border-radius: var(--radius-md); }
+.trip-shift-panel legend { padding: 0 0.25rem; font-weight: 600; font-size: 0.9rem; }
+.trip-shift-preview { margin: 0; font-size: 0.9rem; color: var(--color-text-secondary); }
+.trip-shift-actions { display: flex; gap: 0.5rem; }
+.trip-stay-title { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+
 /* Review flags (#731): a value from a forwarded email to check, on its field */
 .field-flag-summary {
     margin: 0.5rem 0 0;
@@ -4190,7 +4216,8 @@ fieldset.field-flagged {
 
 @media (max-width: 600px) {
     .trips .task-fields,
-    .trip-details { grid-template-columns: 1fr; }
+    .trip-details,
+    .trip-place-town { grid-template-columns: 1fr; }
     .trip-booking-time { width: 4.25rem; }
     .trip-map { height: 260px; }
 }

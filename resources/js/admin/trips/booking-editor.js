@@ -1,312 +1,91 @@
-// The form for adding, editing and accepting a booking (#731). Places are
-// looked up with OpenStreetMap's Nominatim search from the browser, only when
-// asked (a button) or when a draft is accepted: nothing about a draft leaves
-// the site before the owner has opened it.
+// The form for adding, editing and accepting a booking (#731), with its
+// segments (#768): the booking's own fields at the top, then one card per
+// segment in order (segment-editor.js), the Days section for a tour or a
+// booking with day lines, and Shift dates… for a stored booking. Saving sends
+// the whole segment list (the server replaces it). Places are looked up with
+// OpenStreetMap's Nominatim search from the browser, only when asked (a
+// button) or when a draft is accepted: nothing about a draft leaves the site
+// before the owner has opened it.
 import { el } from '../../utils/dom.js';
-import { NOMINATIM_URL } from '../../config.js';
 import { tripsApi, showError } from './api.js';
-import { BOOKING_TYPES, browserZone, flagSummaryText, flagText, flagsByField, placePoint, typeInfo, zoneKey } from './format.js';
+import { dayBoxes } from './days.js';
+import {
+    BOOKING_TYPES, SEGMENT_KINDS, bookingChanges, bookingSpan, dateRangeText, dayLabel, daysFromTexts, flagsForSegment, linesFromText,
+    shiftPreview,
+} from './format.js';
+import { buildFlagMarks, buildFlagSummary, buildSegmentCard, field, textInput, trimmed } from './segment-editor.js';
 
-const ZONE_LIST_ID = 'trip-zones';
-const SEARCH_RESULTS = 5;
+// The API's limits (backend/middleware/validate.js)
+const SEGMENTS_MAX = 60;
+const LINES_MAX = 20;
+const LINE_MAX = 300;
+const SHIFT_MAX = 366;
 
-// Type-specific fields, saved in details: [key, label, kind]. The airport
-// codes are only saved here: typing one looks nothing up (#766). Fare: the
-// fare type or cabin, often read from a forwarded email (PR #764).
-const DETAIL_FIELDS = {
-    flight: [['airline', 'Airline'], ['flight_number', 'Flight number'], ['terminal', 'Terminal'], ['seat', 'Seat'], ['fare', 'Fare', 'fare'],
-        ['departure_airport', 'Departure airport code (like LHR)', 'code'], ['arrival_airport', 'Arrival airport code', 'code'],
-        ['checkin_opens', 'Check-in opens (departure time zone)', 'datetime']],
-    stay: [['room_type', 'Room type']],
-    car: [['pickup_instructions', 'Pick-up instructions', 'textarea']],
-};
+// The kind a new segment starts with: the booking type's, a tour's stops are stays
+const kindFor = type => (type === 'tour' ? 'stay' : SEGMENT_KINDS.includes(type) ? type : 'other');
 
-function field(text, input, className = '') {
-    const label = el('label', { className, textContent: text });
-    label.append(input);
-    return label;
-}
+// ── Days
 
-// name: the API field it fills, so tests (and form autofill) can find it
-function textInput(value, maxlength, name) {
-    const input = el('input', { type: 'text', name, maxlength: String(maxlength), autocomplete: 'off' });
-    input.value = value || '';
-    return input;
-}
+// One text box per day of the booking, one line per item. span() gives the
+// segments' { first, last } now; refresh() redraws the boxes when it changes,
+// keeping what was typed. Boxes for saved days past the last one stay, so no
+// saved line is hidden.
+function buildDaysSection(booking, span) {
+    const root = el('fieldset', { className: 'trip-days full' });
+    root.append(el('legend', { textContent: 'Days' }),
+        el('p', { className: 'item-hint', textContent: 'One line per item. Day 1 is the first segment\'s start date.' }));
+    const list = el('div', { className: 'trip-day-boxes' });
+    root.append(list);
+    const texts = new Map((booking?.days ?? []).map(d => [d.offset, (d.lines ?? []).join('\n')]));
+    let boxes = new Map();   // offset → textarea
+    let shownKey = null;
 
-function dateTimeInput(value, name) {
-    const input = el('input', { type: 'datetime-local', name, min: '2000-01-01T00:00', max: '2099-12-31T23:59' });
-    input.value = value || '';
-    return input;
-}
+    const keep = () => boxes.forEach((box, offset) => texts.set(offset, box.value));
 
-const trimmed = input => input.value.trim() || null;
-
-// ── Time zones
-
-// One <datalist> of every zone this browser knows, shared by every zone box
-function zoneList() {
-    if (!document.getElementById(ZONE_LIST_ID)) {
-        let zones = [];
-        try { zones = Intl.supportedValuesOf('timeZone'); } catch { /* an old browser: typing still works */ }
-        const list = el('datalist', { id: ZONE_LIST_ID });
-        list.append(...zones.map(zone => el('option', { value: zone })));
-        document.body.append(list);
+    function refresh() {
+        keep();
+        const wanted = dayBoxes(span(), daysFromTexts([...texts]));
+        const key = JSON.stringify(wanted);
+        if (key === shownKey) return;
+        shownKey = key;
+        boxes = new Map();
+        list.replaceChildren(...wanted.map(({ offset, date, day }) => {
+            const box = el('textarea', { rows: '3', name: `day_${offset}`, maxlength: String(LINES_MAX * (LINE_MAX + 1)) });
+            box.value = texts.get(offset) ?? '';
+            boxes.set(offset, box);
+            return field(`${dayLabel(date)} · Day ${day}`, box, 'trip-day-box');
+        }));
+        if (!wanted.length) list.append(el('p', { className: 'item-hint', textContent: 'Choose the first segment\'s start date to see the days.' }));
     }
-    return ZONE_LIST_ID;
-}
-
-function zoneInput(value, name) {
-    const input = el('input', { type: 'text', name, list: zoneList(), maxlength: '64', autocomplete: 'off', spellcheck: 'false' });
-    input.value = value || '';
-    return input;
-}
-
-// ── Place search
-
-// Up to `limit` matches as [{ name, address, lat, lng }]. Throws if Nominatim can't be reached.
-export async function searchPlaces(query, limit = SEARCH_RESULTS) {
-    const url = `${NOMINATIM_URL}/search?format=json&limit=${limit}&q=${encodeURIComponent(query)}`;
-    const res = await fetch(url, { headers: { 'Accept-Language': 'en' } });
-    if (!res.ok) throw new Error(`Nominatim answered HTTP ${res.status}`);
-    const results = await res.json();
-    return (Array.isArray(results) ? results : [])
-        .map(r => ({ name: String(r.display_name || '').split(',')[0], address: String(r.display_name || ''),
-            lat: Number(r.lat), lng: Number(r.lon) }))
-        .filter(r => Number.isFinite(r.lat) && Number.isFinite(r.lng));
-}
-
-// A place's name, address and map point, with a search for the point
-function buildPlaceField(booking, which) {
-    const root = el('fieldset', { className: 'trip-place-field full', 'data-place': which });
-    const legend = el('legend');
-    const name = textInput(booking?.[`${which}_place_name`], 200, `${which}_place_name`);
-    const address = textInput(booking?.[`${which}_address`], 500, `${which}_address`);
-    const find = el('button', { type: 'button', className: 'btn-secondary trip-place-find', textContent: 'Find on map' });
-    const clear = el('button', { type: 'button', className: 'btn-secondary trip-place-clear', textContent: 'Remove map point' });
-    const pointText = el('p', { className: 'trip-point' });
-    const results = el('ul', { className: 'trip-place-results' });
-    const message = el('p', { className: 'form-error', role: 'alert' });
-    const actions = el('div', { className: 'trip-place-actions' });
-    actions.append(find, clear, pointText);
-    root.append(legend, field('Name', name), field('Address', address), actions, results, message);
-
-    let point = booking ? placePoint(booking, which) : null;
-
-    function showPoint() {
-        pointText.textContent = point ? `On the map at ${point[0].toFixed(5)}, ${point[1].toFixed(5)}` : 'Not on the map';
-        clear.hidden = !point;
-    }
-
-    // A new or removed point is an edit too (a flagged place loses its mark)
-    const pointChanged = () => root.dispatchEvent(new Event('input', { bubbles: true }));
-
-    function choose(result) {
-        point = [result.lat, result.lng];
-        if (!name.value.trim()) name.value = result.name;
-        if (!address.value.trim()) address.value = result.address;
-        results.replaceChildren();
-        showPoint();
-        pointChanged();
-    }
-
-    find.addEventListener('click', async () => {
-        const query = address.value.trim() || name.value.trim();
-        message.textContent = '';
-        if (!query) { message.textContent = 'Type a name or address to look up.'; name.focus(); return; }
-        find.disabled = true;
-        try {
-            const found = await searchPlaces(query);
-            if (!found.length) message.textContent = 'Nothing found. Try a fuller address.';
-            results.replaceChildren(...found.map((result) => {
-                const pick = el('button', { type: 'button', className: 'trip-place-result', textContent: result.address });
-                pick.addEventListener('click', () => choose(result));
-                const item = el('li');
-                item.append(pick);
-                return item;
-            }));
-        } catch (err) {
-            console.warn(`[trips] Place search failed — ${err.message}`);
-            message.textContent = "Couldn't reach the map search. Check your connection and try again.";
-        } finally {
-            find.disabled = false;
-        }
-    });
-    clear.addEventListener('click', () => { point = null; showPoint(); pointChanged(); });
-    showPoint();
 
     return {
         root,
-        inputs: [name, address],
-        setLegend: text => { legend.textContent = text; },
-        // null when nothing is filled in
+        refresh,
+        // The days as the request sends them: only the boxes shown now
         read() {
-            const place = { name: trimmed(name), address: trimmed(address), lat: point?.[0] ?? null, lng: point?.[1] ?? null };
-            return Object.values(place).some(v => v !== null) ? place : null;
+            keep();
+            return daysFromTexts([...boxes.keys()].map(offset => [offset, texts.get(offset)]));
         },
-        // A draft's address with no point is looked up when it is accepted.
-        // Returns the match shown, or null.
-        async findMissingPoint() {
-            const query = address.value.trim();
-            if (point || !query) return null;
-            const [match] = await searchPlaces(query, 1);
-            if (!match) return null;
-            point = [match.lat, match.lng];
-            showPoint();
-            pointChanged();
-            return match;
+        problem() {
+            for (const [offset, box] of boxes) {
+                const lines = linesFromText(box.value);
+                if (lines.length > LINES_MAX) return [box, `Day ${offset + 1} has ${lines.length} lines: ${LINES_MAX} at most.`];
+                if (lines.some(line => line.length > LINE_MAX)) return [box, `A line on day ${offset + 1} is over ${LINE_MAX} characters.`];
+            }
+            return null;
         },
+        focus: () => boxes.values().next().value?.focus(),
     };
 }
 
-// ── Type-specific details
+// ── Shift dates
 
-function buildDetails(booking) {
-    const root = el('div', { className: 'trip-details full' });
-    let inputs = {};
-    let labels = {};
-    // Values typed for one type are kept if the type is switched back
-    const kept = { ...(booking?.details || {}) };
-
-    function show(type) {
-        Object.entries(inputs).forEach(([key, input]) => { kept[key] = input.value; });
-        inputs = {};
-        labels = {};
-        const fields = (DETAIL_FIELDS[type] || []).map(([key, label, kind]) => {
-            let input;
-            if (kind === 'textarea') {
-                input = el('textarea', { rows: '3', maxlength: '2000', name: `detail_${key}` });
-                input.value = kept[key] || '';
-            } else if (kind === 'datetime') {
-                input = dateTimeInput(kept[key], `detail_${key}`);
-            } else if (kind === 'code') {
-                input = textInput(kept[key], 3, `detail_${key}`);
-                input.setAttribute('autocapitalize', 'characters');
-                input.spellcheck = false;
-            } else if (kind === 'fare') {
-                input = textInput(kept[key], 60, `detail_${key}`);   // the fare type or cabin: 60 at most (validate.js)
-            } else {
-                input = textInput(kept[key], 200, `detail_${key}`);
-            }
-            inputs[key] = input;
-            labels[key] = field(label, input, kind === 'textarea' ? 'full' : '');
-            return labels[key];
-        });
-        root.replaceChildren(...fields);
-        root.hidden = !fields.length;
-    }
-
-    return {
-        root,
-        show,
-        // The shown fields as [key, label, input], for review flags
-        shown: () => Object.keys(inputs).map(key => [key, labels[key], inputs[key]]),
-        // A datetime-local box may add seconds; the API takes minutes, as for start and end
-        read: () => Object.fromEntries(Object.entries(inputs)
-            .map(([key, input]) => [key, input.type === 'datetime-local' ? input.value.slice(0, 16) : input.value.trim()])
-            .map(([key, value]) => [key, key.endsWith('_airport') ? value.toUpperCase() : value])
-            .filter(([, value]) => value)),
-    };
-}
-
-// ── Review flags (#731, migration 014)
-//
-// An emailed draft's suspect values, each on its field: an amber outline, the
-// reason under it and a Looks right button that clears the flag on the server
-// (clear_flags). Editing the field hides its mark straight away (the server
-// clears the flag when the change is saved); putting the value back shows it
-// again. The summary ("3 things to check") is a live region.
-
-let flagIds = 0;
-
-// flags: the booking's review_flags. onLooksRight(field) clears one field's
-// flags on the server; it resolves once done, or throws.
-function buildFlagMarks(flags, onLooksRight) {
-    const byField = flagsByField(flags);
-    const summary = el('p', { className: 'field-flag-summary', role: 'status' });
-    const marks = new Map();   // field → { box, note, inputs, edited }
-
-    function count() {
-        summary.textContent = flagSummaryText([...marks.values()].filter(m => !m.edited).length);
-        summary.hidden = !summary.textContent;
-    }
-
-    function describe(inputs, id, on) {
-        for (const input of inputs) {
-            const ids = (input.getAttribute('aria-describedby') || '').split(' ').filter(x => x && x !== id);
-            if (on) ids.push(id);
-            if (ids.length) input.setAttribute('aria-describedby', ids.join(' '));
-            else input.removeAttribute('aria-describedby');
-        }
-    }
-
-    function show(mark, on) {
-        mark.box.classList.toggle('field-flagged', on);
-        mark.note.hidden = !on;
-        describe(mark.inputs, mark.note.id, on);
-    }
-
-    function unmark(fieldKey) {
-        const mark = marks.get(fieldKey);
-        if (!mark) return;
-        show(mark, false);
-        mark.note.remove();
-        marks.delete(fieldKey);
-    }
-
-    // box: the label (wrapped so the note stays out of its name) or a
-    // fieldset; name: the field's name for the button; value(): its value now
-    function mark(fieldKey, { box, inputs, name, value }) {
-        unmark(fieldKey);
-        const reasons = byField.get(fieldKey);
-        if (!reasons) return;
-        const note = el('p', { className: 'field-flag', id: `field-flag-${++flagIds}` });
-        const ok = el('button', { type: 'button', className: 'field-flag-ok', textContent: 'Looks right' });
-        ok.setAttribute('aria-label', `Looks right: ${name}`);
-        note.append(el('span', { className: 'field-flag-text', textContent: reasons.map(flagText).join('. ') }), ok);
-        let holder = box;
-        if (box.tagName === 'LABEL') {
-            holder = el('div', { className: `field-flag-wrap ${box.className}`.trim() });
-            box.replaceWith(holder);
-            holder.append(box);
-        }
-        holder.append(note);
-        const initial = value();
-        const entry = { box: holder, note, inputs, edited: false };
-        marks.set(fieldKey, entry);
-        show(entry, true);
-        const edited = () => {
-            if (!marks.has(fieldKey)) return;
-            entry.edited = value() !== initial;
-            show(entry, !entry.edited);
-            count();
-        };
-        holder.addEventListener('input', edited);
-        holder.addEventListener('change', edited);
-        ok.addEventListener('click', async () => {
-            ok.disabled = true;
-            try {
-                await onLooksRight(fieldKey);
-            } catch {
-                ok.disabled = false;
-                return;
-            }
-            byField.delete(fieldKey);
-            unmark(fieldKey);
-            count();
-            inputs[0]?.focus();
-        });
-        count();
-    }
-
-    // Before the details are shown for another type: their old marks go
-    function unmarkDetails() {
-        [...marks.keys()].filter(key => key.startsWith('details.')).forEach(unmark);
-        count();
-    }
-
-    count();
-    return { summary, mark, unmarkDetails, has: fieldKey => byField.has(fieldKey) };
+// A whole number of days, not 0, within a year either way, or null
+function shiftDays(text) {
+    const value = String(text).trim();
+    if (!/^[-+]?\d+$/.test(value)) return null;
+    const days = Number(value);
+    return days !== 0 && Math.abs(days) <= SHIFT_MAX ? days : null;
 }
 
 // ── The form
@@ -314,9 +93,10 @@ function buildFlagMarks(flags, onLooksRight) {
 // booking: null for a new one. mode: 'add' | 'edit' | 'accept' | 'check'.
 // 'check' is an unfiled draft opened from the Trips page: saved like 'edit',
 // never accepted (that needs a trip) and never looked up on the map unless
-// Find on map is pressed. onSaved, onDeleted or onCancel is called once the
-// form is finished with.
-export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 'add', onSaved, onDeleted, onCancel }) {
+// Find on map is pressed. at: a segment id to open the form at, or 'days'.
+// onSaved(saved, { shifted }) (shifted: the day count, after Shift dates),
+// onDeleted or onCancel is called once the form is finished with.
+export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 'add', at = null, onSaved, onDeleted, onCancel }) {
     const root = el(booking ? 'li' : 'div', { className: 'trip-editor' });
     const form = el('form', { novalidate: '' });
     const editing = mode === 'edit' || mode === 'check';
@@ -328,56 +108,81 @@ export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 
     const title = textInput(booking?.title, 200, 'title');
     const provider = textInput(booking?.provider, 200, 'provider');
     const reference = textInput(booking?.reference, 200, 'reference');
-    const zone = browserZone();
-    const start = dateTimeInput(booking?.start_local, 'start_local');
-    const startTz = zoneInput(booking?.start_tz || zone, 'start_tz');
-    const end = dateTimeInput(booking?.end_local, 'end_local');
-    const endTz = zoneInput(booking?.end_tz || booking?.start_tz || zone, 'end_tz');
-    const startPlace = buildPlaceField(booking, 'start');
-    const endPlace = buildPlaceField(booking, 'end');
-    const details = buildDetails(booking);
     const notes = el('textarea', { rows: '3', maxlength: '10000', name: 'notes' });
     notes.value = booking?.notes || '';
-
-    // The time labels change with the type ("Departs", "Check-in" …)
-    const captions = { start: el('span'), startTz: el('span'), end: el('span'), endTz: el('span') };
-    const captioned = (caption, input) => {
-        const label = el('label');
-        label.append(caption, input);
-        return label;
-    };
     const labels = {
-        title: field('Title', title), provider: field('Provider', provider), reference: field('Booking reference', reference),
-        start: captioned(captions.start, start), startTz: captioned(captions.startTz, startTz),
-        end: captioned(captions.end, end), endTz: captioned(captions.endTz, endTz), notes: field('Notes', notes, 'full'),
+        type: field('Type', type), title: field('Title', title), provider: field('Provider', provider),
+        reference: field('Booking reference', reference), notes: field('Notes', notes, 'full'),
     };
 
-    // Review flags: only on a booking that has them (an emailed draft)
-    let flags = null;
-    const markDetails = () => {
-        if (!flags) return;
-        flags.unmarkDetails();
-        for (const [key, label, input] of details.shown()) {
-            const fieldKey = `details.${key}`;
-            if (flags.has(fieldKey)) {
-                flags.mark(fieldKey, { box: label, inputs: [input], name: label.firstChild.textContent, value: () => input.value.trim() });
-            }
-        }
-    };
+    // Review flags: on a booking that has them (an emailed draft); one summary over the booking's and every card's
+    const summary = buildFlagSummary();
+    let bookingMarks = null;
+    const cards = [];
+    const updateSummary = () => summary.update([bookingMarks, ...cards.map(c => c.flagMarks)].filter(Boolean));
+
+    // ── Segments
+
+    const segmentList = el('ol', { className: 'trip-segment-list full' });
+    const addSegment = el('button', { type: 'button', className: 'btn-small trip-segment-add', textContent: 'Add segment' });
+    const segmentsBox = el('div', { className: 'trip-segments full' });
+    segmentsBox.append(el('h4', { className: 'trip-segments-heading', textContent: 'Segments' }), segmentList, addSegment);
+
+    const days = buildDaysSection(booking, () => bookingSpan({ segments: cards.map(c => c.read()).filter(s => s.start_date) }));
+
+    function placeCards() {
+        segmentList.replaceChildren(...cards.map(c => c.element));
+        cards.forEach((c, i) => c.setPosition(i, cards.length));
+        addSegment.disabled = cards.length >= SEGMENTS_MAX;
+        days.refresh();
+        updateSummary();
+    }
+
+    function makeCard(segment, kind) {
+        const card = buildSegmentCard(segment, {
+            kind,
+            flags: segment?.id ? flagsForSegment(booking, segment.id) : [],
+            onLooksRight: fieldKey => looksRight(`${segment.id}:${fieldKey}`),
+            onFlagsChange: updateSummary,
+            onRemove: () => {
+                const i = cards.indexOf(card);
+                if (cards.length === 1 || i < 0) return;
+                cards.splice(i, 1);
+                placeCards();
+                (cards[i] ?? cards[i - 1]).focus();
+            },
+            onMove: (step) => {
+                const i = cards.indexOf(card);
+                const j = i + step;
+                if (i < 0 || j < 0 || j >= cards.length) return;
+                [cards[i], cards[j]] = [cards[j], cards[i]];
+                placeCards();
+                card.element.querySelector(step < 0 ? '.trip-segment-up' : '.trip-segment-down')?.focus();
+            },
+        });
+        return card;
+    }
+
+    for (const segment of booking?.segments?.length ? booking.segments : [null]) cards.push(makeCard(segment, kindFor(type.value)));
+
+    // A new segment starts where the last one ends, in its zone
+    addSegment.addEventListener('click', () => {
+        if (cards.length >= SEGMENTS_MAX) return;
+        const last = cards.at(-1)?.read();
+        const seed = last ? { start_date: last.end_date || last.start_date, start_tz: last.end_tz || last.start_tz } : null;
+        const card = makeCard(seed, kindFor(type.value));
+        cards.push(card);
+        placeCards();
+        card.focus();
+    });
+    // A date moved in a card can change the booking's days
+    segmentList.addEventListener('change', () => days.refresh());
 
     function showType() {
-        const info = typeInfo(type.value);
-        captions.start.textContent = `${info.start} (local time)`;
-        captions.startTz.textContent = `${info.start} time zone`;
-        captions.end.textContent = `${info.end} (local time, optional)`;
-        captions.endTz.textContent = `${info.end} time zone`;
-        startPlace.setLegend(info.from);
-        endPlace.setLegend(`${info.to} (optional)`);
-        details.show(type.value);
-        markDetails();
+        cards.forEach(c => c.followKind(kindFor(type.value)));
+        days.root.hidden = !(type.value === 'tour' || booking?.days?.length);
     }
     type.addEventListener('change', showType);
-    showType();
 
     const status = el('p', { className: 'form-status', role: 'status' });
     const message = el('p', { className: 'form-error', role: 'alert' });
@@ -388,68 +193,48 @@ export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 
     actions.append(save, cancel);
     if (booking) actions.append(remove);
 
+    // Shift dates… on a stored booking: every segment moves on the server
+    const shift = booking ? buildShiftPanel() : null;
     const fields = el('div', { className: 'task-fields' });
-    fields.append(field('Type', type), labels.title, labels.provider, labels.reference, labels.start, labels.startTz,
-        labels.end, labels.endTz, details.root, startPlace.root, endPlace.root, labels.notes);
-    if (booking?.review_flags?.length && mode !== 'add') {
-        flags = buildFlagMarks(booking.review_flags, looksRight);
-        form.append(flags.summary);
+    fields.append(labels.type, labels.title, labels.provider, labels.reference, labels.notes);
+    if (shift) fields.append(shift.root);
+    fields.append(segmentsBox, days.root);
+    form.append(summary.element);
+
+    placeCards();
+    showType();
+    if (booking?.review_flags?.length) {
+        bookingMarks = buildFlagMarks(booking.review_flags, looksRight, updateSummary);
         const text = input => () => input.value.trim();
-        // a zone retyped in another case or spelling is the same zone: no edit, mark stays
-        const zone = input => () => zoneKey(input.value);
-        const marks = {
-            title: [labels.title, title, 'Title'], provider: [labels.provider, provider, 'Provider'],
-            reference: [labels.reference, reference, 'Booking reference'], notes: [labels.notes, notes, 'Notes'],
-            start_local: [labels.start, start, () => captions.start.textContent], start_tz: [labels.startTz, startTz, () => captions.startTz.textContent],
-            end_local: [labels.end, end, () => captions.end.textContent], end_tz: [labels.endTz, endTz, () => captions.endTz.textContent],
-        };
-        for (const [fieldKey, [box, input, name]] of Object.entries(marks)) {
-            const value = fieldKey.endsWith('_tz') ? zone(input) : text(input);
-            flags.mark(fieldKey, { box, inputs: [input], name: typeof name === 'function' ? name() : name, value });
+        for (const [fieldKey, box, input, name] of [['title', labels.title, title, 'Title'], ['provider', labels.provider, provider, 'Provider'],
+            ['reference', labels.reference, reference, 'Booking reference'], ['notes', labels.notes, notes, 'Notes']]) {
+            bookingMarks.mark(fieldKey, { box, inputs: [input], name, value: text(input) });
         }
-        for (const [fieldKey, place] of [['start_place', startPlace], ['end_place', endPlace]]) {
-            flags.mark(fieldKey, { box: place.root, inputs: place.inputs, name: place.root.querySelector('legend').textContent,
-                value: () => JSON.stringify(place.read()) });
-        }
-        markDetails();
+        if (!days.root.hidden) bookingMarks.mark('days', { box: days.root, inputs: [...days.root.querySelectorAll('textarea')], name: 'Days',
+            value: () => JSON.stringify(days.read()) });
     }
     form.append(fields);
     if (mode === 'check') form.append(el('p', { className: 'item-hint trip-editor-hint', textContent: 'Add it to a trip to accept it.' }));
     form.append(status, message, actions);
     root.append(form);
 
-    // The datetime-local box may add seconds; the API takes minutes
-    const minutes = input => (input.value ? input.value.slice(0, 16) : null);
-    const read = () => {
-        const endLocal = minutes(end);
-        return {
-            type: type.value, title: title.value.trim(), provider: trimmed(provider), reference: trimmed(reference),
-            start_local: minutes(start), start_tz: startTz.value.trim(),
-            end_local: endLocal, end_tz: endLocal ? endTz.value.trim() : null,
-            start_place: startPlace.read(), end_place: endPlace.read(), notes: notes.value.trim() || null,
-            details: details.read(),
-        };
-    };
+    const read = () => ({
+        type: type.value, title: title.value.trim(), provider: trimmed(provider), reference: trimmed(reference),
+        notes: notes.value.trim() || null, days: days.root.hidden ? (booking?.days ?? null) : days.read(),
+        segments: cards.map(c => c.read()),
+    });
     const before = read();
     const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-
-    // Only what changed, so an edit made elsewhere isn't undone. The end time
-    // and its zone go together; details go with a type change.
-    function changes() {
-        const now = read();
-        const out = Object.fromEntries(Object.entries(now).filter(([key, value]) => !same(value, before[key])));
-        if ('end_local' in out || 'end_tz' in out) Object.assign(out, { end_local: now.end_local, end_tz: now.end_tz });
-        if ('type' in out) out.details = now.details;
-        return out;
-    }
+    // Only what changed, so an edit made elsewhere isn't undone; the segments go whole
+    const changes = () => bookingChanges(before, read());
 
     function problem() {
         if (!title.value.trim()) return [title, 'Type a title first.'];
-        if (start.validity.badInput || !start.value) return [start, 'Choose when it starts.'];
-        if (!startTz.value.trim()) return [startTz, 'Choose the time zone it starts in, like Europe/London.'];
-        if (end.validity.badInput) return [end, "That end time isn't complete."];
-        if (end.value && !endTz.value.trim()) return [endTz, 'Choose the time zone it ends in.'];
-        return null;
+        for (const card of cards) {
+            const found = card.problem();
+            if (found) return found;
+        }
+        return days.root.hidden ? null : days.problem();
     }
 
     let sending = null;
@@ -473,13 +258,17 @@ export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 
         onDone(result);
     }
 
-    // Looks right: clears one field's flags without changing its value; the
-    // booking the page holds is updated too, so a re-render doesn't bring it back
+    // Looks right: clears one field's flags without changing its value
+    // ('title', or '<segment id>:<field>'); the booking the page holds is
+    // updated too, so a re-render doesn't bring them back
     async function looksRight(fieldKey) {
         message.textContent = '';
         try {
             const saved = await tripsApi('PATCH', `/bookings/${booking.id}`, { clear_flags: [fieldKey] });
             booking.review_flags = saved.review_flags;
+            for (const segment of booking.segments ?? []) {
+                segment.review_flags = saved.segments?.find(s => s.id === segment.id)?.review_flags ?? segment.review_flags;
+            }
         } catch (err) {
             showError(message, err, 'booking');
             throw err;
@@ -502,7 +291,7 @@ export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 
         const found = problem();
         if (found) { message.textContent = found[1]; found[0].focus(); return; }
         if (editing && !Object.keys(changes()).length) { onCancel(); return; }
-        sending = send(submit, onSaved);
+        sending = send(submit, saved => onSaved(saved, {}));
     });
     cancel.addEventListener('click', onCancel);
     remove.addEventListener('click', () => {
@@ -511,6 +300,57 @@ export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 
         }
     });
 
+    // Shift dates…: a day count with the new first and last dates, sent on
+    // its own (POST /bookings/:id/shift), so other edits are saved first
+    function buildShiftPanel() {
+        const box = el('div', { className: 'trip-shift full' });
+        const open = el('button', { type: 'button', className: 'btn-small trip-shift-open', textContent: 'Shift dates…' });
+        open.setAttribute('aria-expanded', 'false');
+        const panel = el('fieldset', { className: 'trip-shift-panel' });
+        panel.hidden = true;
+        const count = el('input', { type: 'number', name: 'shift_days', step: '1', min: String(-SHIFT_MAX), max: String(SHIFT_MAX), inputmode: 'numeric' });
+        const preview = el('p', { className: 'trip-shift-preview', role: 'status' });
+        const go = el('button', { type: 'button', className: 'btn-small trip-shift-go', textContent: 'Shift' });
+        const close = el('button', { type: 'button', className: 'btn-small trip-shift-cancel', textContent: 'Cancel' });
+        const buttons = el('div', { className: 'trip-shift-actions' });
+        buttons.append(go, close);
+        panel.append(el('legend', { textContent: 'Shift dates' }),
+            field('Move every date by this many days (minus for earlier)', count), preview, buttons);
+        box.append(open, panel);
+
+        const now = bookingSpan(booking);
+        function showPreview() {
+            const n = shiftDays(count.value);
+            const moved = n ? shiftPreview(booking, n) : null;
+            go.disabled = !moved;
+            preview.textContent = moved
+                ? `New dates: ${dateRangeText(moved.first, moved.last)} (now ${dateRangeText(now.first, now.last)})`
+                : `Type a whole number of days, like 3 or -2, up to ${SHIFT_MAX} either way.`;
+        }
+        const toggle = (on) => {
+            panel.hidden = !on;
+            open.setAttribute('aria-expanded', String(on));
+            if (on) { count.value = ''; showPreview(); count.focus(); } else open.focus();
+        };
+        open.addEventListener('click', () => toggle(panel.hidden));
+        close.addEventListener('click', () => toggle(false));
+        count.addEventListener('input', showPreview);
+        // Enter in the day count shifts, it doesn't save the form
+        count.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') { event.preventDefault(); if (!go.disabled) go.click(); }
+        });
+        go.addEventListener('click', () => {
+            const n = shiftDays(count.value);
+            if (!n || save.disabled) return;
+            if (Object.keys(changes()).length) {
+                message.textContent = 'Save or cancel your other changes before shifting the dates.';
+                return;
+            }
+            sending = send(() => tripsApi('POST', `/bookings/${booking.id}/shift`, { days: n }), saved => onSaved(saved, { shifted: n }));
+        });
+        return { root: box };
+    }
+
     // Accepting a draft: look up its addresses that have no map point first,
     // and show what was found so it can be checked before saving
     async function findMissingPoints() {
@@ -518,10 +358,7 @@ export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 
         status.textContent = 'Looking up addresses on the map…';
         const found = [];
         try {
-            for (const place of [startPlace, endPlace]) {
-                const match = await place.findMissingPoint();
-                if (match) found.push(match.address);
-            }
+            for (const card of cards) found.push(...await card.findMissingPoints());
             status.textContent = found.length
                 ? `Found on the map: ${found.join('; ')}. Check the points, then save.`
                 : '';
@@ -539,6 +376,12 @@ export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 
         bookingId: booking?.id ?? null,
         isDirty: () => (mode === 'add' ? !same(read(), before) : Object.keys(changes()).length > 0),
         settled: () => sending,
-        focus: () => (booking ? title : type).focus(),
+        // Opens at the segment (or the Days) the owner tapped, else the title
+        focus() {
+            const card = at && cards.find(c => c.id === at);
+            if (card) { card.scrollIntoView(); card.focus(); return; }
+            if (at === 'days' && !days.root.hidden) { days.focus(); return; }
+            (booking ? title : type).focus();
+        },
     };
 }

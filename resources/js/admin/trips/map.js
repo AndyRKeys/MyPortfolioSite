@@ -1,13 +1,14 @@
 // The trip's places on a map (#731): vendored Leaflet (loaded by trip.html)
 // and OpenStreetMap tiles, as the travel page uses. One marker per segment
 // place, start and end (#768), coloured by the segment's kind (the
-// .trip-marker classes in styles.css). No route lines.
+// .trip-marker classes in styles.css). Each segment with both a start and an
+// end point gets a dashed line from one to the other (routeLines); separate
+// segments are never joined.
 import { el } from '../../utils/dom.js';
-import { dayLabel, placePoint, segmentRowTitle, typeInfo } from './format.js';
+import { SEGMENT_KINDS, dayLabel, placePoint, routeLines, segmentRowTitle, typeInfo } from './format.js';
 
 const TILE_URL = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
 const MAX_ZOOM = 13;
-const KINDS = ['flight', 'transport', 'stay', 'car', 'activity', 'other'];
 
 // The popup is built from DOM nodes, so a title is only ever text
 function popupFor(title, segment, which) {
@@ -25,7 +26,7 @@ function popupFor(title, segment, which) {
 
 // A dot in the kind's colour, drawn by CSS (no inline style)
 function markerIcon(kind) {
-    return L.divIcon({ className: `trip-marker is-${KINDS.includes(kind) ? kind : 'other'}`, iconSize: [16, 16] });
+    return L.divIcon({ className: `trip-marker is-${SEGMENT_KINDS.includes(kind) ? kind : 'other'}`, iconSize: [16, 16] });
 }
 
 // Each placed side of each segment: { title, segment, which, at }
@@ -71,6 +72,7 @@ export function createTripMap(container) {
             layer = L.layerGroup().addTo(map);
         }
         layer.clearLayers();
+        for (const line of routeLines(bookings)) L.polyline(line, { weight: 2, dashArray: '6 6' }).addTo(layer);
         for (const { title, segment, which, at } of placed) {
             L.marker(at, { icon: markerIcon(segment.kind), title, alt: title })
                 .bindPopup(popupFor(title, segment, which)).addTo(layer);

@@ -6,9 +6,11 @@ import {
     dayLabel, dateRangeText, zoneLabel, placePoint, directionsLinks, tripCountText, bookingCountText, deleteTripQuestion,
     mailCheckText, mailOutcome, mailReasonText, mailReceivedText, flagText, flagsByField, flagSummaryText, flagBadgeText, zoneKey,
     outlookLink, OUTLOOK_HOSTS, segmentRowTitle, stayPlace, tourDayText,
+    flagsForSegment, flagCount, shiftPreview, placeFromSegment, placeColumns, bookingChanges, linesFromText, daysFromTexts,
+    mailBookingsText, SEGMENT_KINDS, BOOKING_TYPES, shiftedText, routeLines,
 } from '../../resources/js/admin/trips/format.js';
 import { OUTLOOK_HOSTS as SERVER_OUTLOOK_HOSTS } from '../../backend/utils/tripMailLink.js';
-import { bookingDayNumber, bookingLastDate, buildDays, nightsCovered } from '../../resources/js/admin/trips/days.js';
+import { bookingDayNumber, bookingLastDate, buildDays, dayBoxes, nightsCovered } from '../../resources/js/admin/trips/days.js';
 
 // Made-up bookings in the API's shape (#768): a booking with its segments
 let nextId = 0;
@@ -251,4 +253,103 @@ test('outlookLink: only Outlook\'s own https links, checked again on the page (#
 
 test('the page\'s Outlook host list is the same as the server\'s (review M-4)', () => {
     assert.deepEqual([...OUTLOOK_HOSTS].sort(), [...SERVER_OUTLOOK_HOSTS].sort());
+});
+
+// ── The booking editor's pure parts (#768 Task 10)
+
+test('flagsForSegment and flagCount: flags split between the booking and two segments', () => {
+    const a = seg({ review_flags: [{ field: 'start_tz', reason: 'zone-fallback' }, { field: 'start_tz', reason: 'zone-model' }] });
+    const b = seg({ review_flags: [{ field: 'details.seat', reason: 'dropped' }, { field: 'end_date', reason: 'date-check' }] });
+    const booking = bk({ review_flags: [{ field: 'title', reason: 'title-subject' }] }, [a, b]);
+    assert.deepEqual(flagsForSegment(booking, a.id).map(f => f.reason), ['zone-fallback', 'zone-model']);
+    assert.deepEqual(flagsForSegment(booking, b.id).map(f => f.field), ['details.seat', 'end_date']);
+    assert.deepEqual(flagsForSegment(booking, 'no-such-id'), []);
+    assert.deepEqual(flagsForSegment(bk({}, [seg({ review_flags: null })]), 'x'), []);
+    // fields, not reasons: start_tz once, plus title, seat and end date
+    assert.equal(flagCount(booking), 4);
+    assert.equal(flagCount(bk()), 0);
+    assert.equal(flagCount(null), 0);
+    assert.equal(flagBadgeText(booking), '4 to check');
+});
+
+test('shiftPreview: the new first and last dates, across a month and a year end', () => {
+    const booking = bk({}, [
+        seg({ start_date: '2027-01-28' }),
+        seg({ kind: 'stay', start_date: '2027-01-29', end_date: '2027-02-02', end_tz: 'Europe/London' }),
+        seg({ start_date: '2027-01-31' }),
+    ]);
+    assert.deepEqual(shiftPreview(booking, 3), { first: '2027-01-31', last: '2027-02-05' });
+    assert.deepEqual(shiftPreview(booking, -28), { first: '2026-12-31', last: '2027-01-05' });
+    assert.deepEqual(shiftPreview(bk({}, [seg({ start_date: '2028-02-28' })]), 1), { first: '2028-02-29', last: '2028-02-29' });
+    assert.equal(shiftedText('Sample', 3), 'Moved "Sample" 3 days later.');
+    assert.equal(shiftedText('Sample', -1), 'Moved "Sample" 1 day earlier.');
+});
+
+test('placeFromSegment and placeColumns: the flat place columns and a request place, both ways', () => {
+    const s = seg({ start_place_name: 'Hotel Example', start_address: '1 Sample Street', start_city: 'Riverton', start_country: 'Examplestan',
+        start_lat: 51.5, start_lng: -0.12, end_place_name: null, end_address: null, end_city: null, end_country: null, end_lat: null, end_lng: null });
+    const place = placeFromSegment(s, 'start');
+    assert.deepEqual(place, { name: 'Hotel Example', address: '1 Sample Street', city: 'Riverton', country: 'Examplestan', lat: 51.5, lng: -0.12 });
+    assert.equal(placeFromSegment(s, 'end'), null);
+    // an untouched place round-trips unchanged
+    const columns = placeColumns('start', place);
+    for (const [key, value] of Object.entries(columns)) assert.equal(value, s[key], key);
+    assert.deepEqual(placeColumns('end', null), { end_place_name: null, end_address: null, end_city: null, end_country: null, end_lat: null, end_lng: null });
+    // a database numeric as text is a number; a half point is no point
+    assert.deepEqual(placeFromSegment({ start_lat: '10.5', start_lng: '20' }, 'start'),
+        { name: null, address: null, city: null, country: null, lat: 10.5, lng: 20 });
+    assert.equal(placeFromSegment({ start_lat: 10 }, 'start'), null);
+});
+
+test('bookingChanges: only changed booking fields; the whole segment list when any segment changed', () => {
+    const segments = [{ id: 's1', kind: 'flight', start_date: '2027-04-10', start_time: '09:00' }, { kind: 'stay', start_date: '2027-04-10' }];
+    const before = { type: 'flight', title: 'A', provider: null, reference: 'R1', notes: null, days: null, segments };
+    assert.deepEqual(bookingChanges(before, structuredClone(before)), {});
+    assert.deepEqual(bookingChanges(before, { ...before, title: 'B', notes: 'n' }), { title: 'B', notes: 'n' });
+    const moved = [segments[1], segments[0]];
+    assert.deepEqual(bookingChanges(before, { ...before, segments: moved }), { segments: moved });
+    const edited = [{ ...segments[0], start_time: null }, segments[1]];
+    assert.deepEqual(bookingChanges(before, { ...before, segments: edited }), { segments: edited });
+    const days = [{ offset: 0, lines: ['Arrive'] }];
+    assert.deepEqual(bookingChanges(before, { ...before, days }), { days });
+    assert.deepEqual(bookingChanges({ ...before, days }, { ...before, days: null }), { days: null });
+});
+
+test('linesFromText and daysFromTexts: one line per item, blank lines and days left out', () => {
+    assert.deepEqual(linesFromText('  Morning walk \n\n Afternoon: free  \r\n'), ['Morning walk', 'Afternoon: free']);
+    assert.deepEqual(linesFromText(''), []);
+    assert.deepEqual(daysFromTexts([[2, 'Boat trip'], [0, 'Arrive\nDinner'], [1, '  ']]),
+        [{ offset: 0, lines: ['Arrive', 'Dinner'] }, { offset: 2, lines: ['Boat trip'] }]);
+    assert.equal(daysFromTexts([[0, ''], [1, '\n']]), null);
+});
+
+test('dayBoxes: day 1 to the last date, and any saved day past it (#768)', () => {
+    const boxes = dayBoxes({ first: '2027-01-30', last: '2027-02-01' }, null);
+    assert.deepEqual(boxes.map(b => [b.offset, b.date, b.day]), [[0, '2027-01-30', 1], [1, '2027-01-31', 2], [2, '2027-02-01', 3]]);
+    const longer = dayBoxes({ first: '2027-01-30', last: '2027-01-30' }, [{ offset: 3, lines: ['Kept'] }]);
+    assert.deepEqual(longer.map(b => b.offset), [0, 1, 2, 3]);
+    assert.deepEqual(dayBoxes(null, null), []);
+});
+
+test('mailBookingsText: the count only when an email saved more than one booking', () => {
+    assert.equal(mailBookingsText(3), '3 bookings');
+    for (const n of [null, undefined, 0, 1]) assert.equal(mailBookingsText(n), '');
+});
+
+test('SEGMENT_KINDS: every booking type but tour, in the same order', () => {
+    assert.deepEqual(SEGMENT_KINDS, Object.keys(BOOKING_TYPES).filter(t => t !== 'tour'));
+    assert.deepEqual(SEGMENT_KINDS, ['flight', 'transport', 'stay', 'car', 'activity', 'other']);
+});
+
+test('routeLines: one dashed line per segment with both points, never joining segments (owner, #768)', () => {
+    const flight = seg({ kind: 'flight', start_lat: 51.47, start_lng: -0.45, end_lat: 40.64, end_lng: -73.78 });
+    const back = seg({ kind: 'flight', start_lat: 40.64, start_lng: -73.78, end_lat: 51.47, end_lng: -0.45 });
+    const hotel = seg({ kind: 'stay', start_lat: 40.75, start_lng: -73.98 });
+    const sameSpot = seg({ kind: 'car', start_lat: 1, start_lng: 2, end_lat: 1, end_lng: 2 });
+    assert.deepEqual(routeLines([bk({}, [flight, hotel, back]), bk({}, [sameSpot])]), [
+        [[51.47, -0.45], [40.64, -73.78]],
+        [[40.64, -73.78], [51.47, -0.45]],
+    ]);
+    assert.deepEqual(routeLines([bk({}, [hotel])]), []);
+    assert.deepEqual(routeLines([]), []);
 });

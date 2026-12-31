@@ -3,7 +3,7 @@
 import { el } from '../../utils/dom.js';
 import { tripsApi, showError } from './api.js';
 import { buildBookingEditor } from './booking-editor.js';
-import { dateRangeText, deleteTripQuestion } from './format.js';
+import { dateRangeText, deleteTripQuestion, shiftedText } from './format.js';
 import { buildTripFields } from './list.js';
 import { createTripMap } from './map.js';
 import { buildBookingRow, buildDraftSummary, buildTimeline } from './timeline.js';
@@ -52,7 +52,7 @@ export function initTrip() {
     // item: the part of the booking the timeline is drawing (a stay night, a segment row)
     function rowFor(booking, prevZone, item) {
         if (editor?.bookingId === booking.id) return editor.root;
-        return buildBookingRow(booking, { prevZone, onEdit: open, item });
+        return buildBookingRow(booking, { prevZone, onEdit: (b, at) => open(b, 'edit', at), item });
     }
 
     function buildDraftRow(draft) {
@@ -136,7 +136,8 @@ export function initTrip() {
         status.textContent = text;
     }
 
-    async function open(booking, mode) {
+    // at: the segment id (or 'days') the form opens at
+    async function open(booking, mode, at = null) {
         await editor?.settled();
         if (!mayClose()) return;
         clearMessages();
@@ -144,7 +145,9 @@ export function initTrip() {
         editor = buildBookingEditor(booking, {
             tripId: trip.id,
             mode,
-            onSaved: saved => finish(mode === 'accept' ? `Accepted "${saved.title}".` : `Saved "${saved.title}".`),
+            at,
+            onSaved: (saved, { shifted } = {}) => finish(shifted ? shiftedText(saved.title, shifted)
+                : mode === 'accept' ? `Accepted "${saved.title}".` : `Saved "${saved.title}".`),
             onDeleted: () => finish(`Deleted "${booking.title}".`),
             onCancel: () => { close(); render(); },
         });

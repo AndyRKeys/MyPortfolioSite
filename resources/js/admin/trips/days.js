@@ -6,7 +6,7 @@
 // nightsCovered and bookingDayNumber are the twins of the same functions in
 // backend/utils/tripSegments.js (the backend image doesn't ship resources/ and
 // there is no build step, so the two are kept in step by hand).
-import { dayLabel } from './format.js';
+import { addDays, bookingSpan, dayLabel } from './format.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -15,10 +15,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // Whole days from date a to date b, counted in UTC so no zone or DST change gets in the way
 function daysBetween(a, b) {
     return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / DAY_MS);
-}
-
-function addDays(date, days) {
-    return new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
 }
 
 // ── Nights and days (twins of backend/utils/tripSegments.js)
@@ -45,13 +41,17 @@ export function bookingDayNumber(booking, date) {
 }
 
 // The booking's last day: the latest segment end date (or start date)
-export function bookingLastDate(booking) {
-    const segments = booking.segments ?? [];
-    const first = booking.start_date ?? segments[0]?.start_date ?? null;
-    return segments.reduce((max, s) => {
-        const end = s.end_date ?? s.start_date;
-        return end > max ? end : max;
-    }, first);
+export const bookingLastDate = booking => bookingSpan(booking)?.last ?? null;
+
+// The booking editor's Days boxes: one per day from day 1 to the span's last
+// day, and on to any saved day past it (so no saved line is hidden).
+// span: { first, last } or null; days: the saved [{ offset, lines }] or null.
+// Each: { offset, date, day }.
+export function dayBoxes(span, days) {
+    if (!span) return [];
+    const saved = (days ?? []).filter(d => d.lines?.length).map(d => d.offset);
+    const count = Math.max(daysBetween(span.first, span.last) + 1, ...saved.map(offset => offset + 1));
+    return Array.from({ length: count }, (_, offset) => ({ offset, date: addDays(span.first, offset), day: offset + 1 }));
 }
 
 // ── Days

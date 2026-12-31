@@ -65,15 +65,18 @@ function buildPlace(segment, which, label) {
     return box;
 }
 
-function editButton(booking, label, onEdit) {
+// at: the segment id the editor opens at, or 'days' (a tour's day lines)
+function editButton(booking, label, onEdit, at) {
     const edit = el('button', { type: 'button', className: 'btn-secondary trip-booking-edit', textContent: 'Edit' });
     edit.setAttribute('aria-label', `Edit ${label}`);
-    edit.addEventListener('click', () => onEdit(booking));
+    edit.addEventListener('click', () => onEdit(booking, at));
     return edit;
 }
 
-// The end: "Arrives 01:10 Mon 15 Mar 2027 New York GMT-5", the time and day as known
+// The end: "Arrives 01:10 Mon 15 Mar 2027 New York GMT-5", the time and day as
+// known; null for a date-only end on the start day (nothing to add)
 function buildEnd(segment, info) {
+    if (!segment.end_time && segment.end_date === segment.start_date) return null;
     const when = el('p', { className: 'trip-booking-when' });
     when.append(`${info.end}`);
     if (segment.end_time) when.append(' ', text('span', 'trip-end-time', segment.end_time));
@@ -111,7 +114,8 @@ function buildSegmentRow(booking, segment, { prevZone, onEdit }) {
     body.append(heading, text('p', 'trip-booking-type', info.label));
     const badge = flagBadge(booking);
     if (badge) body.append(badge);
-    if (segment.end_date) body.append(buildEnd(segment, info));
+    const end = segment.end_date ? buildEnd(segment, info) : null;
+    if (end) body.append(end);
 
     const meta = metaParts(booking, segment);
     if (meta.length) body.append(text('p', 'trip-booking-meta', meta.join(' · ')));
@@ -120,7 +124,7 @@ function buildSegmentRow(booking, segment, { prevZone, onEdit }) {
     }
     if (segment.details?.pickup_instructions) body.append(text('p', 'trip-booking-notes', segment.details.pickup_instructions));
     if (booking.notes && segment.position === 0) body.append(text('p', 'trip-booking-notes', booking.notes));
-    if (onEdit) body.append(editButton(booking, title, onEdit));
+    if (onEdit) body.append(editButton(booking, title, onEdit, segment.id));
     row.append(time, body);
     return row;
 }
@@ -135,6 +139,8 @@ function buildStayBlock(booking, { segment, tourDay, lines, date }, { onEdit }) 
     const title = segmentRowTitle(booking, segment);
     if (tourDay) block.append(text('p', 'trip-stay-tour', tourDayText(booking, tourDay)));
     const { town, hotel } = stayPlace(segment);
+    // Not a tour day: the booking's title names the block (beside a town, or as the stay itself)
+    if (!tourDay && town && title !== hotel) block.append(text('p', 'trip-stay-title trip-booking-title', title));
     if (town) block.append(iconLine('trip-stay-town', '📍', town));
     if (hotel) block.append(iconLine('trip-stay-hotel', '🛏', hotel));
     if (!town && !tourDay) block.append(iconLine('trip-stay-hotel', '🛏', title));
@@ -142,14 +148,15 @@ function buildStayBlock(booking, { segment, tourDay, lines, date }, { onEdit }) 
     if (badge) block.append(badge);
     if (lines.length) block.append(dayLinesList(lines));
     if (date === segment.start_date && !segment.start_time) {
-        if (segment.end_date) block.append(buildEnd(segment, typeInfo('stay')));
+        const end = segment.end_date ? buildEnd(segment, typeInfo('stay')) : null;
+        if (end) block.append(end);
         const meta = metaParts(booking, segment);
         if (meta.length) block.append(text('p', 'trip-booking-meta', meta.join(' · ')));
         const place = buildPlace(segment, 'start', typeInfo('stay').from);
         if (place) block.append(place);
         if (booking.notes && segment.position === 0) block.append(text('p', 'trip-booking-notes', booking.notes));
     }
-    if (onEdit) block.append(editButton(booking, title, onEdit));
+    if (onEdit) block.append(editButton(booking, title, onEdit, segment.id));
     return block;
 }
 
@@ -164,14 +171,15 @@ function buildTourLinesBlock(booking, { day, lines }, { onEdit }) {
     const block = el('li', { className: 'trip-stay is-tour-day' });
     const of = bookingDayNumber(booking, bookingLastDate(booking));
     block.append(text('p', 'trip-stay-tour', tourDayText(booking, { day, of })), dayLinesList(lines));
-    if (onEdit) block.append(editButton(booking, booking.title, onEdit));
+    if (onEdit) block.append(editButton(booking, booking.title, onEdit, 'days'));
     return block;
 }
 
 // ── One item of the timeline
 
 // item: { part: 'stay' | 'tour-lines' | 'all-day' | 'timed', ... } as the
-// timeline gives rowFor; with none, the booking's first segment as a row
+// timeline gives rowFor; with none, the booking's first segment as a row.
+// onEdit(booking, at): at is the segment id the row shows, or 'days'.
 export function buildBookingRow(booking, { prevZone, onEdit, item } = {}) {
     if (item?.part === 'stay') return buildStayBlock(booking, item, { onEdit });
     if (item?.part === 'tour-lines') return buildTourLinesBlock(booking, item, { onEdit });
