@@ -717,3 +717,133 @@ describe('trip booking queries', () => {
     expect(await withTransaction((client) => lockBooking(client, '99999999-9999-4999-8999-999999999999'))).toBeNull();
   });
 });
+
+// ── The booking routes with segments (#768): POST, PATCH, shift and accept end to end
+describe('/trips booking routes', () => {
+  beforeEach(async () => {
+    await resetWorkspace();
+    await pool.query('TRUNCATE trips, trip_bookings, trip_mail_log, notification_sends CASCADE');
+  });
+
+  const seg = (over = {}) => ({ kind: 'flight', start_date: '2027-06-02', start_time: '10:00', start_tz: 'Europe/London', ...over });
+  const outbound = seg({ end_date: '2027-06-02', end_time: '13:00', end_tz: 'America/New_York' });
+  const back = seg({ start_date: '2027-06-09', start_tz: 'America/New_York', end_date: '2027-06-09', end_time: '22:00', end_tz: 'Europe/London' });
+  const create = async (tripId, over = {}) =>
+    (await api('post', `/trips/${tripId}/bookings`).send({ type: 'flight', title: 'Return flight', segments: [outbound, back], ...over }).expect(201)).body;
+  // The stored segments as update items (the editor sends the whole list back)
+  const asItems = (segments) => segments.map((s) => ({ id: s.id, kind: s.kind, start_date: s.start_date, start_time: s.start_time,
+    start_tz: s.start_tz, end_date: s.end_date, end_time: s.end_time, end_tz: s.end_tz }));
+  const segmentRows = async (bookingId) => (await pool.query(
+    `SELECT id, position, to_char(start_date, 'YYYY-MM-DD') AS start_date, review_flags, updated_at
+     FROM trip_segments WHERE booking_id = $1 ORDER BY position`, [bookingId])).rows;
+  // An email draft with flags on the booking and on both segments, straight through insertBooking
+  const flaggedDraft = (tripId) => withTransaction((client) => insertBooking(client, tripId,
+    CreateBookingSchema.parse({ type: 'flight', title: 'Fwd: flights', segments: [outbound, back] }),
+    { status: 'draft', source: 'email', reviewFlags: { booking: [{ field: 'title', reason: 'title-subject' }], segments: [
+      [{ field: 'start_date', reason: 'date-check' }, { field: 'start_tz', reason: 'zone-fallback' }],
+      [{ field: 'start_date', reason: 'date-check' }, { field: 'start_tz', reason: 'zone-country' }]] } }));
+
+  it('POST creates a booking with two segments, audited with the type and count', async () => {
+    const tripId = await addTrip('New York', '2027-06-01', '2027-06-10');
+    const booking = await create(tripId);
+    expect(booking).toMatchObject({ trip_id: tripId, type: 'flight', status: 'confirmed', source: 'manual', start_date: '2027-06-02' });
+    expect(booking.segments).toHaveLength(2);
+    expect(booking.segments.map((s) => [s.position, s.start_tz, s.end_time])).toEqual([[0, 'Europe/London', '13:00'], [1, 'America/New_York', '22:00']]);
+    expect(await auditRows()).toEqual([{ action: 'trips.booking.create', entity_type: 'trip_booking', entity_id: booking.id,
+      detail: { actor: 'db-test', type: 'flight', segments: 2 } }]);
+    // a segment ending before it starts refuses the booking: nothing written
+    const res = await api('post', `/trips/${tripId}/bookings`).send({ type: 'flight', title: 'x',
+      segments: [outbound, seg({ end_date: '2027-06-01', end_time: '09:00', end_tz: 'Europe/London' })] });
+    expect(res.status).toBe(400);
+    expect((await pool.query('SELECT count(*)::int AS n FROM trip_bookings')).rows[0].n).toBe(1);
+  });
+
+  it('PATCH with a foreign segment id is a 400 and changes nothing, booking fields included', async () => {
+    const tripId = await addTrip('New York', '2027-06-01', '2027-06-10');
+    const booking = await create(tripId);
+    const other = await create(tripId, { segments: [outbound] });
+    const before = { booking: await getBooking(booking.id), segments: await segmentRows(booking.id) };
+    const res = await api('patch', `/trips/bookings/${booking.id}`)
+      .send({ title: 'Changed', segments: [asItems(booking.segments)[0], { ...asItems(booking.segments)[1], id: other.segments[0].id }] });
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: 'Segment not found on this booking' });
+    expect(await getBooking(booking.id)).toEqual(before.booking);
+    expect(await segmentRows(booking.id)).toEqual(before.segments);
+    expect((await getBooking(other.id)).segments).toHaveLength(1);
+    expect((await auditRows()).some((r) => r.action === 'trips.booking.update')).toBe(false);
+  });
+
+  it('PATCH removing a segment whose reminder was claimed leaves the claim alone; the kept one still matches', async () => {
+    const tripId = await addTrip('New York', '2027-06-01', '2027-06-10');
+    const booking = await create(tripId);
+    const [kept, removed] = booking.segments;
+    for (const s of [kept, removed]) {
+      await pool.query("INSERT INTO notification_sends (kind, item_id, for_date, state) VALUES ('trip-booking', $1, '2027-06-02', 'sent')", [s.id]);
+    }
+    const claims = (await pool.query('SELECT * FROM notification_sends ORDER BY created_at, id')).rows;
+    const res = await api('patch', `/trips/bookings/${booking.id}`).send({ segments: [{ ...asItems([kept])[0], start_time: '10:30' }] });
+    expect(res.status).toBe(200);
+    expect(res.body.segments.map((s) => [s.id, s.start_time])).toEqual([[kept.id, '10:30']]);
+    // nothing deleted, re-queued or re-dated: the kept segment's id still names its claim, so it isn't sent again
+    expect((await pool.query('SELECT * FROM notification_sends ORDER BY created_at, id')).rows).toEqual(claims);
+    expect((await pool.query(
+      `SELECT n.state FROM notification_sends n JOIN trip_segments s ON s.id = n.item_id WHERE n.kind = 'trip-booking'`)).rows)
+      .toEqual([{ state: 'sent' }]);
+    expect((await auditRows()).find((r) => r.action === 'trips.booking.update'))
+      .toMatchObject({ entity_id: booking.id, detail: { actor: 'db-test', type: 'flight', segments: 1 } });
+  });
+
+  it('PATCH editing segments[0].start_date clears only that segment\'s start_date flags', async () => {
+    const tripId = await addTrip('New York', '2027-06-01', '2027-06-10');
+    const id = await flaggedDraft(tripId);
+    const items = asItems((await getBooking(id)).segments);
+    const res = await api('patch', `/trips/bookings/${id}`).send({ segments: [{ ...items[0], start_date: '2027-06-01' }, items[1]] });
+    expect(res.status).toBe(200);
+    expect(res.body.review_flags).toEqual([{ field: 'title', reason: 'title-subject' }]);
+    expect(res.body.segments.map((s) => s.review_flags)).toEqual([
+      [{ field: 'start_tz', reason: 'zone-fallback' }],
+      [{ field: 'start_date', reason: 'date-check' }, { field: 'start_tz', reason: 'zone-country' }]]);
+  });
+
+  it('PATCH with clear_flags [\'<id>:start_tz\'] clears that one flag, with or without a segment list', async () => {
+    const tripId = await addTrip('New York', '2027-06-01', '2027-06-10');
+    const id = await flaggedDraft(tripId);
+    const [s0, s1] = (await getBooking(id)).segments;
+    const before = await segmentRows(id);
+    const res = await api('patch', `/trips/bookings/${id}`).send({ clear_flags: [`${s1.id.toUpperCase()}:start_tz`] });
+    expect(res.status).toBe(200);
+    expect(res.body.review_flags).toHaveLength(1);
+    expect(res.body.segments.map((s) => s.review_flags.map((f) => f.field))).toEqual([['start_date', 'start_tz'], ['start_date']]);
+    // the untouched segment isn't written
+    expect((await segmentRows(id))[0]).toEqual(before[0]);
+    // the same through a segment list, for the other segment, and a booking field with it
+    const again = await api('patch', `/trips/bookings/${id}`).send({ segments: asItems([s0, s1]), clear_flags: [`${s0.id}:start_tz`, 'title'] });
+    expect(again.status).toBe(200);
+    expect(again.body.review_flags).toEqual([]);
+    expect(again.body.segments.map((s) => s.review_flags.map((f) => f.field))).toEqual([['start_date'], ['start_date']]);
+  });
+
+  it('accept clears the booking\'s flags and every segment\'s', async () => {
+    const tripId = await addTrip('New York', '2027-06-01', '2027-06-10');
+    const id = await flaggedDraft(tripId);
+    const res = await api('post', `/trips/bookings/${id}/accept`).expect(200);
+    expect(res.body).toMatchObject({ status: 'confirmed', review_flags: [] });
+    expect(res.body.segments.map((s) => s.review_flags)).toEqual([[], []]);
+    expect((await pool.query('SELECT review_flags FROM trip_bookings WHERE id = $1', [id])).rows[0].review_flags).toBeNull();
+    expect((await segmentRows(id)).map((s) => s.review_flags)).toEqual([null, null]);
+  });
+
+  it('shift moves every segment by the days sent, answers the booking and audits the count', async () => {
+    const tripId = await addTrip('New York', '2027-06-01', '2027-06-10');
+    const id = await flaggedDraft(tripId);
+    const res = await api('post', `/trips/bookings/${id}/shift`).send({ days: 3 });
+    expect(res.status).toBe(200);
+    expect(res.body.segments.map((s) => [s.start_date, s.start_time, s.end_date, s.end_time])).toEqual([
+      ['2027-06-05', '10:00', '2027-06-05', '13:00'], ['2027-06-12', '10:00', '2027-06-12', '22:00']]);
+    // date-check flags go; the others stay
+    expect(res.body.segments.map((s) => s.review_flags.map((f) => f.reason))).toEqual([['zone-fallback'], ['zone-country']]);
+    expect((await auditRows()).filter((r) => r.action === 'trips.booking.shift'))
+      .toEqual([{ action: 'trips.booking.shift', entity_type: 'trip_booking', entity_id: id, detail: { actor: 'db-test', days: 3 } }]);
+    expect((await api('post', '/trips/bookings/99999999-9999-4999-8999-999999999999/shift').send({ days: 1 })).status).toBe(404);
+  });
+});
