@@ -398,6 +398,13 @@ describe('the Booking.com stay template (B)', () => {
     expect((await read(text)).method).toBe('template:booking');
   });
 
+  it('the same layout from a hotel that never mentions Booking.com keeps the model\'s provider', async () => {
+    const text = fixture('booking-com-stay.txt').replace('From: Booking.com <noreply@example.com>', '').replace(/^Booking\.com\n/m, '');
+    const { method, booking } = await read(text, model({ type: 'stay', provider: 'Example Hotels' }), 'Fwd: Your stay');
+    expect(method).toBe('template:booking');
+    expect(booking.provider).toBe('Example Hotels');
+  });
+
   it('a check-in date that doesn\'t read: the model alone, logged as a miss', async () => {
     const text = fixture('booking-com-stay.txt').replace('Check-in Wednesday, 10 March 2027', 'Check-in soon');
     const { method } = await read(text, model({ type: 'stay', title: 'Example Garden Lodge', start_local: '2027-03-10T14:00' }));

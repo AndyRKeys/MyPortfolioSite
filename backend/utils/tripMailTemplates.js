@@ -218,7 +218,8 @@ export function bookingComStay({ subject, text, receivedAt }) {
   return {
     fields: {
       type: 'stay',
-      provider: 'Booking.com',
+      // recognised by its layout alone, another hotel's email keeps the model's provider
+      ...(/booking\.com/i.test(`${subject ?? ''}\n${t}`) && { provider: 'Booking.com' }),
       ...(hotel && { title: hotel.trim() }),
       ...(reference && { reference }),
       start_local: start,
