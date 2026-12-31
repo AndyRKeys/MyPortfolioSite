@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-deploy-seed.sh — seeding dev from the deploy (--seed), and seeding without duplicates;
 # also the status lines of the deploy-lib-tests.sh steps that need only bash: public pages
-# (#672, #726), error-logger contracts and the CSP scan (#535), the Trips model smoke check (#731)
+# (#672, #726), error-logger contracts and the CSP scans (#535), the Trips model smoke check (#731)
 #
 # Runs the real deploy.sh argument checks, run_dev_seed, seed-dev-data.sh,
 # check_public_page_js, test_error_logger_contracts and check_csp_violations.
@@ -144,6 +144,25 @@ assert "a violation is status=failed with its count and only warns" '[[ "$OUT" =
 
 PW_OUT='  10 passed (39s)\n[csp-violations] status=OK tests=10 passed=10 failed=0 skipped=0 browsers=firefox pages=9 violations=0 navigation_errors=1' PW_RC=0 csp
 assert "a page that never went idle is still ok, and its navigation error is on the line" '[[ "$OUT" == *"status=ok pages=9 violations=0 browsers=firefox navigation_errors=1"* ]]'
+
+echo "── check_admin_e2e_csp: interactions and violations from the summary reporter's line; a failure rolls back (#535)"
+# _do_rollback and ddie are stubs: they record that the deploy would roll back
+admin_csp() { OUT=$(bash -c 'set -euo pipefail; source "$1"; _do_rollback() { echo "ROLLBACK $*"; }; ddie() { echo "DIE $*"; return 1; }; check_admin_e2e_csp; echo "RC=$?"' _ "$ROOT/scripts/deploy/deploy-lib-tests.sh" 2>&1 || true); }
+
+PW_OUT='  4 passed (21.0s)\n[admin-e2e-csp] status=OK tests=4 passed=4 failed=0 skipped=0 browsers=chromium interactions=4 violations=0' PW_RC=0 admin_csp
+assert "a clean scan reports ok, Playwright engine, interactions, violations and browsers, no rollback" '[[ "$OUT" == *"STATUS admin-e2e-csp suite=frontend engine=playwright status=ok interactions=4 violations=0 browsers=chromium"* ]] && [[ "$OUT" != *ROLLBACK* ]] && [[ "$OUT" == *"RC=0"* ]]'
+
+PW_OUT='  1 failed\n  3 passed (19.2s)\n[admin-e2e-csp] status=FAIL tests=4 passed=3 failed=1 skipped=0 browsers=chromium interactions=4 violations=1' PW_RC=1 admin_csp
+assert "a violation is status=failed with its count and rolls the deploy back" '[[ "$OUT" == *"status=failed interactions=4 violations=1 browsers=chromium"* ]] && [[ "$OUT" == *ROLLBACK* ]] && [[ "$OUT" == *"DIE Deploy failed: admin E2E CSP scan failed"* ]]'
+
+PW_OUT='  1 failed\n  3 passed (19.2s)\n[admin-e2e-csp] status=FAIL tests=4 passed=3 failed=1 skipped=0 browsers=chromium interactions=3 violations=0' PW_RC=1 admin_csp
+assert "a failed interaction with no violation still rolls back" '[[ "$OUT" == *"status=failed interactions=3 violations=0"* ]] && [[ "$OUT" == *ROLLBACK* ]]'
+
+PW_OUT='  4 skipped\n[admin-e2e-csp] status=OK tests=4 passed=0 failed=0 skipped=4 browsers=chromium' PW_RC=0 admin_csp
+assert "no JWT_SECRET (every test skipped): ok with interactions=0 and skipped=4, no rollback" '[[ "$OUT" == *"status=ok interactions=0 violations=0 browsers=chromium skipped=4"* ]] && [[ "$OUT" != *ROLLBACK* ]]'
+
+PW_OUT='Error: Cannot find module @playwright/test' PW_RC=1 admin_csp
+assert "no summary line: failed with zero counts, and rolls back" '[[ "$OUT" == *"STATUS admin-e2e-csp suite=frontend engine=playwright status=failed interactions=0 violations=0"* ]] && [[ "$OUT" == *ROLLBACK* ]]'
 
 echo "── check_trip_model_smoke: dev only, warning only (#731)"
 # docker is a fake on PATH (the step runs it under timeout, so a function won't

@@ -16,6 +16,7 @@ export default defineConfig({
       suites: {
         'error-logger-contracts.spec.js': 'error-logger-browser',
         'csp-violations.spec.js': 'csp-violations',
+        'admin-csp.spec.js': 'admin-e2e-csp',
       },
     }],
   ],

@@ -82,7 +82,7 @@ const TEST_ROUTINE = `${TEST_PREFIX} Workspace routine`;
 const TEST_REMINDER_TASK = `${TEST_PREFIX} Reminder task`;
 const TEST_REMINDER_ROUTINE = `${TEST_PREFIX} Reminder routine`;
 
-// Trips (#731): every trip this suite (or test-admin-e2e-csp.js) makes is named
+// Trips (#731): every trip this suite (or tests/e2e/admin-csp.spec.js) makes is named
 // "E2E trip …", and only those are ever cleaned up, never the owner's trips
 const TEST_TRIP_PREFIX = 'E2E trip ';
 const TEST_TRIP = `${TEST_TRIP_PREFIX}I20`;

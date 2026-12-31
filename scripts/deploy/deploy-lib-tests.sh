@@ -359,40 +359,47 @@ check_csp_violations() {
   fi
 }
 
-# Drives the admin panel as an authenticated session and triggers all
-# interactions that call external origins (Nominatim forward/reverse geocoding).
-# Mints an admin JWT from JWT_SECRET (a listed exception to #615's scoped
-# test-runner token: the admin pages call admin-only routes) and injects it
-# into localStorage.adminToken so the admin page is fully authed without a
-# passkey ceremony. The test reads JWT_SECRET from the backend container's own
-# environment, which `docker compose exec` passes on: never add
-# `-e JWT_SECRET=…` (puts the secret in the host's process list) or a bare
-# `-e JWT_SECRET` (replaces it with the caller's value, or "" if unset) (#681). Listens for securitypolicyviolation events and
-# fails if any first-party violation fires.
-# Warn-only — a failure is surfaced in the deploy report but does not roll back.
+# Drives the admin panel as an authenticated session and triggers the
+# interactions that call outside origins (Nominatim forward/reverse geocoding,
+# the trip map's tiles). Playwright spec (tests/e2e/admin-csp.spec.js, #535),
+# one test per interaction; browsers come from E2E_BROWSERS (default chromium,
+# via run-e2e.js) and interactions= and violations= are summed over every
+# browser that ran. The spec mints an admin JWT from JWT_SECRET (a listed
+# exception to #615's scoped test-runner token: the admin pages call
+# admin-only routes) and puts it in localStorage.adminToken, so the admin
+# pages are signed in without a passkey ceremony. It reads JWT_SECRET from the
+# backend container's own environment, which `docker compose exec` passes on:
+# never add `-e JWT_SECRET=…` (puts the secret in the host's process list) or
+# a bare `-e JWT_SECRET` (replaces it with the caller's value, or "" if unset)
+# (#681). No JWT_SECRET: the spec skips (status=ok interactions=0 skipped=N).
+# Hard fail — any failed interaction or first-party violation rolls the deploy back.
 check_admin_e2e_csp() {
-  dsection "Frontend scans — authenticated admin E2E CSP (#342) (Puppeteer)"
+  dsection "Frontend scans — authenticated admin E2E CSP (#342) (Playwright)"
 
   local base_url="${NGINX_URL:-}"
   if [ -z "$base_url" ]; then
     dwarn "NGINX_URL not set — skipping admin E2E CSP scan"
-    dstatus admin-e2e-csp suite=frontend engine=puppeteer status=skipped reason=no-nginx-url
+    dstatus admin-e2e-csp suite=frontend engine=playwright status=skipped reason=no-nginx-url
     return
   fi
 
   dinfo "Running authenticated admin interactions to detect CSP violations..."
 
   # Scan metric is interactions/violations — report those native counts.
-  local interactions violations
+  local interactions violations browsers skipped
   _run_browser_test "test:admin-e2e-csp" "admin-e2e-csp" || true
   interactions=$(_kv_num "$BROWSER_TEST_SLINE" interactions); violations=$(_kv_num "$BROWSER_TEST_SLINE" violations)
+  browsers=$(_kv_str "$BROWSER_TEST_SLINE" browsers); skipped=$(_kv_num "$BROWSER_TEST_SLINE" skipped)
+  local counts=("interactions=${interactions:-0}" "violations=${violations:-0}")
+  if [ -n "$browsers" ]; then counts+=("browsers=$browsers"); fi
+  if [ "${skipped:-0}" -gt 0 ]; then counts+=("skipped=$skipped"); fi
   if [ "$BROWSER_TEST_RC" -eq 0 ]; then
-    dstatus admin-e2e-csp suite=frontend engine=puppeteer status=ok interactions="${interactions:-0}" violations="${violations:-0}"
+    dstatus admin-e2e-csp suite=frontend engine=playwright status=ok "${counts[@]}"
     dok "Admin E2E CSP scan passed — ${interactions:-0} interactions, no violations ✓"
   else
-    dstatus admin-e2e-csp suite=frontend engine=puppeteer status=failed interactions="${interactions:-0}" violations="${violations:-0}"
-    _do_rollback "CSP violations detected in admin interactions"
-    ddie "Deploy failed: CSP violations detected — update nginx-security-headers.conf. See log at $LOG_FILE"
+    dstatus admin-e2e-csp suite=frontend engine=playwright status=failed "${counts[@]}"
+    _do_rollback "Admin E2E CSP scan failed (CSP violations or a failed interaction)"
+    ddie "Deploy failed: admin E2E CSP scan failed — see the Playwright output above; for a violation, update nginx-security-headers.conf. See log at $LOG_FILE"
   fi
 }
 
