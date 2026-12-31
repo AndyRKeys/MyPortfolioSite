@@ -504,6 +504,13 @@ describe('trip booking queries', () => {
     // a date-only end the day before is still refused
     await expect(insert(tripId, body({ segments: [seg({ start_time: null, end_date: '2027-06-01', end_tz: 'Europe/London' })] })))
       .rejects.toMatchObject({ status: 400 });
+    // across zones a date-only end compares by local date only: a London → Paris train on the same date is
+    // allowed though Paris midnight comes first; the day before is refused
+    const train = (endDate) => body({ type: 'transport', segments: [seg({ kind: 'transport', start_date: '2027-05-01',
+      start_time: null, end_date: endDate, end_tz: 'Europe/Paris' })] });
+    expect((await getBooking(await insert(tripId, train('2027-05-01')))).segments[0])
+      .toMatchObject({ start_date: '2027-05-01', start_tz: 'Europe/London', end_date: '2027-05-01', end_tz: 'Europe/Paris' });
+    await expect(insert(tripId, train('2027-04-30'))).rejects.toMatchObject({ status: 400 });
   });
 
   it('insertBooking files a draft with no trip, refuses a confirmed booking with no trip, and one with no segments', async () => {

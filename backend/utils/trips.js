@@ -286,17 +286,18 @@ const segmentValues = (from) => `SELECT ${SEGMENT_WRITE.map(([col, type], i) => 
 const SEGMENT_WRITE_LIST = SEGMENT_WRITE.map(([col]) => col).join(', ');
 
 // The end check on a row r (the values about to be written, or a stored
-// segment): a timed end is not before the start in real time; a date-only end
-// compares as the start of its local day with the start's local day, so a stay
-// ending on the day it starts is allowed (and so is a 09:00 start with a
-// date-only end that day). Evaluating the start zone makes PostgreSQL check it.
+// segment): a timed end is not before the start in real time (an untimed
+// start counts from 00:00 local); a date-only end compares by local date
+// alone, whatever the zones, so a stay ending on the day it starts is allowed,
+// and so are a 09:00 start with a date-only end that day and a date-only
+// London → Paris train. Evaluating the start zone makes PostgreSQL check it.
 const endNotBeforeStart = (r) => `
   ((${r}.start_date + COALESCE(${r}.start_time, '00:00')) AT TIME ZONE ${r}.start_tz) IS NOT NULL
   AND (${r}.end_date IS NULL OR CASE
     WHEN ${r}.end_time IS NOT NULL
       THEN ((${r}.end_date + ${r}.end_time) AT TIME ZONE ${r}.end_tz)
         >= ((${r}.start_date + COALESCE(${r}.start_time, '00:00')) AT TIME ZONE ${r}.start_tz)
-    ELSE (${r}.end_date::timestamp AT TIME ZONE ${r}.end_tz) >= (${r}.start_date::timestamp AT TIME ZONE ${r}.start_tz)
+    ELSE ${r}.end_date >= ${r}.start_date
   END)`;
 
 // Inserts one segment at `position`; a segment ending before it starts is refused

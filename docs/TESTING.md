@@ -373,7 +373,7 @@ npx vitest run tests/utils/tripZone.test.js             # expect: 6 passed
 npx vitest run tests/utils/tripReminders.test.js        # expect: 14 passed
 # Real PostgreSQL: trips, cascade delete, drafts, accept, migrations 011, 013, 014; bookings with
 # segments (#768): read back in position order with untimed sides at local 00:00, bookings in
-# real-time order, the end check (a timed end by instant, a date-only end by local day), the
+# real-time order, the end check (a timed end by instant, a date-only end by local date, even across zones), the
 # segment-list replace (reorder, update by id, delete, insert; a foreign id refused with nothing
 # changed), Shift dates across DST and onto 29 February, matchTrip on the first segment's date;
 # review flags per booking and per segment: stored only for email drafts (unknown reasons refused),
