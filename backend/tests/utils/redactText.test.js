@@ -31,7 +31,6 @@ describe('redactText: phone numbers', () => {
     ['leading 0, spaced', 'Mobile 07700 900123', 'Mobile [phone]'],
     ['leading 0 then 9 digits, unspaced', 'tel 0123456789', 'tel [phone]'],
     ['US layout with dashes', 'Desk 202-555-0143', 'Desk [phone]'],
-    ['US layout with dots', '202.555.0143', '[phone]'],
     ['phone then a time', '+44 20 7946 0000 18:40', '[phone] 18:40'],
     ['international with an extension', '+44 20 7946 0000/1', '[phone]'],
     ['US with country code', 'Call 1-800-555-0199', 'Call [phone]'],
@@ -56,6 +55,7 @@ describe('redactText: what it never touches', () => {
     ['seat, terminal, room', 'Seat 14C, Terminal 3, Room 512'],
     ['a short number range', 'Nights: 3, guests 2, 10-12 March'],
     ['a 9-digit run with no layout', 'Order 123456789'],
+    ['dotted digits with no +, 00, 0 or bracket start', 'Ref 202.555.0143'],
     ['dates with a dash between', '2027-01-30 18:40 - 2027-02-02 11:00'],
     ['a price with space thousands', 'EUR 1 234,56 or 12 345 678'],
     ['a short leading-0 number', 'Gate 012, ref 0012, 75008 Paris'],
@@ -126,5 +126,74 @@ describe('redactText: other input', () => {
     expect(out.match(/\[phone\]/g)).toHaveLength(2);
     expect(out).toContain('[card]');
     expect(out).toContain('[iban]');
+  });
+});
+
+// ── Review fixes (round 6 review probes r1–r3)
+
+describe('redactText: review fixes, kept', () => {
+  it.each([
+    ['a Booking.com confirmation number', 'Booking number 4312.887.123'],
+    ['a Booking.com confirmation and PIN', 'Booking.com confirmation: 4312.887.123 PIN: 1234'],
+    ['an e-ticket number that fails Luhn', 'Ticket 6072412345678'],
+    ['a spaced e-ticket number', 'E-ticket 607 2412345678'],
+    ['a 16-digit number that fails Luhn', 'Ref 4111 1111 1111 1112'],
+    ['"at" with no "dot"', 'We meet at the hotel at noon'],
+    ['a host with no path or query', 'Booked through Booking.com today'],
+    ['dates and times', '30.01.2027 10:35-12:40 and 30-01-2027'],
+    ['money', 'AED 2,300.00 and Price 1 234,56 €'],
+    ['flight numbers', 'EY012 and EY 12'],
+    ['sort code and account (owner decision: not a card)', 'Sort code 12-34-56 Account 12345678'],
+    ['a ref starting 00', 'Ref 0012 and 00 guests'],
+  ])('%s', (_name, input) => {
+    expect(redactText(input)).toBe(input);
+  });
+});
+
+describe('redactText: review fixes, leaks closed', () => {
+  it.each([
+    ['%40 for @', 'jane%40example.com', '[email]'],
+    ['&#64; for @', 'Write to jane&#64;example.com', 'Write to [email]'],
+    ['full-width @', 'jane＠example.com', '[email]'],
+    ['spaced @ before a dotted domain', 'jane @ example.com', '[email]'],
+    ['"at" and "dot" words', 'Email jane at example dot com', 'Email [email]'],
+    ['"at" and "dot" words, two dots', 'jane.doe at example dot co dot uk', '[email]'],
+    ['%40 inside a URL path', 'https://track.ex.com/c/jane%40example.com/abc', 'https://track.ex.com/c/[email]/abc'],
+    ['www URL with a query', 'Go to www.ex.com/login?token=SECRET123 now', 'Go to www.ex.com/login?[…] now'],
+    ['schemeless URL with a query', 'ex.com/reset?code=SECRET', 'ex.com/reset?[…]'],
+    ['schemeless host then a query', 'example.org?token=abc', 'example.org?[…]'],
+    ['00 international start', 'Call 00971 2 123 4567', 'Call [phone]'],
+    ['00 international, UK', '0044 20 7946 0000', '[phone]'],
+    ['bracketed 3-digit area code', '(212) 555-0199', '[phone]'],
+    ['bracketed 2-digit area code', '(20) 7946 0000', '[phone]'],
+    ['lower-case IBAN', 'gb82 west 1234 5698 7654 32', '[iban]'],
+    ['German IBAN', 'IBAN: DE89 3704 0044 0532 0130 00', 'IBAN: [iban]'],
+    ['card with expiry kept', '4111 1111 1111 1111 exp 12/29', '[card] exp 12/29'],
+  ])('%s', (_name, input, expected) => {
+    expect(redactText(input)).toBe(expected);
+  });
+});
+
+describe('redactText: speed (bounded quantifiers)', () => {
+  const timed = (s) => { const t = performance.now(); redactText(s); return performance.now() - t; };
+  it.each([
+    ['100k letters then @', `${'a'.repeat(100_000)}@`],
+    ['100k digits', '1'.repeat(100_000)],
+    ['100k zeros', '0'.repeat(100_000)],
+    ['100k "a."', `${'a.'.repeat(50_000)}@`],
+    ['100k "1 "', '1 '.repeat(50_000)],
+    ['100k "+1 "', `+${'1 '.repeat(50_000)}`],
+    ['100k letters, a dot, 100k letters, @', `${'x'.repeat(50_000)}.${'y'.repeat(50_000)}@`],
+    ['100k "a [at] b"', 'a [at] b '.repeat(11_000)],
+    ['100k "a at b dot "', 'a at b dot '.repeat(9_000)],
+  ])('%s: under 1 s', (_name, s) => {
+    expect(timed(s)).toBeLessThan(1000);
+  });
+
+  it('350k of mixed booking text: under 1 s', () => {
+    const big = 'Booking ZQ7KXP jane@example.com +44 20 7946 0000 https://ex.com/a?b=c 4111 1111 1111 1111 18:40 '.repeat(2500)
+      + '1'.repeat(50_000) + ' ' + 'a.'.repeat(30_000) + '@';
+    expect(big.length).toBeGreaterThan(340_000);
+    expect(timed(big)).toBeLessThan(1000);
   });
 });
