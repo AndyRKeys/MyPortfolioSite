@@ -1,0 +1,218 @@
+// Text for the trip pages (#731). No DOM, so Node can test it:
+// scripts/tests/test-trips-format.mjs
+
+// Dates are YYYY-MM-DD calendar dates, so they are formatted in UTC: no zone
+// can move them to another day
+const DAY_MONTH = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short' });
+const FULL_DAY = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' });
+const WEEKDAY = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', weekday: 'short' });
+
+// icon, what it is called, and the words for its times and places
+export const BOOKING_TYPES = {
+    flight:    { label: 'Flight',    icon: '✈',  start: 'Departs',   end: 'Arrives',   from: 'From',     to: 'To' },
+    transport: { label: 'Transport', icon: '🚆', start: 'Departs',   end: 'Arrives',   from: 'From',     to: 'To' },
+    stay:      { label: 'Stay',      icon: '🏨', start: 'Check-in',  end: 'Check-out', from: 'Place',    to: 'Check-out place' },
+    car:       { label: 'Car hire',  icon: '🚗', start: 'Pick-up',   end: 'Drop-off',  from: 'Pick-up',  to: 'Drop-off' },
+    activity:  { label: 'Activity',  icon: '🎟', start: 'Starts',    end: 'Ends',      from: 'Place',    to: 'End place' },
+    other:     { label: 'Other',     icon: '📌', start: 'Starts',    end: 'Ends',      from: 'Place',    to: 'End place' },
+};
+
+export const typeInfo = type => BOOKING_TYPES[type] || BOOKING_TYPES.other;
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const asDate = date => new Date(`${date}T00:00:00Z`);
+
+// "Sun 14 Mar 2027"
+export function dayLabel(date) {
+    return `${WEEKDAY.format(asDate(date))} ${FULL_DAY.format(asDate(date))}`;
+}
+
+// "14 Mar 2027", "14–20 Mar 2027", "28 Mar – 3 Apr 2027", "30 Dec 2027 – 2 Jan 2028"
+export function dateRangeText(start, end) {
+    if (!end || start === end) return FULL_DAY.format(asDate(start));
+    const [sy, sm] = start.split('-');
+    const [ey, em] = end.split('-');
+    if (sy !== ey) return `${FULL_DAY.format(asDate(start))} – ${FULL_DAY.format(asDate(end))}`;
+    if (sm !== em) return `${DAY_MONTH.format(asDate(start))} – ${FULL_DAY.format(asDate(end))}`;
+    return `${Number(start.slice(8))}–${FULL_DAY.format(asDate(end))}`;
+}
+
+// A local date-time 'YYYY-MM-DDTHH:MM' as its parts
+export const localDate = local => (local ? local.slice(0, 10) : '');
+export const localTime = local => (local ? local.slice(11, 16) : '');
+
+// The zone's city and its abbreviation at that instant: "New York GMT-5", "London GMT", "UTC"
+export function zoneLabel(zone, instant) {
+    const city = zone.split('/').pop().replace(/_/g, ' ');
+    let abbr = '';
+    try {
+        abbr = new Intl.DateTimeFormat('en-GB', { timeZone: zone, timeZoneName: 'short' })
+            .formatToParts(instant ? new Date(instant) : new Date())
+            .find(p => p.type === 'timeZoneName')?.value || '';
+    } catch {
+        return city;   // a zone this browser doesn't know: the name alone
+    }
+    return abbr && abbr !== city ? `${city} ${abbr}` : city;
+}
+
+// The browser's own zone, the default for a new booking
+export function browserZone() {
+    try {
+        return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/London';
+    } catch {
+        return 'Europe/London';
+    }
+}
+
+// A zone as one key whatever its spelling ('europe/london', 'Asia/Saigon'),
+// like the server's canonicalZone (tripTime.js), so retyping the same zone is
+// not an edit. Not a zone: the trimmed text, so any change still counts.
+export function zoneKey(zone) {
+    const text = String(zone ?? '').trim();
+    if (!text) return '';
+    try {
+        return new Intl.DateTimeFormat('en-GB', { timeZone: text }).resolvedOptions().timeZone;
+    } catch {
+        return text;
+    }
+}
+
+// ── Places
+
+const isCoord = v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+
+// [lat, lng] of a booking's start or end place, or null
+export function placePoint(booking, which) {
+    const lat = booking[`${which}_lat`];
+    const lng = booking[`${which}_lng`];
+    return isCoord(lat) && isCoord(lng) ? [Number(lat), Number(lng)] : null;
+}
+
+// Phone directions (geo:) and OpenStreetMap directions to a point. Never Google (spec anti-goal).
+export function directionsLinks([lat, lng]) {
+    return [
+        { label: 'Directions', href: `geo:${lat},${lng}?q=${lat},${lng}` },
+        { label: 'OpenStreetMap', href: `https://www.openstreetmap.org/directions?route=%3B${lat}%2C${lng}` },
+    ];
+}
+
+// ── Counts
+
+// Trips not over yet: ending today or later. today: YYYY-MM-DD
+export const isUpcoming = (trip, today) => trip.end_date >= today;
+
+// The dashboard card: "2 upcoming · 1 to check"
+export function tripCountText(trips, drafts, today) {
+    return `${trips.filter(t => isUpcoming(t, today)).length} upcoming · ${drafts.length} to check`;
+}
+
+// A trip's row: "3 bookings · 1 to check", "No bookings yet"
+export function bookingCountText({ booking_count: confirmed = 0, draft_count: drafts = 0 }) {
+    const parts = [confirmed ? plural(confirmed, 'booking') : 'No bookings yet'];
+    if (drafts) parts.push(`${drafts} to check`);
+    return parts.join(' · ');
+}
+
+// The delete question names how many bookings go with the trip
+export function deleteTripQuestion(trip) {
+    const n = (trip.booking_count || 0) + (trip.draft_count || 0);
+    return n
+        ? `Delete "${trip.name}" and its ${plural(n, 'booking')}? This can't be undone.`
+        : `Delete "${trip.name}"? It has no bookings. This can't be undone.`;
+}
+
+// ── Forwarded emails (Check now, the mail log, Read again)
+
+const MAIL_OUTCOMES = {
+    imported:   { label: 'Imported',   tone: 'success' },
+    unreadable: { label: 'Unreadable', tone: 'warn' },
+    duplicate:  { label: 'Duplicate',  tone: 'info' },
+    rejected:   { label: 'Rejected',   tone: 'danger' },
+    requeued:   { label: 'Queued',     tone: 'info' },
+};
+
+// A log outcome's label and its activity-badge tone
+export const mailOutcome = outcome => MAIL_OUTCOMES[outcome] || { label: String(outcome), tone: 'info' };
+
+const MAIL_REASONS = {
+    'not-owner': 'not an allowed sender',
+    'auth-failed': "didn't pass Outlook's sender check",
+};
+export const mailReasonText = reason => (reason ? MAIL_REASONS[reason] || reason : '');
+
+// "Checked 2: 1 imported, 1 unreadable", "Checked: no new emails", "Mail isn't set up yet"
+export function mailCheckText(r) {
+    if (r.result === 'not-configured') return "Mail isn't set up yet";
+    const parts = ['imported', 'unreadable', 'duplicate', 'rejected'].filter(k => r[k]).map(k => `${r[k]} ${k}`);
+    const found = r.checked ? `Checked ${r.checked}: ${parts.join(', ') || 'nothing new'}` : 'Checked: no new emails';
+    if (r.result === 'failed') return `${r.checked ? `${found}. ` : ''}The check failed. Try again in a few minutes`;
+    return found;
+}
+
+// "1 Jul 2027, 10:05" in the browser's zone (or the one given)
+export function mailReceivedText(iso, timeZone) {
+    if (!iso) return '';
+    return new Intl.DateTimeFormat('en-GB', { timeZone, day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+        .format(new Date(iso));
+}
+
+// ── The link to a forwarded email (#767 pulled into #764)
+
+// Outlook on the web's hosts: the same allow-list as the server's
+// (backend/utils/tripMailLink.js; test-trips-format.mjs checks they match)
+export const OUTLOOK_HOSTS = ['outlook.live.com', 'outlook.office.com', 'outlook.office365.com', 'outlook.office365.us'];
+
+// The email's Outlook link when it is Outlook's own (https, an allowed host,
+// no user or port, at most 2,048 characters), else null. The server already
+// checked it; the page checks again before it makes a link.
+export function outlookLink(value) {
+    if (typeof value !== 'string' || !value || value.length > 2048) return null;
+    let url;
+    try {
+        url = new URL(value);
+    } catch {
+        return null;
+    }
+    if (url.protocol !== 'https:' || !OUTLOOK_HOSTS.includes(url.hostname) || url.username || url.password || url.port) return null;
+    return url.href.length > 2048 ? null : url.href;
+}
+
+// ── Review flags (#731, migration 014)
+
+// What each reason asks the owner to check, under the flagged field
+const FLAG_TEXT = {
+    'zone-fallback':  'Time zone not found: check the times',
+    'zone-country':   'Time zone taken from the country: check it',
+    'zone-model':     'Time zone guessed: check it',
+    'zone-offset':    'Time zone from the UTC offset: check it',
+    'time-assumed':   'Assumed: the email gave a date only',
+    'time-unknown':   'No time found: this is when the email arrived',
+    'date-check':     'Check the date: the weekday or year may be wrong',
+    'title-subject':  'Taken from the email subject',
+    'title-default':  'No title found',
+    'code-unprinted': 'Airport code not printed in the email: not used',
+    'code-mismatch':  'The model read a different airport: check it',
+    'code-from-city': 'Airport guessed from the city: check it',
+    'flightno-email': 'Flight number read from the email: check it',
+    'dropped':        "Couldn't read this: please fill it in",
+};
+export const flagText = reason => FLAG_TEXT[reason] || 'Check this';
+
+// The flagged fields as Map<field, reasons[]>, in the order they came
+export function flagsByField(flags) {
+    const byField = new Map();
+    for (const { field, reason } of Array.isArray(flags) ? flags : []) {
+        if (!byField.has(field)) byField.set(field, []);
+        if (!byField.get(field).includes(reason)) byField.get(field).push(reason);
+    }
+    return byField;
+}
+
+// "1 thing to check", "3 things to check"; '' for none
+export const flagSummaryText = n => (n ? `${plural(n, 'thing')} to check` : '');
+
+// "3 to check" for a booking's badge (fields, not reasons); '' for none
+export function flagBadgeText(booking) {
+    const n = flagsByField(booking?.review_flags).size;
+    return n ? `${n} to check` : '';
+}

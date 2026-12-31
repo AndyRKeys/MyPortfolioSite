@@ -29,6 +29,17 @@ describe('Workspace tables', () => {
     await pool.query(await sqlFile('migrations/009_push_subscriptions.sql'));   // #549: re-runnable
     await pool.query(await sqlFile('migrations/010_push_reminders.sql'));
     await pool.query(await sqlFile('migrations/010_push_reminders.sql'));      // #549 part 3: re-runnable
+    await pool.query(await sqlFile('migrations/011_trips.sql'));
+    await pool.query(await sqlFile('migrations/011_trips.sql'));               // #731: re-runnable
+    await pool.query(await sqlFile('migrations/012_trips_sample.sql'));
+    await pool.query(await sqlFile('migrations/012_trips_sample.sql'));        // #731 sample data: re-runnable
+    await pool.query(await sqlFile('migrations/013_trips_mail_reread.sql'));
+    await pool.query(await sqlFile('migrations/013_trips_mail_reread.sql'));   // #731 Read again: re-runnable
+    await pool.query(await sqlFile('migrations/014_trips_review_flags.sql'));
+    await pool.query(await sqlFile('migrations/014_trips_review_flags.sql'));  // #731 review flags: re-runnable
+    await pool.query(await sqlFile('migrations/015_trips_mail_web_link.sql'));
+    await pool.query(await sqlFile('migrations/015_trips_mail_web_link.sql')); // #731 email links: re-runnable
+    await pool.query(schema);
     const { rows } = await pool.query('SELECT count(*)::int AS n FROM workspace_tasks');
     expect(rows[0].n).toBe(0);
   });

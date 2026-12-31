@@ -12,6 +12,9 @@
  *     window either way.
  *   - client_errors (browser error reports, no IP): 30 days, as the deploy's
  *     prune_client_errors does, for weeks without a deploy.
+ *   - trip_mail_log (one row per forwarded booking email read, with the
+ *     sender masked; #731): 90 days. Not visitors' data, but the owner's
+ *     mail outcomes need no longer, and the mail check only reads 30 days.
  *
  * Fixed SQL only. Registered from server.js; never throws.
  * Log prefix: [retention]
@@ -25,6 +28,7 @@ export const RETENTION = Object.freeze({
   audit_log:     '90 days',
   rate_limits:   '2 hours',
   client_errors: '30 days',
+  trip_mail_log: '90 days',
 });
 
 // One fully literal statement per table (CLAUDE.md: never string-built SQL).
@@ -33,6 +37,7 @@ const DELETE_SQL = Object.freeze({
   audit_log:     "DELETE FROM audit_log WHERE created_at < NOW() - INTERVAL '90 days'",
   rate_limits:   "DELETE FROM rate_limits WHERE window_start < NOW() - INTERVAL '2 hours'",
   client_errors: "DELETE FROM client_errors WHERE received_at < NOW() - INTERVAL '30 days'",
+  trip_mail_log: "DELETE FROM trip_mail_log WHERE created_at < NOW() - INTERVAL '90 days'",
 });
 
 export const RETENTION_CRON = '23 * * * *';

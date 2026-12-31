@@ -32,6 +32,7 @@ const STATIC_PAGES = [
   '/admin/media.html', '/admin/stats.html', '/admin/settings.html',
   '/admin/workspace/', '/admin/workspace/tasks.html', '/admin/workspace/notes.html',
   '/admin/workspace/snippets.html', '/admin/workspace/bookmarks.html', '/admin/workspace/routines.html',
+  '/admin/trips.html', '/admin/trip.html',
 ];
 
 // ── Time budget
@@ -333,6 +334,7 @@ test.describe('privacy notice', () => {
     await expect(page.locator('#privacy-logins')).toContainText('90 days');
     await expect(page.locator('#privacy-backups')).toContainText('up to 8 days');
     await expect(page.locator('#privacy-contact')).toContainText('does not store');
+    await expect(page.locator('#privacy-trips-mail')).toContainText('masked copy of the sender\'s address is kept in the logs for 90 days');
     await expect(page.locator('main a[href="/#contact-form-section"]').first()).toBeVisible();
     await expect(page.locator('main a[href^="https://www.odpa.gg/"]')).toBeVisible();
     await expect(page.locator('#privacy-basis')).toContainText('legitimate interests');

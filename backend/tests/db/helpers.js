@@ -13,6 +13,9 @@ export const api = (method, path) => request(app)[method](path).set('Authorizati
 export async function resetWorkspace() {
   await pool.query(await readFile(new URL('../../db/schema.sql', import.meta.url), 'utf8'));
   await pool.query('TRUNCATE workspace_tasks, workspace_notes, workspace_snippets, workspace_bookmarks, workspace_routines, workspace_tags, workspace_item_tags, audit_log CASCADE');
+  // Trip bookings feed the morning summary (#731): none left over from another
+  // file. DELETE, not TRUNCATE: next to free when the tables are empty
+  await pool.query('DELETE FROM trip_bookings; DELETE FROM trips');
 }
 
 export async function createTask(body) {

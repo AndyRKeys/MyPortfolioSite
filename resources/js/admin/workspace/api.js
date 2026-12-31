@@ -1,25 +1,11 @@
 // Calls to /api/workspace, and the wording of everything that can go wrong with them
-import { authFetch } from '../auth.js';
+import { ApiError, apiRequest } from '../api-request.js';
 
-export class ApiError extends Error {
-    // status is 0 when the server couldn't be reached
-    constructor(status, message) {
-        super(message);
-        this.status = status;
-    }
-}
+export { ApiError };
 
 // path is relative to /api/workspace, e.g. "/tasks"
-export async function api(method, path, body) {
-    let res;
-    try {
-        res = await authFetch(`/workspace${path}`, { method, body: body && JSON.stringify(body) });
-    } catch (err) {
-        throw new ApiError(0, err.message);
-    }
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new ApiError(res.status, data.error || `HTTP ${res.status}`);
-    return data;
+export function api(method, path, body) {
+    return apiRequest('/workspace', method, path, body);
 }
 
 // thing is what the request was about: "task" or "tag"

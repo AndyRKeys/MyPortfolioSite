@@ -188,6 +188,17 @@ Every page (public, login, offline, admin and Workspace) starts with the same he
 
 The headings stay for the page outline. Only the logo's link is in the tab order and announced; the name's copy is for the mouse and touch. `.header-home` (in `styles.css`) takes colour, font and letter spacing from its heading, so the header looks the same in every theme; it adds only a pointer cursor and a `:focus-visible` ring. The section label stays plain text, and the mobile menu button's `A|K` (`.nav-toggle-label`) is never put in a link: it is part of the button. The public-pages Playwright run and admin E2E I17 check all of this.
 
+### Field flags (a value to check)
+
+A form field whose value needs the owner's eye (first used for emailed trip drafts, #731) gets an amber mark, never red: it is a question, not an error. The classes live in `styles.css` and the builder in `resources/js/admin/trips/booking-editor.js` (`buildFlagMarks`):
+
+- `.field-flag-wrap` wraps the field's `<label>` and its note, so the note stays out of the label's accessible name; a `<fieldset>` takes the note inside it instead.
+- `.field-flagged` on the wrap (or fieldset) gives the amber outline (`--color-flag`); a focused box keeps the focus colour.
+- `.field-flag` is the note under the field: the reason (`.field-flag-text`, `--color-flag-text`) and a link-style button (`.field-flag-ok`, at least 44px tall). The field's input points at the note with `aria-describedby`.
+- `.field-flag-summary` at the top of the form ("3 things to check") is a `role="status"` live region; `.trip-flag-badge` is the small "⚠ 3 to check" badge on a list row (the ⚠ is `aria-hidden`).
+
+`--color-flag` is #b26a00 in light (4.2:1 on white, enough for an outline) with #8a5300 text (6.3:1); in dark both are #fbbf24 (about 10:1 on the dark surface). Text goes in through `textContent` only.
+
 ### Borders
 
 Use alpha-blended borders, not solid greys:

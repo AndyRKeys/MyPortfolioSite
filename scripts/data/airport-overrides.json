@@ -1,0 +1,567 @@
+{
+  "AQM": {
+    "lat": -9.8804,
+    "lon": -63.0471,
+    "why": "OurAirports (public domain) AQM = 'Ariquemes Airport' (BR, Ariquemes), 41 km from the stored point (same airport, stored point is off); stored name 'Nova Vida Airport'"
+  },
+  "ARI": {
+    "tz": "America/Santiago",
+    "why": "Arica is in Chile (zone.tab CL); America/Lima is Peru. Stored America/Lima (UTC-5) vs America/Santiago (UTC-3) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "ARS": {
+    "tz": "America/Sao_Paulo",
+    "why": "Stored point is in Aragarcas, Goias (UTC-3), east of the Araguaia; code not in OurAirports, zone from the boundary dataset. Stored America/Cuiaba (UTC-4) vs America/Sao_Paulo (UTC-3) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "AVR": {
+    "name": "Amravati Airport",
+    "city": "Amravati",
+    "country": "IN",
+    "lat": 20.8146,
+    "lon": 77.7178,
+    "tz": "Asia/Kolkata",
+    "why": "OurAirports (public domain) AVR = 'Amravati  Airport' (IN, Amravati), 8303 km from the stored point (code now belongs to a different airport); stored name 'Alverca Airport'; zone at OurAirports' point Asia/Kolkata (timezone-boundary-builder / tzdata), stored Europe/Lisbon"
+  },
+  "BBA": {
+    "tz": "America/Coyhaique",
+    "why": "Aysen Region keeps UTC-3 all year since tzdata 2025b (zone.tab CL: America/Coyhaique, \"Aysen Region\"). Stored America/Santiago (UTC-4) vs America/Coyhaique (UTC-3) on 2026-04-05; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "BGS": {
+    "name": "Boguchany Airport",
+    "city": "Boguchany",
+    "country": "RU",
+    "lat": 58.3806,
+    "lon": 97.4723,
+    "tz": "Asia/Krasnoyarsk",
+    "why": "OurAirports (public domain) BGS = 'Boguchany Airport' (RU, Boguchany), 9788 km from the stored point (code now belongs to a different airport); stored name 'Big Spring Mc Mahon-Wrinkle Airport'; zone at OurAirports' point Asia/Krasnoyarsk (timezone-boundary-builder / tzdata), stored America/Chicago"
+  },
+  "BJO": {
+    "tz": "America/La_Paz",
+    "why": "Bermejo is in Bolivia (zone.tab BO: America/La_Paz only). Stored America/Argentina/Salta (UTC-3) vs America/La_Paz (UTC-4) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "BKA": {
+    "name": "Baykit Airport",
+    "city": "Baykit",
+    "lat": 61.6767,
+    "lon": 96.355,
+    "tz": "Asia/Krasnoyarsk",
+    "why": "OurAirports (public domain) BKA = 'Baykit Airport' (RU, Baykit), 3320 km from the stored point (code now belongs to a different airport); stored name 'Bykovo Airport'; zone at OurAirports' point Asia/Krasnoyarsk (timezone-boundary-builder / tzdata), stored Europe/Moscow"
+  },
+  "BOR": {
+    "name": "Bokeo International Airport",
+    "city": "Ton Phueng",
+    "country": "LA",
+    "lat": 20.324,
+    "lon": 100.1654,
+    "tz": "Asia/Vientiane",
+    "why": "OurAirports (public domain) BOR = 'Bokeo International Airport' (LA, Ton Phueng), 8582 km from the stored point (code now belongs to a different airport); stored name 'Fontaine Airport'; zone at OurAirports' point Asia/Vientiane (timezone-boundary-builder / tzdata), stored Europe/Paris"
+  },
+  "BXD": {
+    "lat": -7.1759,
+    "lon": 139.5833,
+    "why": "OurAirports (public domain) BXD = 'Bade Airport' (ID, Bade), 60 km from the stored point (same airport, stored point is off); stored name 'Bade Airport'"
+  },
+  "CCH": {
+    "tz": "America/Coyhaique",
+    "why": "Aysen Region (tzdata 2025b America/Coyhaique). Stored America/Santiago (UTC-4) vs America/Coyhaique (UTC-3) on 2026-04-05; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "DAO": {
+    "name": "Dabo Airport",
+    "lat": -8.4319,
+    "lon": 147.8431,
+    "why": "OurAirports (public domain) DAO = 'Dabo Airport' (PG, no town), 711 km from the stored point (code now belongs to a different airport); stored name 'Dahamo Airstrip'"
+  },
+  "DAZ": {
+    "tz": "Asia/Kabul",
+    "why": "Afghan side of the Panj (OurAirports AF-BDS); zone.tab AF: Asia/Kabul only. Stored Asia/Dushanbe (UTC+5) vs Asia/Kabul (UTC+4.5) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "DTD": {
+    "lat": 0.807,
+    "lon": 114.5291,
+    "why": "OurAirports (public domain) DTD = 'Datadawai Airport' (ID, Datadawai-Borneo Island), 231 km from the stored point (same airport, stored point is off); stored name 'Datadawai Airport'"
+  },
+  "EIY": {
+    "tz": "Asia/Jerusalem",
+    "why": "Israel (zone.tab IL: Asia/Jerusalem only); Asia/Amman is Jordan, UTC+3 all year since 2022. Stored Asia/Amman (UTC+3) vs Asia/Jerusalem (UTC+2) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "ETH": {
+    "tz": "Asia/Jerusalem",
+    "why": "Eilat, Israel (closed 2019, code not in OurAirports). Stored Asia/Amman (UTC+3) vs Asia/Jerusalem (UTC+2) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "ETM": {
+    "tz": "Asia/Jerusalem",
+    "why": "Ramon, Israel. Stored Asia/Amman (UTC+3) vs Asia/Jerusalem (UTC+2) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "FRT": {
+    "lat": -41.0517,
+    "lon": -73.3511,
+    "why": "OurAirports (public domain) FRT = 'El Avellano Airport' (CL, Frutillar), 26 km from the stored point (same airport, stored point is off); stored name 'Frutillar Airport'"
+  },
+  "GMS": {
+    "name": "Antônio Guerreiro Airport",
+    "city": "Guimarães",
+    "lat": -2.1094,
+    "lon": -44.6511,
+    "why": "OurAirports (public domain) GMS = 'Antônio Guerreiro Airport' (BR, Guimarães), 1907 km from the stored point (code now belongs to a different airport); stored name 'Fazenda Canada Airport'"
+  },
+  "GXQ": {
+    "tz": "America/Coyhaique",
+    "why": "Coyhaique itself (tzdata 2025b America/Coyhaique). Stored America/Santiago (UTC-4) vs America/Coyhaique (UTC-3) on 2026-04-05; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "HBT": {
+    "name": "Hambantota Seaplane Base",
+    "city": "Hambantota",
+    "country": "LK",
+    "lat": 6.124,
+    "lon": 81.103,
+    "tz": "Asia/Colombo",
+    "why": "OurAirports (public domain) HBT = 'Hambantota Seaplane Base' (LK, Hambantota), 4462 km from the stored point (code now belongs to a different airport); stored name 'King Khaled Military City Airport'; zone at OurAirports' point Asia/Colombo (timezone-boundary-builder / tzdata), stored Asia/Riyadh"
+  },
+  "HET": {
+    "lat": 40.4797,
+    "lon": 111.5731,
+    "why": "OurAirports (public domain) HET = 'Hohhot Shengle International Airport' (CN, Hohhot), 46 km from the stored point (same airport, stored point is off); stored name 'Baita International Airport'"
+  },
+  "HEW": {
+    "name": "Dongyang Hengdian General Airport",
+    "city": "Jinhua (Dongyang)",
+    "country": "CN",
+    "lat": 29.1226,
+    "lon": 120.2429,
+    "tz": "Asia/Shanghai",
+    "why": "OurAirports (public domain) HEW = 'Dongyang Hengdian General Airport' (CN, Jinhua (Dongyang)), 8590 km from the stored point (code now belongs to a different airport); stored name 'Athen Helenikon Airport'; zone at OurAirports' point Asia/Shanghai (timezone-boundary-builder / tzdata), stored Europe/Athens"
+  },
+  "HLJ": {
+    "name": "Zhaodong Beidahuang General Airport",
+    "city": "Suihua",
+    "country": "CN",
+    "lat": 46.1278,
+    "lon": 125.7735,
+    "tz": "Asia/Shanghai",
+    "why": "OurAirports (public domain) HLJ = 'Zhaodong Beidahuang General Airport' (CN, Suihua), 6551 km from the stored point (code now belongs to a different airport); stored name 'Barysiai Airport'; zone at OurAirports' point Asia/Shanghai (timezone-boundary-builder / tzdata), stored Europe/Vilnius"
+  },
+  "HNI": {
+    "name": "Heiweni Airport",
+    "city": "Heiweni",
+    "country": "PG",
+    "lat": -7.4223,
+    "lon": 146.4276,
+    "tz": "Pacific/Port_Moresby",
+    "why": "OurAirports (public domain) HNI = 'Heiweni Airport' (PG, Heiweni), 5515 km from the stored point (code now belongs to a different airport); stored name 'Hechi Jinchengjiang Airport'; zone at OurAirports' point Pacific/Port_Moresby (timezone-boundary-builder / tzdata), stored Asia/Shanghai"
+  },
+  "HSA": {
+    "lat": 43.3111,
+    "lon": 68.5504,
+    "why": "OurAirports (public domain) HSA = 'Hazrat Sultan International Airport' (KZ, Turkıstan), 29 km from the stored point (same airport, stored point is off); stored name 'Hazrat Sultan International Airport'"
+  },
+  "HUE": {
+    "lat": 13.8301,
+    "lon": 36.8824,
+    "why": "OurAirports (public domain) HUE = 'Humera Airport' (ET, Akwi), 57 km from the stored point (same airport, stored point is off); stored name 'Humera Airport'"
+  },
+  "HUL": {
+    "tz": "America/New_York",
+    "why": "Houlton, Maine, USA (OurAirports US-ME); America/Moncton is Canadian Atlantic time. Stored America/Moncton (UTC-4) vs America/New_York (UTC-5) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "IMQ": {
+    "lat": 39.1913,
+    "lon": 44.9285,
+    "why": "OurAirports (public domain) IMQ = 'Maku National Airport' (IR, Showt), 46 km from the stored point (same airport, stored point is off); stored name 'Makou Airport'"
+  },
+  "INC": {
+    "lat": 38.3228,
+    "lon": 106.3932,
+    "why": "OurAirports (public domain) INC = 'Yinchuan Hedong International Airport' (CN, Yinchuan), 38 km from the stored point (same airport, stored point is off); stored name 'Yinchuan Airport'"
+  },
+  "IPG": {
+    "tz": "America/Manaus",
+    "why": "Santo Antonio do Ica, east Amazonas (OurAirports BR-AM); tzdata: east of the Tabatinga-Porto Acre line is America/Manaus. Stored America/Rio_Branco (UTC-5) vs America/Manaus (UTC-4) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "ITI": {
+    "name": "Fazenda Americana Airport",
+    "city": "Itambacuri",
+    "lat": -18.1476,
+    "lon": -41.715,
+    "why": "OurAirports (public domain) ITI = 'Fazenda Americana Airport' (BR, Itambacuri), 1465 km from the stored point (code now belongs to a different airport); stored name 'Agropecuaria Castanhais Airport'"
+  },
+  "IVA": {
+    "lat": -13.4848,
+    "lon": 48.6327,
+    "why": "OurAirports (public domain) IVA = 'Ampampamena Airport' (MG, no town), 26 km from the stored point (same airport, stored point is off); stored name 'Ambanja Airport'"
+  },
+  "IXH": {
+    "tz": "Asia/Kolkata",
+    "why": "Tripura, India (zone.tab IN: Asia/Kolkata only). Stored Asia/Dhaka (UTC+6) vs Asia/Kolkata (UTC+5.5) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "IXN": {
+    "tz": "Asia/Kolkata",
+    "why": "Tripura, India (zone.tab IN: Asia/Kolkata only). Stored Asia/Dhaka (UTC+6) vs Asia/Kolkata (UTC+5.5) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "JNZ": {
+    "lat": 40.936,
+    "lon": 121.2771,
+    "why": "OurAirports (public domain) JNZ = 'Jinzhou Bay Airport' (CN, Jinzhou (Linghai)), 26 km from the stored point (same airport, stored point is off); stored name 'Jinzhou Airport'"
+  },
+  "KBH": {
+    "name": "Kahama Airstrip",
+    "city": "Kahama",
+    "country": "TZ",
+    "lat": -3.847,
+    "lon": 32.6865,
+    "tz": "Africa/Dar_es_Salaam",
+    "why": "OurAirports (public domain) KBH = 'Kahama Airstrip' (TZ, Kahama), 5145 km from the stored point (code now belongs to a different airport); stored name 'Kalat Airport'; zone at OurAirports' point Africa/Dar_es_Salaam (timezone-boundary-builder / tzdata), stored Asia/Karachi"
+  },
+  "KGN": {
+    "name": "Kasongo-Lunda Airport",
+    "city": "Kasongo-Lunda",
+    "lat": -6.468,
+    "lon": 16.805,
+    "tz": "Africa/Kinshasa",
+    "why": "OurAirports (public domain) KGN = 'Kasongo-Lunda Airport' (CD, Kasongo-Lunda), 1107 km from the stored point (code now belongs to a different airport); stored name 'Kasongo Airport'; zone at OurAirports' point Africa/Kinshasa (timezone-boundary-builder / tzdata), stored Africa/Lubumbashi"
+  },
+  "KSS": {
+    "lat": 11.5984,
+    "lon": -5.7989,
+    "why": "OurAirports (public domain) KSS = 'Sikasso (Dignangan) Airport' (ML, Sikasso), 31 km from the stored point (same airport, stored point is off); stored name 'Sikasso Airport'"
+  },
+  "KWH": {
+    "tz": "Asia/Kabul",
+    "why": "Badakhshan, Afghanistan; zone.tab AF: Asia/Kabul only. Stored Asia/Dushanbe (UTC+5) vs Asia/Kabul (UTC+4.5) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "LGR": {
+    "tz": "America/Coyhaique",
+    "why": "Aysen Region (tzdata 2025b America/Coyhaique). Stored America/Santiago (UTC-4) vs America/Coyhaique (UTC-3) on 2026-04-05; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "LIQ": {
+    "tz": "Africa/Kinshasa",
+    "why": "Lisala, Mongala province: western DRC (UTC+1). Stored Africa/Lubumbashi (UTC+2) vs Africa/Kinshasa (UTC+1) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "LLJ": {
+    "name": "Silampari Airport",
+    "city": "Lubuk Linggau",
+    "country": "ID",
+    "lat": -3.2882,
+    "lon": 102.9145,
+    "tz": "Asia/Jakarta",
+    "why": "OurAirports (public domain) LLJ = 'Silampari Airport' (ID, Lubuk Linggau), 3554 km from the stored point (code now belongs to a different airport); stored name 'Lalmonirhat Airport'; zone at OurAirports' point Asia/Jakarta (timezone-boundary-builder / tzdata), stored Asia/Dhaka"
+  },
+  "LSF": {
+    "tz": "America/New_York",
+    "why": "Fort Benning, Georgia (OurAirports US-GA): Eastern time. Stored America/Chicago (UTC-6) vs America/New_York (UTC-5) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "LTI": {
+    "tz": "Asia/Ulaanbaatar",
+    "why": "Altai, Govi-Altai: zone.tab Asia/Hovd covers only Bayan-Olgii, Hovd, Uvs. Stored Asia/Hovd (UTC+7) vs Asia/Ulaanbaatar (UTC+8) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "LYG": {
+    "lat": 34.4141,
+    "lon": 119.179,
+    "why": "OurAirports (public domain) LYG = 'Lianyungang Huaguoshan International Airport' (CN, Lianyungang), 33 km from the stored point (same airport, stored point is off); stored name 'Lianyungang Airport'"
+  },
+  "MAL": {
+    "lat": -1.7823,
+    "lon": 125.4822,
+    "why": "OurAirports (public domain) MAL = 'Mangole Airport, Falabisahaya' (ID, Mangole Island), 40 km from the stored point (same airport, stored point is off); stored name 'Mangole Airport Falabisahaya'"
+  },
+  "MDP": {
+    "lat": -5.8769,
+    "lon": 140.7095,
+    "why": "OurAirports (public domain) MDP = 'Mindiptana Airport' (ID, Mindiptana-Papua Island), 40 km from the stored point (same airport, stored point is off); stored name 'Mindiptana Airport'"
+  },
+  "MLH": {
+    "country": "FR",
+    "why": "EuroAirport Basel-Mulhouse-Freiburg is on French soil (OurAirports lists it as BSL, FR; MLH is its French code). Same clock as Europe/Zurich"
+  },
+  "MLN": {
+    "tz": "Africa/Ceuta",
+    "why": "Melilla, Spain (zone.tab ES: Africa/Ceuta \"Ceuta, Melilla\"). Stored Africa/Casablanca (UTC+0) vs Africa/Ceuta (UTC+1) on 2026-02-15; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "MSI": {
+    "name": "Masalembo Airport",
+    "city": "Masalembo Island",
+    "country": "ID",
+    "lat": -5.5833,
+    "lon": 114.433,
+    "tz": "Asia/Jakarta",
+    "why": "OurAirports (public domain) MSI = 'Masalembo Airport' (ID, Masalembo Island), 16537 km from the stored point (code now belongs to a different airport); stored name 'Fazenda Palmital Airport'; zone at OurAirports' point Asia/Jakarta (timezone-boundary-builder / tzdata), stored America/Sao_Paulo"
+  },
+  "MTZ": {
+    "tz": "Asia/Jerusalem",
+    "why": "Masada, Israel. Stored Asia/Amman (UTC+3) vs Asia/Jerusalem (UTC+2) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "MWY": {
+    "name": "Miranda Downs Airport",
+    "city": "Miranda Downs",
+    "lat": -17.3289,
+    "lon": 141.886,
+    "tz": "Australia/Brisbane",
+    "why": "OurAirports (public domain) MWY = 'Miranda Downs Airport' (AU, Miranda Downs), 1529 km from the stored point (code now belongs to a different airport); stored name 'Miralwyn Airport'; zone at OurAirports' point Australia/Brisbane (timezone-boundary-builder / tzdata), stored Australia/Sydney"
+  },
+  "NAG": {
+    "city": "Nagpur",
+    "why": "City label 'Naqpur' is a typo: OurAirports (public domain) NAG = 'Dr. Babasaheb Ambedkar International Airport' (IN, Nagpur). Same airport, point and zone"
+  },
+  "NBL": {
+    "lat": 9.2735,
+    "lon": -78.1398,
+    "why": "OurAirports (public domain) NBL = 'Wannukandi Airport' (PA, San Blas), 94 km from the stored point (same airport, stored point is off); stored name 'San Blas Airport'"
+  },
+  "NBW": {
+    "tz": "America/New_York",
+    "why": "Guantanamo Bay US naval station keeps US Eastern time; differs from Havana only around the clock changes (3 of 4,384 six-hour samples in 2026-2028). Stored America/Havana (UTC-4) vs America/New_York (UTC-5) on 2026-03-08; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "NDA": {
+    "name": "Bandanaira Airport",
+    "city": "Bandanaira",
+    "lat": -4.5214,
+    "lon": 129.9054,
+    "tz": "Asia/Jayapura",
+    "why": "OurAirports (public domain) NDA = 'Bandanaira Airport' (ID, Bandanaira), 3796 km from the stored point (code now belongs to a different airport); stored name 'Banda Airport Kepulauan'; zone at OurAirports' point Asia/Jayapura (timezone-boundary-builder / tzdata), stored Asia/Jakarta"
+  },
+  "NDB": {
+    "tz": "Africa/Nouakchott",
+    "why": "Nouadhibou, Mauritania (zone.tab MR: Africa/Nouakchott only); El Aaiun is Western Sahara, UTC+1. Stored Africa/El_Aaiun (UTC+1) vs Africa/Nouakchott (UTC+0) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "OAL": {
+    "lat": -11.496,
+    "lon": -61.4508,
+    "why": "OurAirports (public domain) OAL = 'Cacoal Airport' (BR, Cacoal), 30 km from the stored point (same airport, stored point is off); stored name 'Cacoal Airport'"
+  },
+  "OBI": {
+    "name": "Óbidos/Tiriós Airport",
+    "city": "Aldeia Tiriós",
+    "lat": 2.2245,
+    "lon": -55.9447,
+    "why": "OurAirports (public domain) OBI = 'Óbidos/Tiriós Airport' (BR, Aldeia Tiriós), 457 km from the stored point (code now belongs to a different airport); stored name 'Obidos Airport'"
+  },
+  "OKT": {
+    "tz": "Europe/Moscow",
+    "why": "Kzyl-Yar is in Tatarstan (OurAirports RU-TA), on Moscow time; Bashkortostan next door is on Yekaterinburg time. Stored Asia/Yekaterinburg (UTC+5) vs Europe/Moscow (UTC+3) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "OSB": {
+    "name": "Grand Glaize Osage Beach Airport",
+    "city": "Osage Beach",
+    "country": "US",
+    "lat": 38.1105,
+    "lon": -92.6805,
+    "tz": "America/Chicago",
+    "why": "OurAirports (public domain) OSB = 'Grand Glaize Osage Beach Airport' (US, Osage Beach), 10578 km from the stored point (code now belongs to a different airport); stored name 'Mosul International Airport'; zone at OurAirports' point America/Chicago (timezone-boundary-builder / tzdata), stored Asia/Baghdad"
+  },
+  "OUI": {
+    "name": "Ouessant Airport",
+    "city": "Ushant",
+    "country": "FR",
+    "lat": 48.4632,
+    "lon": -5.0636,
+    "tz": "Europe/Paris",
+    "why": "OurAirports (public domain) OUI = 'Ouessant Airport' (FR, Ushant), 9415 km from the stored point (code now belongs to a different airport); stored name 'Ban Huoeisay Airport'; zone at OurAirports' point Europe/Paris (timezone-boundary-builder / tzdata), stored Asia/Vientiane"
+  },
+  "PLD": {
+    "lat": 9.8705,
+    "lon": -85.4814,
+    "why": "OurAirports (public domain) PLD = 'Playa Samara/Carrillo Airport' (CR, Carrillo), 43 km from the stored point (same airport, stored point is off); stored name 'Playa Samara Airport'"
+  },
+  "PMG": {
+    "tz": "America/Campo_Grande",
+    "why": "Ponta Pora, Mato Grosso do Sul (OurAirports BR-MS): America/Campo_Grande, UTC-4. Stored America/Sao_Paulo (UTC-3) vs America/Campo_Grande (UTC-4) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "PRN": {
+    "country": "XK",
+    "why": "Kosovo has no ISO 3166 code; 'KS' is non-standard (OurAirports, CLDR/ICU and the trips country lookup use the user-assigned 'XK': Intl names XK 'Kosovo', KS nothing). Same clock (Europe/Belgrade)"
+  },
+  "PUR": {
+    "name": "Parai(Puerto Rico) Airport",
+    "city": "Parai, Santa Cruz",
+    "lat": -17.6906,
+    "lon": -63.199,
+    "why": "OurAirports (public domain) PUR = 'Parai(Puerto Rico) Airport' (BO, Parai, Santa Cruz), 869 km from the stored point (code now belongs to a different airport); stored name 'Puerto Rico Airport'"
+  },
+  "PYH": {
+    "tz": "America/Caracas",
+    "why": "Puerto Ayacucho, Venezuela (zone.tab VE: America/Caracas only). Stored America/Bogota (UTC-5) vs America/Caracas (UTC-4) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "QGA": {
+    "tz": "America/Sao_Paulo",
+    "why": "Guaira, Parana (UTC-3); code not in OurAirports, zone from the boundary dataset at the stored point. Stored America/Campo_Grande (UTC-4) vs America/Sao_Paulo (UTC-3) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "REQ": {
+    "name": "Reko Diq Airport",
+    "city": "Chagai",
+    "country": "PK",
+    "lat": 29.0469,
+    "lon": 62.1968,
+    "tz": "Asia/Karachi",
+    "why": "OurAirports (public domain) REQ = 'Reko Diq Airport' (PK, Chagai), 14685 km from the stored point (code now belongs to a different airport); stored name 'Requena Airport'; zone at OurAirports' point Asia/Karachi (timezone-boundary-builder / tzdata), stored America/Lima"
+  },
+  "RZP": {
+    "lat": 11.0506,
+    "lon": 119.5193,
+    "why": "OurAirports (public domain) RZP = 'Cesar Lim Rodriguez (Taytay-Sandoval) Airport' (PH, Taytay), 26 km from the stored point (same airport, stored point is off); stored name 'Cesar Lim Rodriguez Airport'"
+  },
+  "SGA": {
+    "tz": "Asia/Kabul",
+    "why": "Badakhshan, Afghanistan; zone.tab AF: Asia/Kabul only. Stored Asia/Dushanbe (UTC+5) vs Asia/Kabul (UTC+4.5) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "SGG": {
+    "name": "Sermiligaaq Heliport",
+    "city": "Sermiligaaq",
+    "country": "GL",
+    "lat": 65.9059,
+    "lon": -36.3783,
+    "tz": "America/Nuuk",
+    "why": "OurAirports (public domain) SGG = 'Sermiligaaq Heliport' (GL, Sermiligaaq), 12124 km from the stored point (code now belongs to a different airport); stored name 'Simanggang Airport'; zone at OurAirports' point America/Nuuk (timezone-boundary-builder / tzdata), stored Asia/Kuching"
+  },
+  "SGQ": {
+    "lat": 0.3844,
+    "lon": 117.5428,
+    "why": "OurAirports (public domain) SGQ = 'Sangkimah Airport' (ID, Sanggata), 27 km from the stored point (same airport, stored point is off); stored name 'Sanggata Airport'"
+  },
+  "SNM": {
+    "lat": -14.9658,
+    "lon": -65.6338,
+    "why": "OurAirports (public domain) SNM = 'San Ignacio de Moxos Airport' (BO, San Ignacio de Moxos), 107 km from the stored point (same airport, stored point is off); stored name 'San Ignacio de Moxos Airport'"
+  },
+  "SQD": {
+    "name": "Shangrao Sanqingshan Airport",
+    "city": "Shangrao (Hengfeng)",
+    "country": "CN",
+    "lat": 28.3797,
+    "lon": 117.9643,
+    "tz": "Asia/Shanghai",
+    "why": "OurAirports (public domain) SQD = 'Shangrao Sanqingshan Airport' (CN, Shangrao (Hengfeng)), 17084 km from the stored point (code now belongs to a different airport); stored name 'San Francisco Airport'; zone at OurAirports' point Asia/Shanghai (timezone-boundary-builder / tzdata), stored America/Lima"
+  },
+  "SSX": {
+    "name": "Singita Safari Lodge Airport",
+    "city": "Singita Safari Lodge",
+    "country": "ZA",
+    "lat": -24.802,
+    "lon": 31.4219,
+    "tz": "Africa/Johannesburg",
+    "why": "OurAirports (public domain) SSX = 'Singita Safari Lodge Airport' (ZA, Singita Safari Lodge), 7365 km from the stored point (code now belongs to a different airport); stored name 'Samsun Samair Airport'; zone at OurAirports' point Africa/Johannesburg (timezone-boundary-builder / tzdata), stored Europe/Istanbul"
+  },
+  "STZ": {
+    "tz": "America/Cuiaba",
+    "why": "Santa Terezinha, Mato Grosso (UTC-4); code not in OurAirports, zone from the boundary dataset at the stored point. Stored America/Araguaina (UTC-3) vs America/Cuiaba (UTC-4) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "SVZ": {
+    "tz": "America/Caracas",
+    "why": "San Antonio del Tachira, Venezuela. Stored America/Bogota (UTC-5) vs America/Caracas (UTC-4) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "SWA": {
+    "lat": 23.552,
+    "lon": 116.5033,
+    "why": "OurAirports (public domain) SWA = 'Jieyang Chaoshan International Airport' (CN, Jieyang (Rongcheng)), 30 km from the stored point (same airport, stored point is off); stored name 'Shantou Waisha Airport'"
+  },
+  "SWN": {
+    "name": "Sarsawa Air Force Station",
+    "city": "Sherpur Naqeebpur",
+    "country": "IN",
+    "lat": 29.9943,
+    "lon": 77.4246,
+    "tz": "Asia/Kolkata",
+    "why": "OurAirports (public domain) SWN = 'Sarsawa Air Force Station' (IN, Sherpur Naqeebpur), 524 km from the stored point (code now belongs to a different airport); stored name 'Sahiwal Airport'; zone at OurAirports' point Asia/Kolkata (timezone-boundary-builder / tzdata), stored Asia/Karachi"
+  },
+  "TBT": {
+    "tz": "America/Manaus",
+    "why": "Tabatinga, Amazonas: the boundary dataset puts it on Manaus time (UTC-4); tzdata names Tabatinga as the end of the east/west line, so medium confidence. Stored America/Rio_Branco (UTC-5) vs America/Manaus (UTC-4) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "TLI": {
+    "lat": 1.1234,
+    "lon": 120.7937,
+    "why": "OurAirports (public domain) TLI = 'Sultan Bantilan Airport' (ID, Toli Toli-Celebes Island), 239 km from the stored point (same airport, stored point is off); stored name 'Toli Toli Airport'"
+  },
+  "TUJ": {
+    "lat": 6.26,
+    "lon": 35.5184,
+    "why": "OurAirports (public domain) TUJ = 'Tum Airport' (ET, Tum), 48 km from the stored point (same airport, stored point is off); stored name 'Tume Airport'"
+  },
+  "UCN": {
+    "lat": 5.9055,
+    "lon": -10.0583,
+    "why": "OurAirports (public domain) UCN = 'Buchanan Airport' (LR, Buchanan), 119 km from the stored point (same airport, stored point is off); stored name 'Buchanan Airport'"
+  },
+  "UDJ": {
+    "tz": "Europe/Kyiv",
+    "why": "Uzhhorod, Ukraine (zone.tab UA: Europe/Kyiv). Stored Europe/Bratislava (UTC+1) vs Europe/Kyiv (UTC+2) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "VTZ": {
+    "lat": 17.9715,
+    "lon": 83.5036,
+    "why": "OurAirports (public domain) VTZ = 'Alluri Sitarama Raju International Airport (Vizag)' (IN, Visakhapatnam), 41 km from the stored point (same airport, stored point is off); stored name 'Vishakhapatnam Airport'"
+  },
+  "WPA": {
+    "tz": "America/Coyhaique",
+    "why": "Puerto Aysen (tzdata 2025b America/Coyhaique). Stored America/Santiago (UTC-4) vs America/Coyhaique (UTC-3) on 2026-04-05; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "WPU": {
+    "tz": "America/Punta_Arenas",
+    "why": "Puerto Williams is in the Magallanes Region (OurAirports (public domain) WPU: CL-MA); zone.tab CL: America/Punta_Arenas \"Magallanes Region\". Upstream files it under America/Argentina/Ushuaia; without this, the same-clock move would pick America/Coyhaique (Aysen), now that the Aysen airports use it. Same clock, right name"
+  },
+  "WSO": {
+    "tz": "America/Paramaribo",
+    "why": "Washabo, Suriname (zone.tab SR: America/Paramaribo only). Stored America/Guyana (UTC-4) vs America/Paramaribo (UTC-3) on 2026-01-01; zone at the point from timezone-boundary-builder / tzdata"
+  },
+  "YAV": {
+    "name": "Mayne Island Seaplane Base",
+    "city": "Miners Bay",
+    "lat": 48.8522,
+    "lon": -123.302,
+    "tz": "America/Vancouver",
+    "why": "OurAirports (public domain) YAV = 'Mayne Island Seaplane Base' (CA, Miners Bay), 1894 km from the stored point (code now belongs to a different airport); stored name 'Winnipeg / St. Andrews Airport'; zone at OurAirports' point America/Vancouver (timezone-boundary-builder / tzdata), stored America/Winnipeg"
+  },
+  "YBW": {
+    "name": "Bedwell Harbour Seaplane Base",
+    "city": "Bedwell Harbour",
+    "lat": 48.75,
+    "lon": -123.233,
+    "tz": "America/Vancouver",
+    "why": "OurAirports (public domain) YBW = 'Bedwell Harbour Seaplane Base' (CA, Bedwell Harbour), 685 km from the stored point (code now belongs to a different airport); stored name 'Calgary / Springbank Airport'; zone at OurAirports' point America/Vancouver (timezone-boundary-builder / tzdata), stored America/Edmonton"
+  },
+  "YDC": {
+    "name": "Drayton Valley Industrial Airport",
+    "city": "Drayton Valley",
+    "lat": 53.2658,
+    "lon": -114.96,
+    "tz": "America/Edmonton",
+    "why": "OurAirports (public domain) YDC = 'Drayton Valley Industrial Airport' (CA, Drayton Valley), 571 km from the stored point (code now belongs to a different airport); stored name 'Princeton Airport'; zone at OurAirports' point America/Edmonton (timezone-boundary-builder / tzdata), stored America/Vancouver"
+  },
+  "YDT": {
+    "name": "Boundary Bay Airport",
+    "city": "Delta",
+    "lat": 49.0743,
+    "lon": -123.0069,
+    "tz": "America/Vancouver",
+    "why": "OurAirports (public domain) YDT = 'Boundary Bay Airport' (CA, Delta), 3330 km from the stored point (code now belongs to a different airport); stored name 'Burlington Executive'; zone at OurAirports' point America/Vancouver (timezone-boundary-builder / tzdata), stored America/Toronto"
+  },
+  "YGE": {
+    "name": "Gorge Harbour Seaplane Base",
+    "city": "Gorge Harbour",
+    "lat": 50.0994,
+    "lon": -125.0235,
+    "tz": "America/Vancouver",
+    "why": "OurAirports (public domain) YGE = 'Gorge Harbour Seaplane Base' (CA, Gorge Harbour), 582 km from the stored point (code now belongs to a different airport); stored name 'Golden Airport'; zone at OurAirports' point America/Vancouver (timezone-boundary-builder / tzdata), stored America/Edmonton"
+  },
+  "YNT": {
+    "lat": 37.6597,
+    "lon": 120.9781,
+    "why": "OurAirports (public domain) YNT = 'Yantai Penglai International Airport' (CN, Yantai), 45 km from the stored point (same airport, stored point is off); stored name 'Yantai Laishan Airport'"
+  },
+  "YZY": {
+    "name": "Zhangye Ganzhou Airport",
+    "city": "Zhangye (Ganzhou)",
+    "country": "CN",
+    "lat": 38.8019,
+    "lon": 100.675,
+    "tz": "Asia/Shanghai",
+    "why": "OurAirports (public domain) YZY = 'Zhangye Ganzhou Airport' (CN, Zhangye (Ganzhou)), 8757 km from the stored point (code now belongs to a different airport); stored name 'Mackenzie Airport'; zone at OurAirports' point Asia/Shanghai (timezone-boundary-builder / tzdata), stored America/Vancouver"
+  },
+  "ZHA": {
+    "lat": 21.4817,
+    "lon": 110.5903,
+    "why": "OurAirports (public domain) ZHA = 'Zhanjiang Wuchuan International Airport' (CN, Zhanjiang), 38 km from the stored point (same airport, stored point is off); stored name 'Zhanjiang Airport'"
+  },
+  "ZYI": {
+    "lat": 27.8107,
+    "lon": 107.2472,
+    "why": "OurAirports (public domain) ZYI = 'Zunyi Xinzhou Airport' (CN, Zunyi), 35 km from the stored point (same airport, stored point is off); stored name 'Zunyi Xinzhou Airport'"
+  }
+}

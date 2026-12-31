@@ -161,10 +161,10 @@ The #642 smoke test is `scripts/tests/Test-PR643.ps1`; add `-Wake` to really que
 
 `scripts/tests/Test-PR662.ps1` (#654) checks the deployed route from Windows: `GET /api/ai-lab/github` is 401 without a login; with `-Token` it is 200 with `issues` and `pulls` arrays, a boolean `authenticated` and `Cache-Control: no-store`, and a second call straight after is `cached: true`. A 502 (GitHub unreachable or rate limited) is reported as a failure with the server's message. It only reads. Expect 6 passes with `-Token` (1 without).
 
-`scripts/tests/test-deploy-seed.sh` (#548, #616) checks that `deploy.sh --seed` is refused on prod, that seeding runs only after a clean deploy and never rolls one back, and that `seed-dev-data.sh` runs `node scripts/seed-dev.js` in the backend container (compose file and service from `.env` or the environment), passes its lines through to `run_dev_seed` and fails when it fails. What adding does (skipping what's there, the read-back, `is_sample`) is tested on real PostgreSQL in `backend/tests/db/devSeed.db.test.js`. It also runs `check_public_page_js` against stubbed Playwright output (#672): a clean run is `status=ok`; a run that hit Playwright's `Test timeout` with no failed page is `status=timeout` with a "timed out" warning, not "JS runtime errors detected"; a page that threw is still `status=failed`, even when the run also timed out. Since #726 the counts are Playwright's own summary for the whole set: a failure in another spec file (`pwa.spec.js`) with every page passing is `status=failed … failed=1` with the run's totals and a "test(s) failed, no page threw" warning; a timeout plus a real failure is `failed`, not `timeout`; colour codes don't change the counts; an error outside any test adds `errors=N`; and output with no Playwright summary adds `reason=no-playwright-summary`. Same workflow; it needs only bash.
+`scripts/tests/test-deploy-seed.sh` (#548, #616) checks that `deploy.sh --seed` is refused on prod, that seeding runs only after a clean deploy and never rolls one back, and that `seed-dev-data.sh` runs `node scripts/seed-dev.js` in the backend container (compose file and service from `.env` or the environment), passes its lines through to `run_dev_seed` and fails when it fails. What adding does (skipping what's there, the read-back, `is_sample`) is tested on real PostgreSQL in `backend/tests/db/devSeed.db.test.js`. It also runs `check_public_page_js` against stubbed Playwright output (#672): a clean run is `status=ok`; a run that hit Playwright's `Test timeout` with no failed page is `status=timeout` with a "timed out" warning, not "JS runtime errors detected"; a page that threw is still `status=failed`, even when the run also timed out. Since #726 the counts are Playwright's own summary for the whole set: a failure in another spec file (`pwa.spec.js`) with every page passing is `status=failed … failed=1` with the run's totals and a "test(s) failed, no page threw" warning; a timeout plus a real failure is `failed`, not `timeout`; colour codes don't change the counts; an error outside any test adds `errors=N`; and output with no Playwright summary adds `reason=no-playwright-summary`. It also runs `check_trip_model_smoke` (#731) with a fake `docker` on PATH: prod never runs it; dev runs `node scripts/tests/trip-model-smoke.js` in the backend container, a pass is `status=ok`, a miss is `status=warn` with a warning naming the fields, an unreachable Ollama is `status=skipped reason=unreachable` with a warning, a hung exec is `reason=timeout`, the exec's limit is 2 × (`TRIPS_OLLAMA_TIMEOUT_MS` + 30 s) + 30 s with a 240 s floor (`_trip_smoke_budget_s`: unset, 60 s, out of range and not a number give 240, 90 s gives 270, 300 s gives 690, 600 s gives 1290; a fake `timeout` records the limit passed, and the timeout warning names it), a crash (no status line, or an exit code other than 0, 1 or 2, even 0 with no status line) is `status=warn reason=crash exit=N`, `--skip-vitest` leaves it out, and the step always returns 0. Same workflow; it needs only bash.
 
 ```bash
-bash scripts/tests/test-deploy-seed.sh   # expect: Passed: 24  Failed: 0
+bash scripts/tests/test-deploy-seed.sh   # expect: Passed: 44  Failed: 0
 ```
 
 `scripts/tests/Test-PR677.ps1` (#615) checks the deployed routes from Windows: no token or a junk one is 401; with `-RunnerToken` (minted on the server with `docker compose exec -T backend node scripts/mint-test-token.js`, see the script's help) the posts and travel lists are 200 and `POST /api/posts` without a title is 400, while stats, deploy, `auth/me`, passkeys, Workspace, the activity log, CV history and AI Blog answer 403; with `-ExpectRunnerOff` (prod) the token gets 403 `not enabled`; with `-Token` the admin JWT still reads posts, stats and deploy status. It saves nothing. Expect 17 passes on dev with both tokens (3 with none).
@@ -318,7 +318,7 @@ npx vitest run --config vitest.db.config.js tests/db/push.db.test.js tests/db/se
 # Pure browser helpers, on GitHub in the PWA workflow (Node 22 or later)
 node --test scripts/tests/test-safe-path.mjs     # ?next= and notification taps: hostile shapes land on /admin/
 node --test scripts/tests/test-sw-push.mjs       # the worker's push, notificationclick and pushsubscriptionchange
-node --test scripts/tests/test-push-client.mjs   # decideResync, endpointHash (same as the server's), key helpers
+node --test scripts/tests/test-push-client.mjs   # decideResync, endpointHash (same as the server's), key helpers, lead time units (#731)
 node --test scripts/tests/test-pwa-register.mjs  # a browser refusing service workers is not reported to client_errors; a real failure is, once
 # redact_env hides every VAPID var (and the other secret patterns)
 bash scripts/tests/test-redact-env.sh            # expect: Passed: 6  Failed: 0
@@ -333,9 +333,10 @@ The regression run checks `GET /api/push/devices without auth returns 401` (dev 
 ```bash
 # Inside the backend container, with DEPLOY_ENV=dev as on the dev server (the dev defaults are tested both ways)
 # Message shapes, UK clock, the 4-hour catch-up, retries, the summary carrying held events
-npx vitest run tests/utils/reminders.test.js            # expect: 19 passed
-# The every-minute tick: overlap guard, one failing half doesn't stop the other, quiet ticks log at debug
-npx vitest run tests/utils/remindersJob.test.js         # expect: 8 passed
+npx vitest run tests/utils/reminders.test.js            # expect: 24 passed
+# The every-minute tick: overlap guard, one failing half doesn't stop the other, quiet ticks log at debug,
+# the zone asked once per tick and passed to every sender (#731)
+npx vitest run tests/utils/remindersJob.test.js         # expect: 12 passed
 # Routines queue a "routine-task" event per task they make; a failed queue never fails the run
 npx vitest run tests/utils/routinesJob.test.js          # expect: 15 passed
 # The deploy push: title per verdict, counts only (no problem lines, test names or secrets), every reason
@@ -344,12 +345,193 @@ npx vitest run tests/utils/deployReportPush.test.js     # expect: 17 passed
 npx vitest run tests/scripts/send-deploy-push.test.js   # expect: 4 passed
 # Real PostgreSQL: notification_sends claimed exactly once (two ticks, a crash-left claim, 3 attempts),
 # catch-up windows, the summary and its events, routine copies, the deploy push's settings read
-npx vitest run --config vitest.db.config.js tests/db/reminders.db.test.js   # expect: 30 passed
+npx vitest run --config vitest.db.config.js tests/db/reminders.db.test.js   # expect: 34 passed
 # Reminder text on task and routine rows (Workspace workflow)
 node --test scripts/tests/test-workspace-format.mjs
 ```
 
 `tests/db/push.db.test.js`, `tasks.db`, `routines.db` and `schema.db` cover the new settings keys, `reminder_time` and migration 010 (applied twice). Admin E2E I18 (below) covers the editors and the switches.
+
+### Trip tests (#731)
+
+Trips are admin only, so every check is about the owner's data staying private (never public, in search, in the service worker cache, in a log line or in a push beyond title, local time and place name) and about times staying right across zones. **No test sends a real push.**
+
+```bash
+# Inside the backend container, with DEPLOY_ENV=dev as on the dev server
+# Trip and booking bodies: types, local times, IANA zones, places, per-type details, unknown keys refused
+npx vitest run tests/utils/tripSchemas.test.js          # expect: 43 passed
+# Local wall-clock time plus zone: formatting, the zone label when it differs from the current zone, bad input
+npx vitest run tests/utils/tripTime.test.js             # expect: 36 passed
+# /api/trips (mocked DB): limiter before auth, 401 without a login, no-store reads, bad ids 400,
+# audit rows with ids and the booking type only, accept rules (409 when confirmed or unfiled)
+npx vitest run tests/routes/trips.test.js               # expect: 49 passed
+# currentZone: never throws, Europe/London on a DB error or an unknown zone, logs a change once
+npx vitest run tests/utils/tripZone.test.js             # expect: 6 passed
+# Trip push messages: title, local time and place only (never reference, address or notes), tap URLs
+npx vitest run tests/utils/tripReminders.test.js        # expect: 14 passed
+# Real PostgreSQL: trips and bookings end to end, cascade delete, drafts, migrations 011, 013, 014;
+# review flags: stored only for email drafts (unknown reasons refused), in every read ([] when none),
+# a PATCH clears the changed fields' flags only, clear_flags (one field or *, never empty), accept
+# clears all, a client can't add flags, a detail flag the type has no box for is never stored and a
+# new type drops it
+npx vitest run --config vitest.db.config.js tests/db/trips.db.test.js            # expect: 34 passed
+# Real PostgreSQL: which zone wins (booking started, ended, first booking, default; drafts never count)
+npx vitest run --config vitest.db.config.js tests/db/tripZone.db.test.js         # expect: 15 passed
+# Real PostgreSQL: booking and check-in reminders exactly once, lead times, switches, a missed tick
+# sends late but never after the start, summary lines, trip-upcoming once per local date
+npx vitest run --config vitest.db.config.js tests/db/tripReminders.db.test.js    # expect: 36 passed
+# Trip pages' text, local times and timeline grouping (Workspace workflow, Node 22 or later)
+node --test scripts/tests/test-trips-format.mjs   # expect: pass 13, fail 0
+# Lead times shown in hours or days and saved in minutes (PWA workflow)
+node --test scripts/tests/test-push-client.mjs    # expect: pass 8, fail 0
+# Mail check (part B), no DB: the Trips folder under Inbox (a quote doubled), paging, the message
+# shape; an @odata.nextLink off Graph (or a lookalike host) refused as bad-next-link and never
+# fetched; paging stops at 40 pages with a warning; Graph 403 / a refused token → not-configured
+# with one log line across runs and no second token request, but token-refused (failed, retried)
+# once the token has worked (an ok run this boot, or the last recorded run); Graph 500 → failed and
+# retried; the test mail source refused unless DEPLOY_ENV=dev (prod, unset, 'Dev', staging) and the
+# process isn't prod, with nothing written, and a test-source run never records the last run;
+# compose passes TRIPS_ALLOWED_SENDERS; Check now (clearNotConfigured) asks for a latched token
+# once more and latches again if still refused; a run while one is going is busy
+npx vitest run tests/utils/tripMailJob.test.js          # expect: 34 passed
+# Real PostgreSQL, the test mail source: imported once across runs; a second database imports it
+# once too; a reset database re-reading 30 days doesn't duplicate; rejected senders logged, pushed
+# without the sender and never re-checked, one push per run with the count, the masked sender cut
+# to 120; a duplicate by reference and start makes no draft, nor does a message whose log row was
+# deleted while its draft is held (already-imported); an unreadable email is an `other` draft pushed
+# as "Forwarded booking"; two bookings in one email: the first, a note and "(1 of 2)"; never filed on
+# a sample trip; no subject, From or reference logged. Read again (#763): a requeued email makes a
+# second draft beside the untouched first and updates its own row (no new row), even with the same
+# reference; two runs at once import it once, and a row another run finished first rolls back; a
+# requeued rejected email is sender-checked again (imported once allowed); other rows still skipped.
+# Review flags saved with the draft: the model's zone, a dropped end, the unreadable draft's title
+# and zone (also when the database refuses a booking); none from markup. The Outlook link
+# (migration 015, #767): the column, saved on insert (rejected too), a non-Outlook link stored null
+# with only a debug marker, never in a log line or push, and updated on a re-read. Links filled on
+# rows already logged (round 5): a row without one filled from the listing, one with a link, a
+# non-Outlook link and a requeued row left alone, one UPDATE per run, nothing imported, count-only log
+npx vitest run --config vitest.db.config.js tests/db/tripMail.db.test.js         # expect: 41 passed
+# Forwarded emails routes (#763 pulled into #764), DB faked: login, Check now (counts, the real
+# source, the latch cleared, 409 while running or busy, 429 on the 7th in a minute even for the
+# admin JWT; round 6: Read again has its own trips-mail-reread limit, the 7th passes and the 61st
+# is 429, and it never counts against Check now's), the log (shape, 30 days, newest first, 200, no-store, no title logged), Read again
+# (400, 404, 409 old, 409 queued, requeued with booking_id cleared and audited by id, 202 while running);
+# the log returns each row's web_link (never logged)
+npx vitest run tests/routes/tripsMail.test.js           # expect: 18 passed
+# The same routes on real PostgreSQL: the 30-day window, order and booking join; Read again keeps
+# the old draft untouched; Check now runs the real check (not-configured here); web_link or null
+npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js        # expect: 6 passed
+# Reading an email: markup, the model and its repair, the prompt, logs; flight airports from the
+# table (an invented arrival zone like Asia/Abu_Dhabi replaced by Asia/Dubai so the arrival is kept,
+# no zones but both codes, markup iataCode, an unknown code unchanged, a model code the email never
+# prints removed, logs name legs, never codes; with the table missing, extraction as before);
+# review flags for each reason, none for airport, city or markup values, each field and reason once,
+# none for a field the form can't show (a details value that isn't an object), time-unknown on the
+# plain draft; a model's 00:00 the email never prints read as a bare date (a price, an offset or a
+# deadline like "until midnight" isn't a printed midnight; 24:00, 12am, 00h00 are). Round 3: human
+# dates from the model read in code (dates=parsed, year=inferred, date-check), titles built from the
+# fields (two booking.com stays both get the hotel; Activity · provider · name), and zone_miss reasons.
+# PR #764 airport codes: "Smart" in the code fields with LHR → AUH printed, names only with (LHR)/(AUH),
+# a code from the airport name, no guess for London, stoplist words, a return (legs_seen=2),
+# code-mismatch, details.fare; logs carry sources only (codes=), never a code. Review probes end to end:
+# ABU DHABI never overrules a printed AUH, code-from-city, a long fare cut to 60, 12,000-character limit.
+# Round 6: TRIPS_OLLAMA_THINK=on sends think: true and uses only the response (the reasoning never
+# logged); TRIPS_OLLAMA_TIMEOUT_MS applied, out of range → 60000 with one warning per value; the debug
+# line names model, think and timeout; the marker returned is the line logged; emailTextFor/scrubMarkers.
+# No-thinking fallback: "does not support thinking" (any case) retried once with think: false and its
+# answer used; remembered per model (a second email goes straight to false, one warning); other 400s
+# and a failed retry not retried; no retry with think off; the error body never logged
+npx vitest run tests/utils/tripMailExtract.test.js      # expect: 190 passed
+# The redaction for the dev mail viewer (round 6): emails in every form, phones (+, leading 0,
+# brackets, layouts), cards, IBANs and URL queries masked; times, dates, flight numbers, prices,
+# postcodes, references, an 8-digit confirmation and masked cards kept; a long mixed email.
+# Review fixes: %40, &#64;, full-width @ (also in URL paths), "at ... dot" words, schemeless URLs,
+# 00-led and (212)-style numbers masked; a dotted Booking.com number, Luhn-failing e-tickets kept;
+# lower-case IBANs; 100k-character hostile runs and a 350k mixed text each under 1 s.
+# "sam.sample at example.com" (the @ as a word) masked; "meet at gate 5", "arrive at 10.30",
+# "at Booking.com", "stay at Hotel.com", "check in at T2." and a plain "sam at example.com" kept
+npx vitest run tests/utils/redactText.test.js           # expect: 129 passed
+# fetchMessage (round 6): one GET of /me/messages filtered by internetMessageId (quotes doubled),
+# the job's fields, Mail.Read; not found, Graph and token refusals as MailCheckError
+npx vitest run tests/utils/tripMailGraph.test.js        # expect: 5 passed
+# The dev-only viewer, scripts/trip-mail-view.js (round 6), with Graph, DB, extractor and model
+# injected: refused (exit 2) outside dev, before any read; prints redacted, with the cut line and the
+# text past it; --extract prints reasoning, raw reply, airport candidates, booking, flags and marker;
+# the real extractBooking end to end; nothing logged; no fs, logger or push import. Review fixes:
+# refused for DB_NAME=portfolio_prod or NODE_ENV=production (env or process) even with DEPLOY_ENV=dev;
+# any unexpected error prints only its name and code (never message or stack) and exits 1
+npx vitest run tests/scripts/trip-mail-view.test.js     # expect: 22 passed
+# Airport codes read from the email in code (PR #764): pairs (arrows, dashes, "to", "/", times beside
+# them), brackets, terminals, same-line labels; stoplist words only in brackets, passenger types and
+# currencies never; the first pair of a return or connection, legs_seen; no code from a bare word.
+# Review probes: upper-case cities after an arrow (ABU DHABI), SURNAME/GIVEN names, "to"/"from" in
+# prose, To: JOE BLOGGS, clock and currency words, Kos (KGS); 200,000-character inputs under 0.4 s.
+# Round 5: a clock word after a time ("18:40 IST", "6:00 pm EST") is never a code; Istanbul (IST) is
+npx vitest run tests/utils/tripMailAirports.test.js     # expect: 102 passed
+# Human-style dates: each style, 2- and 4-digit years, 12 am/pm, day-first numeric dates, the year
+# from the received date across a year end (this year or next only; 29 Feb), never moved: a weekday
+# mismatch, an inferred date 330+ days out or a printed date before receipt sets dateCheck; nonsense refused
+npx vitest run tests/utils/tripMailDates.test.js        # expect: 38 passed
+# Titles from the fields for each type, their fallbacks, the room type never a stay's title, a booking
+# site (OTA_PROVIDERS) never a title or part of one, provider prefixes stripped from activity names
+npx vitest run tests/utils/tripMailTitle.test.js        # expect: 47 passed
+# The Outlook link allow-list: the four hosts kept; http, other hosts, look-alikes, user, port, too long dropped
+npx vitest run tests/utils/tripMailLink.test.js         # expect: 17 passed
+# The model smoke check's pass/miss logic, lines and exit codes, with an injected extractor (no model);
+# round 6: the per-email limit is the model timeout + 30 s (90 s by default) and the first line says it;
+# a model that can't think still passes, with a "model can't think, retried without" note
+npx vitest run tests/scripts/trip-model-smoke.test.js   # expect: 15 passed
+# Round 7 (deterministic reading): the Aurigny template (one-way, return counted 2 with every leg
+# handed back, terminal letter after the origin only, next-day arrival, Paris CDG, 2-digit years,
+# impossible dates, an unknown name or missing time line or one bad leg falling back to the model with
+# template=aurigny-miss); the Booking.com stay template (windows first/last, 12-hour times, no window
+# → assumed, the printed [+HH] offset flagged zone-offset, the model filling the rest and never
+# overriding, a failed model kept, Booking.com named only when the email does); the tour fallback
+# (three date-range styles, Destination city/country/none); flight numbers from the email (missing,
+# digits only, SMART to the fare), fare clean-up, the provider from the forwarded From line, references
+# from the email (also on method=none drafts); short airport names (code-from-city, codes=name);
+# alpha-3 countries, Guernsey as a city, Luang Prabang; the model asked once; logs carry markers only
+npx vitest run tests/utils/tripMailExtractRound7.test.js   # expect: 70 passed
+# The in-code field readers: forwarded sender (From line, Proton's "wrote:"), references (never a PIN,
+# receipt or card), airline names to codes, flight-number shape, printed flight numbers, fare clean-up;
+# hostile 20,000-repeat inputs under 0.5 s. Batch review: header words (BOOKING INFORMATION,
+# RESERVATION POLICY…) and phones never references; postcodes (LS19 7TU, BA1 1AA), times and
+# prices never flight numbers; an unknown airline's code two letters, spaced only after its name;
+# the innermost forwarded From; senderAsProvider (brands yes, a person's two-word name no)
+npx vitest run tests/utils/tripMailFields.test.js         # expect: 134 passed
+# The layout readers' edge cases: an Aurigny leg without a fare line, the same place twice, hour 24;
+# a part-hour printed offset; six tour date-range styles (also across a year end); hostile input fast.
+# Batch review: a leg-like line that isn't a leg, or a header without route and times, is a miss
+# (never skipped); a leg over 6 hours (swapped times) is a miss; a labelled Dates/Travel dates/
+# Departure line wins over a range elsewhere; 28 Dec - 3 Jan 2028 starts in 2027
+npx vitest run tests/utils/tripMailTemplates.test.js      # expect: 27 passed
+# Codes in columns ('LHR AUH' alone on a line; time line then code line, twice, per block), a bracket
+# straight after a word, and round 7's currencies (LAK, KHR, MMK…) never codes. Batch review: a
+# codes line pairs only beside a times or codes line (HOT TUB, SPA BAR banners don't), ranked
+# below an arrow or bracket pair
+npx vitest run tests/utils/tripMailAirportsRound7.test.js # expect: 28 passed
+# ISO alpha-3 countries (upper case only), Guernsey/Jersey/Isle of Man as cities, Luang Prabang's
+# spellings, short airport names (Heathrow, Changi…) and the ones an email prints (only followed by
+# Airport or a code bracket, never in prose); the islands given with GB
+npx vitest run tests/utils/airportsRound7.test.js         # expect: 51 passed
+# The airport table: AUH/DXB Asia/Dubai, LHR, JFK, NRT, SIN; bad codes null; every entry's zone valid;
+# a missing or broken file gives an empty table with one warning; airport names and cities to codes
+# (exact names only, never a guess between a city's airports)
+npx vitest run tests/utils/airports.test.js             # expect: 166 passed
+```
+
+`tests/routes/push.test.js`, `tests/db/push.db.test.js` cover the nine trip settings (defaults on prod and dev, ranges, refusals); `tests/utils/reminders.test.js`, `remindersJob.test.js` and `tests/db/reminders.db.test.js` cover the morning summary and task reminders following the current zone, and the summary carrying the trip lines (a trip failure never costs the task summary); `tests/db/schema.db.test.js` covers migrations 011, 013, 014 and 015, and `tests/db/trips.db.test.js` migration 013 on a database at 012 (the unique dropped by name, the index, `requeued` allowed, then `schema.sql` re-applied) and migration 014 on a database at 013 (`review_flags` added, rows kept, `schema.sql` re-applied). `tests/middleware/validate.test.js` covers `ReviewFlagsSchema` (known fields and reasons only, 64-character fields, at most 40, deduplicated), `flagFitsType` and `clear_flags` (one to 40 names). Admin E2E I20 (below) drives the Trips pages and the trip settings in a browser, and the admin CSP E2E's Interaction 4 checks the Trips pages and the trip map's tiles. For the mail check (part B), `tests/utils/dataRetention.test.js` and `tests/db/dataRetention.db.test.js` cover the 90-day `trip_mail_log` clean-up, `tests/utils/jobStatus.test.js` the Stats **Trips mail** row (ok, failed, token-refused, stale after 20 minutes, off when not configured), the `tripMailSender` and `tripMailExtract` tests the sender check and the reading of an email, and admin E2E **I20 (b)** saves a flight's airport codes upper-case with no lookup of their own and its **Fare** in `details.fare`, **I20 (j)** accepts an emailed draft on dev, **I20 (k)** opens an unfiled one with **Check**, sees its review flag and clears it with **Looks right** (Cancel then shows no badge on the drafts list), and saves a fix, and **I20 (l)** uses **Forwarded emails**: the (j) row's **Open email ↗** (its Outlook link, new tab, `noopener noreferrer`), the (k) row with a non-Outlook link listed with none, Read again and Check now.
+
+**Trips model smoke check (#731).** `backend/scripts/tests/trip-model-smoke.js` asks the real local model (`TRIPS_OLLAMA_MODEL`, else `OLLAMA_MODEL`) to read two made-up emails through the real `extractBooking`: a flight with printed airport codes, terminal and seat (type, reference, start date, both codes), and a hotel with dates only (type, reference, the assumed 15:00 check-in and 11:00 check-out and their two `time-assumed` flags). The model timeout (`TRIPS_OLLAMA_TIMEOUT_MS`) + 30 s an email, 90 s by default; its first line says the model, think and that limit. It prints one line per email with field names only (`[trip-model-smoke] flight ok ms=9357`, `hotel miss ms=7143 missing=end_local,flags`) and `status=ok|miss|unavailable`; exit 0 all pass, 1 a miss, 2 Ollama unreachable or the model not pulled. It is the only test that proves the model still reads email: the Vitest suites and the admin E2E use canned model replies. Dev deploys run it after their tests, warning only (`[deploy:trip-model-smoke]`; RUNBOOK §16 says what a warning means). By hand, inside the backend container on the server:
+
+```bash
+# Expect two "ok" lines and status=ok passed=2 total=2 (about 20 s on granite4.2:3b, 50 s on llama3.1:8b)
+docker compose exec backend node scripts/tests/trip-model-smoke.js
+```
+
+`scripts/tests/Test-PR764.ps1` (#731 part B) checks the mail check from Windows with `curl.exe`, read-only: `/api/stats/jobs` is 401 without a login; with `-Token`, the **Trips mail** row is present with a known state (`ok`, `fail`, `unknown` or `off`) and, once it has run, a last run under 20 minutes old (or Off with `mail-not-configured`), `/api/trips` is still `no-store` with its `drafts` list, every booking read (the drafts, else the first trip's bookings) carries `review_flags` as a list (counted; `[SKIP]` with no bookings), and `GET /api/push/settings` has `tripMail` as a boolean. For Forwarded emails (#763 pulled into #764): `POST /api/trips/mail/check-now` and `GET /api/trips/mail/log` are 401 without a login, and with `-Token` the log is 200, `no-store`, with a `log` list (counted by outcome). Check now and Read again run the real check, so they are tried on the Trips page, not by the script. It prints counts and states only, never titles or senders. Expect `Passed: 3  Failed: 0` without `-Token`, `Passed: 11  Failed: 0` with it (10 when there are no bookings to read).
+
+`scripts/tests/Test-PR756.ps1` (#731 part A) checks the deployed site from Windows with `curl.exe`, read-only: GETs plus one unauthenticated POST that must be 401; no data is changed (nothing is created, changed or pushed): `/api/trips` (list, one trip, a write) is 401 without a login, and `/admin/trips.html` and `/admin/trip.html` are 200 with the CSP header; with `-Token`, `GET /api/trips` is 200 with `Cache-Control: no-store` and `trips` and `drafts` lists, a bad id is 400, and `GET /api/push/settings` has the five trip switches as booleans and the four lead times in range. It prints counts only, never trip names. Expect `Passed: 7  Failed: 0` without `-Token`, `Passed: 20  Failed: 0` with it.
 
 ### Workspace tests (#548, #550, #551, #552)
 
@@ -358,10 +540,13 @@ The main backend tests fake the database, so they can't check ordering, dates or
 ```bash
 # Tables and API on a throwaway PostgreSQL. Needs its server programs, and `npm ci` in backend/.
 # Never uses a real site database.
-bash scripts/tests/test-workspace-db.sh            # expect: 14 test files passed, 0 failed
+bash scripts/tests/test-workspace-db.sh            # expect: 23 test files passed, 0 failed (every file in backend/tests/db, trips included)
 
 # Text and grouping used by the Workspace pages. Needs Node 22 or later.
 node --test scripts/tests/test-workspace-format.mjs   # expect: pass 14, fail 0
+
+# Trip pages' text and timeline grouping (#731). Needs Node 22 or later.
+node --test scripts/tests/test-trips-format.mjs       # expect: pass 13, fail 0
 
 # Markdown rendering in Chromium (#707): needs `npx playwright install chromium` in
 # backend/ and the repo served at NGINX_URL (the workflow uses python3 -m http.server).
@@ -380,7 +565,7 @@ The database suite covers tasks, tags, notes (search, tag filter, pinned-first o
 
 Put new database tests in `backend/tests/db/*.db.test.js`. The admin browser tests also take one task, one note, one snippet, one bookmark and one routine from adding to deleting on every deploy (flows I8 to I12 in `test-admin-e2e.js`).
 
-**Dev sample data (#616).** `tests/db/devSeed.db.test.js` runs on the same throwaway PostgreSQL: migration `006` applies twice and marks no existing row; adding adds every sample flagged `is_sample` and passes its read-back, and adding again adds nothing; a title already there is skipped; only tags the seeding creates are flagged; add and remove refuse to run alongside each other (advisory lock); removing deletes only sample rows while one of your own items of each type with a sample's title stays, with a sample tag you still use; the older-copies step lists unflagged items with sample titles and deletes only confirmed ids that still match; the normal create and update APIs can't set or clear `is_sample`; and the `/dev/seed` routes add, count, remove and write `seed.add` / `seed.remove` on real data, and are 404 off dev. `tests/routes/dev-seed.test.js` covers the routes with the database faked: 404 for every route on prod, another env or none (even logged in, and checked per request), 401 without a login, validation of the older-copies confirm (400, nothing removed), 409 when another add/remove runs, the audit rows and the `[dev-seed]` log lines. `tests/scripts/seed-data.test.js` checks every sample passes the API's create schema and titles are unique. The admin E2E I5e checks the Sample data section is hidden on prod (and `/api/dev/seed` is 404 there) and shown on dev, then, with every change answered by the test so nothing is added or removed, that Add and Remove send the right requests and say what they did, that Remove's confirm gives the counts, and that older copies are listed as text and only the listed ids are sent.
+**Dev sample data (#616).** `tests/db/devSeed.db.test.js` runs on the same throwaway PostgreSQL: migrations `006` and `012` (trips) apply twice and mark no existing row; adding adds every sample flagged `is_sample` and passes its read-back, and adding again adds nothing; a title already there is skipped; only tags the seeding creates are flagged; add and remove refuse to run alongside each other (advisory lock); removing deletes only sample rows while one of your own items of each type with a sample's title stays, with a sample tag you still use; the older-copies step lists unflagged items with sample titles and deletes only confirmed ids that still match; the normal create and update APIs can't set or clear `is_sample`; sample trips (#731, migration `012`) are added once with all their bookings (confirmed, manual, but for one emailed draft with review flags, read back through `/api/trips`), skipped by name, fail the check when doubled, are removed with their bookings while your own trip of the same name and its booking stay, and an unflagged trip with a sample name is an older copy; and the `/dev/seed` routes add, count, remove and write `seed.add` / `seed.remove` on real data, and are 404 off dev. `tests/routes/dev-seed.test.js` covers the routes with the database faked: 404 for every route on prod, another env or none (even logged in, and checked per request), 401 without a login, validation of the older-copies confirm (400, nothing removed), 409 when another add/remove runs, the audit rows and the `[dev-seed]` log lines. `tests/scripts/seed-data.test.js` checks every sample passes the API's create schema and titles are unique; for the trips (#731) also that every booking passes `CreateBookingSchema` with nothing stripped from its details, falls inside its trip's dates, that the future trip has several zones, placed bookings and a flight with number, seat and check-in, that exactly one booking is a sample draft whose flags pass `ReviewFlagsSchema`, and the dev safety rule: no trip covers today or tomorrow, and every booking start and check-in is past or over 30 days ahead (beyond every lead time and the upcoming window). The admin E2E I5e checks the Sample data section is hidden on prod (and `/api/dev/seed` is 404 there) and shown on dev, then, with every change answered by the test so nothing is added or removed, that Add and Remove send the right requests and say what they did, that Remove's confirm gives the counts, and that older copies are listed as text and only the listed ids are sent.
 
 **Audit rows (#683).** `tests/db/audit.db.test.js` checks on real PostgreSQL that a token whose user id isn't a UUID (the old admin browser test token, `{ userId: 'e2e-test' }`) still writes its row, with `user_id` NULL and the id as `detail.actor`; that `{ sub: 'admin-e2e' }` rows carry that actor and `GET /audit` returns it; and that a real user's UUID is stored and joins to the username. `tests/utils/audit.test.js` (Vitest) covers the same cases with the database faked, plus the one debug line and no warning for a non-UUID id.
 
@@ -406,12 +591,12 @@ Put new database tests in `backend/tests/db/*.db.test.js`. The admin browser tes
 
 **Travel CSV import (#635).** `tests/routes/travel-csv.test.js` covers `parseCSV`: a line break, CRLF and escaped quotes (`""`) inside a quoted field, a lone CR, empty fields, with and without a trailing newline, blank lines, a UTF-8 BOM, and the line of an unclosed quote. `tests/routes/travel.test.js` imports a multi-line note as one memory and rejects a file with an unclosed quote (400, nothing imported).
 
-To try the pages with realistic data, seed the dev server, or deploy with `-Seed $true` to seed once the deploy's checks pass, or use **Sample data** on the dev Deploy page. It adds 14 tasks dated from today, so every group on the Tasks page has something and the dashboard shows six under "Due now". It also adds six Markdown notes (headings, lists, a task list, links, code and tables, so the preview has something to show), two of them pinned, tagged `server`, `home`, `site` and `reference`. Then it reads them back and fails if any task is missing, doubled or in the wrong group, or any note is missing, doubled, or added with the wrong tags or pinned state. Running it again skips anything already there, posts, travel memories and notes included; remove the sample data on the Deploy page and add it again to get fresh dates.
+To try the pages with realistic data, seed the dev server, or deploy with `-Seed $true` to seed once the deploy's checks pass, or use **Sample data** on the dev Deploy page. It adds 14 tasks dated from today, so every group on the Tasks page has something and the dashboard shows six under "Due now". It also adds six Markdown notes (headings, lists, a task list, links, code and tables, so the preview has something to show), two of them pinned, tagged `server`, `home`, `site` and `reference`. Then it reads them back and fails if any task is missing, doubled or in the wrong group, or any note is missing, doubled, or added with the wrong tags or pinned state. It also adds two trips with their bookings (#731), one past and one 45 days ahead, so the Trips page has both lists, a timeline with zone labels and a map, without any trip push firing; the future trip also holds one emailed draft with three review flags, so the flagged fields (outline, reason, Looks right) can be checked. Running it again skips anything already there, posts, travel memories, notes and trips included; remove the sample data on the Deploy page and add it again to get fresh dates.
 
 ```powershell
-# From Windows. Seeds sample posts, travel memories, tasks and notes.
+# From Windows. Seeds sample posts, travel memories, Workspace items and trips.
 .\scripts\dev\Seed-DevData.ps1 -Branch <branch deployed to dev>
-# expect: [dev-seed] add — added=46 skipped=0 removed=0 failed=0 check=ok (added=0 skipped=46 on a re-run)
+# expect: [dev-seed] add — added=64 skipped=0 removed=0 failed=0 check=ok (added=0 skipped=64 on a re-run)
 #         [seed:workspace] check=ok wrong=0 due_now=6 (more if you have tasks of your own)
 ```
 
@@ -569,8 +754,13 @@ Loads `/admin/` as an authenticated session (admin JWT minted from `JWT_SECRET` 
 | 1 | Admin page load — all static resources | self (+ Google Fonts) |
 | 2 | Nominatim forward geocode (location search button) | `nominatim.openstreetmap.org` |
 | 3 | Nominatim reverse geocode (lat/lng → location name) | `nominatim.openstreetmap.org` |
+| 4 | Trips list and one trip with its map (#731) | `*.tile.openstreetmap.org` (map tiles) |
 
 Any `securitypolicyviolation` event during these interactions fails the check. This is the Nominatim `connect-src` path that was the root cause of the original #330 breakage.
+
+Interaction 4 creates a throwaway trip named **E2E trip CSP**, dated 2099, with one placed booking, through the real API, and deletes it in `finally`. Like the Workspace E2E items, this happens on **every deploy, prod included**; if a run dies before `finally`, the next admin CRUD E2E run's clean-up removes it (it deletes every trip named `E2E trip …`). Being in 2099, it can never cause a reminder.
+
+**Known gap (#758):** Interaction 2 waits for `#travel-location` on `/admin/`, which only exists on `admin/travel.html`, so it always skips with a warning. A healthy deploy reports `interactions=3` (1, 3 and 4) until #758 is fixed.
 
 Machine-parseable summary:
 
@@ -606,6 +796,7 @@ Runs a full authenticated Puppeteer session against the admin panel and exercise
 | I15 | Push notifications (#549) | On its own page and request interception. Logged out, `/admin/settings.html` goes to `/login/?next=%2Fadmin%2Fsettings.html` → the magic link still works: `#token=` and the legacy `?token=` are POSTed in the body (the verify is answered here, never sent) and cleared from the address bar → logged in, `/login/?next=/admin/settings.html` lands on Settings; `?next=//evil.example`, `https://evil.example/`, `%2F%5Cevil.example` and `javascript:alert(1)` land on `/admin/` → the dashboard registers no subscription → Settings shows the push status in **This device** and the **Notifications** card → `GET /api/push/public-key` answers `no-store` → with VAPID keys set, a stub device on `push.invalid` is subscribed through the real API, listed by its hash (neither endpoint nor key in the page) and removed through the UI; without keys these two record "push not configured" → **Send test** is always answered here ("Sent to 1 device, 1 failed"; a hostile label stays text) → the **Login alerts** switch shows the saved value and a change sends exactly `{ loginAlerts }` (answered here), then the real value is put back → Activity shows a blocked request's `submitted <full address>` as text, never markup → no console errors. Clean-up deletes the stub device |
 | I17 | Header home link (#714) | On `/admin/posts.html` and `/admin/workspace/notes.html`: "A|K" and "Andy | Keys" link to `/`, only "A|K" is in the tab order (the name's copy has `tabindex="-1"` and `aria-hidden`) → the menu button's `A|K` is not inside a link → the first Tab reaches the logo with a visible `:focus-visible` ring and a pointer cursor → Enter on it goes to the public homepage |
 | I18 | Reminders and notification switches (#549 part 3) | On its own page and request interception, logged in. A task due in 2099 saved with a **Reminder time** shows "Reminder 09:15" on its row and the API has `09:15`; clearing the time in the edit form saves `null` → a routine saved with a reminder time shows "Reminder 07:00" → Settings → Notifications shows every control with its saved value → flipping Task reminders sends exactly `{ taskReminders }` (answered here) → a switch is locked while its save is in flight, so a quick second flip can't be lost → a refused save puts the switch back with the reason → typing the summary time part by part, as desktop Chrome/Edge do (`change` at 01:00, 12:00, 12:45 while focused), saves nothing and keeps the box focused and enabled; leaving the box sends one `{ summaryTime: "12:45" }` (answered here) → on dev only, **Deploy results** is saved for real, survives a reload, and is put back in `finally`; on prod its save is answered here and no settings request from the page reaches the server → no console errors. Clean-up deletes its task and routine, so no reminder can fire |
+| I20 | Trips (#731) | On its own page, logged in; map tiles and Nominatim are answered by the test (never sent to OpenStreetMap). The trip is dated 2099, so no reminder can fire. (a) **New trip** on `/admin/trips.html` makes "E2E trip I20" and opens its own page with its dates → (b) a flight Heathrow 22:00 (Europe/London) → JFK 01:10 (America/New_York), places picked through the (answered) Nominatim search, is saved in both zones with both map points and its **Fare** ("Economy Smart") in `details.fare`, and a stay at a London hotel → (c) the timeline puts the stay first and the flight under its own day heading, showing 22:00 and arriving 01:10 with a zone label; each placed address has a `geo:` link and OpenStreetMap directions, never Google → (d) editing the seat sends only `details` → (e) a booking whose title is markup shows as text and its script never runs → (f) the map has one marker per placed booking → (g) the delete question names the trip and its 3 bookings, and the trip is gone from the Trips page (`GET` answers 404) → (h) Settings → Notifications shows the **Trips** group with every saved trip setting (lead times in hours or days); setting the flight lead to 2 hours (4 if already 2) sends exactly `{ tripFlightLeadMin: 120 }` (or 240). On dev the save is real and the old value is put back in `finally`; on prod it is answered here → (i) no console errors. `finally` and the suite's clean-up delete every trip named `E2E trip …` → **(j) mail check (part B), dev only**: on any `DEPLOY_ENV` but `dev` it prints `⏭ skipped` with the reason (not a failure). On dev it makes "E2E trip I20 mail" (2099-04-13 to 15), then runs **one** mail check in its own process against the site database with the test mail source (no mailbox): a schema.org event booking with a unique Message-ID, from a test sender allowed only in the `env` passed to the check, with an Outlook-style `mx.microsoft.com` result (`dmarc=pass`), and a no-op push. The booking must be filed as an email draft on that trip, show under **To check**, and after **Check and accept** → **Save and accept** be confirmed on the timeline; no console errors. `finally` deletes the trip (and the booking with it) through the API and its own `trip_mail_log` row by id → **(k) an unfiled draft, dev only**: the same check also files a second booking dated 2097 (no trip covers it, with an address), which must be an unfiled draft. It has no markup, so the model path reads it, with the model's reply fixed by the test (no city or zone, so its start zone is the fallback): the API shows `review_flags` `[{ start_tz, zone-fallback }]` on it and `[]` on (j)'s markup draft, and the drafts list shows "⚠ 1 to check". On `/admin/trips.html` its **Check** opens the booking form showing its title, 10:00 Europe/London start and address with "Not on the map", **Save changes** and the hint "Add it to a trip to accept it." (no accept), "1 thing to check" (a `role=status` summary) and the zone outlined with "Time zone not found: check the times" (linked by `aria-describedby`); **Looks right** sends only `{ clear_flags: ["start_tz"] }`, the outline and summary go and the API has no flags left; a new title saved there shows in **To check** and the API still has it as a draft with no trip; no request reaches the Nominatim host while it is open or saved. `finally` deletes the draft through the API and its `trip_mail_log` row by id → **(l) Forwarded emails, dev only**: on `/admin/trips.html` the **Forwarded emails** section, opened, lists (j)'s row with its booking linked to the trip, **Imported** and **Read again**; Read again asks "Read this email again? A new draft is added; the existing one stays.", and the row shows **Queued** (the server's real check can't find the test message in the mailbox, so it stays queued; the row is `requeued` with no booking, and the accepted booking is still on the trip); **Check now** answers with a result line (`ok` or `not-configured` on dev, or 409 "A check is already running" if the 5-minute run is going). Check now uses 1 of the server's 6-a-minute run limit, Read again 1 of its own 60-a-minute limit. The (j) row is deleted by id in `finally` as before |
 
 Test records are prefixed `[E2E]` (tags included) and cleaned up through the API at the start and end of each run. Cleanup is also attempted on failure to avoid data pollution.
 

@@ -1,0 +1,18 @@
+{
+  "_note": "Headers of a real forward (Proton -> registrar forwarding alias -> Outlook), in Graph's internetMessageHeaders order (Outlook's own header first). Names, addresses, hosts, IPs and ids replaced with placeholders; the pm.me domain is kept because DKIM/DMARC alignment depends on it.",
+  "from": "Owner <owner@pm.me>",
+  "headers": [
+    { "name": "Received", "value": "from MBX1.EXAMPLE.PROD.OUTLOOK.COM (::1) by MBX2.EXAMPLE.PROD.OUTLOOK.COM with HTTPS; Sun, 27 Dec 2026 19:05:00 +0000" },
+    { "name": "Authentication-Results", "value": "mx.microsoft.com 1; spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=eforward.registrar-servers.com; dkim=pass (signature was verified) header.d=pm.me;dmarc=pass action=none header.from=pm.me;compauth=pass reason=100" },
+    { "name": "Received-SPF", "value": "Pass (protection.outlook.com: domain of eforward.registrar-servers.com designates 192.0.2.10 as permitted sender) receiver=protection.outlook.com; client-ip=192.0.2.10; helo=eforward.registrar-servers.com; pr=C" },
+    { "name": "Authentication-Results-Original", "value": "relay.example.net; dkim=pass header.d=pm.me header.s=protonmail3 header.b=AAAAAAAA; spf=pass (relay.example.net: domain of owner@pm.me designates 192.0.2.20 as permitted sender) smtp.mailfrom=owner@pm.me; dmarc=pass (policy=quarantine) header.from=pm.me" },
+    { "name": "X-Original-To", "value": "<trips@example.com>" },
+    { "name": "DKIM-Signature", "value": "v=1; a=rsa-sha256; c=relaxed/relaxed; d=pm.me; s=protonmail3; (signature elided)" },
+    { "name": "Date", "value": "Sun, 27 Dec 2026 19:04:46 +0000" },
+    { "name": "To", "value": "trips@example.com" },
+    { "name": "From", "value": "Owner <owner@pm.me>" },
+    { "name": "Subject", "value": "Fw: test" },
+    { "name": "Return-Path", "value": "SRS0=AAAA=KO=pm.me=owner@eforward.registrar-servers.com" },
+    { "name": "X-MS-Exchange-Organization-SCL", "value": "5" }
+  ]
+}

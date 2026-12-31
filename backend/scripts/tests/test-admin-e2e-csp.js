@@ -20,6 +20,8 @@
  *      (connect-src https://nominatim.openstreetmap.org)
  *   3. Nominatim reverse geocode — populate lat/lng and fire the reverseGeocode
  *      helper by programmatically dispatching the change event that triggers it
+ *   4. Trips pages (#731) — the list, and a throwaway trip with a placed
+ *      booking so its map loads OpenStreetMap tiles (img-src)
  *
  * Runs inside the backend container post-deploy (Chromium ships in the image).
  * Uses NGINX_URL (docker-internal, e.g. https://nginx:3001) so Puppeteer can
@@ -33,8 +35,8 @@
  *   npm run test:admin-e2e-csp -- https://nginx:3001
  *
  * Output (machine-parseable):
- *   [admin-e2e-csp] status=OK interactions=3 violations=0
- *   [admin-e2e-csp] status=FAIL interactions=3 violations=1
+ *   [admin-e2e-csp] status=OK interactions=4 violations=0
+ *   [admin-e2e-csp] status=FAIL interactions=4 violations=1
  */
 
 import puppeteer from 'puppeteer';
@@ -223,6 +225,58 @@ try {
     violations.push(...reverseViolations);
   } catch (err) {
     console.warn(`  ⚠️  Reverse geocode interaction skipped: ${err.message}`);
+  }
+
+  // ── Interaction 4: Trips pages, with the trip map's tiles (#731) ───────────
+  // A throwaway trip with one placed booking, so trip.html draws its Leaflet
+  // map and loads OpenStreetMap tiles (img-src). Named "E2E trip CSP", which
+  // test-admin-e2e.js's clean-up also removes if this run dies before `finally`.
+  console.log('\n📍 Interaction 4 — Trips list and a trip with its map');
+  let cspTripId = null;
+  const tripsApi = (method, path, body) => page.evaluate(async ({ method, path, body, token }) => {
+    const res = await fetch(`/api/trips${path}`, {
+      method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    let json = null;
+    try { json = await res.json(); } catch {}
+    return { status: res.status, json };
+  }, { method, path, body, token: testToken });
+  try {
+    await page.evaluate(() => { window.__cspViolations = []; });
+    const trip = await tripsApi('POST', '', { name: 'E2E trip CSP', start_date: '2099-06-01', end_date: '2099-06-02' });
+    if (trip.status !== 201) throw new Error(`creating the trip answered HTTP ${trip.status}`);
+    cspTripId = trip.json.id;
+    const booking = await tripsApi('POST', `/${cspTripId}/bookings`, {
+      type: 'stay', title: 'CSP check', start_local: '2099-06-01T15:00', start_tz: 'Europe/London',
+      start_place: { name: 'London', lat: 51.5074, lng: -0.1278 },
+    });
+    if (booking.status !== 201) throw new Error(`adding the booking answered HTTP ${booking.status}`);
+    const seen = [];
+    for (const path of ['/admin/trips.html', `/admin/trip.html?id=${cspTripId}`]) {
+      await page.goto(`${baseUrl}${path}`, { waitUntil: 'networkidle0', timeout: 30000 });
+      await new Promise(r => setTimeout(r, 500));
+      seen.push(...await page.evaluate(() => window.__cspViolations || []));
+    }
+    const mapShown = await page.evaluate(() => document.querySelectorAll('#trip-map .leaflet-tile').length > 0);
+    interactionsRun++;
+    const tripViolations = seen.filter(v => !isKnownNoise(v));
+    if (!mapShown) console.warn('  ⚠️  The trip map drew no tiles, so tiles were not checked');
+    if (tripViolations.length === 0) {
+      console.log('  ✅ No CSP violations on the Trips pages');
+    } else {
+      console.log(`  ❌ ${tripViolations.length} violation(s) on the Trips pages`);
+      tripViolations.forEach(v => {
+        console.log(`     blocked: ${v.blockedURI}`);
+        console.log(`     directive: ${v.violatedDirective}`);
+        if (v.sourceFile) console.log(`     source: ${v.sourceFile}:${v.lineNumber}`);
+      });
+    }
+    violations.push(...tripViolations);
+  } catch (err) {
+    console.warn(`  ⚠️  Trips interaction skipped: ${err.message}`);
+  } finally {
+    if (cspTripId) await tripsApi('DELETE', `/${cspTripId}`).catch(() => {});
   }
 
 } catch (err) {

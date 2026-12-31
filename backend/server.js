@@ -11,6 +11,7 @@ import { registerMediaWorker } from './workers/mediaProcessor.js';
 import { ensureUploadDirs }    from './utils/paths.js';
 import { startScheduler, startRoutinesJob, startRemindersJob } from './scheduler.js';
 import { startRetentionJob } from './utils/dataRetention.js';
+import { startTripMailJob } from './utils/tripMailJob.js';
 
 // Fail fast if any required env var is missing/empty — catches vars defined in
 // .env but not bridged into the container's compose `environment` block (#357).
@@ -57,6 +58,10 @@ startRoutinesJob();
 // Push reminders, the morning summary and held events (#549 part 3): one tick a
 // minute; each send happens at most once. Never crashes startup.
 startRemindersJob();
+
+// The Trips mail check (#731): every 5 minutes, forwarded booking emails in the
+// Outlook Trips folder become draft bookings. Never crashes startup.
+startTripMailJob();
 
 // Register the hourly clean-up that keeps visitors' data to the /privacy/
 // limits (#717): audit_log 90 days, rate_limits rows, client_errors 30 days.

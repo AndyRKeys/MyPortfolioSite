@@ -2,12 +2,11 @@ import exifr from '/resources/vendor/exifr@7.1.3/full.esm.js';
 import { authFetch, authFetchMultipart, todayIso } from './auth.js';
 import { escapeHtml } from '../utils/html.js';
 import { createMessenger } from '../utils/messenger.js';
+// Nominatim base URL — shared by reverse-geocode (reverseGeocodeToLocation),
+// forward-geocode (geocodeLocation) and the trip pages, so they can't drift
+import { NOMINATIM_URL } from '../config.js';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
-
-// Nominatim base URL — shared by reverse-geocode (reverseGeocodeToLocation)
-// and forward-geocode (geocodeLocation) to avoid drift between the two calls.
-const NOMINATIM_URL = 'https://nominatim.openstreetmap.org';
 
 // Duration (ms) to flash a success outline on the location input after
 // Geocode normalises the field value.

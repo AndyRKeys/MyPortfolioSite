@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, createECDH } from 'node:crypto';
-import { urlBase64ToUint8Array, sameKey, endpointHash, decideResync } from '../../resources/js/utils/push.js';
+import { urlBase64ToUint8Array, sameKey, endpointHash, decideResync, toStoredUnit, fromStoredUnit } from '../../resources/js/utils/push.js';
 
 const base = { hasSubscription: true, keyMatches: true, currentHash: 'aaaa', storedHash: 'aaaa', listedHashes: ['aaaa'] };
 
@@ -15,6 +15,31 @@ test('decideResync, one row each', () => {
   assert.equal(decideResync({ ...base, listedHashes: ['bbbb'], storedHash: 'old1' }), 'register', 'the browser rotated it');
   assert.equal(decideResync({ ...base, listedHashes: [], storedHash: null }), 'register', 'first visit after an older build');
   assert.equal(decideResync({ ...base, listedHashes: ['bbbb'] }), 'removed-elsewhere', 'removed on purpose: never re-added');
+});
+
+// #731: Settings shows trip lead times in hours or days but saves the stored unit
+test('toStoredUnit: the box value times the scale, whole and in range, else null', () => {
+  assert.equal(toStoredUnit('2', 60, [5, 10080]), 120);
+  assert.equal(toStoredUnit('1.5', 60, [5, 10080]), 90);
+  assert.equal(toStoredUnit('168', 60, [5, 10080]), 10080);
+  assert.equal(toStoredUnit('169', 60, [5, 10080]), null, 'over the top');
+  assert.equal(toStoredUnit('0', 60, [5, 10080]), null, 'under the bottom');
+  assert.equal(toStoredUnit('5', 1, [5, 10080]), 5);
+  assert.equal(toStoredUnit('7', 1, [1, 30]), 7);
+  assert.equal(toStoredUnit('2.5', 1, [1, 30]), null, 'not whole in the stored unit');
+  assert.equal(toStoredUnit('1.01', 60, [5, 10080]), null, '60.6 minutes is not whole');
+  for (const junk of ['', ' ', 'abc', '1e9', '-3', 'Infinity', null, undefined]) {
+    assert.equal(toStoredUnit(junk, 60, [5, 10080]), null, JSON.stringify(junk));
+  }
+});
+
+test('fromStoredUnit: the stored number as the box shows it', () => {
+  assert.equal(fromStoredUnit(180, 60), '3');
+  assert.equal(fromStoredUnit(90, 60), '1.5');
+  assert.equal(fromStoredUnit(5, 60), '0.083', 'rounded to three places');
+  assert.equal(fromStoredUnit(3, 1), '3');
+  assert.equal(fromStoredUnit(undefined, 60), '');
+  assert.equal(fromStoredUnit(null, 1), '');
 });
 
 test('endpointHash is the server algorithm: SHA-256 hex, first 16', async () => {

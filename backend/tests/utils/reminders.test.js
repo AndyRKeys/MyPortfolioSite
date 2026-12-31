@@ -5,7 +5,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
-  ukClock, summaryDue, listTitles, buildReminderMessage, buildSummaryMessage, buildEventMessage,
+  ukClock, localClock, summaryDue, listTitles, buildReminderMessage, buildSummaryMessage, buildEventMessage,
 } from '../../utils/reminders.js';
 
 const at = (iso) => new Date(iso);
@@ -47,6 +47,35 @@ describe('summaryDue', () => {
 
   it('a late summary time has its window cut at midnight', () => {
     expect(summaryDue('23:00', at('2027-01-04T23:59:00Z'))).toBe('due');
+  });
+});
+
+describe('localClock (#731: clock-time pushes follow the zone the owner is in)', () => {
+  it('23:30 UTC on 1 June is 08:30 on 2 June in Tokyo', () => {
+    expect(localClock(at('2027-06-01T23:30:00Z'), 'Asia/Tokyo')).toEqual({ date: '2027-06-02', time: '08:30' });
+  });
+
+  it('a zone behind UTC: 03:00 UTC on 2 June is 23:00 on 1 June in New York (EDT)', () => {
+    expect(localClock(at('2027-06-02T03:00:00Z'), 'America/New_York')).toEqual({ date: '2027-06-01', time: '23:00' });
+  });
+
+  it('ukClock is localClock in Europe/London', () => {
+    for (const iso of ['2027-07-01T23:30:00Z', '2027-03-28T01:00:00Z', '2027-10-31T01:30:00Z', '2027-01-04T00:00:00Z']) {
+      expect(ukClock(at(iso))).toEqual(localClock(at(iso), 'Europe/London'));
+    }
+  });
+});
+
+describe('summaryDue in a zone', () => {
+  it('a 07:30 summary is due at 22:30 UTC the evening before in Tokyo (UTC+9)', () => {
+    expect(summaryDue('07:30', at('2027-06-01T22:29:00Z'), 'Asia/Tokyo')).toBe('not-yet');
+    expect(summaryDue('07:30', at('2027-06-01T22:30:00Z'), 'Asia/Tokyo')).toBe('due');
+    expect(summaryDue('07:30', at('2027-06-02T02:30:00Z'), 'Asia/Tokyo')).toBe('too-late');
+  });
+
+  it('with no zone it is UK time, as before', () => {
+    expect(summaryDue('07:30', at('2027-06-01T22:30:00Z'))).toBe('too-late');
+    expect(summaryDue('07:30', at('2027-06-02T06:30:00Z'))).toBe('due');
   });
 });
 

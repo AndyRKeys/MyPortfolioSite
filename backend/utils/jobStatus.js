@@ -13,7 +13,8 @@
  * /deploy-queue, the certificate nginx is serving, the AI drafts settings and
  * last run in app_settings (#605), the Workspace routines job's last run in
  * app_settings (#552), the AI Lab daemon's status.json in /ai-lab-queue (#642),
- * and login security alerts: audit_log and the last alert send in app_settings (#684).
+ * login security alerts: audit_log and the last alert send in app_settings (#684),
+ * and the Trips mail check's last run in app_settings (#731).
  */
 import fsPromises from 'fs/promises';
 import path from 'path';
@@ -26,8 +27,9 @@ import { envRow } from './envStatus.js';
 import { readDraftSettings } from './aiDraftsSettings.js';
 import { readRoutinesJobStatus } from './routinesJob.js';
 import { readSecurityStatus, alertChannels } from './securityAlerts.js';
+import { readTripMailStatus } from './tripMailJob.js';
 import {
-  JOB_BACKUP_MAX_AGE_MS, JOB_DEV_CERT_MAX_AGE_MS, JOB_ROUTINES_MAX_AGE_MS, JOB_LOG_ROTATE_MAX_AGE_MS, JOB_CONTAINERS_MAX_AGE_MS,
+  JOB_BACKUP_MAX_AGE_MS, JOB_DEV_CERT_MAX_AGE_MS, JOB_ROUTINES_MAX_AGE_MS, JOB_LOG_ROTATE_MAX_AGE_MS, JOB_CONTAINERS_MAX_AGE_MS, JOB_TRIPS_MAIL_MAX_AGE_MS,
   JOB_CERT_WARN_DAYS, JOB_DAEMON_STALE_MS,
   JOB_CLOCK_SKEW_MS, JOB_CERT_PROBE_TIMEOUT_MS,
 } from './constants.js';
@@ -199,6 +201,31 @@ async function routinesRow({ routines, now }) {
   return jobRow('routines', label, 'ok', 'ok', run.at, details);
 }
 
+// ── Trips mail check (#731): every 5 minutes, its last run from app_settings
+// Off until the refresh token has Mail.Read (not configured); red when it
+// failed (token-refused: a token that worked was later refused) or hasn't run
+// for 20 minutes.
+
+async function tripsMailRow({ tripsMail, now }) {
+  const label = 'Trips mail';
+  let run;
+  try {
+    run = await tripsMail();
+  } catch (err) {
+    logger.warn({ err: err.message }, '[stats/jobs] could not read the trips mail check status');
+    return jobRow('trips-mail', label, 'unknown', 'settings-unreadable');
+  }
+  if (!run) return jobRow('trips-mail', label, 'unknown', 'no-result-recorded');
+  const c = run.counts && typeof run.counts === 'object' ? run.counts : {};
+  const details = Object.fromEntries(['checked', 'imported', 'rejected', 'unreadable', 'duplicate']
+    .map((k) => [k, Number.isInteger(c[k]) ? c[k] : null]));
+  if (run.result === 'not-configured') return jobRow('trips-mail', label, 'off', 'mail-not-configured', run.at, details);
+  if (run.result === 'failed') return jobRow('trips-mail', label, 'fail', run.reason === 'token-refused' ? 'token-refused' : 'failed', run.at, details);
+  const at = Date.parse(run.at);
+  if (!Number.isFinite(at) || now - at > JOB_TRIPS_MAIL_MAX_AGE_MS) return jobRow('trips-mail', label, 'fail', 'stale-mail', run.at, details);
+  return jobRow('trips-mail', label, 'ok', 'ok', run.at, details);
+}
+
 // ── Security: login alerts (#684)
 // Failed, blocked and rate-limited login attempts in the last 24 hours, the last
 // one, and whether alerts can be sent (push #549, webhook, email). Red only when alerts can't get through
@@ -341,9 +368,10 @@ export async function readJobStatuses({
   now = Date.now(), logsDir = DEFAULT_LOGS_DIR, queueDir = defaultQueueDir(), aiLabDir = aiLabQueueDir(),
   certProbe = probeServedCert, env = process.env, aiDrafts = () => readDraftSettings({ env }),
   routines = () => readRoutinesJobStatus({ env }), security = () => readSecurityStatus(),
+  tripsMail = () => readTripMailStatus(),
 } = {}) {
-  const ctx = { now, logsDir, queueDir, aiLabDir, certProbe, env, aiDrafts, routines, security };
-  const tasks = [backupRow(ctx), aiDraftsRow(ctx), routinesRow(ctx), tlsCertRow(ctx), daemonRow(ctx), containersRow(ctx), aiLabRow(ctx), logRotateRow(ctx), securityRow(ctx), envRow(env)];
+  const ctx = { now, logsDir, queueDir, aiLabDir, certProbe, env, aiDrafts, routines, security, tripsMail };
+  const tasks = [backupRow(ctx), aiDraftsRow(ctx), routinesRow(ctx), tripsMailRow(ctx), tlsCertRow(ctx), daemonRow(ctx), containersRow(ctx), aiLabRow(ctx), logRotateRow(ctx), securityRow(ctx), envRow(env)];
   if (env.DEPLOY_ENV === 'dev') tasks.push(devCertRow(ctx));
   const jobs = await Promise.all(tasks);
   for (const j of jobs) {

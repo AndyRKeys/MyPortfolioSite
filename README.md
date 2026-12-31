@@ -257,7 +257,7 @@ scripts/
 ├── dev/
 │   ├── dev-local.ps1           Windows wrapper for all local dev commands
 │   ├── dev-local.sh            Bash equivalent (Linux/Mac/WSL)
-│   └── seed-dev-data.sh        Seed sample posts, travel, tasks and notes via backend/scripts/seed-dev.js (Seed-DevData.ps1 on Windows; also the dev Deploy page, #616)
+│   └── seed-dev-data.sh        Seed sample posts, travel, Workspace items and trips via backend/scripts/seed-dev.js (Seed-DevData.ps1 on Windows; also the dev Deploy page, #616)
 ├── deploy/
 │   ├── deploy.sh               Unified deploy script — env-aware via --env dev|prod
 │   ├── deploy-lib.sh           Shared helpers; loads the deploy-lib-*.sh sub-libraries
@@ -302,6 +302,8 @@ scripts/
 │   ├── test-ai-lab-daemon.sh   AI Lab host daemon (CI)
 │   ├── test-workspace-db.sh    Workspace tables and API on real PostgreSQL (CI)
 │   ├── test-workspace-format.mjs  Workspace page text and grouping (CI)
+│   ├── test-trips-format.mjs   Trip page text, local times and timeline grouping (CI, #731)
+│   ├── test-push-client.mjs    Settings push helpers: resync, endpoint hash, lead time units (CI, #549, #731)
 │   ├── test-sw-rules.mjs       What the service worker may cache (CI, #549)
 │   ├── test-pwa-pages.mjs      Manifest and install tags on every page (CI, #549)
 │   ├── test-sw-tombstone.mjs   Tombstone worker for a rollback past #549 (CI)
@@ -327,9 +329,11 @@ With Docker, `.env` lives in the repo root: copy `.env.example` (local or prod) 
 | `WEBAUTHN_ORIGIN` | Full origin (e.g. `https://andykeys.me` or `http://localhost:3000`) |
 | `FRONTEND_URL` | CORS allowed origin |
 | `SITE_HOST` | Public hostname for this environment (e.g. `andykeys.me`) |
-| `OUTLOOK_CLIENT_ID` / `OUTLOOK_CLIENT_SECRET` / `OUTLOOK_REFRESH_TOKEN` / `OUTLOOK_EMAIL` | Email sending via Outlook (preferred) |
+| `OUTLOOK_CLIENT_ID` / `OUTLOOK_CLIENT_SECRET` / `OUTLOOK_REFRESH_TOKEN` / `OUTLOOK_EMAIL` | Email sending via Outlook (preferred); the refresh token also needs `Mail.Read` for the Trips mail check (#731, RUNBOOK §16) |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` | SMTP fallback, used only if `OUTLOOK_*` is unset |
 | `ADMIN_EMAIL` | Address magic links are sent to |
+| `TRIPS_ALLOWED_SENDERS` | Optional, comma-separated: other addresses (besides `ADMIN_EMAIL`) whose forwarded booking emails may become Trips drafts. Set on dev and prod (#731) |
+| `TRIPS_MAIL_FOLDER` | Optional: the Outlook folder inside Inbox the Trips mail check reads (default `Trips`) |
 
 ---
 

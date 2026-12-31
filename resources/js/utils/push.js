@@ -40,3 +40,25 @@ export function decideResync({ hasSubscription, keyMatches, currentHash, storedH
     if (storedHash !== currentHash) return 'register';
     return 'removed-elsewhere';
 }
+
+// ── Settings numbers shown in a bigger unit (#731)
+
+/**
+ * A number box's value, shown in units of `scale` stored units (60: hours for
+ * a minutes setting), as the stored whole number; null when it isn't a whole
+ * stored number within [min, max] (still being typed, or a bad value).
+ */
+export function toStoredUnit(boxValue, scale, [min, max]) {
+    const text = String(boxValue ?? '').trim();
+    if (!/^\d+(\.\d+)?$/.test(text)) return null;
+    const stored = Number(text) * scale;
+    const whole = Math.round(stored);
+    if (Math.abs(stored - whole) > 1e-9) return null;
+    return whole >= min && whole <= max ? whole : null;
+}
+
+/** The stored number as a number box shows it, in units of `scale` (at most three decimals). */
+export function fromStoredUnit(value, scale) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return '';
+    return String(Math.round((value / scale) * 1000) / 1000);
+}

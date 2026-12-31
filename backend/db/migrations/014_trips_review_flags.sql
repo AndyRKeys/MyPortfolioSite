@@ -1,0 +1,11 @@
+-- 014_trips_review_flags.sql
+-- Field review flags for emailed trip drafts (#731, PR #764).
+--
+-- review_flags marks the values read from a forwarded email that the owner
+-- should check, each on its field: a JSON array of { field, reason }, such as
+-- { "field": "start_tz", "reason": "zone-fallback" }. NULL or [] means nothing
+-- to check. Set only by the mail check for source = 'email' drafts (validated
+-- by ReviewFlagsSchema in middleware/validate.js); a request can only clear
+-- flags: editing a field, clear_flags, or accepting the draft.
+-- Re-runnable.
+ALTER TABLE trip_bookings ADD COLUMN IF NOT EXISTS review_flags JSONB;

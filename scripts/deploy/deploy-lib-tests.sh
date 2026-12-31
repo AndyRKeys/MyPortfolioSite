@@ -127,7 +127,72 @@ run_post_deploy_tests() {
     if [ "$RUN_ADMIN_E2E"    = "1" ]; then check_admin_e2e; fi
   fi
 
+  check_trip_model_smoke "$1"
   test_csp_reporting
+}
+
+# _trip_smoke_budget_s: the seconds check_trip_model_smoke allows the whole
+# exec: 2 × (the model timeout + 30 s) + 30 s (container start-up), at least
+# 240. The model timeout is
+# TRIPS_OLLAMA_TIMEOUT_MS (exported from .env by load_env), 10000 to 600000,
+# else 60000, the same rule as ollamaSettings in utils/tripMailExtract.js
+# (the script itself allows each email the timeout + 30 s).
+_trip_smoke_budget_s() {
+  local ms="${TRIPS_OLLAMA_TIMEOUT_MS:-}" s
+  if ! [[ "$ms" =~ ^[0-9]+$ ]] || [ "${#ms}" -gt 7 ] || [ "$ms" -lt 10000 ] || [ "$ms" -gt 600000 ]; then ms=60000; fi
+  s=$(( 2 * (ms / 1000 + 30) + 30 ))
+  [ "$s" -lt 240 ] && s=240
+  printf '%s\n' "$s"
+}
+
+# check_trip_model_smoke <backend_service>
+# Dev only, warning only (#731): the local model reads two made-up booking
+# emails through the real extractBooking (backend/scripts/tests/trip-model-smoke.js).
+# Its lines go to the deploy log; one [deploy:trip-model-smoke] line goes to the
+# report, and a miss or an unreachable Ollama adds a warning. Never rolls back,
+# never fails the deploy. Left out with --skip-vitest. Always returns 0.
+check_trip_model_smoke() {
+  if [ "${DEPLOY_ENV:-}" != "dev" ]; then return 0; fi
+  if [ "${SKIP_VITEST:-0}" = "1" ]; then
+    dstatus trip-model-smoke engine=ollama status=skipped reason=skip-flag
+    return 0
+  fi
+  dsection "Trips model smoke check — the local model reads two test emails (warning only)"
+
+  local out rc sline passed total reason misses limit
+  # The model timeout + 30 s an email inside the script; twice that plus 30 s
+  # here (at least 240 s) in case the exec itself hangs
+  limit=$(_trip_smoke_budget_s)
+  if out=$(timeout "$limit" docker compose -f "$COMPOSE_FILE" exec -T "$1" node scripts/tests/trip-model-smoke.js 2>&1); then rc=0; else rc=$?; fi
+  printf '%s\n' "$out" | _log_cmd
+  sline=$(printf '%s\n' "$out" | grep -E '^\[trip-model-smoke\] status=' | tail -1 || true)
+  passed=$(_kv_num "$sline" passed); total=$(_kv_num "$sline" total); reason=$(_kv_str "$sline" reason)
+  # A timeout first; then anything that isn't the script's own answer (an exit
+  # code it never uses, or no status line: it crashed or never started) is a crash
+  local kind="$rc"
+  if [ "$rc" -eq 124 ]; then kind='timeout'
+  elif [ -z "$sline" ] || { [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ] && [ "$rc" -ne 2 ]; }; then kind='crash'
+  fi
+  case "$kind" in
+    0)
+      dstatus trip-model-smoke engine=ollama status=ok passed="${passed:-0}" total="${total:-0}"
+      dok "Trips model smoke check passed — ${passed:-0}/${total:-0} test emails read right ✓" ;;
+    2)
+      dstatus trip-model-smoke engine=ollama status=skipped reason="${reason:-unavailable}"
+      dwarn "Trips model smoke check not run: Ollama ${reason:-unavailable} (see RUNBOOK §16). Emailed bookings become plain drafts until it is back" ;;
+    timeout)
+      dstatus trip-model-smoke engine=ollama status=warn passed="${passed:-0}" total="${total:-2}" reason=timeout
+      dwarn "Trips model smoke check timed out after ${limit} s. The deploy stands; see RUNBOOK §16" ;;
+    crash)
+      dstatus trip-model-smoke engine=ollama status=warn reason=crash exit="$rc"
+      dwarn "Trips model smoke check crashed (exit $rc, no result; its output is in the deploy log). The deploy stands; see RUNBOOK §16" ;;
+    *)
+      # field names only: the script never prints a value
+      misses=$(printf '%s\n' "$out" | sed -n 's/^\[trip-model-smoke\] \([a-z]*\) miss .*missing=\([^ ]*\).*/\1:\2/p' | paste -sd ' ' -)
+      dstatus trip-model-smoke engine=ollama status=warn passed="${passed:-0}" total="${total:-2}"
+      dwarn "Trips model smoke check: the local model misread a test email (${misses:-no field named}). The deploy stands; see RUNBOOK §16" ;;
+  esac
+  return 0
 }
 
 test_error_logger_all_pages() {
