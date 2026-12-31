@@ -8,8 +8,9 @@
  *   emailReference   a booking reference after 'Booking', 'Confirmation' or
  *                    'Reservation' (optionally 'reference', 'number', 'no.' or
  *                    'code'), on the same line or, after a colon, the next.
- *                    5 to 12 capitals or digits; never a PIN, receipt or card
- *                    number (no such label is read);
+ *                    5 to 12 capitals or digits, with a digit unless the label
+ *                    is 'reference', 'number' or 'code' with ':' or '#'; never a
+ *                    phone (0 then 9+ digits), PIN, receipt or card number;
  *   airlineCodeFor   the two-character code of a known airline's name;
  *   emailFlightNumber the first flight number printed with that airline's
  *                    code (or, for an airline not known here, printed within
@@ -38,7 +39,7 @@ export function forwardedSender(text) {
 
 // ── The booking reference
 
-const REF_RE = /\b(?:booking|confirmation|reservation)(?:[ \t]+(?:reference|number|no\.?|code))?(?:[ \t]+is)?(?:[ \t]*[:#][ \t]*\n?[ \t]*|[ \t]+)#?([A-Za-z0-9]{1,20})(?![A-Za-z0-9])/gi;
+const REF_RE = /\b(?:booking|confirmation|reservation)(?:[ \t]+(reference|number|no\.?|code))?(?:[ \t]+is)?([ \t]*[:#][ \t]*\n?[ \t]*|[ \t]+#?)([A-Za-z0-9]{1,20})(?![A-Za-z0-9])/gi;
 const REF_VALUE_RE = /^[A-Z0-9]{5,12}$/;
 // capital words that follow a label but are not references
 const NOT_REFS = new Set(['CONFIRMED', 'CONFIRMATION', 'REFERENCE', 'NUMBER', 'DETAILS', 'BOOKING', 'RESERVATION',
@@ -48,8 +49,14 @@ const NOT_REFS = new Set(['CONFIRMED', 'CONFIRMATION', 'REFERENCE', 'NUMBER', 'D
 export function emailReference(text) {
   if (typeof text !== 'string' || !text) return null;
   for (const m of text.matchAll(REF_RE)) {
-    const value = m[1];
-    if (REF_VALUE_RE.test(value) && !NOT_REFS.has(value)) return value;
+    const [, word, sep, value] = m;
+    if (!REF_VALUE_RE.test(value) || NOT_REFS.has(value)) continue;
+    // a value with no digit is a header word (BOOKING INFORMATION) unless an
+    // explicit label and a : or # say it is the reference (QX7RTA)
+    const explicit = /^(?:reference|number|code)$/i.test(word ?? '') && /[:#]/.test(sep);
+    if (!/\d/.test(value) && !explicit) continue;
+    if (/^0\d{9,}$/.test(value)) continue;   // a phone number
+    return value;
   }
   return null;
 }

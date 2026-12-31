@@ -43,7 +43,11 @@ describe('emailReference', () => {
     ['Reservation code #ZZ12345', 'ZZ12345'],
     ['Reservation no. AB12CD', 'AB12CD'],
     ['Your booking number is: 987654', '987654'],
-    ['BOOKING REFERENCE ABCDEF', 'ABCDEF'],
+    ['BOOKING REFERENCE: ABCDEF', 'ABCDEF'],
+    ['Booking reference: QX7RTA', 'QX7RTA'],
+    ['Booking code # KLMNOP', 'KLMNOP'],
+    ['Confirmation code 739104', '739104'],
+    ['Booking # 88412093', '88412093'],
   ])('%j → %s', (text, ref) => {
     expect(emailReference(text)).toBe(ref);
   });
@@ -56,6 +60,11 @@ describe('emailReference', () => {
     ['Receipt number: 1234567'],
     ['Card number: 4111111111111111'],
     ['Booking Reference: AB'],
+    // header words, not references (batch review): a letter-only value needs reference/number/code and a : or #
+    ['BOOKING TOTAL GBP 250'], ['BOOKING INFORMATION'], ['RESERVATION POLICY'], ['CONFIRMATION LETTER'],
+    ['Reservation HOLDER: Sam'], ['BOOKING REFERENCE ABCDEF'], ['Booking: ABCDEF'],
+    // a phone: starts with 0, 10 or more digits
+    ['Reservation: 01481822886'], ['Booking number: 0123456789'],
     ['Booking\nDetails'],
     [''],
     [null],
