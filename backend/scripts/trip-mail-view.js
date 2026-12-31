@@ -26,7 +26,6 @@
 // code (never its message or stack, which could quote the mail).
 import { pathToFileURL } from 'node:url';
 import { redactText } from '../utils/redactText.js';
-import { redactEmail } from '../utils/email.js';
 import { UUID_RE } from '../utils/uuid.js';
 import { fetchMessage as graphFetchMessage } from '../utils/tripMailGraph.js';
 import { emailAirportCodes } from '../utils/tripMailAirports.js';
@@ -36,7 +35,7 @@ import {
 
 export const CUT_LINE = '--- model reads up to here ---';
 const USAGE = 'usage: node scripts/trip-mail-view.js <trip_mail_log id> [--extract]';
-const SENDER_MAX = 120;   // as the mail check masks and stores it
+const SENDER_MAX = 120;   // the same length the mail log keeps
 
 /** { id, extract } from the arguments, or { error }. */
 export function parseArgs(argv = []) {
@@ -103,7 +102,8 @@ async function view({
   out(`Log row: ${args.id} (outcome ${rows[0].outcome})`);
   out(`Subject: ${msg.subject ?? ''}`);
   out(`Received: ${msg.receivedDateTime ?? 'unknown'}`);
-  out(`From: ${redactEmail(String(msg.from ?? '')).slice(0, SENDER_MAX)}`);
+  // redacted like the body ([email]), then cut, so a cut never splits an address
+  out(`From: ${redactText(String(msg.from ?? '')).slice(0, SENDER_MAX)}`);
   out(`Body: ${msg.html != null ? 'HTML, as plain text' : 'plain text'}`);
 
   const text = scrubMarkers(emailTextFor({ html: msg.html, text: msg.text }));

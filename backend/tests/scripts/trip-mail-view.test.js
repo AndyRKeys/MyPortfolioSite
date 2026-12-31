@@ -115,7 +115,8 @@ describe('viewing one email', () => {
     const out = h.out();
     expect(out).toContain('Subject: Fwd: Your trip, ask [email]');
     expect(out).toContain('Received: 2027-01-02T09:00:00Z');
-    expect(out).toContain('From: sa***@example.org');
+    expect(out).toContain('From: [email]');
+    expect(out).not.toMatch(/\*\*\*@|example\.org/);   // header addresses redacted like the body, not masked
     expect(out).toContain('Dear Sam Sample, booking ZQ7KXP.');
     expect(out).toContain('London Heathrow (LHR)');
     expect(out).toContain(CUT_LINE);
