@@ -1,0 +1,128 @@
+/**
+ * Fields read from a forwarded email in code (#731, PR #764 round 7):
+ * utils/tripMailFields.js. Every email here is made up.
+ */
+import { describe, it, expect } from 'vitest';
+import {
+  forwardedSender, emailReference, airlineCodeFor, emailFlightNumber, isFlightNumber, cleanFare,
+} from '../../utils/tripMailFields.js';
+
+describe('forwardedSender', () => {
+  it.each([
+    ['---------- Forwarded message ---------\nFrom: Aurigny <noreply@example.com>\nDate: Mon', 'Aurigny'],
+    ['From: "Booking.com" <noreply@example.com>', 'Booking.com'],
+    ['From: Example Tours [hello@example.com]\nSent: today', 'Example Tours'],
+    ['-------- Original Message --------\nOn Monday, 1 March 2027 at 10:00, Example Air <info@example.com> wrote:', 'Example Air'],
+    ['On Mon, 1 Mar 2027, 10:00, Example Hotel <stay@example.com> wrote:\n> hi', 'Example Hotel'],
+  ])('%j → %s', (text, name) => {
+    expect(forwardedSender(text)).toBe(name);
+  });
+
+  it.each([
+    ['From: noreply@example.com'],
+    ['From: <noreply@example.com>'],
+    ['Nothing forwarded here'],
+    [''],
+    [null],
+  ])('no display name: %j', (text) => {
+    expect(forwardedSender(text)).toBeNull();
+  });
+
+  it('the first forwarded From wins', () => {
+    expect(forwardedSender('From: First Co <a@example.com>\n\nFrom: Second Co <b@example.com>')).toBe('First Co');
+  });
+});
+
+describe('emailReference', () => {
+  it.each([
+    ['Booking Reference: QX7RTA', 'QX7RTA'],
+    ['Booking Confirmation Booking Reference: QX7RTA', 'QX7RTA'],
+    ['Booking Reference:\nQX7RTA\n', 'QX7RTA'],
+    ['Confirmation: 1234567890', '1234567890'],
+    ['Confirmation number: 1234567890', '1234567890'],
+    ['Reservation code #ZZ12345', 'ZZ12345'],
+    ['Reservation no. AB12CD', 'AB12CD'],
+    ['Your booking number is: 987654', '987654'],
+    ['BOOKING REFERENCE ABCDEF', 'ABCDEF'],
+  ])('%j → %s', (text, ref) => {
+    expect(emailReference(text)).toBe(ref);
+  });
+
+  it.each([
+    ['Booking confirmed'],
+    ['BOOKING CONFIRMED'],
+    ['Booking PIN: 4821'],
+    ['PIN code: 48211'],
+    ['Receipt number: 1234567'],
+    ['Card number: 4111111111111111'],
+    ['Booking Reference: AB'],
+    ['Booking\nDetails'],
+    [''],
+    [null],
+  ])('none in %j', (text) => {
+    expect(emailReference(text)).toBeNull();
+  });
+});
+
+describe('airlineCodeFor', () => {
+  it.each([
+    ['Etihad', 'EY'], ['Etihad Airways', 'EY'], ['Emirates', 'EK'], ['Qatar Airways', 'QR'], ['British Airways', 'BA'],
+    ['Vietnam Airlines', 'VN'], ['THAI', 'TG'], ['Thai Airways', 'TG'], ['Aurigny', 'GR'], ['easyJet', 'U2'],
+    ['Ryanair', 'FR'], ['Jet2', 'LS'], ['Jet2.com', 'LS'], ['Lao Airlines', 'QV'], ['Bangkok Airways', 'PG'],
+    ['Singapore Airlines', 'SQ'], ['Cathay Pacific', 'CX'], ['KLM', 'KL'], ['Air France', 'AF'],
+    ['Lufthansa', 'LH'], ['Turkish Airlines', 'TK'],
+  ])('%s → %s', (name, code) => {
+    expect(airlineCodeFor(name)).toBe(code);
+  });
+
+  it('AirAsia has two codes', () => {
+    expect(airlineCodeFor('AirAsia')).toEqual(['FD', 'AK']);
+  });
+
+  it.each(['Example Air', '', null, 'Thai Lion Air'])('%s is unknown', (name) => {
+    expect(airlineCodeFor(name)).toBeNull();
+  });
+});
+
+describe('isFlightNumber', () => {
+  it.each(['EY 62', 'EY62', 'GR0123', 'U2 8123', '9W 12', 'ey 62'])('%s is a flight number', (v) => {
+    expect(isFlightNumber(v)).toBe(true);
+  });
+  it.each(['SMART', '62', 'Economy', 'EY', 'EY 12345', ''])('%s is not', (v) => {
+    expect(isFlightNumber(v)).toBe(false);
+  });
+});
+
+describe('emailFlightNumber', () => {
+  it('the first number with the airline\'s code', () => {
+    expect(emailFlightNumber('Seat 12A\nEY 62 LHR → AUH\nEY 404 AUH → BKK', 'Etihad Airways')).toBe('EY 62');
+  });
+
+  it('only digits from the model: the printed number with those digits', () => {
+    expect(emailFlightNumber('EY 404 then EY62', 'Etihad', { digits: '62' })).toBe('EY62');
+  });
+
+  it('a code that is not the airline\'s does not count', () => {
+    expect(emailFlightNumber('Ref AB 1234\nPhone QR 55', 'Etihad')).toBeNull();
+  });
+
+  it('AirAsia: either code', () => {
+    expect(emailFlightNumber('Flight AK 881', 'AirAsia')).toBe('AK 881');
+  });
+
+  it('an unknown airline counts a code printed next to its name', () => {
+    expect(emailFlightNumber('Operated by Example Air XQ 512 on time', 'Example Air')).toBe('XQ 512');
+    expect(emailFlightNumber('XQ 512 far away from the name of the carrier written as Example Air', 'Example Air')).toBeNull();
+  });
+
+  it('no airline: none', () => {
+    expect(emailFlightNumber('EY 62', null)).toBeNull();
+  });
+});
+
+describe('cleanFare', () => {
+  it.each(['Non-stop', 'Nonstop', 'Non stop', 'Direct', 'Non-Refundable', 'Refundable', 'Free Change', '1 stop', '2 stops', 'non-refundable'])(
+    '%s is dropped', (v) => expect(cleanFare(v)).toBeNull(),
+  );
+  it.each(['Economy flex', 'SMART', 'Saver', 'Business'])('%s is kept', (v) => expect(cleanFare(v)).toBe(v));
+});

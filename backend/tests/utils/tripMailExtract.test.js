@@ -369,7 +369,7 @@ describe("repairing the model's reply", () => {
   it('an empty or missing title becomes the subject (cut to 200), else "Forwarded booking"', async () => {
     // no provider either, and a flight with no codes, airline, number or end city: nothing to build from
     expect((await run({ title: '   ', provider: null }, 'Fwd: Flight to Barcelona')).booking.title).toBe('Fwd: Flight to Barcelona');
-    expect(extractLog()).toMatch(/method=model type=flight codes=none,none title=subject/);
+    expect(extractLog()).toMatch(/method=model type=flight codes=none,none flightno=none ref=model title=subject/);
     expect(extractLog()).not.toContain('Barcelona');
     expect((await run({ title: undefined, provider: null }, `S${'s'.repeat(300)}`)).booking.title).toHaveLength(200);
     const { method, booking } = await run({ title: 42, provider: null }, '');
@@ -446,7 +446,7 @@ describe('zones from places', () => {
     expect(booking.start_place).toEqual({ name: 'Sample Kitchen', address: 'Ho Chi Minh City, VN' });
     expect(booking.notes ?? '').not.toContain(FALLBACK_NOTE);
     expect(flags).toEqual([]);   // a city's zone, and the end inherits it: nothing to check
-    expect(extractLog()).toMatch(/method=model type=activity title=fields zones=city,start(\s|$)/);
+    expect(extractLog()).toMatch(/method=model type=activity ref=model title=fields zones=city,start(\s|$)/);
   });
 
   it('a city whose airports agree, with a country name: their zone', async () => {

@@ -38,7 +38,8 @@ import {
 } from './airports.js';
 import { emailAirportCodes } from './tripMailAirports.js';
 import { parseHumanDate } from './tripMailDates.js';
-import { titleFromFields, TITLE_MAX } from './tripMailTitle.js';
+import { titleFromFields, TITLE_MAX, isBookingSite } from './tripMailTitle.js';
+import { forwardedSender, emailReference, emailFlightNumber, isFlightNumber, cleanFare } from './tripMailFields.js';
 import { CreateBookingSchema, REVIEW_FLAGS_MAX, flagFitsType } from '../middleware/validate.js';
 
 const LOG = '[trips/mail] extract —';
@@ -677,6 +678,8 @@ function reconcileCodes(b, subject, emailText) {
   if (b.type !== 'flight' || (b.details !== undefined && !isObject(b.details))) return result;
   const details = { ...(b.details ?? {}) };
   if (typeof details.fare === 'string') details.fare = details.fare.trim().slice(0, FARE_MAX).trim();
+  // a routing or refund word (Non-stop, Refundable) is not a fare: removed quietly
+  if (typeof details.fare === 'string' && !cleanFare(details.fare)) delete details.fare;
   const seen = String(emailText ?? '').slice(0, MAX_EMAIL_CHARS);
   const words = codeWords(subject, seen);
   const email = emailAirportCodes(subject, seen);
@@ -758,6 +761,61 @@ function tidyEmpty(b) {
       if (t) b.details.terminal = t; else delete b.details.terminal;
     }
   }
+}
+
+// ── Fields read from the email in code (round 7)
+//
+// For any email the model read: the flight number (C1), the provider from
+// the forwarded header (C7) and the reference (C8), each from the email when
+// the model's is missing or the wrong shape. Changes b in place; returns
+// where each came from (email, model or none) for the log, never a value.
+
+// A flight's number: the model's when it has the shape; else the email's
+// number for the airline ('62' becomes the printed 'EY 62'); a word that is
+// no number ('SMART') moves to an empty fare, else goes
+function fixFlightNumber(b, text) {
+  if (b.type !== 'flight' || (b.details !== undefined && !isObject(b.details))) return null;
+  const details = { ...(b.details ?? {}) };
+  const given = typeof details.flight_number === 'string' ? details.flight_number.trim() : null;
+  let source = 'none';
+  if (given && isFlightNumber(given)) source = 'model';
+  else {
+    const digits = given && /^\d{1,4}$/.test(given) ? given : null;
+    if (given && !digits) {
+      if (details.fare == null && /^[\p{L} ]{2,60}$/u.test(given) && cleanFare(given)) details.fare = given;
+      delete details.flight_number;
+    }
+    const printed = emailFlightNumber(text, details.airline, { digits });
+    if (printed) [details.flight_number, source] = [printed, 'email'];
+    else if (digits) source = 'model';
+  }
+  if (b.details !== undefined || Object.keys(details).length) b.details = details;
+  return source;
+}
+
+// The provider: a booking site on the forwarded From line, else the sender's
+// name when the model gave a stay's own hotel as its provider
+function fixProvider(b, sender) {
+  if (!sender) return;
+  if (isBookingSite(sender)) { b.provider = clip(sender, 200); return; }
+  const same = (x) => typeof x === 'string' && typeof b.provider === 'string'
+    && x.trim().toLocaleLowerCase('en') === b.provider.trim().toLocaleLowerCase('en');
+  if (b.type === 'stay' && (same(b.title) || same(b.start_place?.name))) b.provider = clip(sender, 200);
+}
+
+// The reference: the model's, else the email's
+function fixReference(b, text) {
+  if (typeof b.reference === 'string' && b.reference.trim()) return 'model';
+  const found = emailReference(text);
+  if (!found) return 'none';
+  b.reference = found;
+  return 'email';
+}
+
+function emailFields(b, subject, emailText) {
+  const text = `${subject ?? ''}\n${String(emailText ?? '').slice(0, MAX_EMAIL_CHARS)}`;
+  fixProvider(b, forwardedSender(String(emailText ?? '')));
+  return { flightno: fixFlightNumber(b, text), ref: fixReference(b, text) };
 }
 
 // ── Zones from places
@@ -876,6 +934,7 @@ function endBeforeStart(b, zones) {
 function normalised(value, subject, emailText, receivedAt) {
   const b = Object.fromEntries(BOOKING_KEYS.filter((k) => value[k] != null).map((k) => [k, value[k]]));
   tidyEmpty(b);
+  const read = emailFields(b, subject, emailText);
   const codes = reconcileCodes(b, subject, emailText);
   const airportsIgnored = codes.ignored;
   const facts = placeFacts(b);
@@ -923,7 +982,7 @@ function normalised(value, subject, emailText, receivedAt) {
   // the provider, else the subject: the same kind of title for every email of a kind
   const named = titleFromFields(b, { modelTitle: b.title, cities: { start: facts.start.city, end: facts.end.city }, subject: subjectTitle(subject) });
   b.title = named.title ?? subjectTitle(subject);
-  return { booking: b, raw, titleFrom: named.from ?? 'subject', airportsIgnored, codes, zones, assumed, dropped, dates, facts };
+  return { booking: b, raw, titleFrom: named.from ?? 'subject', airportsIgnored, codes, zones, assumed, dropped, dates, facts, read };
 }
 
 // ── Review flags
@@ -990,7 +1049,7 @@ function fromModelOutput(raw, subject, emailText, receivedAt) {
     return { reason: 'model-not-json' };
   }
   if (!isObject(value)) return { reason: 'model-not-object' };
-  const { booking, raw: rawTimes, titleFrom: modelTitle, airportsIgnored, codes, zones, assumed, dropped, dates, facts } = normalised(value, subject, emailText, receivedAt);
+  const { booking, raw: rawTimes, titleFrom: modelTitle, airportsIgnored, codes, zones, assumed, dropped, dates, facts, read } = normalised(value, subject, emailText, receivedAt);
   let titleFrom = modelTitle;
   const shapes = {};
   for (let pass = 0; pass <= MAX_REPAIRS; pass += 1) {
@@ -998,7 +1057,7 @@ function fromModelOutput(raw, subject, emailText, receivedAt) {
     if (parsed.success) {
       const final = parsed.data;
       const flags = reviewFlags({ booking: final, zones, assumed, titleFrom, airportsIgnored, mismatched: codes.mismatched, fromCity: codes.fromCity, dropped, dateChecks: dates.check });
-      return { booking: final, flags, dropped, shapes, titleFrom, airportsIgnored, codes, dates, ...zoneMarkers(final, zones, assumed, facts) };
+      return { booking: final, flags, dropped, shapes, titleFrom, airportsIgnored, codes, dates, read, ...zoneMarkers(final, zones, assumed, facts) };
     }
     const paths = parsed.error.issues.map((i) => (i.path.length ? i.path.map(String) : ['body']));
     for (const path of paths) {
@@ -1083,6 +1142,13 @@ function codesNote({ booking, codes }) {
   return ` codes=${codes.sources.join(',')}${codes.legsSeen ? ` legs_seen=${codes.legsSeen}` : ''}`;
 }
 
+// ' flightno=email ref=model': where the flight number (flights only) and the
+// reference came from (round 7). Sources only, never the values.
+function readNote({ read }) {
+  if (!read) return '';
+  return `${read.flightno ? ` flightno=${read.flightno}` : ''} ref=${read.ref}`;
+}
+
 // ── Extract
 
 // The fallback draft: type other, titled with the subject, at the received
@@ -1114,22 +1180,27 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
 
   const emailText = emailTextFor({ html, text });
   let marker;
+  let none;
   try {
     const result = fromModelOutput(await ollama(buildPrompt({ subject, text: emailText })), subject, emailText, receivedAt);
     if (result.booking) {
       // airports_ignored: legs whose model code wasn't used (never the codes)
       const ignored = result.airportsIgnored?.length ? ` airports_ignored=${result.airportsIgnored.join(',')}` : '';
-      marker = `${LOG} method=model type=${result.booking.type}${airportNote(result.booking)}${ignored}${codesNote(result)}${repairNote(result)}`;
+      marker = `${LOG} method=model type=${result.booking.type}${airportNote(result.booking)}${ignored}${codesNote(result)}${readNote(result)}${repairNote(result)}`;
       logger.info(marker);
       return { method: 'model', booking: result.booking, count: 1, flags: result.flags, marker };
     }
     const reason = result.fields ? `${result.reason} fields=${result.fields}` : result.reason;
-    marker = `${LOG} method=none reason=${reason}${repairNote(result)}`;
-    logger.info(marker);
+    none = { reason, tail: repairNote(result), level: 'info' };
   } catch (err) {
-    marker = `${LOG} method=none reason=model-error err=${err?.name ?? 'Error'}`;
-    logger.warn(marker);
+    none = { reason: `model-error err=${err?.name ?? 'Error'}`, tail: '', level: 'warn' };
   }
+  // The plain draft still carries the reference and the sender the email prints (round 7)
   const booking = noneBooking(subject, receivedAt);
+  const ref = fixReference(booking, `${subject ?? ''}\n${emailText.slice(0, MAX_EMAIL_CHARS)}`);
+  const sender = forwardedSender(emailText);
+  if (sender) booking.provider = clip(sender, 200);
+  marker = `${LOG} method=none reason=${none.reason} ref=${ref}${none.tail}`;
+  logger[none.level](marker);
   return { method: 'none', booking, count: 1, flags: noneFlags(booking), marker };
 }
