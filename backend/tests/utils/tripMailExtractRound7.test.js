@@ -513,3 +513,13 @@ describe('flightno-email: a number read for an airline not in the list (batch re
     expect(flags).not.toContainEqual(expect.objectContaining({ reason: 'flightno-email' }));
   });
 });
+
+describe('Booking.com printed offsets with no Etc zone (batch review)', () => {
+  it.each(['[-03:30]', '[+44]'])('%s gives no zone of its own: the fallback, flagged', async (off) => {
+    const text = fixture('booking-com-stay.txt').replace('in Chiang Mai is', 'in Nowhereville is')
+      .replace('50200 Chiang Mai, Thailand', '1 Road, Atlantis').replace('[+07]', off);
+    const { booking, flags } = await extractBooking({ subject: 'Fwd: x', text, receivedAt: '2027-01-02T00:00:00Z' }, { ollama: model({}) });
+    expect(booking.start_tz).toBe('Europe/London');
+    expect(flags).toContainEqual({ field: 'start_tz', reason: 'zone-fallback' });
+  });
+});
