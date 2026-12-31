@@ -547,7 +547,7 @@ One row per forwarded booking email the mail check (`backend/utils/tripMailJob.j
 | `sender_masked` | `TEXT` | The sender with most of the address masked, at most 120 characters |
 | `booking_id` | `UUID FK → trip_bookings(id)` | The draft made (`imported`, `unreadable`) or the booking it duplicates (`duplicate`); `NULL` while `requeued` (the old draft is kept, just no longer pointed to). `ON DELETE SET NULL`: the log row outlives its booking |
 | `web_link` | `TEXT` | Migration 015. The email's link in Outlook on the web (Graph's `webLink`), for **Open email ↗** in Forwarded emails. Kept only when it is Outlook's own: https, host exactly `outlook.live.com`, `outlook.office.com`, `outlook.office365.com` or `outlook.office365.us`, no user or port, at most 2,048 characters (`utils/tripMailLink.js`); anything else is `NULL`, as are rows read before 015. Set on every outcome when the row is written, and again on a re-read (so Read again fills it in for an older row). Never logged, audited or pushed |
-| `booking_count` | `INT` | Migration 016. How many bookings the email's latest read saved, set on each read including Read again. `NULL` for rows read before 016 (shown as one) |
+| `booking_count` | `INT` | Migration 016. How many bookings the email's latest read saved (the plain draft counts when every booking was refused; 0 for a duplicate), set on each read including Read again. `NULL` for a rejected email and for rows read before 016 (shown as one) |
 | `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT NOW()` | |
 
 Index on `created_at` (for the 90-day clean-up).

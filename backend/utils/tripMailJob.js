@@ -12,19 +12,28 @@
  *     sender (cut to 120 characters), never read further; one "Trips email
  *     rejected" push per run, with the count when there were several. The
  *     sender check runs on a re-read too;
- *   - else extractBookings reads it (until #768's filing lands, only its
- *     first booking is filed); a booking already held with the same
- *     (non-null) reference and first-segment start date, or already imported from this very
- *     message (its log row deleted by hand) → `duplicate`, no draft, no push.
- *     A re-read skips both checks: it is asked for, so it always adds a new
- *     draft beside the old one, which is never touched;
- *   - else it is saved as a draft (source email) on the trip covering its
- *     start date (matchTrip; never a dev sample trip), logged `imported`, or
- *     `unreadable` when nothing could be read (still an `other` draft), with a
- *     "Booking to check" push ("Forwarded booking" in place of the subject
- *     when unreadable). The booking and its log row are one transaction.
+ *   - else extractBookings reads it (at most 20 bookings, #768) and every
+ *     booking is filed in the email's one transaction (fileMessage). A
+ *     message already imported (a draft held with its source_message_id, its
+ *     log row deleted by hand) → `duplicate`, nothing filed. Else each booking
+ *     on its own: one already held with the same (non-null) reference and
+ *     first-segment start date is skipped as a duplicate; the rest are saved,
+ *     each in its own savepoint, as drafts (source email) on the trip covering
+ *     their first segment's start date (matchTrip; never a dev sample trip). A
+ *     booking the database refuses is dropped; when nothing was saved and one
+ *     was refused, the email is kept as the plain `other` draft (`unreadable`,
+ *     reason insert-refused). Outcome: `imported` when one was saved,
+ *     `duplicate` when every one was a duplicate (no draft, no push),
+ *     `unreadable` when nothing could be read (still an `other` draft). The
+ *     log row's booking_id is the first saved booking (else the first
+ *     duplicate), booking_count how many were saved. One push per email:
+ *     "Booking to check" for one draft, "N bookings to check" for more, the
+ *     first draft's title ("Forwarded booking" in place of the subject when
+ *     unreadable) and day, opening the first draft's trip. A re-read skips
+ *     both duplicate checks: it is asked for, so it always adds new drafts
+ *     beside the old ones, which are never touched;
  * A re-read turns its `requeued` row into the new outcome in the same
- * transaction as the draft, only while the row is still `requeued` (else
+ * transaction as the drafts, only while the row is still `requeued` (else
  * another run had it, and this one rolls back); a first read inserts its row
  * ON CONFLICT DO NOTHING, as before.
  * The trip-mail push is claimed in notification_sends (item = the log row, for
@@ -48,13 +57,14 @@
  * last run, so it can't paint over the real check's Stats row.
  *
  * Logs never carry a subject, body, reference or unmasked sender:
- *   [trips/mail] run — checked=N imported=N rejected=N unreadable=N duplicate=N ms=…
+ *   [trips/mail] run — checked=N imported=N rejected=N unreadable=N duplicate=N ms=…   (emails)
  *   [trips/mail] rejected — reason=not-owner|auth-failed sender=<masked>
  *   [trips/mail] extract — method=…            (tripMailExtract.js)
  *   [trips/mail] graph failed — status=… code=…
  *   [trips/mail] not configured — reason=no-outlook|no-mail-read
  *   [trips/mail] token refused — status=… code=…
  *   [trips/mail] duplicate — reason=already-imported
+ *   [trips/mail] filed — saved=N duplicate=N refused=N outcome=… log=<id>   (bookings, per email)
  *   [trips/mail] reread — log=<id>
  *   [trips/mail] reread taken — log=<id> (another run finished it first)
  *   [trips/mail] link dropped — web_link=dropped reason=…   (debug; never the URL)
@@ -120,25 +130,27 @@ const localDay = (localIso) => shortDate.format(new Date(`${String(localIso).sli
 // NOTHING), or on a re-read its `requeued` row turned into the outcome, only
 // while it is still requeued. The row's id, or null when another run had it.
 // msg.webLink is already checked (checkMessage): Outlook's own link or null;
-// a re-read sets it again, so an older row gets its link.
-async function logRow(client, msg, { outcome, reason = null, sender = null, bookingId = null }, rereadLogId = null) {
+// a re-read sets it again, so an older row gets its link. bookingCount: how
+// many drafts the email made (null for a rejected one, never read).
+async function logRow(client, msg, { outcome, reason = null, sender = null, bookingId = null, bookingCount = null }, rereadLogId = null) {
   if (rereadLogId) {
     const { rows } = await client.query(
-      `UPDATE trip_mail_log SET outcome = $1, reason = $2, sender_masked = $3, booking_id = $4, web_link = $6
+      `UPDATE trip_mail_log SET outcome = $1, reason = $2, sender_masked = $3, booking_id = $4, web_link = $6, booking_count = $7
        WHERE id = $5 AND outcome = '${REQUEUED}' RETURNING id`,
-      [outcome, reason, sender, bookingId, rereadLogId, msg.webLink ?? null],
+      [outcome, reason, sender, bookingId, rereadLogId, msg.webLink ?? null, bookingCount],
     );
     if (!rows.length) logger.info(`${LOG} reread taken — log=${rereadLogId} (another run finished it first)`);
     return rows[0]?.id ?? null;
   }
   const { rows } = await client.query(
-    `INSERT INTO trip_mail_log (message_id, received_at, outcome, reason, sender_masked, booking_id, web_link)
-     VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (message_id) DO NOTHING RETURNING id`,
-    [msg.internetMessageId, Date.parse(msg.receivedDateTime) ? msg.receivedDateTime : null, outcome, reason, sender, bookingId, msg.webLink ?? null],
+    `INSERT INTO trip_mail_log (message_id, received_at, outcome, reason, sender_masked, booking_id, web_link, booking_count)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (message_id) DO NOTHING RETURNING id`,
+    [msg.internetMessageId, Date.parse(msg.receivedDateTime) ? msg.receivedDateTime : null, outcome, reason, sender, bookingId, msg.webLink ?? null, bookingCount],
   );
   return rows[0]?.id ?? null;
 }
 
+// A booking already held with the same (non-null) reference and first-segment start date
 async function findDuplicate(client, booking) {
   if (!booking.reference) return null;
   const { rows } = await client.query(
@@ -157,50 +169,85 @@ async function findImported(client, msg) {
   return rows[0]?.id ?? null;
 }
 
-// Saves the draft (or the duplicate) and its log row in one transaction.
-// { outcome, logId, tripId, booking } — logId null when another run had it.
-// A re-read (rereadLogId) skips both duplicate checks: it always adds a draft.
-async function fileMessage(db, msg, extracted, rereadLogId) {
+// One booking as a draft from this email, in its own savepoint: { id, tripId,
+// booking }, or null when the database refuses it (the savepoint rolled back)
+async function saveDraft(client, msg, booking, reviewFlags) {
+  await client.query('SAVEPOINT booking');
+  try {
+    const tripId = await matchTrip(client, booking.segments[0].start_date);
+    const id = await insertBooking(client, tripId, booking,
+      { status: 'draft', source: 'email', sourceMessageId: msg.internetMessageId, reviewFlags });
+    await client.query('RELEASE SAVEPOINT booking');
+    return { id, tripId, booking };
+  } catch (err) {
+    if (!(err instanceof TripRequestError)) throw err;
+    await client.query('ROLLBACK TO SAVEPOINT booking');
+    return null;
+  }
+}
+
+/**
+ * The file line: counts, the outcome and the log row only (never content).
+ * Exported for the unit tests.
+ */
+export function filedLine({ outcome, logId, counts }) {
+  return `${LOG} filed — saved=${counts.saved} duplicate=${counts.duplicate} refused=${counts.refused} outcome=${outcome} log=${logId}`;
+}
+
+// Saves the email's drafts (or its duplicate) and its log row in one
+// transaction. { outcome, logId, saved: [{ id, tripId, booking }], counts:
+// { saved, duplicate, refused } }; logId null when another run had the row.
+// A re-read (rereadLogId) skips both duplicate checks: it always adds drafts.
+async function fileMessage(db, msg, read, rereadLogId) {
   const client = await db.connect();
+  const counts = { saved: 0, duplicate: 0, refused: 0 };
   try {
     await client.query('BEGIN');
-    let { booking } = extracted;
-    let outcome = extracted.method === 'none' ? 'unreadable' : 'imported';
+    const saved = [];
+    let firstDuplicate = null;
+    let outcome;
     let reason = null;
-    if (!rereadLogId) {
-      const dupId = await findDuplicate(client, booking);
-      const heldId = dupId ? null : await findImported(client, msg);
-      if (dupId || heldId) {
-        if (heldId) logger.info(`${LOG} duplicate — reason=already-imported booking=${heldId}`);
-        const logId = await logRow(client, msg, { outcome: 'duplicate', reason: heldId ? 'already-imported' : null, bookingId: dupId ?? heldId });
-        await client.query('COMMIT');
-        return { outcome: 'duplicate', logId };
+    const heldId = rereadLogId ? null : await findImported(client, msg);
+    if (heldId) {
+      logger.info(`${LOG} duplicate — reason=already-imported booking=${heldId}`);
+      counts.duplicate = read.bookings.length;
+      outcome = 'duplicate';
+      reason = 'already-imported';
+      firstDuplicate = heldId;
+    } else {
+      for (const { booking, flags } of read.bookings) {
+        const dupId = rereadLogId ? null : await findDuplicate(client, booking);
+        if (dupId) {
+          counts.duplicate += 1;
+          firstDuplicate ??= dupId;
+          continue;
+        }
+        const draft = await saveDraft(client, msg, booking, flags);
+        if (draft) saved.push(draft);
+        else counts.refused += 1;
       }
+      if (saved.length) outcome = read.method === 'none' ? 'unreadable' : 'imported';
+      else if (counts.refused) {
+        // Nothing saved and the database refused what was read (it ends before it starts): keep the email as an `other` draft
+        const booking = noneBooking(msg.subject, msg.receivedDateTime);
+        const plain = await saveDraft(client, msg, booking, noneFlags(booking));
+        if (!plain) throw new Error('the plain draft was refused');
+        saved.push(plain);
+        outcome = 'unreadable';
+        reason = 'insert-refused';
+      } else outcome = 'duplicate';
     }
-    const tripId = await matchTrip(client, booking.segments[0].start_date);
-    const opts = { status: 'draft', source: 'email', sourceMessageId: msg.internetMessageId };
-    let bookingId;
-    await client.query('SAVEPOINT booking');
-    try {
-      bookingId = await insertBooking(client, tripId, booking, { ...opts, reviewFlags: extracted.flags });
-    } catch (err) {
-      if (!(err instanceof TripRequestError)) throw err;
-      // The database refused what was read (it ends before it starts): keep the email as an `other` draft
-      await client.query('ROLLBACK TO SAVEPOINT booking');
-      booking = noneBooking(msg.subject, msg.receivedDateTime);
-      outcome = 'unreadable';
-      reason = 'insert-refused';
-      bookingId = await insertBooking(client, await matchTrip(client, booking.segments[0].start_date), booking,
-        { ...opts, reviewFlags: noneFlags(booking) });
-    }
-    const filedTrip = (await client.query('SELECT trip_id FROM trip_bookings WHERE id = $1', [bookingId])).rows[0].trip_id;
-    const logId = await logRow(client, msg, { outcome, reason, bookingId }, rereadLogId);
+    counts.saved = saved.length;
+    const logId = await logRow(client, msg,
+      { outcome, reason, bookingId: saved[0]?.id ?? firstDuplicate, bookingCount: saved.length }, rereadLogId);
     if (!logId) {
       await client.query('ROLLBACK');
-      return { outcome: 'raced', logId: null };
+      return { outcome: 'raced', logId: null, saved: [], counts };
     }
     await client.query('COMMIT');
-    return { outcome, logId, tripId: filedTrip, booking };
+    const filed = { outcome, logId, saved, counts };
+    logger.info(filedLine(filed));
+    return filed;
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     throw err;
@@ -224,6 +271,22 @@ async function pushOnce(message, logId, { db, env, send, settings, now }) {
 
 const mailMessage = (title, body, url, logId) => ({ title, body, url, tag: `trip-mail-${logId}`, kind: NOTIFY_KINDS.tripMail });
 
+/**
+ * The one push for a filed email, or null when nothing was saved: "Booking
+ * to check" or "N bookings to check", the first draft's title and day, opening
+ * its trip (else the Trips page). An unreadable draft is titled with the
+ * subject, which can carry a booking reference: never on the lock screen.
+ * Exported for the unit tests.
+ */
+export function filedPush({ outcome, logId, saved }) {
+  if (!saved.length) return null;
+  const [first] = saved;
+  const title = outcome === 'unreadable' ? NONE_PUSH_TITLE : first.booking.title;
+  const heading = saved.length === 1 ? 'Booking to check' : `${saved.length} bookings to check`;
+  const url = first.tripId ? `/admin/trip.html?id=${first.tripId}` : '/admin/trips.html';
+  return mailMessage(heading, `${title}, ${localDay(first.booking.segments[0].start_date)}`, url, logId);
+}
+
 // rereadLogId: the `requeued` log row when this is a Read again, else null
 async function checkMessage(raw, counts, deps, rereadLogId = null) {
   const { db, env, ollama } = deps;
@@ -242,20 +305,19 @@ async function checkMessage(raw, counts, deps, rereadLogId = null) {
     deps.rejectedIds.push(logId);   // one push for the run's rejects, after the loop
     return;
   }
-  const read = await extractBookings(
+  let read = await extractBookings(
     { subject: msg.subject, html: msg.html, text: msg.text, receivedAt: msg.receivedDateTime }, ollama ? { ollama } : {},
   );
-  // Only the first booking is filed for now: #768's filing step saves them all
-  const extracted = { method: read.method, ...read.bookings[0] };
-  const filed = await fileMessage(db, msg, extracted, rereadLogId);
+  if (!read.bookings?.length) {
+    // extractBookings always gives one; never file an email as a duplicate of nothing
+    const booking = noneBooking(msg.subject, msg.receivedDateTime);
+    read = { method: 'none', bookings: [{ booking, flags: noneFlags(booking) }] };
+  }
+  const filed = await fileMessage(db, msg, read, rereadLogId);
   if (!filed.logId) return;
   counts[filed.outcome] += 1;
-  if (filed.outcome === 'duplicate') return;
-  const url = filed.tripId ? `/admin/trip.html?id=${filed.tripId}` : '/admin/trips.html';
-  // An unreadable draft is titled with the subject, which can carry a booking reference: not on the lock screen
-  const title = filed.outcome === 'unreadable' ? NONE_PUSH_TITLE : filed.booking.title;
-  const body = `${title}, ${localDay(filed.booking.segments[0].start_date)}`;
-  await pushOnce(mailMessage('Booking to check', body, url, filed.logId), filed.logId, deps);
+  const push = filedPush(filed);
+  if (push) await pushOnce(push, filed.logId, deps);
 }
 
 // Rows logged before links were saved (or whose link Graph gave later) get

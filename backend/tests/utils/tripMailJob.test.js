@@ -3,7 +3,8 @@
  * Trips folder under Inbox, paging, the message shape), Graph and token
  * failures, "not configured" logged once per boot, and the refusal of any
  * other mail source outside dev. What a message becomes (drafts, duplicates,
- * rejections) is tested on real PostgreSQL in tests/db/tripMail.db.test.js.
+ * rejections) is tested on real PostgreSQL in tests/db/tripMail.db.test.js;
+ * here only the push and the file line made from a filed email (#768).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
@@ -31,7 +32,7 @@ import { loggedText } from '../helpers/loggedText.js';
 import { TRIPS_MAIL_CRON, TRIPS_MAIL_LOOKBACK_DAYS } from '../../utils/constants.js';
 import {
   runTripMailCheck, graphMailSource, fakeMailSource, startTripMailJob, resetTripMailJobForTests,
-  TRIPS_MAIL_LAST_RUN_KEY, MAIL_READ_SCOPE, isTripMailCheckRunning,
+  TRIPS_MAIL_LAST_RUN_KEY, MAIL_READ_SCOPE, isTripMailCheckRunning, filedPush, filedLine,
 } from '../../utils/tripMailJob.js';
 
 const NOW = new Date('2027-03-01T10:00:00Z');
@@ -410,6 +411,45 @@ describe.skipIf(!REPO_ROOT)('configuration reaches the container (#357)', () => 
       expect(text).toContain('TRIPS_MAIL_FOLDER: ${TRIPS_MAIL_FOLDER:-}');
     }
     for (const f of ['.env.example', '.env.dev-server.example']) expect(repoFile(f)).toMatch(/^TRIPS_ALLOWED_SENDERS=$/m);
+  });
+});
+
+// ── A filed email's push and file line (#768)
+describe('filedPush and filedLine', () => {
+  const LOG_ID = '11111111-2222-4333-8444-555555555555';
+  const TRIP_ID = '22222222-3333-4444-8555-666666666666';
+  const draft = (title, start_date, tripId = TRIP_ID, reference = 'REF-SECRET') => ({
+    id: `id-${title}`, tripId, booking: { type: 'stay', title, reference, segments: [{ kind: 'stay', start_date, start_time: '15:00', start_tz: 'Europe/Lisbon' }] },
+  });
+  const counts = (saved, duplicate = 0, refused = 0) => ({ saved, duplicate, refused });
+
+  it('one saved: "Booking to check", its title and day, opening its trip', () => {
+    expect(filedPush({ outcome: 'imported', logId: LOG_ID, saved: [draft('Harbour Hotel', '2027-06-10')], counts: counts(1) }))
+      .toEqual({ title: 'Booking to check', body: 'Harbour Hotel, 10 Jun', url: `/admin/trip.html?id=${TRIP_ID}`, tag: `trip-mail-${LOG_ID}`, kind: 'trip-mail' });
+  });
+
+  it('several saved: "N bookings to check", the first title and day, the first one\'s trip (else the Trips page)', () => {
+    const saved = [draft('Harbour Hotel', '2027-06-10', null), draft('Car hire', '2027-06-09'), draft('Flight', '2027-06-14')];
+    expect(filedPush({ outcome: 'imported', logId: LOG_ID, saved, counts: counts(3) }))
+      .toMatchObject({ title: '3 bookings to check', body: 'Harbour Hotel, 10 Jun', url: '/admin/trips.html' });
+  });
+
+  it('unreadable: "Forwarded booking" in place of the subject title', () => {
+    const push = filedPush({ outcome: 'unreadable', logId: LOG_ID, saved: [draft('Subject words REF-SECRET', '2027-02-28', null)], counts: counts(1, 0, 2) });
+    expect(push).toMatchObject({ title: 'Booking to check', body: 'Forwarded booking, 28 Feb', url: '/admin/trips.html' });
+  });
+
+  it('nothing saved (every booking a duplicate): no push', () => {
+    expect(filedPush({ outcome: 'duplicate', logId: LOG_ID, saved: [], counts: counts(0, 2) })).toBeNull();
+  });
+
+  it('never a reference in the push; the file line has counts, the outcome and the log id only', () => {
+    const saved = [draft('Harbour Hotel', '2027-06-10'), draft('Car hire', '2027-06-10')];
+    const filed = { outcome: 'imported', logId: LOG_ID, saved, counts: counts(2, 1, 1) };
+    expect(JSON.stringify(filedPush(filed))).not.toContain('REF-SECRET');
+    const line = filedLine(filed);
+    expect(line).toBe(`[trips/mail] filed — saved=2 duplicate=1 refused=1 outcome=imported log=${LOG_ID}`);
+    for (const secret of ['REF-SECRET', 'Harbour', 'Car hire', 'Lisbon', '2027-06-10', TRIP_ID]) expect(line).not.toContain(secret);
   });
 });
 

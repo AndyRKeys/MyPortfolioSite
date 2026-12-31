@@ -402,14 +402,19 @@ node --test scripts/tests/test-push-client.mjs    # expect: pass 8, fail 0
 # retried; the test mail source refused unless DEPLOY_ENV=dev (prod, unset, 'Dev', staging) and the
 # process isn't prod, with nothing written, and a test-source run never records the last run;
 # compose passes TRIPS_ALLOWED_SENDERS; Check now (clearNotConfigured) asks for a latched token
-# once more and latches again if still refused; a run while one is going is busy
-npx vitest run tests/utils/tripMailJob.test.js          # expect: 34 passed
+# once more and latches again if still refused; a run while one is going is busy; a filed email's
+# push (#768: "Booking to check" or "N bookings to check", the first draft's title and day and trip,
+# "Forwarded booking" when unreadable, none when nothing was saved) and its file line (counts only)
+npx vitest run tests/utils/tripMailJob.test.js          # expect: 39 passed
 # Real PostgreSQL, the test mail source: imported once across runs; a second database imports it
 # once too; a reset database re-reading 30 days doesn't duplicate; rejected senders logged, pushed
 # without the sender and never re-checked, one push per run with the count, the masked sender cut
-# to 120; a duplicate by reference and start makes no draft, nor does a message whose log row was
+# to 120; a duplicate by reference and first-segment start date makes no draft, nor does a message whose log row was
 # deleted while its draft is held (already-imported); an unreadable email is an `other` draft pushed
-# as "Forwarded booking"; two bookings in one email: the first, a note and "(1 of 2)"; never filed on
+# as "Forwarded booking"; every booking in one email filed (#768): a hotel held and a new car → the car
+# saved, booking_count 1; all duplicates → duplicate, no push; one refused and one saved → saved=1
+# refused=1; all refused (or a duplicate and a refused one) → the plain draft, insert-refused; one
+# push "2 bookings to check"; booking_count set again on a re-read; never filed on
 # a sample trip; no subject, From or reference logged. Read again (#763): a requeued email makes a
 # second draft beside the untouched first and updates its own row (no new row), even with the same
 # reference; two runs at once import it once, and a row another run finished first rolls back; a
@@ -420,7 +425,7 @@ npx vitest run tests/utils/tripMailJob.test.js          # expect: 34 passed
 # with only a debug marker, never in a log line or push, and updated on a re-read. Links filled on
 # rows already logged (round 5): a row without one filled from the listing, one with a link, a
 # non-Outlook link and a requeued row left alone, one UPDATE per run, nothing imported, count-only log
-npx vitest run --config vitest.db.config.js tests/db/tripMail.db.test.js         # expect: 41 passed
+npx vitest run --config vitest.db.config.js tests/db/tripMail.db.test.js         # expect: 48 passed
 # Forwarded emails routes (#763 pulled into #764), DB faked: login, Check now (counts, the real
 # source, the latch cleared, 409 while running or busy, 429 on the 7th in a minute even for the
 # admin JWT; round 6: Read again has its own trips-mail-reread limit, the 7th passes and the 61st
@@ -429,8 +434,9 @@ npx vitest run --config vitest.db.config.js tests/db/tripMail.db.test.js        
 # the log returns each row's web_link (never logged)
 npx vitest run tests/routes/tripsMail.test.js           # expect: 18 passed
 # The same routes on real PostgreSQL: the 30-day window, order and booking join; Read again keeps
-# the old draft untouched; Check now runs the real check (not-configured here); web_link or null
-npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js        # expect: 6 passed
+# the old draft untouched; Check now runs the real check (not-configured here); web_link or null;
+# booking_count (migration 016) or null for a row read before it
+npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js        # expect: 7 passed
 # Reading an email (#768: extractBookings, a list of bookings each with its segments): markup grouped
 # by reservation number (a return under one number is one booking with two segments in time order; a
 # hotel and a car under two are two bookings; mixed kinds under one number are type other; no number,
