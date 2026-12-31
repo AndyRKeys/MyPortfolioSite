@@ -67,6 +67,32 @@ describe('the dev-only guard', () => {
     expect(h.fetchMessage).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [{ DEPLOY_ENV: 'dev', DB_NAME: 'portfolio_prod' }],
+    [{ DEPLOY_ENV: 'dev', NODE_ENV: 'production' }],
+  ])('refuses a prod database or NODE_ENV=production even with DEPLOY_ENV=dev (%o)', async (env) => {
+    const h = harness({ env });
+    expect(await h.run([LOG_ID])).toBe(2);
+    expect(h.errors).toHaveLength(1);
+    expect(h.errors[0]).toMatch(/refused/);
+    expect(h.db.query).not.toHaveBeenCalled();
+    expect(h.fetchMessage).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the process itself has DB_NAME=portfolio_prod or NODE_ENV=production', async () => {
+    for (const [key, value] of [['DB_NAME', 'portfolio_prod'], ['NODE_ENV', 'production']]) {
+      const before = process.env[key];
+      process.env[key] = value;
+      try {
+        const h = harness();
+        expect(await h.run([LOG_ID])).toBe(2);
+        expect(h.fetchMessage).not.toHaveBeenCalled();
+      } finally {
+        if (before === undefined) delete process.env[key]; else process.env[key] = before;
+      }
+    }
+  });
+
   it('refuses when the process itself is prod, whatever env says', async () => {
     const before = process.env.DEPLOY_ENV;
     process.env.DEPLOY_ENV = 'prod';
@@ -178,6 +204,32 @@ describe('--extract', () => {
     expect(await h.run([LOG_ID, '--extract'])).toBe(0);
     expect(h.out()).toMatch(/model error: Error/);
     expect(h.out()).not.toContain('sam@example.org');
+  });
+});
+
+describe('unexpected errors', () => {
+  const SECRET = 'Error text quoting sam@example.org and ZQ7KXP';
+  it.each([
+    ['the database', (h) => h.db.query.mockRejectedValue(Object.assign(new Error(SECRET), { code: '57P01' }))],
+    ['the extractor', (h) => { h.extract.mockRejectedValue(new TypeError(SECRET)); }],
+    ['printing', (h) => { h.lines.push = () => { throw new RangeError(SECRET); }; }],
+  ])('a throw from %s: exit 1, only its name and code, never the message or stack', async (_name, breakIt) => {
+    const h = harness();
+    breakIt(h);
+    expect(await h.run([LOG_ID, '--extract'])).toBe(1);
+    const said = h.errors.join('\n');
+    expect(said).toMatch(/\[trip-mail-view\] failed — err=(Error|TypeError|RangeError)/);
+    expect(said).not.toContain('sam@example.org');
+    expect(said).not.toContain('ZQ7KXP');
+    expect(said).not.toMatch(/\n\s+at /);
+    expect(loggerCalls()).toBe(0);
+  });
+
+  it('names the code when there is one', async () => {
+    const h = harness();
+    h.db.query.mockRejectedValue(Object.assign(new Error(SECRET), { code: '57P01' }));
+    await h.run([LOG_ID]);
+    expect(h.errors.join('\n')).toBe('[trip-mail-view] failed — err=Error code=57P01');
   });
 });
 

@@ -19,8 +19,11 @@
 // Everything printed goes through redactText (utils/redactText.js): email
 // addresses, phone, card and account numbers and URL queries are masked;
 // names, references and addresses are not. Nothing is written to a file, the
-// logger or anywhere else. Refused (exit 2) unless DEPLOY_ENV=dev, the same
-// rule as the mail check's test source. Exit 0 shown, 1 not found or failed.
+// logger or anywhere else. Refused (exit 2) unless DEPLOY_ENV=dev (the same
+// rule as the mail check's test source), and always when DB_NAME is
+// portfolio_prod or NODE_ENV=production, whatever DEPLOY_ENV says. Exit 0
+// shown, 1 not found or failed; an unexpected error prints only its name and
+// code (never its message or stack, which could quote the mail).
 import { pathToFileURL } from 'node:url';
 import { redactText } from '../utils/redactText.js';
 import { redactEmail } from '../utils/email.js';
@@ -43,19 +46,36 @@ export function parseArgs(argv = []) {
   return { id: rest[0], extract: flags.includes('--extract') };
 }
 
-const isDev = (env) => env.DEPLOY_ENV === 'dev' && process.env.DEPLOY_ENV !== 'prod';
+// Dev only: DEPLOY_ENV=dev, and neither the env given nor the process itself
+// points at prod (its database or NODE_ENV), whatever DEPLOY_ENV says
+const PROD_DB = 'portfolio_prod';
+const looksProd = (e) => e.DEPLOY_ENV === 'prod' || e.DB_NAME === PROD_DB || e.NODE_ENV === 'production';
+const isDev = (env) => env.DEPLOY_ENV === 'dev' && !looksProd(env) && !looksProd(process.env);
 const json = (v) => JSON.stringify(v, null, 2);
 
 /**
  * The viewer. Everything is injected so the test needs no Graph, database or
- * model. Returns the exit code.
+ * model. Returns the exit code. Never throws: an unexpected error prints
+ * only its name and code, and exits 1.
  */
-export async function runView({
+export async function runView(opts) {
+  const printError = opts.printError ?? console.error;
+  try {
+    return await view({ ...opts, printError });
+  } catch (err) {
+    const name = String(err?.name ?? 'Error').replace(/[^\w.-]/g, '').slice(0, 40) || 'Error';
+    const code = err?.code != null ? ` code=${String(err.code).replace(/[^\w.-]/g, '').slice(0, 40)}` : '';
+    printError(`[trip-mail-view] failed — err=${name}${code}`);
+    return 1;
+  }
+}
+
+async function view({
   argv, env = process.env, db, fetchMessage = graphFetchMessage, extract = extractBooking, ask = askOllama,
-  print = console.log, printError = console.error,
+  print = console.log, printError,
 }) {
   if (!isDev(env)) {
-    printError(`[trip-mail-view] refused — dev only (needs DEPLOY_ENV=dev; DEPLOY_ENV=${env.DEPLOY_ENV ?? 'unset'})`);
+    printError(`[trip-mail-view] refused — dev only (needs DEPLOY_ENV=dev, and not DB_NAME=${PROD_DB} or NODE_ENV=production; DEPLOY_ENV=${env.DEPLOY_ENV ?? 'unset'})`);
     return 2;
   }
   const args = parseArgs(argv);
@@ -132,12 +152,15 @@ export async function runView({
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   // The pool only when run: the guard has already passed by the time it's used
-  const { pool } = await import('../db/pool.js');
-  let code;
+  let code = 1;
+  let pool;
   try {
+    ({ pool } = await import('../db/pool.js'));
     code = await runView({ argv: process.argv.slice(2), db: pool });
+  } catch (err) {
+    console.error(`[trip-mail-view] failed — err=${err?.name ?? 'Error'}`);
   } finally {
-    await pool.end().catch(() => {});
+    await pool?.end().catch(() => {});
   }
   process.exit(code);
 }
