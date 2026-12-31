@@ -216,11 +216,12 @@ function queryKeys(city, code) {
 // and its zone, in the island's own country (round 7)
 const ISLAND_AIRPORTS = new Map([['guernsey', 'GCI'], ['alderney', 'ACI'], ['jersey', 'JER'], ['isle of man', 'IOM']]);
 
-// The island airport a city key names, within the country code when one is given
+// The island airport a city key names, within the country code when one is
+// given; GB counts too, as people often write the islands as part of the UK
 function islandAirport(key, code) {
   const iata = ISLAND_AIRPORTS.get(key);
   const airport = iata ? load().get(iata) : null;
-  return airport && (!code || airport.country === code) ? iata : null;
+  return airport && (!code || code === 'GB' || airport.country === code) ? iata : null;
 }
 
 // Built once, on first use: city key (labelKeys) → country → zone →
@@ -425,17 +426,23 @@ export function airportCodeForAlias(name) {
   return code && load().has(code) ? code : null;
 }
 
+// A short name as a pattern on the raw text: its words, any case, followed
+// by 'Airport' or a bracketed code ('Heathrow Airport', 'Changi (SIN)')
+const aliasPattern = (alias) => new RegExp(
+  String.raw`(?<![\p{L}\p{N}])${alias.split(' ').join(String.raw`\s+`)}\s*(?:airport(?![\p{L}])|[([]\s*[A-Z]{3}\s*[)\]])`, 'iu');
+const ALIAS_PATTERNS = [...AIRPORT_ALIASES].map(([alias, code]) => [aliasPattern(alias), code]);
+
 /**
- * The airports whose short names (AIRPORT_ALIASES) the text prints as whole
- * words, without case or accents: distinct codes in the order first printed.
+ * The airports whose short names (AIRPORT_ALIASES) the text prints as an
+ * airport, followed by 'Airport' or a bracketed code (in prose, 'Gatwick'
+ * or 'Changi Village' is not one): distinct codes in the order first printed.
  */
 export function aliasCodesPrinted(text) {
   if (typeof text !== 'string' || !text) return [];
-  const folded = ` ${fold(text)} `;
   const found = [];
-  for (const [alias, code] of AIRPORT_ALIASES) {
-    const at = folded.indexOf(` ${alias} `);
-    if (at !== -1 && load().has(code)) found.push({ code, at });
+  for (const [re, code] of ALIAS_PATTERNS) {
+    const m = re.exec(text);
+    if (m && load().has(code)) found.push({ code, at: m.index });
   }
   found.sort((x, y) => x.at - y.at);
   return [...new Set(found.map((f) => f.code))];

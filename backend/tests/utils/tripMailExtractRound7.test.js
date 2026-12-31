@@ -42,10 +42,16 @@ describe('airport short names to codes (C3)', () => {
     expect(extractLog()).toMatch(/codes=name,name/);
   });
 
-  it('no place names, the email prints Gatwick then Suvarnabhumi: LGW and BKK', async () => {
-    const { booking } = await extractBooking({ subject: 'Fwd: flight', text: 'Leaving Gatwick at 21:30\nLanding at Suvarnabhumi 16:35' },
+  it('no place names, the email prints Gatwick Airport then Suvarnabhumi Airport: LGW and BKK', async () => {
+    const { booking } = await extractBooking({ subject: 'Fwd: flight', text: 'Leaving Gatwick Airport at 21:30\nLanding at Suvarnabhumi Airport 16:35' },
       { ollama: model(FLIGHT) });
     expect(codes(booking)).toEqual(['LGW', 'BKK']);
+  });
+
+  it('short names only in prose give no code', async () => {
+    const { booking } = await extractBooking({ subject: 'Fwd: flight', text: 'Parking at Gatwick is cheaper than Heathrow' },
+      { ollama: model(FLIGHT) });
+    expect(codes(booking)).toEqual([undefined, undefined]);
   });
 });
 

@@ -74,9 +74,24 @@ describe('airportCodeForAlias', () => {
 describe('aliasCodesPrinted', () => {
   it('the alias airports printed, in order, once each', async () => {
     const { aliasCodesPrinted } = await import('../../utils/airports.js');
-    expect(aliasCodesPrinted('Depart Heathrow 21:30, arrive Suvarnabhumi. Return to HEATHROW')).toEqual(['LHR', 'BKK']);
-    expect(aliasCodesPrinted('London Heathrow then Changi')).toEqual(['LHR', 'SIN']);
+    expect(aliasCodesPrinted('Depart Heathrow Airport 21:30, arrive Suvarnabhumi (BKK). Return to HEATHROW AIRPORT')).toEqual(['LHR', 'BKK']);
+    expect(aliasCodesPrinted('London Heathrow airport then Changi(SIN)')).toEqual(['LHR', 'SIN']);
+    // in prose, without "Airport" or a code bracket, a short name is not an airport (batch review)
+    expect(aliasCodesPrinted('Depart Heathrow 21:30, arrive Suvarnabhumi')).toEqual([]);
+    expect(aliasCodesPrinted('Parking at Gatwick is cheaper than Heathrow. Fly from Luton')).toEqual([]);
+    expect(aliasCodesPrinted('Hotel near Changi Village and Luton Road')).toEqual([]);
     expect(aliasCodesPrinted('Nothing here')).toEqual([]);
     expect(aliasCodesPrinted(null)).toEqual([]);
+  });
+});
+
+describe('the islands given with GB (batch review)', () => {
+  it.each([
+    ['Guernsey', 'Europe/Guernsey', 'GCI'], ['Jersey', 'Europe/Jersey', 'JER'],
+    ['Alderney', 'Europe/Guernsey', 'ACI'], ['Isle of Man', 'Europe/Isle_of_Man', 'IOM'],
+  ])('%s, GB is the island', (city, zone, code) => {
+    expect(zoneForCity(city, 'GB')).toBe(zone);
+    expect(zoneForCity(city, 'United Kingdom')).toBe(zone);
+    expect(airportCodeForCity(city, 'GB')).toBe(code);
   });
 });
