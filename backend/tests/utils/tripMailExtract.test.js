@@ -1696,10 +1696,12 @@ describe('airport codes: the review\'s end-to-end probes', () => {
   it('cityOnly: a code from the city\'s only airport is flagged code-from-city', async () => {
     const { booking, flags } = await run('Flight to Lisbon',
       { ...base, end_place: { city: 'Lisbon', country: 'PT' }, start_place: { city: 'Guernsey', country: 'GG' } });
-    expect(booking.details).toEqual({ arrival_airport: 'LIS' });
+    // Guernsey as a city is its island's airport since round 7
+    expect(booking.details).toEqual({ departure_airport: 'GCI', arrival_airport: 'LIS' });
     expect(booking.end_tz).toBe('Europe/Lisbon');
     expect(flags).toContainEqual({ field: 'details.arrival_airport', reason: 'code-from-city' });
-    expect(extractLog()).toMatch(/codes=none,city/);
+    expect(flags).toContainEqual({ field: 'details.departure_airport', reason: 'code-from-city' });
+    expect(extractLog()).toMatch(/codes=city,city/);
   });
 
   it('longFare: the model\'s fare over 60 characters is cut to 60, not dropped', async () => {

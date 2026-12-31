@@ -95,6 +95,26 @@ const COUNTRY_ALIASES = {
   'saint vincent and the grenadines': 'VC', 'republic of ireland': 'IE', 'brunei darussalam': 'BN', 'syrian arab republic': 'SY',
 };
 
+// ISO 3166 alpha-3 codes, which a model sometimes writes for the country
+// (LAO, THA, VNM): alpha-3 → alpha-2, read only in upper case (round 7)
+const ALPHA3 = new Map(`
+AFG AF ALB AL DZA DZ ASM AS AND AD AGO AO AIA AI ATG AG ARG AR ARM AM ABW AW AUS AU AUT AT AZE AZ BHS BS BHR BH
+BGD BD BRB BB BLR BY BEL BE BLZ BZ BEN BJ BMU BM BTN BT BOL BO BIH BA BWA BW BRA BR BRN BN BGR BG BFA BF BDI BI
+CPV CV KHM KH CMR CM CAN CA CYM KY CAF CF TCD TD CHL CL CHN CN COL CO COM KM COG CG COD CD COK CK CRI CR CIV CI
+HRV HR CUB CU CUW CW CYP CY CZE CZ DNK DK DJI DJ DMA DM DOM DO ECU EC EGY EG SLV SV GNQ GQ ERI ER EST EE SWZ SZ
+ETH ET FLK FK FRO FO FJI FJ FIN FI FRA FR GUF GF PYF PF GAB GA GMB GM GEO GE DEU DE GHA GH GIB GI GRC GR GRL GL
+GRD GD GLP GP GUM GU GTM GT GGY GG GIN GN GNB GW GUY GY HTI HT HND HN HKG HK HUN HU ISL IS IND IN IDN ID IRN IR
+IRQ IQ IRL IE IMN IM ISR IL ITA IT JAM JM JPN JP JEY JE JOR JO KAZ KZ KEN KE KIR KI PRK KP KOR KR KWT KW KGZ KG
+LAO LA LVA LV LBN LB LSO LS LBR LR LBY LY LIE LI LTU LT LUX LU MAC MO MDG MG MWI MW MYS MY MDV MV MLI ML MLT MT
+MHL MH MTQ MQ MRT MR MUS MU MYT YT MEX MX FSM FM MDA MD MCO MC MNG MN MNE ME MSR MS MAR MA MOZ MZ MMR MM NAM NA
+NRU NR NPL NP NLD NL NCL NC NZL NZ NIC NI NER NE NGA NG MKD MK MNP MP NOR NO OMN OM PAK PK PLW PW PSE PS PAN PA
+PNG PG PRY PY PER PE PHL PH POL PL PRT PT PRI PR QAT QA REU RE ROU RO RUS RU RWA RW BLM BL SHN SH KNA KN LCA LC
+MAF MF SPM PM VCT VC WSM WS SMR SM STP ST SAU SA SEN SN SRB RS SYC SC SLE SL SGP SG SXM SX SVK SK SVN SI SLB SB
+SOM SO ZAF ZA SSD SS ESP ES LKA LK SDN SD SUR SR SWE SE CHE CH SYR SY TWN TW TJK TJ TZA TZ THA TH TLS TL TGO TG
+TON TO TTO TT TUN TN TUR TR TKM TM TCA TC TUV TV UGA UG UKR UA ARE AE GBR GB USA US URY UY UZB UZ VUT VU VEN VE
+VNM VN VGB VG VIR VI WLF WF ESH EH YEM YE ZMB ZM ZWE ZW
+`.trim().split(/\s+/).reduce((pairs, code, i, all) => (i % 2 ? pairs : [...pairs, [code, all[i + 1]]]), []));
+
 let countryNames = null;
 
 // folded English country name → ISO code, from the runtime's own names, for
@@ -123,7 +143,8 @@ export function countryCode(country) {
   const text = country.trim();
   const folded = countryFold(text);
   if (!folded) return null;
-  const code = /^[A-Za-z]{2}$/.test(text) && folded !== 'uk' ? text.toUpperCase() : countryNameMap().get(folded);
+  const code = /^[A-Za-z]{2}$/.test(text) && folded !== 'uk' ? text.toUpperCase()
+    : ALPHA3.get(text) ?? countryNameMap().get(folded);
   return code && placeIndex().countries.has(code) ? code : null;
 }
 
@@ -153,6 +174,8 @@ const CITY_ALIAS_GROUPS = [
   [['delhi', 'new delhi']], [['kochi', 'cochin'], 'IN'], [['thiruvananthapuram', 'trivandrum']],
   [['ho chi minh city', 'ho chi minh', 'saigon']], [['beijing', 'peking']], [['yangon', 'rangoon']],
   [['chattogram', 'chittagong']], [['astana', 'nur sultan']], [['new york city', 'new york']],
+  // the table spells it Luang Phabang (round 7)
+  [['luang phabang', 'luang prabang', 'luangprabang', 'louangphabang', 'luang phrabang']],
 ];
 const CITY_ALIASES = new Map();
 for (const [group, country] of CITY_ALIAS_GROUPS) {
@@ -186,6 +209,18 @@ function queryKeys(city, code) {
     return alias && (!alias.country || alias.country === code) ? alias.others : [];
   });
   return [...new Set([...own, ...others])];
+}
+
+// Islands people name as the place, where the table files the airport under
+// a town (Saint Peter Port): the island's name as a city is that airport,
+// and its zone, in the island's own country (round 7)
+const ISLAND_AIRPORTS = new Map([['guernsey', 'GCI'], ['alderney', 'ACI'], ['jersey', 'JER'], ['isle of man', 'IOM']]);
+
+// The island airport a city key names, within the country code when one is given
+function islandAirport(key, code) {
+  const iata = ISLAND_AIRPORTS.get(key);
+  const airport = iata ? load().get(iata) : null;
+  return airport && (!code || airport.country === code) ? iata : null;
 }
 
 // Built once, on first use: city key (labelKeys) → country → zone →
@@ -245,6 +280,8 @@ export function zoneForCity(city, country) {
   if (country != null && !code) return null;
   const { cities } = placeIndex();
   for (const name of queryKeys(city, code)) {
+    const island = islandAirport(name, code);
+    if (island) return tableZone(load().get(island).tz);
     const byCountry = cities.get(name);
     if (!byCountry) continue;
     if (code) {
@@ -362,10 +399,46 @@ export function airportCodeForCity(city, country) {
   if (country != null && !code) return null;
   const { byCity, byCityAnywhere } = nameIndex();
   for (const key of queryKeys(city, code)) {
+    const island = islandAirport(key, code);
+    if (island) return island;
     const codes = code ? byCity.get(`${code}|${key}`) : byCityAnywhere.get(key);
     if (codes) return onlyOne(codes, null);
   }
   return null;
+}
+
+// A few airports people call by a short or local name (round 7), keys as
+// fullKey gives them: 'Heathrow Airport' is 'heathrow'
+const AIRPORT_ALIASES = new Map([
+  ['heathrow', 'LHR'], ['london heathrow', 'LHR'], ['gatwick', 'LGW'], ['london gatwick', 'LGW'],
+  ['stansted', 'STN'], ['london stansted', 'STN'], ['luton', 'LTN'], ['london luton', 'LTN'], ['london city', 'LCY'],
+  ['suvarnabhumi', 'BKK'], ['bangkok suvarnabhumi', 'BKK'], ['don mueang', 'DMK'], ['don muang', 'DMK'],
+  ['zayed international', 'AUH'], ['abu dhabi international', 'AUH'],
+  ['tan son nhat', 'SGN'], ['tan son nhat international', 'SGN'], ['noi bai', 'HAN'], ['noi bai international', 'HAN'],
+  ['changi', 'SIN'], ['singapore changi', 'SIN'],
+]);
+
+/** The code for an airport's common short name ('Heathrow', 'Changi Airport'), exactly, any case; else null. */
+export function airportCodeForAlias(name) {
+  if (typeof name !== 'string') return null;
+  const code = AIRPORT_ALIASES.get(fullKey(name));
+  return code && load().has(code) ? code : null;
+}
+
+/**
+ * The airports whose short names (AIRPORT_ALIASES) the text prints as whole
+ * words, without case or accents: distinct codes in the order first printed.
+ */
+export function aliasCodesPrinted(text) {
+  if (typeof text !== 'string' || !text) return [];
+  const folded = ` ${fold(text)} `;
+  const found = [];
+  for (const [alias, code] of AIRPORT_ALIASES) {
+    const at = folded.indexOf(` ${alias} `);
+    if (at !== -1 && load().has(code)) found.push({ code, at });
+  }
+  found.sort((x, y) => x.at - y.at);
+  return [...new Set(found.map((f) => f.code))];
 }
 
 // Whether the table's full name for a code ('Abu Dhabi International

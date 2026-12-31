@@ -34,6 +34,7 @@ import { logger } from './logger.js';
 import { isValidZone, zoneOffsetMs, localInstant } from './tripTime.js';
 import {
   airportCode, lookupAirport, zoneForCity, zoneForCountry, countryCode, airportCodeForName, airportCodeForCity, airportNamePrinted,
+  airportCodeForAlias, aliasCodesPrinted,
 } from './airports.js';
 import { emailAirportCodes } from './tripMailAirports.js';
 import { parseHumanDate } from './tripMailDates.js';
@@ -620,6 +621,9 @@ const MAX_REPAIRS = 5;
 //      prints that airport's full table name, else the table airport the
 //      model's place name (or a non-code value in the code field) names
 //      (utils/airports.js);
+//   3b. else a common short name (utils/airports.js AIRPORT_ALIASES): the
+//      model's place name ('Heathrow'), else the two the email prints, in
+//      order; flagged code-from-city, logged as name (round 7);
 //   4. else the place city's only airport, flagged code-from-city;
 //   5. else none, and the zones come from the city and country as before.
 // The model's code also passes step 1 when the email prints it in a strong
@@ -643,9 +647,11 @@ function placeHints(place) {
   return { name: textOf(place.name), city: textOf(place.city), country: textOf(place.country) };
 }
 
-// A code for an end from the airport's name (step 3) or its city (step 4),
-// as { code, source: 'name'|'city' }, or null
-function codeFromName(place, hint, modelCode, emailText) {
+// A code for an end from the airport's name (step 3), a common short name
+// (step 3b: the model's 'Heathrow', else the two short names the email
+// prints, in order) or its city (step 4), as { code, source:
+// 'name'|'alias'|'city' }, or null. An alias or a city is a guess: flagged.
+function codeFromName(place, hint, modelCode, emailText, leg) {
   if (modelCode && airportNamePrinted(modelCode, emailText)) return { code: modelCode, source: 'name' };
   const { name, city, country } = placeHints(place);
   const known = country && countryCode(country) ? country : null;
@@ -653,6 +659,12 @@ function codeFromName(place, hint, modelCode, emailText) {
     const code = n && airportCodeForName(n, city, known);
     if (code) return { code, source: 'name' };
   }
+  for (const n of [name, hint]) {
+    const code = airportCodeForAlias(n);
+    if (code) return { code, source: 'alias' };
+  }
+  const printed = aliasCodesPrinted(emailText);
+  if (printed.length === 2) return { code: printed[leg === 'start' ? 0 : 1], source: 'alias' };
   const code = city ? airportCodeForCity(city, known) : null;
   return code ? { code, source: 'city' } : null;
 }
@@ -688,11 +700,13 @@ function reconcileCodes(b, subject, emailText) {
     if (printed && (!emailCode || emailCode === modelCode || strong.has(modelCode))) [code, source] = [modelCode, 'model'];
     else if (emailCode) [code, source] = [emailCode, 'email'];
     else {
-      const named = codeFromName(b[`${leg}_place`], hint, modelCode, text);
+      const named = codeFromName(b[`${leg}_place`], hint, modelCode, text, leg);
       // never the departure's airport again (two names in one city)
       if (named && !(leg === 'end' && named.code === details.departure_airport)) [code, source] = [named.code, named.source];
     }
-    if (source === 'city') result.fromCity.push(leg);
+    // a short name is logged as a name, and flagged like a city's guess
+    if (source === 'city' || source === 'alias') result.fromCity.push(leg);
+    if (source === 'alias') source = 'name';
     if (code) details[key] = code; else delete details[key];
     if (modelCode && code !== modelCode) {
       result.ignored.push(leg);
@@ -768,7 +782,9 @@ function placeFacts(b) {
       const rest = { ...p };
       delete rest.city;
       delete rest.country;
-      if (rest.address === undefined && city) rest.address = clip([city, country].filter(Boolean).join(', '), 500);
+      // an alpha-3 country (LAO) is shown as its alpha-2 code (LA)
+      const shown = country && /^[A-Z]{3}$/.test(country) ? countryCode(country) ?? country : country;
+      if (rest.address === undefined && city) rest.address = clip([city, shown].filter(Boolean).join(', '), 500);
       if (Object.keys(rest).length) b[key] = rest; else delete b[key];
     }
     // an unrecognised country is ignored: the city is then matched in any country
