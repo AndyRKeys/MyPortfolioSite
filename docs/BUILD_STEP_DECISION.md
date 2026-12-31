@@ -29,6 +29,8 @@ Revisit this decision if: (a) module-level unit tests of complex frontend logic 
 
 ## Current Puppeteer suite
 
+> **Historical (as decided).** Since then all but two of these have been ported to Playwright specs or deleted; see the status column under "Suggested migration order" and `docs/TESTING.md` → Browser-Level Tests for today's suite (#527, #535).
+
 Chromium is baked into the backend Docker image specifically for these tests. All scripts run automatically inside the deployed container on every dev/prod deploy, gated by `RUN_ERROR_LOGGER=1`.
 
 | Script | npm script | What it covers |
@@ -37,7 +39,7 @@ Chromium is baked into the backend Docker image specifically for these tests. Al
 | `test-error-logger-all-pages.js` | `test:error-logger:all-pages` | Logger initialises on every public page (`/`, `/blog/`, `/travel/`, `/login/`) |
 | `test-error-logger-browser.js` | `test:error-logger:browser` | Behavioural contracts via request interception: buffering, flushing, deduplication, hang-resistance |
 | `test-csp-violations.js` | `test:csp-violations` | No first-party CSP violations on any public page — catches missing allowlist entries (#341) |
-| `test-admin-e2e-csp.js` | `test:admin-e2e-csp` | Authenticated admin interactions (Nominatim geocoding, static assets) produce no CSP violations (#342) |
+| `tests/e2e/admin-csp.spec.js` (Playwright since #535) | `test:admin-e2e-csp` | Authenticated admin interactions (Nominatim geocoding, static assets, the trip map) produce no CSP violations (#342) |
 | `test-admin-e2e.js` | `test:admin-e2e` | Full authenticated CRUD E2E — blog create/delete, travel create/delete, deploy panel smoke (#175); checks for unhandled JS exceptions during interactions (#397) |
 | `test-public-pages.js` | `test:public-pages` | All public + admin pages load without unhandled JS exceptions — catches null dereferences and import failures invisible to curl (#390, #397) |
 
@@ -127,15 +129,15 @@ The existing Puppeteer suite is valuable and runs on every deploy — it should 
 
 ### Suggested migration order
 
-| Order | Script | Complexity | Reason |
-|---|---|---|---|
-| 1 | `test-error-logger.js` | Low | Single page load, no auth, no request interception |
-| 2 | `test-error-logger-all-pages.js` | Low | Loop over static pages, no auth, straightforward interception |
-| 3 | `test-public-pages.js` | Medium | Dynamic slug discovery via API calls, page error listening, many pages |
-| 4 | `test-csp-violations.js` | Medium | `securitypolicyviolation` event listening, known-noise filtering |
-| 5 | `test-error-logger-browser.js` | Medium-high | Request interception to simulate backend up/down; buffering contracts |
-| 6 | `test-admin-e2e-csp.js` | Medium-high | Auth via JWT injection, Nominatim interactions, CSP event listening |
-| 7 | `test-admin-e2e.js` | High | Full CRUD flows, cleanup logic, deploy panel, JS exception detection |
+| Order | Script | Complexity | Reason | Status |
+|---|---|---|---|---|
+| 1 | `test-error-logger.js` | Low | Single page load, no auth, no request interception | Deleted (#535): no deploy ran it; its checks are in `error-logger-all-pages.spec.js` and contract 6 of `error-logger-contracts.spec.js` |
+| 2 | `test-error-logger-all-pages.js` | Low | Loop over static pages, no auth, straightforward interception | Migrated: `tests/e2e/error-logger-all-pages.spec.js` (#527); script deleted (#535) |
+| 3 | `test-public-pages.js` | Medium | Dynamic slug discovery via API calls, page error listening, many pages | Migrated: `tests/e2e/public-pages.spec.js` (#527); script deleted (#535) |
+| 4 | `test-csp-violations.js` | Medium | `securitypolicyviolation` event listening, known-noise filtering | Migrated: `tests/e2e/csp-violations.spec.js` (#535) |
+| 5 | `test-error-logger-browser.js` | Medium-high | Request interception to simulate backend up/down; buffering contracts | Migrated: `tests/e2e/error-logger-contracts.spec.js` (#535) |
+| 6 | `test-admin-e2e-csp.js` | Medium-high | Auth via JWT injection, Nominatim interactions, CSP event listening | ✅ Migrated (#535 PR A) → `admin-csp.spec.js` |
+| 7 | `test-admin-e2e.js` | High | Full CRUD flows, cleanup logic, deploy panel, JS exception detection | Puppeteer (#535, later PR) |
 
 ### Docker image changes
 
@@ -189,7 +191,7 @@ Any new Playwright script that loads pages must call `page.route()` to mock this
 
 **JWT injection for authenticated tests.**
 
-`test-admin-e2e.js` and `test-admin-e2e-csp.js` mint a JWT from `JWT_SECRET` and inject it into `localStorage.adminToken`. This technique works identically in Playwright:
+`test-admin-e2e.js` and `admin-csp.spec.js` mint a JWT from `JWT_SECRET` and inject it into `localStorage.adminToken`. In Playwright this is `signInAdmin(context)` in `backend/tests/e2e/helpers/adminAuth.js` (#535), an init script that sets the token before any page script runs; the older pattern was:
 
 ```js
 // Playwright equivalent

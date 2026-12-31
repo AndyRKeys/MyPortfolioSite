@@ -50,7 +50,7 @@ This document is a frank self-assessment of the current state of MyPortfolioSite
 - **`index.html` is also large (23KB).** The main page has grown by accretion. Some of this is unavoidable (it is a portfolio page with many sections), but it is worth periodically reviewing whether JavaScript logic belongs in a separate module.
 - **jQuery fully removed (#176, #385).** All JS is now vanilla DOM APIs and `fetch`. Admin panel migrated in Release 2026-05-26 (#176); public pages (`script.js`, `blog.js`, `travel.js`, `travel-post.js`, `utils/dom.js`) migrated in #385. No jQuery/vanilla coexistence friction remains.
 - **`backend/routes/auth.js` is the most complex file at 21KB.** WebAuthn + JWT + magic links in one file is a lot of state to hold. It works correctly and is tested, but it is the highest-risk file to modify. Agents should treat it with extra caution and read it fully before any changes.
-- **Frontend tests are browser-level only.** Playwright and Puppeteer checks run on every deploy: page loads, admin CRUD, CSP and the error logger (see `TESTING.md`). There are no unit tests for frontend modules, and five Puppeteer scripts are still to move to Playwright (#535).
+- **Frontend tests are browser-level only.** Playwright and Puppeteer checks run on every deploy: page loads, admin CRUD, CSP and the error logger (see `TESTING.md`). There are no unit tests for frontend modules, and two Puppeteer scripts (the admin E2E and the admin CSP scan) are still to move to Playwright (#535).
 
 **Overall codebase health rating: Amber-Green.** Better than most personal projects of this age; the known debt is identified and tracked, which is more important than having zero debt.
 

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # test-deploy-seed.sh — seeding dev from the deploy (--seed), and seeding without duplicates;
-# also the public pages check's status line (#672, #726) and the Trips model
-# smoke check's (#731), the other deploy-lib-tests.sh steps that need only bash
+# also the status lines of the deploy-lib-tests.sh steps that need only bash: public pages
+# (#672, #726), error-logger contracts and the CSP scans (#535), the Trips model smoke check (#731)
 #
-# Runs the real deploy.sh argument checks, run_dev_seed, seed-dev-data.sh and
-# check_public_page_js. `docker compose` is a stub: nothing is deployed and no
-# server is contacted.
+# Runs the real deploy.sh argument checks, run_dev_seed, seed-dev-data.sh,
+# check_public_page_js, test_error_logger_contracts and check_csp_violations.
+# `docker compose` is a stub: nothing is deployed and no server is contacted.
 #
 # Usage:  bash scripts/tests/test-deploy-seed.sh   (needs bash, sed, grep)
 
@@ -118,6 +118,51 @@ assert "an error outside any test is counted, so a failed step never shows only 
 
 PW_OUT='Error: Cannot find module @playwright/test' PW_RC=1 pages
 assert "no Playwright summary: failed, with the counts marked unknown" '[[ "$OUT" == *"status=failed tests=0 passed=0 failed=0 skipped=0 pages=0 pages_failed=0 reason=no-playwright-summary"* ]]'
+
+echo "── test_error_logger_contracts: counts from the summary reporter's line (#535)"
+eval "$(grep -E '^_kv_str\(\)' "$ROOT/scripts/deploy/deploy-lib.sh")"
+export -f _kv_str
+contracts() { OUT=$(bash -c 'set -euo pipefail; source "$1"; test_error_logger_contracts' _ "$ROOT/scripts/deploy/deploy-lib-tests.sh" 2>&1); }
+
+PW_OUT='[run-e2e] browsers=chromium args=2\n\n  6 passed (10.6s)\n[error-logger-browser] status=OK tests=6 passed=6 failed=0 skipped=0 browsers=chromium' PW_RC=0 contracts
+assert "a clean contracts run reports ok, Playwright engine, its counts and browsers" '[[ "$OUT" == *"STATUS error-logger-contracts suite=frontend engine=playwright status=ok tests=6 passed=6 failed=0 skipped=0 browsers=chromium"* ]] && [[ "$OUT" != *WARN* ]]'
+
+PW_OUT='  1 failed\n  5 passed (26.4s)\n[error-logger-browser] status=FAIL tests=6 passed=5 failed=1 skipped=0 browsers=chromium' PW_RC=1 contracts
+assert "a failed contract is status=failed with failed=1 and only warns" '[[ "$OUT" == *"status=failed tests=6 passed=5 failed=1 skipped=0 browsers=chromium"* ]] && [[ "$OUT" == *"WARN Frontend error-logger contracts failed"* ]]'
+
+PW_OUT='Error: Cannot find module @playwright/test' PW_RC=1 contracts
+assert "no summary line: failed with zero counts" '[[ "$OUT" == *"STATUS error-logger-contracts suite=frontend engine=playwright status=failed tests=0 passed=0 failed=0 skipped=0"* ]]'
+
+echo "── check_csp_violations: pages and violations from the summary reporter's line (#535)"
+csp() { OUT=$(bash -c 'set -euo pipefail; source "$1"; check_csp_violations' _ "$ROOT/scripts/deploy/deploy-lib-tests.sh" 2>&1); }
+
+PW_OUT='  10 passed (18.0s)\n[csp-violations] status=OK tests=10 passed=10 failed=0 skipped=0 browsers=chromium pages=9 violations=0' PW_RC=0 csp
+assert "a clean scan reports ok, Playwright engine, pages, violations and browsers" '[[ "$OUT" == *"STATUS csp-violations suite=frontend engine=playwright status=ok pages=9 violations=0 browsers=chromium"* ]] && [[ "$OUT" != *WARN* ]]'
+
+PW_OUT='  1 failed\n  9 passed (14.3s)\n[csp-violations] status=FAIL tests=10 passed=9 failed=1 skipped=0 browsers=chromium,firefox pages=18 violations=1' PW_RC=1 csp
+assert "a violation is status=failed with its count and only warns" '[[ "$OUT" == *"status=failed pages=18 violations=1 browsers=chromium,firefox"* ]] && [[ "$OUT" == *"WARN CSP violations detected"* ]]'
+
+PW_OUT='  10 passed (39s)\n[csp-violations] status=OK tests=10 passed=10 failed=0 skipped=0 browsers=firefox pages=9 violations=0 navigation_errors=1' PW_RC=0 csp
+assert "a page that never went idle is still ok, and its navigation error is on the line" '[[ "$OUT" == *"status=ok pages=9 violations=0 browsers=firefox navigation_errors=1"* ]]'
+
+echo "── check_admin_e2e_csp: interactions and violations from the summary reporter's line; a failure rolls back (#535)"
+# _do_rollback and ddie are stubs: they record that the deploy would roll back
+admin_csp() { OUT=$(bash -c 'set -euo pipefail; source "$1"; _do_rollback() { echo "ROLLBACK $*"; }; ddie() { echo "DIE $*"; return 1; }; check_admin_e2e_csp; echo "RC=$?"' _ "$ROOT/scripts/deploy/deploy-lib-tests.sh" 2>&1 || true); }
+
+PW_OUT='  4 passed (21.0s)\n[admin-e2e-csp] status=OK tests=4 passed=4 failed=0 skipped=0 browsers=chromium interactions=4 violations=0' PW_RC=0 admin_csp
+assert "a clean scan reports ok, Playwright engine, interactions, violations and browsers, no rollback" '[[ "$OUT" == *"STATUS admin-e2e-csp suite=frontend engine=playwright status=ok interactions=4 violations=0 browsers=chromium"* ]] && [[ "$OUT" != *ROLLBACK* ]] && [[ "$OUT" == *"RC=0"* ]]'
+
+PW_OUT='  1 failed\n  3 passed (19.2s)\n[admin-e2e-csp] status=FAIL tests=4 passed=3 failed=1 skipped=0 browsers=chromium interactions=4 violations=1' PW_RC=1 admin_csp
+assert "a violation is status=failed with its count and rolls the deploy back" '[[ "$OUT" == *"status=failed interactions=4 violations=1 browsers=chromium"* ]] && [[ "$OUT" == *ROLLBACK* ]] && [[ "$OUT" == *"DIE Deploy failed: admin E2E CSP scan failed"* ]]'
+
+PW_OUT='  1 failed\n  3 passed (19.2s)\n[admin-e2e-csp] status=FAIL tests=4 passed=3 failed=1 skipped=0 browsers=chromium interactions=3 violations=0' PW_RC=1 admin_csp
+assert "a failed interaction with no violation still rolls back" '[[ "$OUT" == *"status=failed interactions=3 violations=0"* ]] && [[ "$OUT" == *ROLLBACK* ]]'
+
+PW_OUT='  4 skipped\n[admin-e2e-csp] status=OK tests=4 passed=0 failed=0 skipped=4 browsers=chromium' PW_RC=0 admin_csp
+assert "no JWT_SECRET (every test skipped): ok with interactions=0 and skipped=4, no rollback" '[[ "$OUT" == *"status=ok interactions=0 violations=0 browsers=chromium skipped=4"* ]] && [[ "$OUT" != *ROLLBACK* ]]'
+
+PW_OUT='Error: Cannot find module @playwright/test' PW_RC=1 admin_csp
+assert "no summary line: failed with zero counts, and rolls back" '[[ "$OUT" == *"STATUS admin-e2e-csp suite=frontend engine=playwright status=failed interactions=0 violations=0"* ]] && [[ "$OUT" == *ROLLBACK* ]]'
 
 echo "── check_trip_model_smoke: dev only, warning only (#731)"
 # docker is a fake on PATH (the step runs it under timeout, so a function won't
