@@ -1,0 +1,72 @@
+/**
+ * The layout readers' edge cases (#731, PR #764 round 7):
+ * utils/tripMailTemplates.js. The end-to-end cases are in
+ * tripMailExtractRound7.test.js. Every email here is made up.
+ */
+import { describe, it, expect } from 'vitest';
+import { aurignyLegs, isAurigny, isBookingCom, bookingComStay, tourActivity } from '../../utils/tripMailTemplates.js';
+
+describe('aurignyLegs', () => {
+  it('a leg without a fare line still reads', () => {
+    const { legs } = aurignyLegs('GR0201 12 Jun 27\nJersey Guernsey\n08:30 08:55\nFare Rules & Additional Information');
+    expect(legs).toHaveLength(1);
+    expect(legs[0].details).not.toHaveProperty('fare');
+  });
+
+  it('the same place twice is a miss', () => {
+    expect(aurignyLegs('GR0201 12 Jun 27\nGuernsey Guernsey\n08:30 08:55')).toEqual({ miss: 'route' });
+  });
+
+  it('an hour past 23 is a miss', () => {
+    expect(aurignyLegs('GR0201 12 Jun 27\nJersey Guernsey\n24:30 08:55')).toEqual({ miss: 'times' });
+  });
+
+  it('isAurigny needs the name and the reference label', () => {
+    expect(isAurigny({ subject: 'Aurigny', text: 'Booking Reference: X' })).toBe(true);
+    expect(isAurigny({ subject: 'Aurigny', text: 'no label' })).toBe(false);
+    expect(isAurigny({ subject: 'x', sender: 'Aurigny Air Services', text: 'Booking Reference: X' })).toBe(true);
+  });
+});
+
+describe('bookingComStay', () => {
+  it('isBookingCom by the sender alone', () => {
+    expect(isBookingCom({ sender: 'Booking.com', text: '' })).toBe(true);
+    expect(isBookingCom({ sender: 'Expedia', text: '' })).toBe(false);
+  });
+
+  it('a part-hour offset is kept as printed', () => {
+    const stay = bookingComStay({ text: 'Check-in Wednesday, 10 March 2027 (14:00 - 23:00)\nFREE until 1 March [+05:30]' });
+    expect(stay.offset).toBe('+05:30');
+  });
+
+  it('no check-in line: null', () => {
+    expect(bookingComStay({ text: 'Confirmation: 1234567890' })).toBeNull();
+  });
+});
+
+describe('tourActivity', () => {
+  it.each([
+    ['Dates: 30 Jan 2027 - 11 Feb 2027', '2027-01-30', '2027-02-11'],
+    ['Dates: 30 Jan - 11 Feb 2027', '2027-01-30', '2027-02-11'],
+    ['Dates: 3 - 11 Feb 2027', '2027-02-03', '2027-02-11'],
+    ['Trip Date: Jan 15 - 27, 2027', '2027-01-15', '2027-01-27'],
+    ['Mar 3 - Apr 2, 2027', '2027-03-03', '2027-04-02'],
+    ['Dec 28, 2026 - Jan 4, 2027', '2026-12-28', '2027-01-04'],
+  ])('%s', (line, start, end) => {
+    expect(tourActivity(`Trip: Example Tour\n${line}`)).toMatchObject({ name: 'Example Tour', start, end, destination: null });
+  });
+
+  it('an end before the start, or no name: null', () => {
+    expect(tourActivity('Trip: X tour\nDates: 11 Feb 2027 - 30 Jan 2027')).toBeNull();
+    expect(tourActivity('Dates: 30 Jan 2027 - 11 Feb 2027')).toBeNull();
+  });
+
+  it('hostile input stays fast', () => {
+    const text = `Trip: X\n${'1 - 1 Jan - '.repeat(1200)}`;
+    const t0 = Date.now();
+    tourActivity(text);
+    aurignyLegs(text);
+    bookingComStay({ text });
+    expect(Date.now() - t0).toBeLessThan(500);
+  });
+});

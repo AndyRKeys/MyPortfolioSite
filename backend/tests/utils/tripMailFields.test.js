@@ -126,3 +126,16 @@ describe('cleanFare', () => {
   );
   it.each(['Economy flex', 'SMART', 'Saver', 'Business'])('%s is kept', (v) => expect(cleanFare(v)).toBe(v));
 });
+
+describe('long input stays fast', () => {
+  it('hostile runs of "On ", "From:" and labels each read in under half a second', () => {
+    const runs = ['On Monday, '.repeat(20_000), 'From: x '.repeat(20_000), 'Booking reference '.repeat(20_000), 'EY '.repeat(50_000)];
+    for (const text of runs) {
+      const t0 = Date.now();
+      forwardedSender(text);
+      emailReference(text);
+      emailFlightNumber(text, 'Example Air');
+      expect(Date.now() - t0).toBeLessThan(500);
+    }
+  });
+});

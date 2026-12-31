@@ -493,8 +493,12 @@ npx vitest run tests/scripts/trip-model-smoke.test.js   # expect: 15 passed
 # alpha-3 countries, Guernsey as a city, Luang Prabang; logs carry markers only
 npx vitest run tests/utils/tripMailExtractRound7.test.js   # expect: 61 passed
 # The in-code field readers: forwarded sender (From line, Proton's "wrote:"), references (never a PIN,
-# receipt or card), airline names to codes, flight-number shape, printed flight numbers, fare clean-up
-npx vitest run tests/utils/tripMailFields.test.js         # expect: 88 passed
+# receipt or card), airline names to codes, flight-number shape, printed flight numbers, fare clean-up;
+# hostile 20,000-repeat inputs under 0.5 s
+npx vitest run tests/utils/tripMailFields.test.js         # expect: 89 passed
+# The layout readers' edge cases: an Aurigny leg without a fare line, the same place twice, hour 24;
+# a part-hour printed offset; six tour date-range styles (also across a year end); hostile input fast
+npx vitest run tests/utils/tripMailTemplates.test.js      # expect: 15 passed
 # Codes in columns ('LHR AUH' alone on a line; time line then code line, twice, per block), a bracket
 # straight after a word, and round 7's currencies (LAK, KHR, MMK…) never codes
 npx vitest run tests/utils/tripMailAirportsRound7.test.js # expect: 18 passed

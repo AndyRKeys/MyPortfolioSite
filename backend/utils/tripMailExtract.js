@@ -820,7 +820,7 @@ function fixReference(b, text) {
 
 function emailFields(b, subject, emailText) {
   const text = `${subject ?? ''}\n${String(emailText ?? '').slice(0, MAX_EMAIL_CHARS)}`;
-  fixProvider(b, forwardedSender(String(emailText ?? '')));
+  fixProvider(b, forwardedSender(String(emailText ?? '').slice(0, MAX_EMAIL_CHARS)));
   return { flightno: fixFlightNumber(b, text), ref: fixReference(b, text) };
 }
 
@@ -1270,12 +1270,14 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
   }
 
   const emailText = emailTextFor({ html, text });
-  const sender = forwardedSender(emailText);
+  // the templates read what the model would (the first MAX_EMAIL_CHARS)
+  const seen = emailText.slice(0, MAX_EMAIL_CHARS);
+  const sender = forwardedSender(seen);
   let marker;
   let none;
 
-  if (isAurigny({ subject, text: emailText, sender })) {
-    const aurigny = fromAurigny(emailText);
+  if (isAurigny({ subject, text: seen, sender })) {
+    const aurigny = fromAurigny(seen);
     if (aurigny.bookings) {
       const [first] = aurigny.bookings;
       const count = aurigny.bookings.length;
@@ -1288,8 +1290,8 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
   }
 
   let stay = null;
-  if (isBookingCom({ text: emailText, sender })) {
-    stay = bookingComStay({ subject, text: emailText, receivedAt });
+  if (isBookingCom({ text: seen, sender })) {
+    stay = bookingComStay({ subject, text: seen, receivedAt });
     if (!stay) logger.info(`${LOG} template=booking-miss reason=checkin`);
   }
   if (stay) {
@@ -1323,7 +1325,7 @@ export async function extractBooking({ subject, html, text, receivedAt } = {}, {
   } catch (err) {
     none = { reason: `model-error err=${err?.name ?? 'Error'}`, tail: '', level: 'warn' };
   }
-  const tour = fromTour(subject, emailText, sender);
+  const tour = fromTour(subject, seen, sender);
   if (tour) {
     marker = `${LOG} method=template:tour type=activity ref=${tour.ref} zones=${tour.zone},${tour.zone} assumed=start,end model=${none.reason.split(' ')[0]}`;
     logger.info(marker);
