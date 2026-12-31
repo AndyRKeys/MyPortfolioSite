@@ -1180,17 +1180,17 @@ When a deploy fails so early that the backend never started, `no-backend` or `db
 | Trip coming up | on / off | "Lisbon in 3 days", at the morning summary time; in the summary if it is on, else a push of its own |
 | Trip coming up (days before) | 3 | 1–30 |
 | Booking emails | on / off | A forwarded email became a draft ("Booking to check"), or was rejected (see Mail check below) |
-| Trips in the morning summary | on / off | A "Trips:" line for bookings in the next 24 hours, in the summary (or its own push if the summary is off) |
+| Trips in the morning summary | on / off | A "Trips:" line, in the summary (or its own push if the summary is off): on each day of a tour, "Day 6 · <town> · <hotel> · 3 planned" (the tour's stay that night and how many lines that day has, never the lines); date-only items starting today ("Hotel X check-in"); timed items in the next 24 hours (#768) |
 
-Lead times are stored in minutes (5–10080); Settings shows hours or days where marked. A reminder is due from its moment until the booking starts: a tick missed while the backend was down sends late, never after the start. Each is sent once (`notification_sends`, kinds `trip-booking`, `trip-checkin`, `trip-upcoming`, `trip-summary`, and `trip-mail` for the mail check); a booking moved to another day is reminded again. Switching a kind off claims nothing, so switching it back on before the start still reminds. A push never carries the booking reference, address or notes; a tap opens the trip.
+Lead times are stored in minutes (5–10080); Settings shows hours or days where marked. Booking and check-in reminders are per **segment** (#768): each timed segment of a confirmed booking on a trip (check-in: each timed flight segment), never a date-only segment (it goes in the morning summary instead) and never a stay inside a tour (on a tour only timed travel and items like the joining meeting push). A reminder is due from its moment until the segment starts: a tick missed while the backend was down sends late, never after the start. Each is sent once (`notification_sends`, kinds `trip-booking`, `trip-checkin`, `trip-upcoming`, `trip-summary`, and `trip-mail` for the mail check); a segment moved to another day is reminded again. Switching a kind off claims nothing, so switching it back on before the start still reminds. A push never carries the booking reference, address or notes; a tap opens the trip.
 
 **Which zone clock-time pushes follow.** Task reminders, the morning summary and "trip coming up" are clock times, so the every-minute tick asks `currentZone` (`utils/tripZone.js`) once, and every sender reads its clock in that zone:
 
-1. Within a trip whose dates cover today: the zone of the latest **confirmed** booking that has started, its **end** zone once it has ended (landing in Tokyo switches to Tokyo).
-2. That trip has no started booking yet: its first booking's start zone.
+1. Within a trip whose dates cover today: the zone of the latest started segment of a **confirmed** booking, its **end** zone once it has ended (landing in Tokyo switches to Tokyo).
+2. That trip has no started segment yet: its first segment's start zone.
 3. Otherwise: Europe/London.
 
-A trip "covers today" when today's date, in the start zone of its first confirmed booking, is within its start and end dates. Drafts never count. With two covering trips, the one with the latest started booking wins. On a database error or a zone Node doesn't know, it uses Europe/London and logs why. Booking and check-in reminders don't depend on it: each booking's moment is fixed by its own zone.
+A date-only start or end counts as 00:00 local on its date, so a tour whose date-only stays cross a zone line switches at midnight in the new zone (#768). A trip "covers today" when today's date, in the start zone of its first segment, is within its start and end dates. Drafts never count. With two covering trips, the one with the latest started segment wins. On a database error or a zone Node doesn't know, it uses Europe/London and logs why. Booking and check-in reminders don't depend on it: each booking's moment is fixed by its own zone.
 
 **What the owner will notice when crossing zones.** The morning summary is once per local date in the current zone. So on a travel day it can come early or late, and flying east past midnight (for example home from Tokyo) can skip that day's summary, because the local date it would have gone on was already covered in the old zone. It never comes twice in one local day. Task reminders behave the same way (at most once, on the due date in the current zone).
 
@@ -1210,13 +1210,13 @@ docker compose logs backend --since 1h | grep -E '\[trips\]|\[trip-reminders\]|\
 | `[trip-reminders] sent — kind=trip-booking count=1 zone=Europe/London` | Booking reminders went out (also `kind=trip-checkin`). The summary's trip parts are logged by the summary: `[reminders] sent — kind=morning-summary …` when folded in, or `[reminders] sent — kind=trip-summary|trip-upcoming …` as pushes of their own when the summary is off |
 | `[trip-reminders] failed — kind=… count=N zone=… reason=no-device-took-it` (warn) | No device accepted it; retried next minute, 3 attempts in all (see §15, "No notification arrives") |
 | `[trip-reminders] skipped — kind=… count=N zone=… reason=nowhere-to-send` | No device has notifications enabled (or push isn't configured) |
-| `[trip-reminders] failed — kind=… booking=<id> reason=bad-booking` (error) | That booking's message couldn't be built (a zone this runtime doesn't know): marked skipped, not retried. Fix the booking's zone |
-| `[trip-reminders] skipped — kind=trip-summary booking=<id> reason=bad-booking` (warn) | That booking was left out of the summary's Trips line for the same reason; the rest of the line still goes |
-| `[trip-reminders] bad checkin_opens — kind=trip-checkin booking=<id> using=lead-time` (warn) | That flight's stored check-in time isn't a real date and time (a hand-edited row, e.g. `2027-02-30T10:00`): its reminder uses the check-in lead time instead, and other flights are unaffected. Fix or clear the flight's check-in time |
+| `[trip-reminders] failed — kind=… segment=<id> reason=bad-booking` (error) | That segment's message couldn't be built (a zone this runtime doesn't know): marked skipped, not retried. Fix the segment's zone (`trip_segments.id`; its booking is `booking_id`) |
+| `[trip-reminders] skipped — kind=trip-summary segment=<id> reason=bad-booking` (warn) | That segment was left out of the summary's Trips line for the same reason; the rest of the line still goes |
+| `[trip-reminders] bad checkin_opens — kind=trip-checkin segment=<id> using=lead-time` (warn) | That flight's stored check-in time isn't a real date and time (a hand-edited row, e.g. `2027-02-30T10:00`): its reminder uses the check-in lead time instead, and other flights are unaffected. Fix or clear the flight's check-in time |
 | `[trip-reminders] failed — kind=… count=0 zone=… reason=error` (error) | The trip query or settings read failed for this tick (`err` says why). In the summary, the trip lines are left out and the task summary still goes |
-| `[trip-zone] changed — from=Europe/London zone=Asia/Tokyo rule=booking-ended trip=<id>` (info) | The zone clock-time pushes follow changed. `rule` is `booking-started`, `booking-ended`, `first-booking` or `default` (no trip in progress, back to Europe/London). Logged once per change; at `debug`, `[trip-zone] same — …` every tick. The first tick after a restart logs a change if a trip is in progress, since the server starts out assuming Europe/London |
+| `[trip-zone] changed — from=Europe/London zone=Asia/Tokyo rule=booking-ended trip=<id>` (info) | The zone clock-time pushes follow changed. `rule` is `booking-started`, `booking-ended`, `first-booking` (since #768 these name the latest started or first segment) or `default` (no trip in progress, back to Europe/London). Logged once per change; at `debug`, `[trip-zone] same — …` every tick. The first tick after a restart logs a change if a trip is in progress, since the server starts out assuming Europe/London |
 | `[trip-zone] failed — reason=error zone=Europe/London` (error) | The zone query failed; this tick uses Europe/London |
-| `[trip-zone] failed — reason=bad-zone trip=<id> zone=Europe/London` (warn) | The winning booking's zone is one Node doesn't know; this tick uses Europe/London. Fix that booking's zone |
+| `[trip-zone] failed — reason=bad-zone trip=<id> zone=Europe/London` (warn) | The winning segment's zone is one Node doesn't know; this tick uses Europe/London. Fix that segment's zone |
 
 **What was sent for trips:**
 
@@ -1224,7 +1224,7 @@ docker compose logs backend --since 1h | grep -E '\[trips\]|\[trip-reminders\]|\
 docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT kind, item_id, for_date, state, attempts, updated_at FROM notification_sends WHERE kind LIKE '"'"'trip-%'"'"' ORDER BY updated_at DESC LIMIT 20;"'
 ```
 
-`item_id` is the booking (`trip-booking`, `trip-checkin`), the trip (`trip-upcoming`) or the `trip_mail_log` row (`trip-mail`); `for_date` is the UTC date of the reminder's moment (the local date in the current zone for `trip-upcoming` and `trip-summary`).
+`item_id` is the segment (`trip-booking`, `trip-checkin`; since #768, a `trip_segments` id, which for a booking migrated by 016 is also the booking id), the trip (`trip-upcoming`) or the `trip_mail_log` row (`trip-mail`); `for_date` is the UTC date of the reminder's moment (the local date in the current zone for `trip-upcoming` and `trip-summary`).
 
 **Testing on dev** (dev's trip switches default to off):
 

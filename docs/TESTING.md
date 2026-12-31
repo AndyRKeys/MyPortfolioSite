@@ -369,8 +369,9 @@ npx vitest run tests/utils/tripTime.test.js             # expect: 36 passed
 npx vitest run tests/routes/trips.test.js               # expect: 49 passed
 # currentZone: never throws, Europe/London on a DB error or an unknown zone, logs a change once
 npx vitest run tests/utils/tripZone.test.js             # expect: 6 passed
-# Trip push messages: title, local time and place only (never reference, address or notes), tap URLs
-npx vitest run tests/utils/tripReminders.test.js        # expect: 14 passed
+# Trip push messages: title, local time and place only (never reference, address or notes), tap URLs;
+# a multi-segment title ('Flight to Lisbon · LIS → LGW'), date-only summary items, the tour-day item
+npx vitest run tests/utils/tripReminders.test.js        # expect: 20 passed
 # Real PostgreSQL: trips, cascade delete, drafts, accept, migrations 011, 013, 014; bookings with
 # segments (#768): read back in position order with untimed sides at local 00:00, bookings in
 # real-time order, the end check (a timed end by instant, a date-only end by local date, even across zones), the
@@ -379,11 +380,14 @@ npx vitest run tests/utils/tripReminders.test.js        # expect: 14 passed
 # review flags per booking and per segment: stored only for email drafts (unknown reasons refused),
 # a changed field or clear_flags clears its flags only, a detail flag the kind has no box for dropped
 npx vitest run --config vitest.db.config.js tests/db/trips.db.test.js            # expect: 36 passed
-# Real PostgreSQL: which zone wins (booking started, ended, first booking, default; drafts never count)
-npx vitest run --config vitest.db.config.js tests/db/tripZone.db.test.js         # expect: 15 passed
-# Real PostgreSQL: booking and check-in reminders exactly once, lead times, switches, a missed tick
-# sends late but never after the start, summary lines, trip-upcoming once per local date
-npx vitest run --config vitest.db.config.js tests/db/tripReminders.db.test.js    # expect: 36 passed
+# Real PostgreSQL: which zone wins, over segments (started, ended, first segment, default; drafts
+# never count); a date-only stay after a late landing, a tour crossing a zone line at local midnight
+npx vitest run --config vitest.db.config.js tests/db/tripZone.db.test.js         # expect: 17 passed
+# Real PostgreSQL: per-segment booking and check-in reminders exactly once (claimed on the segment
+# id), lead times, switches, a missed tick sends late but never after the start; date-only segments
+# and a tour's stays never push, its timed joining meeting does; summary lines with date-only items
+# and one tour-day item (changeover night, last day, the zone you're in), trip-upcoming once per local date
+npx vitest run --config vitest.db.config.js tests/db/tripReminders.db.test.js    # expect: 48 passed
 # Trip pages' text, local times and timeline grouping (Workspace workflow, Node 22 or later)
 node --test scripts/tests/test-trips-format.mjs   # expect: pass 13, fail 0
 # Lead times shown in hours or days and saved in minutes (PWA workflow)

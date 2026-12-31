@@ -1,16 +1,20 @@
 /**
- * The zone the owner is in (#731): clock-time pushes (the morning summary,
- * task reminders and, later, trip-upcoming) follow it instead of always UK
- * time. Decided from trips, in order:
- *   1. within a trip whose dates cover today: the zone of the latest confirmed
- *      booking that has started (its end zone once it has ended, so landing in
- *      Tokyo switches to Tokyo);
- *   2. that trip has no started booking yet: its first booking's start zone;
+ * The zone the owner is in (#731, per segment since #768): clock-time pushes
+ * (the morning summary, task reminders and, later, trip-upcoming) follow it
+ * instead of always UK time. Decided from the segments of confirmed bookings
+ * on trips, in order:
+ *   1. within a trip whose dates cover today: the zone of the latest segment
+ *      that has started (its end zone once it has ended, so landing in Tokyo
+ *      switches to Tokyo);
+ *   2. that trip has no started segment yet: its first segment's start zone;
  *   3. otherwise Europe/London.
- * A trip "covers today" when today's date in the start zone of its first
- * confirmed booking is within start_date..end_date (a trip with no confirmed
- * booking can only give rule 3, so it is left out). Drafts never count. With
- * two covering trips, the one with the latest started booking wins.
+ * A date-only start or end counts as 00:00 local on its date (trip_segment_times),
+ * so a tour's date-only stay in a new zone switches at midnight there. A trip
+ * "covers today" when today's date in the start zone of its first segment is
+ * within start_date..end_date (a trip with no confirmed booking can only give
+ * rule 3, so it is left out). Drafts never count. With two covering trips, the
+ * one with the latest started segment wins. The rule names keep their #731
+ * spelling (booking-started, booking-ended, first-booking) for the log lines.
  *
  * Never throws: on a database error or a zone this runtime doesn't know, it
  * logs and returns Europe/London. A change of zone is logged once at info:
@@ -34,33 +38,36 @@ let lastZone = HOME_ZONE;
  */
 export async function findZone(now, { db = pool } = {}) {
   const { rows } = await db.query(
-    `WITH first_booking AS (
-       -- Only trips within a day of today (UTC; no zone is more than 14 h off),
-       -- so an old bad row can't break the zone and the per-minute query
-       -- doesn't grow with history
-       SELECT DISTINCT ON (b.trip_id) b.trip_id, b.start_tz
-       FROM trip_bookings b
+    `WITH segments AS (
+       -- Segments of confirmed bookings on trips within a day of today (UTC;
+       -- no zone is more than 14 h off), so an old bad row can't break the
+       -- zone and the per-minute query doesn't grow with history
+       SELECT b.trip_id, s.id, s.start_tz, s.end_tz, st.start_at, st.end_at
+       FROM trip_segments s
+       JOIN trip_bookings b ON b.id = s.booking_id
        JOIN trips nt ON nt.id = b.trip_id
+       JOIN trip_segment_times st ON st.segment_id = s.id
        WHERE b.status = 'confirmed'
          AND nt.end_date >= ($1::timestamptz AT TIME ZONE 'UTC')::date - 1
          AND nt.start_date <= ($1::timestamptz AT TIME ZONE 'UTC')::date + 1
-       ORDER BY b.trip_id, b.start_local AT TIME ZONE b.start_tz, b.id
+     ),
+     first_segment AS (
+       SELECT DISTINCT ON (trip_id) trip_id, start_tz FROM segments ORDER BY trip_id, start_at, id
      )
      SELECT t.id AS trip_id,
-            CASE WHEN s.started_at IS NULL THEN f.start_tz WHEN s.ended THEN s.end_tz ELSE s.start_tz END AS zone,
-            CASE WHEN s.started_at IS NULL THEN 'first-booking' WHEN s.ended THEN 'booking-ended' ELSE 'booking-started' END AS rule
+            CASE WHEN g.started_at IS NULL THEN f.start_tz WHEN g.ended THEN g.end_tz ELSE g.start_tz END AS zone,
+            CASE WHEN g.started_at IS NULL THEN 'first-booking' WHEN g.ended THEN 'booking-ended' ELSE 'booking-started' END AS rule
      FROM trips t
-     JOIN first_booking f ON f.trip_id = t.id
+     JOIN first_segment f ON f.trip_id = t.id
      LEFT JOIN LATERAL (
-       SELECT b.start_tz, b.end_tz, b.start_local AT TIME ZONE b.start_tz AS started_at,
-              (b.end_local IS NOT NULL AND b.end_local AT TIME ZONE b.end_tz <= $1::timestamptz) AS ended
-       FROM trip_bookings b
-       WHERE b.trip_id = t.id AND b.status = 'confirmed' AND b.start_local AT TIME ZONE b.start_tz <= $1::timestamptz
-       ORDER BY b.start_local AT TIME ZONE b.start_tz DESC, b.id DESC
+       SELECT sg.start_tz, sg.end_tz, sg.start_at AS started_at, (sg.end_at IS NOT NULL AND sg.end_at <= $1::timestamptz) AS ended
+       FROM segments sg
+       WHERE sg.trip_id = t.id AND sg.start_at <= $1::timestamptz
+       ORDER BY sg.start_at DESC, sg.id DESC
        LIMIT 1
-     ) s ON TRUE
+     ) g ON TRUE
      WHERE ($1::timestamptz AT TIME ZONE f.start_tz)::date BETWEEN t.start_date AND t.end_date
-     ORDER BY s.started_at DESC NULLS LAST, t.start_date DESC, t.id
+     ORDER BY g.started_at DESC NULLS LAST, t.start_date DESC, t.id
      LIMIT 1`,
     [now],
   );
