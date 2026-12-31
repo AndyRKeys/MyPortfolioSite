@@ -381,7 +381,7 @@ npx vitest run --config vitest.db.config.js tests/db/tripZone.db.test.js        
 # sends late but never after the start, summary lines, trip-upcoming once per local date
 npx vitest run --config vitest.db.config.js tests/db/tripReminders.db.test.js    # expect: 36 passed
 # Trip pages' text, local times and timeline grouping (Workspace workflow, Node 22 or later)
-node --test scripts/tests/test-trips-format.mjs   # expect: pass 11, fail 0
+node --test scripts/tests/test-trips-format.mjs   # expect: pass 13, fail 0
 # Lead times shown in hours or days and saved in minutes (PWA workflow)
 node --test scripts/tests/test-push-client.mjs    # expect: pass 8, fail 0
 # Mail check (part B), no DB: the Trips folder under Inbox (a quote doubled), paging, the message
@@ -450,7 +450,7 @@ npx vitest run tests/utils/tripMailExtract.test.js      # expect: 190 passed
 # lower-case IBANs; 100k-character hostile runs and a 350k mixed text each under 1 s.
 # "sam.sample at example.com" (the @ as a word) masked; "meet at gate 5", "arrive at 10.30",
 # "at Booking.com", "stay at Hotel.com", "check in at T2." and a plain "sam at example.com" kept
-npx vitest run tests/utils/redactText.test.js           # expect: 107 passed
+npx vitest run tests/utils/redactText.test.js           # expect: 129 passed
 # fetchMessage (round 6): one GET of /me/messages filtered by internetMessageId (quotes doubled),
 # the job's fields, Mail.Read; not found, Graph and token refusals as MailCheckError
 npx vitest run tests/utils/tripMailGraph.test.js        # expect: 5 passed
@@ -491,20 +491,29 @@ npx vitest run tests/scripts/trip-model-smoke.test.js   # expect: 15 passed
 # digits only, SMART to the fare), fare clean-up, the provider from the forwarded From line, references
 # from the email (also on method=none drafts); short airport names (code-from-city, codes=name);
 # alpha-3 countries, Guernsey as a city, Luang Prabang; the model asked once; logs carry markers only
-npx vitest run tests/utils/tripMailExtractRound7.test.js   # expect: 63 passed
+npx vitest run tests/utils/tripMailExtractRound7.test.js   # expect: 70 passed
 # The in-code field readers: forwarded sender (From line, Proton's "wrote:"), references (never a PIN,
 # receipt or card), airline names to codes, flight-number shape, printed flight numbers, fare clean-up;
-# hostile 20,000-repeat inputs under 0.5 s
-npx vitest run tests/utils/tripMailFields.test.js         # expect: 89 passed
+# hostile 20,000-repeat inputs under 0.5 s. Batch review: header words (BOOKING INFORMATION,
+# RESERVATION POLICY…) and phones never references; postcodes (LS19 7TU, BA1 1AA), times and
+# prices never flight numbers; an unknown airline's code two letters, spaced only after its name;
+# the innermost forwarded From; senderAsProvider (brands yes, a person's two-word name no)
+npx vitest run tests/utils/tripMailFields.test.js         # expect: 134 passed
 # The layout readers' edge cases: an Aurigny leg without a fare line, the same place twice, hour 24;
-# a part-hour printed offset; six tour date-range styles (also across a year end); hostile input fast
-npx vitest run tests/utils/tripMailTemplates.test.js      # expect: 15 passed
+# a part-hour printed offset; six tour date-range styles (also across a year end); hostile input fast.
+# Batch review: a leg-like line that isn't a leg, or a header without route and times, is a miss
+# (never skipped); a leg over 6 hours (swapped times) is a miss; a labelled Dates/Travel dates/
+# Departure line wins over a range elsewhere; 28 Dec - 3 Jan 2028 starts in 2027
+npx vitest run tests/utils/tripMailTemplates.test.js      # expect: 27 passed
 # Codes in columns ('LHR AUH' alone on a line; time line then code line, twice, per block), a bracket
-# straight after a word, and round 7's currencies (LAK, KHR, MMK…) never codes
-npx vitest run tests/utils/tripMailAirportsRound7.test.js # expect: 18 passed
+# straight after a word, and round 7's currencies (LAK, KHR, MMK…) never codes. Batch review: a
+# codes line pairs only beside a times or codes line (HOT TUB, SPA BAR banners don't), ranked
+# below an arrow or bracket pair
+npx vitest run tests/utils/tripMailAirportsRound7.test.js # expect: 28 passed
 # ISO alpha-3 countries (upper case only), Guernsey/Jersey/Isle of Man as cities, Luang Prabang's
-# spellings, short airport names (Heathrow, Changi…) and the ones an email prints
-npx vitest run tests/utils/airportsRound7.test.js         # expect: 47 passed
+# spellings, short airport names (Heathrow, Changi…) and the ones an email prints (only followed by
+# Airport or a code bracket, never in prose); the islands given with GB
+npx vitest run tests/utils/airportsRound7.test.js         # expect: 51 passed
 # The airport table: AUH/DXB Asia/Dubai, LHR, JFK, NRT, SIN; bad codes null; every entry's zone valid;
 # a missing or broken file gives an empty table with one warning; airport names and cities to codes
 # (exact names only, never a guess between a city's airports)
@@ -537,7 +546,7 @@ bash scripts/tests/test-workspace-db.sh            # expect: 23 test files passe
 node --test scripts/tests/test-workspace-format.mjs   # expect: pass 14, fail 0
 
 # Trip pages' text and timeline grouping (#731). Needs Node 22 or later.
-node --test scripts/tests/test-trips-format.mjs       # expect: pass 11, fail 0
+node --test scripts/tests/test-trips-format.mjs       # expect: pass 13, fail 0
 
 # Markdown rendering in Chromium (#707): needs `npx playwright install chromium` in
 # backend/ and the repo served at NGINX_URL (the workflow uses python3 -m http.server).
