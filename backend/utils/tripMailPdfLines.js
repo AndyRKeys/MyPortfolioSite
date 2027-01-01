@@ -57,15 +57,17 @@ function groupLines(items) {
   return lines.map((line) => line.items.sort((a, b) => a.x - b.x));
 }
 
+// Widths cover the untrimmed string, so character width and gaps use it too;
+// whitespace trimmed from either side of a gap still counts as a space.
 function lineText(items) {
-  const chars = items.reduce((sum, it) => sum + it.str.length, 0);
+  const chars = items.reduce((sum, it) => sum + it.rawLength, 0);
   const charWidth = items.reduce((sum, it) => sum + it.width, 0) / chars;
   let text = items[0].str;
   for (let i = 1; i < items.length; i++) {
     const prev = items[i - 1];
     const gap = items[i].x - (prev.x + prev.width);
     if (gap > COLUMN_GAP * charWidth) text += '  ';
-    else if (gap >= TOUCHING_GAP * charWidth) text += ' ';
+    else if (prev.trailingSpace || items[i].leadingSpace || gap >= TOUCHING_GAP * charWidth) text += ' ';
     text += items[i].str;
   }
   return text;
@@ -75,7 +77,13 @@ function lineText(items) {
 export function linesFromItems(items) {
   const kept = items
     .filter((it) => typeof it.str === 'string' && it.str.trim() !== '')
-    .map((it) => ({ ...it, str: it.str.trim() }));
+    .map((it) => ({
+      ...it,
+      str: it.str.trim(),
+      rawLength: it.str.length,
+      leadingSpace: /^\s/.test(it.str),
+      trailingSpace: /\s$/.test(it.str),
+    }));
   if (kept.length === 0) return [];
   const body = bodySize(kept);
   return groupLines(kept).map((lineItems) => {

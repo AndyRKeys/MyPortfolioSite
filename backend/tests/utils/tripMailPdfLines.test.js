@@ -46,6 +46,21 @@ describe('linesFromItems', () => {
     ]))).toEqual(['Flight']);
   });
 
+  it('keeps a space trimmed from the end of an item', () => {
+    // 'Day ' is 20 wide including its space, so 'three' touches it.
+    expect(texts(linesFromItems([
+      item('Day ', 10, 700),
+      item('three', 30, 700),
+    ]))).toEqual(['Day three']);
+  });
+
+  it('keeps a space trimmed from the start of an item', () => {
+    expect(texts(linesFromItems([
+      item('to', 10, 700),
+      item(' LHR', 20, 700),
+    ]))).toEqual(['to LHR']);
+  });
+
   it('marks headings by size', () => {
     const lines = linesFromItems([
       item('Big title', 10, 760, { height: 13 }),
