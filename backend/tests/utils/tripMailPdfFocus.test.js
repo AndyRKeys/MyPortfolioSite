@@ -166,6 +166,24 @@ describe('focusPdf', () => {
     expect(blocks[0].lines.map((l) => l.text)).toEqual(['Day 3', 'Lakeside Village', 'Free afternoon.']);
   });
 
+  it('a scanned itinerary: DAY N lines on their own start days, kept, even when OCR marks no heading', () => {
+    const scan = pdfResult([
+      [line('01/01/2031, 09:00  Example Valley Ride'), line('Itinerary', true),
+        line('DAY 1'), line('SAMPLETON (D)'), line('Meet the guide team late afternoon.'),
+        line('DAY 2'), line('RURAL CYCLING TO EXAMPLE VILLAGE (B, L) 42KM'), line('A quiet ride past rice fields.')],
+      [line('01/01/2031, 09:00  Example Valley Ride'),
+        line('Day 3 · Lakeside'), line('Free afternoon by the water.'),
+        line('Day 4 you ride back to town.')],
+    ]);
+    const focus = focusPdf(scan);
+    // each page's print line (a date and a time) is kept by its own signals
+    expect(focus.keptBlocks.map((b) => b.lines[0].text).filter((t) => /^day/i.test(t)))
+      .toEqual(['DAY 1', 'DAY 2', 'Day 3 · Lakeside']);
+    expect(focus.text).toContain('A quiet ride past rice fields.');
+    expect(focus.text).toContain('Meet the guide team late afternoon.');
+    expect(focus.text).toContain('Day 4 you ride back to town.');   // a sentence stays in Day 3's block
+  });
+
   it('a Day N line that is not a heading does not count', () => {
     const plain = pdfResult([[line('Day 1  walk'), line('Day 2  rest')], [line('Day 3  walk')]]);
     expect(focusPdf(plain).kept).toBe(0);

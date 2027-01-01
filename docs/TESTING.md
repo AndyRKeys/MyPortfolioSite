@@ -521,7 +521,7 @@ npx vitest run tests/utils/tripMailText.test.js         # expect: 14 passed
 # misses (Page 1, 10.15%, A320), an e-ticket keeps only its flight block (and a reference block), prose whole;
 # a tour's Day N blocks (2 or more, heading-marked) all kept, plain days too; a lone Day 1 heading not;
 # a Day N heading always starts a block, even under a title heading; a heading under Day N stays in it
-npx vitest run tests/utils/tripMailPdfFocus.test.js     # expect: 15 passed
+npx vitest run tests/utils/tripMailPdfFocus.test.js     # expect: 16 passed
 # OCR for scanned PDFs (#760 addendum): Tesseract TSV word rows (level 5, conf ≥ 0) become text items
 # that linesFromItems rebuilds into lines, the bigger word a heading; other rows and bad output dropped
 # ocrPages: a page whose render fails left empty and OCR going on, out of memory thrown on (memory),

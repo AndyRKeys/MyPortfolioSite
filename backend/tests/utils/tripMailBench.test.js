@@ -143,6 +143,10 @@ describe('totals and lines', () => {
       .toBe('#3 method=model pdfs=1 bookings 1/1 segments 2/2 fields 21/24 s=14.2');
     expect(formatEmailLine(4, { method: 'model', pdfs: 0, pdfFail: 1, score: s, seconds: 2 }))
       .toBe('#4 method=model pdfs=0 pdf_fail=1 bookings 1/1 segments 2/2 fields 21/24 s=2.0');
+    // a template's name keeps its colon; anything else is stripped
+    expect(formatEmailLine(5, { method: 'template:aurigny', pdfs: 0, score: s, seconds: 0 }))
+      .toBe('#5 method=template:aurigny pdfs=0 bookings 1/1 segments 2/2 fields 21/24 s=0.0');
+    expect(formatEmailLine(6, { method: 'tem plate/<x>', pdfs: 0, score: s, seconds: 0 })).toMatch(/^#6 method=templatex /);
   });
 
   it('formats the totals: one line per field, then overall', () => {

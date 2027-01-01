@@ -8,7 +8,9 @@
  * heading (a route heading, then the times line also marked by size) stays
  * in the same block, so one flight is never split from its own times. A
  * `Day N` heading always starts a block, even right after a title heading
- * (a heading under it, such as the day's town, stays in its block).
+ * (a heading under it, such as the day's town, stays in its block), and so
+ * does a `Day N` line on its own that isn't marked by size ('DAY 1', 'Day 3 ·
+ * Town'): a scanned itinerary's OCR'd day lines rarely are.
  *
  * Signals, all read in code: a clock time ('time'), a date ('date',
  * printedDates), a flight number ('flight', isFlightNumber), an airport code
@@ -34,9 +36,17 @@ import { pdfText, PDF_LIMITS } from './tripMailPdf.js';
 const MIN_KINDS = 2;
 const MIN_DAY_BLOCKS = 2;
 const DAY_HEADING_RE = /^day\s*\d{1,2}\b/i;
+// A Day N line not marked by size: 'DAY 1' alone, or followed by a separator
+// ('Day 3 · Town', 'DAY 4: …'), never a sentence ('Day 3 you ride …'). OCR
+// word boxes follow letter shapes, so a scanned itinerary's day lines are
+// rarely tall enough to be headings.
+const DAY_LINE_RE = /^day\s*\d{1,2}(?:\s*$|\s*[·:|\-–—])/i;
 
-// A Day N heading line (a tour itinerary's day)
-const isDayHeading = (l) => Boolean(l?.heading) && DAY_HEADING_RE.test(String(l?.text ?? '').trim());
+// A line that starts a tour itinerary's day: a Day N heading, or a Day N line on its own
+const isDayHeading = (l) => {
+  const text = String(l?.text ?? '').trim();
+  return l?.heading ? DAY_HEADING_RE.test(text) : DAY_LINE_RE.test(text);
+};
 
 // ── Blocks
 
