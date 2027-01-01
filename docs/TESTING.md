@@ -503,8 +503,10 @@ npx vitest run tests/utils/tripMailExtract.test.js      # expect: 332 passed
 # Review fixes: a stand-in from the segment's own end (a flight that day, a stay the night before or the
 # landing day), a received-date one leaves the booking unfiled, dropped clocks in the notes; a guessed
 # type of other plus a stand-in is the plain draft (a newsletter); HOTEL, FLIGHT… and references inside a
-# longer number or only in small letters never merge; salvaged references checked, provider whitespace
-npx vitest run tests/utils/tripMailExtractPartial.test.js   # expect: 30 passed
+# longer number or only in small letters never merge; salvaged references checked, provider whitespace.
+# Spaced capitals phrases (BOOKING CONFIRMATION, YOUR ITINERARY, E TICKET RECEIPT) never merge or are
+# salvaged, while "QZX 4TP" still is; a saved booking's provider collapsed, in its title too
+npx vitest run tests/utils/tripMailExtractPartial.test.js   # expect: 36 passed
 # The second question and its checks (utils/tripMailLegDates.js): every kind with a bare time is a leg,
 # named by kind, index, table-known codes or cities and times (no other text); exact printed dates (a
 # guessed year refused); end-only fills dropped; order with the first answer's dates; connections; a
@@ -578,8 +580,8 @@ npx vitest run tests/utils/tripMailExtractRound7.test.js   # expect: 70 passed
 # the innermost forwarded From; senderAsProvider (brands yes, a person's two-word name no). #768: a
 # Proton-style "On <day>, dd/mm/yy at hh:mm <name>" loses its date and time (none when digits or nothing
 # remain, or a date has no time); real names kept (3 Marriott Hotels, 10.30 Travel, 12 Mayfair Tours);
-# routing words however written (Non‑stop, Nonstop flight, 7h 05m Non-stop, via AUH, via LHR and AUH) never a fare
-npx vitest run tests/utils/tripMailFields.test.js         # expect: 162 passed
+# routing words however written (Non‑stop, Nonstop flight, 7h 05m Non-stop, via AUH, via LHR and AUH; "via DXB and ECO class" keeps "ECO class") never a fare
+npx vitest run tests/utils/tripMailFields.test.js         # expect: 163 passed
 # The layout readers' edge cases: an Aurigny leg without a fare line, the same place twice, hour 24;
 # a part-hour printed offset; six tour date-range styles (also across a year end); hostile input fast.
 # Batch review: a leg-like line that isn't a leg, or a header without route and times, is a miss

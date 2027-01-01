@@ -951,6 +951,8 @@ function tidyObject(obj, textKeys) {
 function tidyEmpty(b) {
   for (const k of Object.keys(b)) if (k !== 'title' && blank(b[k])) delete b[k];
   for (const k of TEXT_KEYS) if (k in b) b[k] = asText(b[k]);
+  // the provider on one line: "Example\n  Cars" is "Example Cars" (it is also in the title)
+  if (typeof b.provider === 'string') b.provider = b.provider.replace(/\s+/g, ' ').trim();
   for (const k of ['start_place', 'end_place']) if (isObject(b[k])) b[k] = tidyObject(b[k], PLACE_TEXT);
   if (isObject(b.details)) {
     b.details = tidyObject(b.details, DETAIL_TEXT);
@@ -1418,17 +1420,20 @@ const REFERENCE_KEY_MAX = 40;
 // A reference as a merge key, compared without case or spaces ('qzx 4tp' is
 // 'QZX4TP'), only when it looks like one: 5 to 40 letters and digits, not a
 // placeholder word, and printed in text (the subject and the email as the
-// model reads it) as a whole token (no letter or digit either side, spaces
-// inside allowed), with a digit or printed there all in capitals. '' otherwise.
+// model reads it) as a whole token (no letter or digit either side), with a
+// digit or printed there all in capitals. Spaces inside the printed token
+// count only for a key with a digit ('QZX 4TP'): a letters-only key must be
+// printed as one word, so a phrase like "BOOKING CONFIRMATION" never is one. '' otherwise.
 function referenceKey(ref, text) {
   const raw = asText(ref);
   if (typeof raw !== 'string') return '';
   const key = raw.replace(/\s+/g, '').toUpperCase();
   if (key.length < 5 || key.length > REFERENCE_KEY_MAX || !/^[A-Z0-9]+$/.test(key) || NOT_A_REFERENCE.has(key)) return '';
-  const token = new RegExp(`(?<![\\p{L}\\p{N}])${[...key].join('\\s*')}(?![\\p{L}\\p{N}])`, 'giu');
+  const digit = /\d/.test(key);
+  const token = new RegExp(`(?<![\\p{L}\\p{N}])${[...key].join(digit ? '\\s*' : '')}(?![\\p{L}\\p{N}])`, 'giu');
   for (const m of String(text ?? '').matchAll(token)) {
     const printed = m[0].replace(/\s+/g, '');
-    if (/\d/.test(key) || printed === printed.toUpperCase()) return key;
+    if (digit || printed === printed.toUpperCase()) return key;
   }
   return '';
 }
@@ -1613,7 +1618,9 @@ async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama } =
       continue;
     }
     // a type guessed as other and a stand-in date both: too little was read to call it a booking
-    // (a newsletter, a receipt); the plain draft keeps what passes the checks instead
+    // (a newsletter, a receipt); the plain draft keeps what passes the checks instead. Beside a
+    // booking that is kept there is no plain draft, so its salvage is lost (accepted: the email
+    // still has a draft, and the dropped segments are logged, segment_dropped=N)
     if (read.typeRepaired && joined.entry.booking.type === 'other' && flats.standIns) {
       segmentDropped += results.length;
       failed ??= { reason: 'model-guessed' };

@@ -24,6 +24,7 @@
  */
 
 import { isBookingSite } from './tripMailTitle.js';
+import { lookupAirport } from './airports.js';
 
 const NAME_MAX = 80;
 
@@ -201,8 +202,19 @@ const ROUTING_RE = /^(?:non[\s-]?stop|direct|(?:non[\s-]?)?refundable|free[\s-]?
 const DASHES_RE = /[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g;
 // Routing words and durations inside a fare ("Economy · Non-stop", "7h 05m Non-stop")
 const ROUTING_WORDS_RE = /\b(?:non[\s-]?stop|direct|\d+[\s-]*stops?)(?:[\s-]+flights?)?\b|\b\d{1,2}\s*h(?:\s*\d{1,2}\s*m)?\b/gi;
-// "via AUH" (and any "and DOH", "& SIN" or ", BKK" after it): connections' airport codes, never a fare
-const VIA_CODE_RE = /\b[Vv][Ii][Aa]\s+[A-Z]{3}(?:\s*(?:,|&|\band\b)\s*[A-Z]{3})*\b/g;
+// "via AUH" (and any "and DOH", "& SIN" or ", BKK" after it that the airport
+// table knows: "via DXB and ECO class" keeps "ECO class"): connections' airport codes, never a fare
+const VIA_CODE_RE = /\b[Vv][Ii][Aa]\s+[A-Z]{3}((?:\s*(?:,|&|\band\b)\s*[A-Z]{3}\b)*)/g;
+const MORE_CODE_RE = /\s*(?:,|&|\band\b)\s*([A-Z]{3})\b/y;
+function withoutViaCodes(text) {
+  return text.replace(VIA_CODE_RE, (all, more) => {
+    // keep the "and XXX" parts from the first that isn't an airport on
+    MORE_CODE_RE.lastIndex = 0;
+    let used = 0;
+    for (let m = MORE_CODE_RE.exec(more); m && lookupAirport(m[1]); m = MORE_CODE_RE.exec(more)) used = MORE_CODE_RE.lastIndex;
+    return ` ${more.slice(used)}`;
+  });
+}
 const EDGE_PUNCT_RE = /^[\s,·|/;:+&-]+|[\s,·|/;:+&-]+$/g;
 
 /**
@@ -215,7 +227,7 @@ export function cleanFare(fare) {
   if (typeof fare !== 'string') return fare ?? null;
   const t = fare.replace(DASHES_RE, '-').trim();
   if (ROUTING_RE.test(t)) return null;
-  const rest = t.replace(VIA_CODE_RE, ' ').replace(ROUTING_WORDS_RE, ' ').replace(/\s+/g, ' ').replace(EDGE_PUNCT_RE, '').trim();
+  const rest = withoutViaCodes(t).replace(ROUTING_WORDS_RE, ' ').replace(/\s+/g, ' ').replace(EDGE_PUNCT_RE, '').trim();
   if (!/\p{L}/u.test(rest)) return null;
   return rest === t ? fare : rest;
 }

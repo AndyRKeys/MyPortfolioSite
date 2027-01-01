@@ -168,7 +168,9 @@ describe('cleanFare', () => {
   );
   it.each(['via AUH', 'Non-stop via DOH', '1 stop via AUH'])('%s is dropped (M5)', (v) => expect(cleanFare(v)).toBeNull());
   it.each([['Economy · Non-stop', 'Economy'], ['Non-stop, Economy Saver', 'Economy Saver'], ['Economy Saver via AUH', 'Economy Saver'],
-    ['Saver via LHR and AUH', 'Saver'], ['Economy via DOH, SIN and BKK', 'Economy']])('%s keeps only the fare: %s', (v, out) => {
+    ['Saver via LHR and AUH', 'Saver'], ['Economy via DOH, SIN and BKK', 'Economy'],
+    // only airport-table codes after the first: a fare word in capitals stays
+    ['Economy via DXB and ECO class', 'Economy and ECO class']])('%s keeps only the fare: %s', (v, out) => {
     expect(cleanFare(v)).toBe(out);
   });
 });

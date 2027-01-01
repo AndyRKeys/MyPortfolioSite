@@ -196,6 +196,17 @@ describe('the leg-dates answer: each leg judged on its own', () => {
   });
 });
 
+describe('the model\'s provider on a saved booking', () => {
+  it('has its whitespace collapsed, in the provider and the title built from it', async () => {
+    const car = { type: 'car', title: 'Car', provider: 'Example\n\n  Cars', reference: 'QZX4TP', start_local: '2027-01-14T10:00', end_local: '2027-01-17T09:00', start_place: { name: 'Desk', city: 'Lisbon', country: 'PT' } };
+    const result = await run(models(car));
+    const [{ booking }] = result.bookings;
+    expect(booking.provider).toBe('Example Cars');
+    expect(booking.title).not.toMatch(/\s{2}|\n/);
+    expect(booking.title).toContain('Example Cars');
+  });
+});
+
 describe('a bad booking type is repaired, not dropped', () => {
   const FULL = TIME_ONLY.map((s, i) => ({ ...s, start_local: `${GOOD[i].start_date}T${s.start_local}`, end_local: `${GOOD[i].end_date}T${s.end_local}` }));
 
@@ -268,6 +279,11 @@ describe('which references merge (I3)', () => {
     expect((await two('ABCDEF', 'Your code abcdef. Alpha 3 March 2027.')).bookings).toHaveLength(2);
   });
 
+  it.each(['BOOKING CONFIRMATION', 'BOOKINGCONFIRMATION', 'YOUR ITINERARY', 'E TICKET RECEIPT'])('a letters-only key is never matched across spaces: %s keeps the bookings apart', async (ref) => {
+    const result = await two(ref, 'BOOKING CONFIRMATION. YOUR ITINERARY. E TICKET RECEIPT. Alpha 3 March 2027. Beta 9 April 2027.');
+    expect(result.bookings).toHaveLength(2);
+  });
+
   it('a whole printed token merges, spaced or not, and an all-capitals one printed so', async () => {
     expect((await two('QZX4TP', 'Ref: QZX 4TP. Alpha and Beta.')).bookings).toHaveLength(1);
     expect((await two('abcdef', 'Reference ABCDEF. Alpha and Beta.')).bookings).toHaveLength(1);
@@ -300,6 +316,15 @@ describe('a plain draft keeps what the model read that passes the checks', () =>
     const [{ booking }] = result.bookings;
     expect(booking.provider).toBe('Example Air');
     expect(booking).not.toHaveProperty('reference');
+  });
+
+  it('a spaced capitals phrase is never a salvaged reference; a spaced one with a digit is', async () => {
+    const salvage = (ref, text) => extractBookings({ subject: 'Thanks', text, receivedAt: RECEIVED },
+      { ollama: models({ bookings: [{ type: 'journey', reference: ref, segments: [{ kind: 'jet' }] }] }) });
+    const phrase = await salvage('BOOKING CONFIRMATION', 'BOOKING CONFIRMATION for your trip.');
+    expect(phrase.bookings[0].booking).not.toHaveProperty('reference');
+    const spaced = await salvage('QZX4TP', 'Reference QZX 4TP for your trip.');
+    expect(spaced.bookings[0].booking.reference).toBe('QZX4TP');
   });
 
   it('kept_lines counts the lines kept after the notes cut (M3)', async () => {
