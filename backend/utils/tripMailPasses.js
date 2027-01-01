@@ -376,6 +376,38 @@ export function fillFlights(entries, legs, emailText) {
   return { bookings, filled };
 }
 
+const isDateMissing = (f) => f.reason === 'date-missing';
+
+/**
+ * The tour reader's entry as it replaces a model-read tour. With no printed
+ * range its days sit on the received date (date-missing, unfiled); when the
+ * read tour's first segment has a real start date, every segment moves onto
+ * it (day offsets count from the first segment, so they stay), date-missing
+ * is cleared and the first start date is flagged date-check. A provider the
+ * model read is kept over the sender's.
+ */
+function onReadStart(entry, read) {
+  const readFirst = read.booking.segments[0];
+  const readDated = readFirst?.start_date && !(read.flags.segments[0] ?? []).some(isDateMissing);
+  const provider = read.booking.provider ?? entry.booking.provider;
+  const booking = { ...entry.booking, ...(provider && { provider }) };
+  if (!readDated || !entry.flags.segments.flat().some(isDateMissing)) return { ...entry, booking };
+  const shift = daysBetween(booking.segments[0].start_date, readFirst.start_date);
+  booking.segments = booking.segments.map((s) => ({
+    ...s,
+    start_date: addDays(s.start_date, shift),
+    ...(s.end_date && { end_date: addDays(s.end_date, shift) }),
+  }));
+  const segments = entry.flags.segments.map((list) => list.filter((f) => !isDateMissing(f)));
+  if (!segments[0].some((f) => f.field === 'start_date' && f.reason === 'date-check')) {
+    segments[0] = [...segments[0], { field: 'start_date', reason: 'date-check' }];
+  }
+  const next = { ...entry, booking, flags: { ...entry.flags, segments } };
+  delete next.unfiled;
+  logger.debug(`${LOG} tour — rebased=1 shift_days=${shift}`);
+  return next;
+}
+
 /**
  * The passes for an email the single question read: a one-segment or
  * stand-in-dated tour replaced by the tour reader's longer one, flight legs' empty fields filled by the
@@ -397,7 +429,8 @@ export async function improveBookings(entries, given) {
     daysRead = tour.read;
     const i = bookings.findIndex(shortTour);
     if (tour.entry && tour.entry.booking.segments.length > bookings[i].booking.segments.length) {
-      bookings = bookings.map((e, j) => (j === i ? tour.entry : e));
+      const replacement = onReadStart(tour.entry, bookings[i]);
+      bookings = bookings.map((e, j) => (j === i ? replacement : e));
     }
   }
   if (bookings.some(needsFill) && !ctx.isDown()) {

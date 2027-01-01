@@ -3021,6 +3021,43 @@ describe('focused passes', () => {
     expect(result.marker).toMatch(/ passes=tour days=4 days_read=4 bookings=1 segments=4 /);
   });
 
+  it('a dated 1-segment read tour and an itinerary with no printed range: the tour reader\'s days move onto the read start date', async () => {
+    // no Dates line: the tour reader alone would date day 1 on the received date (date-missing, unfiled)
+    const email = { ...TOUR_EMAIL, text: 'Trip: Sample Coast Explorer\nOperated by Sample Tours Co\nBooking reference: ZZTOUR42' };
+    const reply = { bookings: [{ type: 'tour', title: 'Sample Coast Explorer', provider: 'Sample Tours Co',
+      segments: [{ kind: 'stay', start_local: '2031-03-03', end_local: '2031-03-07', start_place: { city: 'Sampleton' } }] }] };
+    const ollama = canned({ single: reply, day: (prompt) => DAYS[dayOf(prompt) - 1] });
+    const result = await extractBookings(email, { ollama });
+    expect(asked(ollama, 'day')).toHaveLength(4);
+    const [entry] = result.bookings;
+    const { booking, flags } = entry;
+    valid(booking);
+    expect(booking.type).toBe('tour');
+    expect(booking.provider).toBe('Sample Tours Co');
+    expect(booking.segments.map((s) => [s.kind, s.start_date, s.end_date ?? null])).toEqual([
+      ['stay', '2031-03-03', '2031-03-05'],
+      ['transport', '2031-03-05', null],
+      ['stay', '2031-03-05', '2031-03-06'],
+      ['stay', '2031-03-06', '2031-03-07'],
+    ]);
+    // day offsets kept from the first segment's date
+    expect(booking.days.map((d) => d.offset)).toEqual([0, 1, 2, 3]);
+    expect(booking.days[0].lines[0]).toBe('Sampleton');
+    expect(flags.segments.flat().some((f) => f.reason === 'date-missing')).toBe(false);
+    expect(flags.segments[0]).toContainEqual({ field: 'start_date', reason: 'date-check' });
+    expect(entry.unfiled).toBeUndefined();
+    expect(result.marker).toMatch(/ passes=tour days=4 days_read=4 /);
+  });
+
+  it('a tour reader result with a printed range keeps its own dates over the read tour\'s', async () => {
+    const reply = { bookings: [{ type: 'tour', title: 'Sample Coast Explorer', segments: [{ kind: 'stay', start_local: '2031-04-01', end_local: '2031-04-05', start_place: { city: 'Sampleton' } }] }] };
+    const ollama = canned({ single: reply, day: (prompt) => DAYS[dayOf(prompt) - 1] });
+    const result = await extractBookings(TOUR_EMAIL, { ollama });
+    const [{ booking, flags }] = result.bookings;
+    expect(booking.segments.map((s) => s.start_date)).toEqual(['2031-03-03', '2031-03-05', '2031-03-05', '2031-03-06']);
+    expect(flags.segments.flat().some((f) => f.reason === 'date-check' || f.reason === 'date-missing')).toBe(false);
+  });
+
   it('a read tour with 3 dated stays on a 4-day PDF: no day questions', async () => {
     const stay = (city, from, to) => ({ kind: 'stay', start_local: from, end_local: to, start_place: { city } });
     const reply = { bookings: [{ type: 'tour', title: 'Sample Coast Explorer', segments: [
