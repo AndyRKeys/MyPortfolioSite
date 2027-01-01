@@ -258,6 +258,18 @@ const pdfRead = (results, failed = {}) => ({
 });
 
 describe('--pdf', () => {
+  it('marks a PDF read by OCR as scanned in its header', async () => {
+    const scan = { ...pdfResult([{ number: 1, lines: [line('Day 1  Arrival in Sampleton', 1.6, true), line('Walking tour included')] }], 3), ocr: true, ocrPages: 1 };
+    const h = harness({
+      message: PDF_MESSAGE,
+      attachments: { pdfs: [{ bytes: new Uint8Array([1]), index: 0 }], skipped: {} },
+      read: { ...pdfRead([scan]), ocrPages: 1 },
+    });
+    expect(await h.run([LOG_ID, '--pdf'])).toBe(0);
+    expect(h.out()).toContain(`=== Attachment 1 (PDF, 1 of 3 pages read, ${scan.chars} chars) (scanned, OCR) ===`);
+    expect(loggerCalls()).toBe(0);
+  });
+
   it('prints pages, headings and the cut line, redacted', async () => {
     const h = harness({
       message: PDF_MESSAGE,
@@ -269,6 +281,7 @@ describe('--pdf', () => {
     expect(h.readPdfsImpl).toHaveBeenCalledWith([{ bytes: new Uint8Array([1]), index: 0 }]);
     const out = h.out();
     expect(out).toContain(`=== Attachment 1 (PDF, 2 of 5 pages read, ${ITINERARY.chars} chars) ===`);
+    expect(out).not.toContain('(scanned, OCR)');
     expect(out).toMatch(/--- page 1 ---\n# Day 1  Arrival in Sampleton \[1\.6×\] \[kept\]\nHotel Example  Check-in 15:00\nGuide: \[email\]\n--- page 2 ---\n# Day 2  Old Town walk \[1\.6×\] \[kept\]/);
     expect(out).not.toContain('guide@example-tours.test');
     expect(out).toMatch(/Model text: body=\d+ pdf=\d+ cut=0 budget=\d+/);

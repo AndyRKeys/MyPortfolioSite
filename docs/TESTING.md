@@ -407,7 +407,8 @@ node --test scripts/tests/test-push-client.mjs    # expect: pass 8, fail 0
 # once more and latches again if still refused; a run while one is going is busy; a filed email's
 # push (#768: "Booking to check" or "N bookings to check", the first draft's title and day and trip,
 # "Forwarded booking" when unreadable, none when nothing was saved) and its file line (counts only)
-npx vitest run tests/utils/tripMailJob.test.js          # expect: 39 passed
+# #760: the pdf line's counts (ocr_pages=N for pages read by OCR), never a name or text
+npx vitest run tests/utils/tripMailJob.test.js          # expect: 50 passed
 # Real PostgreSQL, the test mail source: imported once across runs; a second database imports it
 # once too; a reset database re-reading 30 days doesn't duplicate; rejected senders logged, pushed
 # without the sender and never re-checked, one push per run with the count, the masked sender cut
@@ -501,6 +502,16 @@ npx vitest run tests/utils/tripMailExtract.test.js      # expect: 351 passed
 # a tour's Day N blocks (2 or more, heading-marked) all kept, plain days too; a lone Day 1 heading not;
 # a Day N heading always starts a block, even under a title heading; a heading under Day N stays in it
 npx vitest run tests/utils/tripMailPdfFocus.test.js     # expect: 15 passed
+# OCR for scanned PDFs (#760 addendum): Tesseract TSV word rows (level 5, conf ≥ 0) become text items
+# that linesFromItems rebuilds into lines, the bigger word a heading; other rows and bad output dropped
+npx vitest run tests/utils/tripMailOcr.test.js          # expect: 4 passed
+# The sandboxed PDF reader, OCR part (made-up scans from makePdf({ imageText })): a scan read through a
+# stub Tesseract (ocr: true, ocrPages), never OCR for a PDF with text, nothing found or no command →
+# no-text, OCR past ocrTimeoutMs → timeout with the stub Tesseract killed too, a page past its own cap
+# left empty, the OCR cap replacing the parse cap, 20 of 25 pages, readPdfs summing ocrPages. The real
+# Tesseract tests (Day 1 and a made-up town read back) run only where `tesseract --version` works (the
+# backend image after the rebuild) and are skipped elsewhere: 2 skipped then
+npx vitest run tests/utils/tripMailPdf.test.js          # expect: 32 passed (30 passed, 2 skipped without Tesseract)
 # Partly read bookings (#768, owner: one wrong thing never sinks the email): a segment whose start date
 # can't be read kept when it has something real, its start the previous segment's end, else the next
 # one's start, else the received date (London), never after its own end, date-only on both sides,
@@ -545,8 +556,9 @@ npx vitest run tests/utils/tripMailGraph.test.js        # expect: 5 passed
 # any unexpected error prints only its name and code (never message or stack) and exits 1
 # #768: a time-only reply prints both model answers, the second as the leg dates question
 # #760 --pdf: pages, headings, [kept] after a travel block's first line and focus=K/N; Model text counts
-# are the focused text's; a focused PDF cut by the budget says so in a counts line, never a cut line inside it
-npx vitest run tests/scripts/trip-mail-view.test.js     # expect: 32 passed
+# are the focused text's; a focused PDF cut by the budget says so in a counts line, never a cut line inside it;
+# a PDF read by OCR has (scanned, OCR) in its attachment header
+npx vitest run tests/scripts/trip-mail-view.test.js     # expect: 33 passed
 # The benchmark (#760): matching (reference, then first date + type; segments by kind + date, then
 # order), per-field right/wrong/missing/extra (HH:MM:SS = HH:MM, absent on both not counted) and the
 # exact output lines; the script with DB, Graph, PDFs, extractor and Ollama injected: refused off dev

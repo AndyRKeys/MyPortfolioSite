@@ -68,11 +68,12 @@
  *   [trips/mail] run — checked=N imported=N rejected=N unreadable=N duplicate=N ms=…   (emails)
  *   [trips/mail] rejected — reason=not-owner|auth-failed sender=<masked>
  *   [trips/mail] extract — method=…            (tripMailExtract.js)
- *   [trips/mail] pdf — found=N read=N pages=N chars=N skipped=<r:N,…> failed=<r:N,…> ms=N
+ *   [trips/mail] pdf — found=N read=N pages=N chars=N ocr_pages=N skipped=<r:N,…> failed=<r:N,…> ms=N
  *       (per email with attachments, accepted senders only; never a name or
  *       any text) found: PDFs downloaded and handed to the reader; read: those
  *       read (the rest are in failed); pages/chars: pages and characters of
- *       text read from them; skipped: attachments not downloaded or not
+ *       text read from them; ocr_pages: of those pages, the ones read by
+ *       OCR (scanned PDFs, no text layer); skipped: attachments not downloaded or not
  *       handed over, by reason (not-pdf, inline, item, too-big, over-count);
  *       failed: PDFs the reader couldn't read, by reason (encrypted, broken,
  *       timeout, memory, no-text), plus fetch:1 when fetching them threw;
@@ -355,8 +356,8 @@ function reasonCounts(counts) {
  * The pdf line: counts and reasons only, never a name or any text (see the
  * header comment for each count). Exported for the unit tests.
  */
-export function pdfLine({ found = 0, read = 0, pages = 0, chars = 0, skipped = {}, failed = {}, ms = 0 }) {
-  return `${LOG} pdf — found=${found} read=${read} pages=${pages} chars=${chars}`
+export function pdfLine({ found = 0, read = 0, pages = 0, chars = 0, ocrPages = 0, skipped = {}, failed = {}, ms = 0 }) {
+  return `${LOG} pdf — found=${found} read=${read} pages=${pages} chars=${chars} ocr_pages=${ocrPages}`
     + ` skipped=${reasonCounts(skipped)} failed=${reasonCounts(failed)} ms=${Math.max(0, Math.round(ms))}`;
 }
 
@@ -389,7 +390,7 @@ async function readAttachments(msg, { source, graph, readPdfsImpl }) {
   for (const [reason, n] of Object.entries(read.failed ?? {})) failed[reason] = (failed[reason] ?? 0) + n;
   const results = Array.isArray(read.results) ? read.results : [];
   logger.info(pdfLine({
-    found: pdfs.length, read: results.length, pages: read.pages ?? 0, chars: read.chars ?? 0,
+    found: pdfs.length, read: results.length, pages: read.pages ?? 0, chars: read.chars ?? 0, ocrPages: read.ocrPages ?? 0,
     skipped: fetched?.skipped, failed, ms: Date.now() - started,
   }));
   return results;

@@ -3,8 +3,15 @@
  * with tests/helpers/makePdf.js (no real airline, route, date or name), read
  * by the real pdfjs-dist in the real child process; the time and memory caps
  * use stub children that hang or allocate without bound, and a real flate
- * bomb.
+ * bomb. OCR runs against stub Tesseract scripts (tests/fixtures/ocr/), and
+ * against the real Tesseract where it is installed (the backend image):
+ * those tests are skipped where `tesseract --version` fails.
  */
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { logger } from '../../utils/logger.js';
 import { loggedText } from '../helpers/loggedText.js';
@@ -13,6 +20,34 @@ import { PDF_LIMITS, PDF_OPTIONS, readPdf, readPdfs, pdfText } from '../../utils
 
 const stub = (name) => ({ workerUrl: new URL(`../fixtures/pdfWorkers/${name}.js`, import.meta.url) });
 const texts = (page) => page.lines.map((line) => line.text);
+const ocrStub = (name, ...args) => ({
+  ocrCommand: [process.execPath, fileURLToPath(new URL(`../fixtures/ocr/${name}.js`, import.meta.url)), ...args],
+});
+const hasTesseract = (() => {
+  try {
+    execFileSync('tesseract', ['--version'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+// A made-up tour page drawn as an image: only OCR can read it
+const scanPage = (town = 'Sampleton') => [
+  { text: `Day 1  ${town}`, x: 60, y: 760, size: 28 },
+  { text: 'Walking tour of the old town.', x: 60, y: 715, size: 16 },
+  { text: 'Overnight at the Hotel Example.', x: 60, y: 690, size: 16 },
+];
+const scanPdf = (pages = [scanPage()]) => makePdf({ pages, imageText: true });
+
+// A process that has gone, or is a zombie waiting to be reaped
+function gone(pid) {
+  try {
+    return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1].startsWith('Z');
+  } catch {
+    return true;
+  }
+}
 
 // An e-ticket page: a header row, then a leg with its date on its own line.
 function ticketPage(flight, from, to, date) {
@@ -125,7 +160,10 @@ describe('readPdf', () => {
       verbosity: 0,
     });
     expect(Object.isFrozen(PDF_OPTIONS)).toBe(true);
-    expect(PDF_LIMITS).toEqual({ maxFiles: 3, maxBytes: 10485760, maxPages: 40, maxChars: 60000, timeoutMs: 15000, heapMb: 256, dataMb: 1024 });
+    expect(PDF_LIMITS).toEqual({
+      maxFiles: 3, maxBytes: 10485760, maxPages: 40, maxChars: 60000, timeoutMs: 15000, heapMb: 256, dataMb: 1024,
+      ocrMaxPages: 20, ocrDpi: 200, ocrTimeoutMs: 120000, ocrPageTimeoutMs: 30000,
+    });
     expect(Object.isFrozen(PDF_LIMITS)).toBe(true);
   });
 
@@ -202,6 +240,90 @@ describe('readPdf', () => {
   });
 });
 
+describe('OCR for scanned PDFs', () => {
+  it('reads a scanned page by OCR, with the heading marked', async () => {
+    const result = await readPdf(scanPdf(), PDF_LIMITS, ocrStub('words'));
+    expect(result).toMatchObject({ ok: true, ocr: true, ocrPages: 1, readPages: 1, pageCount: 1 });
+    expect(result.pages[0].lines).toEqual([
+      expect.objectContaining({ text: 'Day 1 Stubtown', heading: true }),
+      expect.objectContaining({ text: 'Walking tour included', heading: false }),
+    ]);
+    expect(pdfText(result)).toContain('Day 1 Stubtown');
+  }, 20000);
+
+  it('never runs OCR on a PDF that has text', async () => {
+    const result = await readPdf(goodPdf(), PDF_LIMITS, ocrStub('words'));
+    expect(result.ok).toBe(true);
+    expect(result).not.toHaveProperty('ocr');
+    expect(result).not.toHaveProperty('ocrPages');
+    expect(pdfText(result)).not.toContain('Stubtown');
+  });
+
+  it('a scan OCR finds nothing in stays no-text', async () => {
+    expect(await readPdf(scanPdf(), PDF_LIMITS, ocrStub('empty'))).toEqual({ ok: false, error: 'no-text' });
+  }, 20000);
+
+  it('a missing OCR command leaves a scan no-text', async () => {
+    expect(await readPdf(scanPdf(), PDF_LIMITS, { ocrCommand: ['no-such-ocr-command-760'] })).toEqual({ ok: false, error: 'no-text' });
+  }, 20000);
+
+  it('OCR past its time cap is a timeout, and Tesseract is killed with the child', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'ocr-test-'));
+    const pidFile = path.join(dir, 'pid');
+    try {
+      const warn = vi.spyOn(logger, 'warn');
+      const started = Date.now();
+      const result = await readPdf(scanPdf(), { ...PDF_LIMITS, ocrTimeoutMs: 1500 }, ocrStub('sleep', pidFile));
+      expect(result).toEqual({ ok: false, error: 'timeout' });
+      expect(Date.now() - started).toBeLessThan(10000);
+      expect(loggedText(warn)).toContain('[trips/mail] pdf worker — reason=timeout');
+      const pid = Number(readFileSync(pidFile, 'utf8'));
+      await new Promise((r) => setTimeout(r, 300));
+      expect(gone(pid)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20000);
+
+  it('a page past its own cap is left empty', async () => {
+    const result = await readPdf(scanPdf(), { ...PDF_LIMITS, ocrPageTimeoutMs: 300 }, ocrStub('slow', '5000'));
+    expect(result).toEqual({ ok: false, error: 'no-text' });
+  }, 20000);
+
+  it('the OCR cap replaces the parse cap while OCR runs', async () => {
+    // OCR takes longer than the parse cap, but within its own
+    const result = await readPdf(scanPdf(), { ...PDF_LIMITS, timeoutMs: 3000 }, ocrStub('slow', '4000'));
+    expect(result).toMatchObject({ ok: true, ocr: true, ocrPages: 1 });
+  }, 20000);
+
+  it('OCRs at most 20 pages of a 25-page scan', async () => {
+    const pages = Array.from({ length: 25 }, () => [{ text: 'Sample page', x: 60, y: 760, size: 20 }]);
+    const result = await readPdf(scanPdf(pages), PDF_LIMITS, ocrStub('words'));
+    expect(result).toMatchObject({ ok: true, ocr: true, ocrPages: 20, readPages: 20, pageCount: 25 });
+    expect(result.pages.at(-1).number).toBe(20);
+  }, 60000);
+
+  it('never logs OCR text', async () => {
+    const spies = ['debug', 'info', 'warn', 'error'].map((level) => vi.spyOn(logger, level));
+    await readPdf(scanPdf(), PDF_LIMITS, ocrStub('words'));
+    expect(loggedText(spies)).not.toContain('Stubtown');
+  }, 20000);
+
+  it.skipIf(!hasTesseract)('reads a scanned page with the real Tesseract', async () => {
+    const result = await readPdf(scanPdf([scanPage('Quillbury')]));
+    expect(result).toMatchObject({ ok: true, ocr: true, ocrPages: 1 });
+    const text = pdfText(result);
+    expect(text).toContain('Day 1');
+    expect(text).toContain('Quillbury');
+    expect(result.pages[0].lines[0]).toMatchObject({ heading: true });
+  }, 60000);
+
+  it.skipIf(!hasTesseract)('the real Tesseract finds nothing in a blank scan', async () => {
+    const bytes = makePdf({ pages: [[{ text: 'ignored', x: 50, y: 700 }]], image: true });
+    expect(await readPdf(bytes)).toEqual({ ok: false, error: 'no-text' });
+  }, 60000);
+});
+
 describe('readPdfs', () => {
   it('readPdfs counts failures and keeps going', async () => {
     const out = await readPdfs([
@@ -214,5 +336,12 @@ describe('readPdfs', () => {
     expect(out.failed).toEqual({ broken: 1, encrypted: 1 });
     expect(out.pages).toBe(1);
     expect(out.chars).toBe(out.results[0].chars);
+    expect(out.ocrPages).toBe(0);
   });
+
+  it('readPdfs sums the pages read by OCR', async () => {
+    const out = await readPdfs([{ bytes: scanPdf() }, { bytes: goodPdf() }, { bytes: scanPdf() }], PDF_LIMITS, ocrStub('words'));
+    expect(out.results).toHaveLength(3);
+    expect(out.ocrPages).toBe(2);
+  }, 30000);
 });

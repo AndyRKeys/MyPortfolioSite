@@ -166,7 +166,7 @@ describe('runTripMailCheck — PDF attachments (#760)', () => {
     expect(prompts.some((p) => p.includes('=== Attachment 1 (PDF, 1 pages) ===') && p.includes(PDF_TEXT))).toBe(true);
     const lines = pdfLines();
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(/^\[trips\/mail\] pdf — found=1 read=1 pages=1 chars=\d+ skipped=none failed=none ms=\d+$/);
+    expect(lines[0]).toMatch(/^\[trips\/mail\] pdf — found=1 read=1 pages=1 chars=\d+ ocr_pages=0 skipped=none failed=none ms=\d+$/);
     expect(db.saved).toHaveLength(1);
     // never the attachment's name in a log line
     expect(logged()).not.toContain('e-ticket.pdf');
@@ -188,7 +188,17 @@ describe('runTripMailCheck — PDF attachments (#760)', () => {
     expect(r.imported + r.unreadable).toBe(1);
     expect(db.saved).toHaveLength(1);
     expect(['imported', 'unreadable']).toContain(db.logRows[0].outcome);
-    expect(pdfLines()[0]).toMatch(/ found=1 read=0 pages=0 chars=0 skipped=none failed=timeout:1 /);
+    expect(pdfLines()[0]).toMatch(/ found=1 read=0 pages=0 chars=0 ocr_pages=0 skipped=none failed=timeout:1 /);
+  });
+
+  it('counts the pages read by OCR on the pdf line', async () => {
+    const readPdfsImpl = vi.fn(async () => ({
+      results: [{ ok: true, pages: [{ number: 1, lines: [{ text: 'Day 1 Stubtown', size: 1.6, heading: true }] }], pageCount: 1, readPages: 1, chars: 14, cut: 0, ocr: true, ocrPages: 1 }],
+      failed: {}, pages: 1, chars: 14, ocrPages: 1,
+    }));
+    await run({ db: filingDb(), source: fakeMailSource([mail()]), readPdfsImpl, ollama: async () => '{"bookings":[]}' });
+    expect(pdfLines()[0]).toMatch(/ found=1 read=1 pages=1 chars=14 ocr_pages=1 skipped=none failed=none /);
+    expect(logged()).not.toContain('Stubtown');
   });
 
   it('a fetch error is counted and the email still read', async () => {
@@ -200,7 +210,7 @@ describe('runTripMailCheck — PDF attachments (#760)', () => {
     expect(r.result).toBe('ok');
     expect(readPdfsImpl).not.toHaveBeenCalled();
     expect(db.saved).toHaveLength(1);
-    expect(pdfLines()[0]).toMatch(/ found=0 read=0 pages=0 chars=0 skipped=none failed=fetch:1 /);
+    expect(pdfLines()[0]).toMatch(/ found=0 read=0 pages=0 chars=0 ocr_pages=0 skipped=none failed=fetch:1 /);
     expect(logged()).toMatch(/\[trips\/mail\] pdf fetch failed — status=404 code=ErrorItemNotFound/);
   });
 
@@ -220,13 +230,13 @@ describe('runTripMailCheck — PDF attachments (#760)', () => {
     const ollama = vi.fn(async () => '{"bookings":[]}');
     await run({ db: filingDb(), source, readPdfsImpl, ollama, graph: { fetchImpl: 'f' } });
     expect(source.pdfAttachments).toHaveBeenCalledWith(expect.objectContaining({ internetMessageId: '<pdf-1@example.com>' }), { fetchImpl: 'f' });
-    expect(pdfLines()[0]).toMatch(/ found=2 read=1 pages=2 chars=40 skipped=inline:1,not-pdf:2 failed=encrypted:1 /);
+    expect(pdfLines()[0]).toMatch(/ found=2 read=1 pages=2 chars=40 ocr_pages=0 skipped=inline:1,not-pdf:2 failed=encrypted:1 /);
   });
 
   it('pdfLine never carries a name or text', () => {
-    const line = pdfLine({ found: 2, read: 1, pages: 3, chars: 900, skipped: { 'too-big': 1 }, failed: {}, ms: 12, name: 'secret-ticket.pdf', text: 'ZZ 123' });
-    expect(line).toMatch(/^\[trips\/mail\] pdf — found=\d+ read=\d+ pages=\d+ chars=\d+ skipped=\S+ failed=\S+ ms=\d+$/);
-    expect(line).toBe('[trips/mail] pdf — found=2 read=1 pages=3 chars=900 skipped=too-big:1 failed=none ms=12');
+    const line = pdfLine({ found: 2, read: 1, pages: 3, chars: 900, ocrPages: 0, skipped: { 'too-big': 1 }, failed: {}, ms: 12, name: 'secret-ticket.pdf', text: 'ZZ 123' });
+    expect(line).toMatch(/^\[trips\/mail\] pdf — found=\d+ read=\d+ pages=\d+ chars=\d+ ocr_pages=\d+ skipped=\S+ failed=\S+ ms=\d+$/);
+    expect(line).toBe('[trips/mail] pdf — found=2 read=1 pages=3 chars=900 ocr_pages=0 skipped=too-big:1 failed=none ms=12');
     expect(line).not.toMatch(/secret|ZZ 123/);
   });
 });

@@ -4,19 +4,44 @@
  * Reads one PDF given as bytes (never a URL) with pdfjs-dist, page by page up
  * to `maxPages`, and sends back its pages as lines (Task 1's linesFromItems)
  * or a failure reason. No network: pdfjs gets `data` only, fetch is removed
- * before pdfjs loads, and its font and CMap files are read from the package
- * on disk. Nothing here logs: PDF text never reaches a log.
+ * before pdfjs loads, and its font, CMap and image-decoder (wasm) files are
+ * read from the package on disk. Nothing here logs: PDF text never reaches a
+ * log.
  *
- * argv[2]: JSON { maxPages, options } (options: PDF_OPTIONS from tripMailPdf.js).
- * stdin: the PDF bytes. One IPC message back:
- *   { ok: true, pages: { number, lines }[], pageCount }
+ * OCR (scanned PDFs): when the text read is under 20 characters, the pages
+ * (up to ocr.maxPages) are rendered with pdfjs onto @napi-rs/canvas at
+ * ocr.dpi, and each page image is given to Tesseract (ocr.command, run with
+ * execFile: no shell, a minimal environment, the PNG on stdin, never a temp
+ * file) with a per-page time cap. Tesseract is a child of this process, so it
+ * runs under the same data limit, and the parent kills the whole process
+ * group at its time cap. Its TSV words become text items (tripMailOcr.js),
+ * so lines and headings are built the same way. Tesseract only ever sees
+ * page images this renderer made, never the PDF.
+ *
+ * argv[2]: JSON { maxPages, options, ocr: { command, maxPages, dpi, pageTimeoutMs } }
+ * (options: PDF_OPTIONS from tripMailPdf.js; command: [file, ...leading args]).
+ * stdin: the PDF bytes. IPC messages back: { phase: 'ocr' } when OCR starts
+ * (the parent swaps its time cap), then one result:
+ *   { ok: true, pages: { number, lines }[], pageCount[, ocr: true, ocrPages] }
  *   | { ok: false, error: 'encrypted' | 'broken' | 'memory' }
  */
+import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { linesFromItems } from './tripMailPdfLines.js';
+import { linesFromItems, pagesToText } from './tripMailPdfLines.js';
+import { tsvToItems } from './tripMailOcr.js';
 
 const BOLD_FONT = /Bold|Black|Heavy/i;
+const MIN_TEXT_CHARS = 20;
+// A page image is scaled down past this many pixels (a huge MediaBox at
+// 200 dpi would otherwise be gigabytes): A4 at 200 dpi is about 3.9 million.
+const OCR_MAX_PIXELS = 25_000_000;
+const OCR_MAX_OUTPUT = 8 * 1024 * 1024;
+// Tesseract's environment: PATH only, and one thread (a background job).
+const OCR_ENV = Object.freeze({
+  PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+  OMP_THREAD_LIMIT: '1',
+});
 // A failed allocation caught as an error rather than died of.
 const OUT_OF_MEMORY = /allocation failed|failed to allocate|out of memory|invalid array (buffer )?length/i;
 
@@ -32,9 +57,24 @@ const DATA_PATHS = Object.freeze({
   standardFontDataUrl: `${path.join(pdfjsDir, 'standard_fonts')}/`,
   cMapUrl: `${path.join(pdfjsDir, 'cmaps')}/`,
   cMapPacked: true,
+  wasmUrl: `${path.join(pdfjsDir, 'wasm')}/`,
 });
 
 const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+
+// pdfjs's own canvas package in Node (its optional dependency), loaded for
+// OCR only: null if it can't load, and then a scan stays no-text.
+let canvasModule;
+function loadCanvas() {
+  if (canvasModule === undefined) {
+    try {
+      canvasModule = createRequire(import.meta.url)('@napi-rs/canvas');
+    } catch {
+      canvasModule = null;
+    }
+  }
+  return canvasModule;
+}
 
 // ── Items
 // pdfjs can give a height of 0 for some fonts; such an item would only join
@@ -66,8 +106,63 @@ function toLineItem(page, item) {
   };
 }
 
+// ── OCR
+// One page image through Tesseract: its TSV, or null if it failed or ran
+// past the page cap (killed), or 'missing' if the command isn't installed
+// (ocrPage: or the canvas can't load), which ends the OCR.
+function tesseract(command, png, dpi, timeoutMs) {
+  const [file, ...leading] = command;
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = execFile(file, [...leading, 'stdin', 'stdout', '-l', 'eng', '--psm', '3', '--dpi', String(dpi), 'tsv'], {
+        env: OCR_ENV, timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: OCR_MAX_OUTPUT, encoding: 'utf8',
+      }, (err, stdout) => {
+        if (err?.code === 'ENOENT') resolve('missing');
+        else resolve(err ? null : stdout);
+      });
+    } catch {
+      resolve(null);
+      return;
+    }
+    child.stdin.on('error', () => {});   // EPIPE if it exits before reading the image
+    child.stdin.end(png);
+  });
+}
+
+async function ocrPage(page, { command, dpi, pageTimeoutMs }) {
+  const { createCanvas } = loadCanvas() ?? {};
+  if (!createCanvas) return 'missing';
+  const size = page.getViewport({ scale: 1 });
+  let scale = dpi / 72;
+  const pixels = size.width * size.height * scale * scale;
+  if (pixels > OCR_MAX_PIXELS) scale *= Math.sqrt(OCR_MAX_PIXELS / pixels);
+  const viewport = page.getViewport({ scale });
+  const canvas = createCanvas(Math.max(1, Math.ceil(viewport.width)), Math.max(1, Math.ceil(viewport.height)));
+  await page.render({ canvasContext: canvas.getContext('2d'), viewport, background: 'rgb(255,255,255)' }).promise;
+  const png = await canvas.encode('png');
+  const tsv = await tesseract(command, png, Math.round(scale * 72), pageTimeoutMs);
+  if (tsv === 'missing' || tsv === null) return tsv;
+  return linesFromItems(tsvToItems(tsv, canvas.height));
+}
+
+async function ocrPages(doc, ocr) {
+  const pages = [];
+  let done = 0;
+  const last = Math.min(doc.numPages, ocr.maxPages);
+  for (let number = 1; number <= last; number++) {
+    const page = await doc.getPage(number);
+    const lines = await ocrPage(page, ocr);
+    page.cleanup();
+    if (lines === 'missing') break;
+    if (lines) done += 1;
+    pages.push({ number, lines: lines ?? [] });
+  }
+  return { pages, done };
+}
+
 // ── Read
-async function read(bytes, { maxPages, options }) {
+async function read(bytes, { maxPages, options, ocr }) {
   const task = pdfjs.getDocument({ ...options, ...DATA_PATHS, data: bytes });
   try {
     const doc = await task.promise;
@@ -78,6 +173,11 @@ async function read(bytes, { maxPages, options }) {
       const content = await page.getTextContent();
       pages.push({ number, lines: linesFromItems(content.items.filter((it) => 'str' in it).map((it) => toLineItem(page, it))) });
       page.cleanup();
+    }
+    if (ocr && pagesToText(pages, Infinity).text.length < MIN_TEXT_CHARS) {
+      process.send({ phase: 'ocr' });
+      const scanned = await ocrPages(doc, ocr);
+      return { ok: true, pages: scanned.pages, pageCount: doc.numPages, ocr: true, ocrPages: scanned.done };
     }
     return { ok: true, pages, pageCount: doc.numPages };
   } catch (err) {

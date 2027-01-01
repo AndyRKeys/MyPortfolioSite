@@ -19,7 +19,8 @@
 // model is given), `Focus: focus=K/N` (travel blocks kept / total,
 // utils/tripMailPdfFocus.js: the model is given only a PDF's kept blocks, or
 // the whole PDF when none is kept), then the body and each PDF whole, with its
-// structure: `=== Attachment N (PDF, R of P pages read, C chars) ===`,
+// structure: `=== Attachment N (PDF, R of P pages read, C chars) ===` (with
+// ` (scanned, OCR)` before the closing `===` when it was read by OCR),
 // `--- page N ---` per page, a heading line prefixed `# ` with its size
 // relative to the page's body text (`[1.6×]`), `[kept]` after the first line
 // of each kept block, and the cut line wherever the model stops reading a
@@ -114,7 +115,8 @@ function givenChars(reader, texts, results) {
 // characters into pagesToText's text: lines joined by \n, pages with text by
 // \n\n) and [kept] after the first line of each kept block (keptFirst)
 function pdfLines(result, n, given, keptFirst = new Set()) {
-  const out = [`=== Attachment ${n} (PDF, ${result.readPages} of ${result.pageCount} pages read, ${result.chars} chars) ===`];
+  const scanned = result.ocr ? ' (scanned, OCR)' : '';
+  const out = [`=== Attachment ${n} (PDF, ${result.readPages} of ${result.pageCount} pages read, ${result.chars} chars)${scanned} ===`];
   let pos = 0;
   let first = true;
   let cutShown = false;

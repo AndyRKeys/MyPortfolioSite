@@ -7,18 +7,27 @@
  *   ArrayBuffers and native allocations included (a worker thread's heap cap
  *   only sees the V8 heap: a deflated content stream of spaces grew the
  *   whole backend past 1.4 GB through one), plus `--max-old-space-size`;
- * - it is killed (SIGKILL) at the time cap;
+ * - it is killed (SIGKILL, with its whole process group: Tesseract
+ *   included) at the time cap;
  * - it gets a minimal environment (PATH only: never the backend's secrets),
  *   the bytes on stdin and one result back over IPC; its stdout is ignored
  *   and its stderr only scanned for out-of-memory, never logged.
  * PDFs are read from memory only: never written to disk, the database or a
  * log.
  *
- * readPdf(bytes, limits) → { ok: true, pages, pageCount, readPages, chars, cut }
- *                        | { ok: false, error } — never throws.
+ * Scanned PDFs (no text layer) are read by OCR in the same child: pdfjs
+ * renders each page (up to ocrMaxPages, at ocrDpi) and Tesseract, a child of
+ * the child under the same data limit, reads the image. While OCR runs its
+ * own time cap (ocrTimeoutMs, the whole PDF) replaces the parse cap, and
+ * each page has ocrPageTimeoutMs.
+ *
+ * readPdf(bytes, limits, { workerUrl, ocrCommand })
+ *   → { ok: true, pages, pageCount, readPages, chars, cut[, ocr: true, ocrPages] }
+ *   | { ok: false, error } — never throws.
  * Failure reasons: encrypted, broken, timeout, memory, no-text (under 20
- * characters over all the pages read).
- * readPdfs(pdfs, limits) reads several one at a time, in order.
+ * characters over all the pages read, OCR included).
+ * readPdfs(pdfs, limits) reads several one at a time, in order; ocrPages is
+ * the sum over them.
  * pdfText(result, maxChars) is a result's text for the booking reader.
  */
 import { spawn } from 'node:child_process';
@@ -39,6 +48,10 @@ export const PDF_LIMITS = Object.freeze({
   timeoutMs: 15000,
   heapMb: 256,
   dataMb: 1024,
+  ocrMaxPages: 20,
+  ocrDpi: 200,
+  ocrTimeoutMs: 120000,
+  ocrPageTimeoutMs: 30000,
 });
 
 // The only pdfjs options, besides `data` (never `url`) and the package's
@@ -55,6 +68,8 @@ export const PDF_OPTIONS = Object.freeze({
 
 const MIN_TEXT_CHARS = 20;
 const WORKER_URL = new URL('./tripMailPdfWorker.js', import.meta.url);
+// [file, ...leading args]: tests point it at a stub script
+const OCR_COMMAND = Object.freeze(['tesseract']);
 // The first bytes of the child's stderr, kept (never logged) to spot OOM: V8
 // prints its out-of-memory line first, then GC traces and a stack.
 const STDERR_KEEP = 16384;
@@ -66,9 +81,14 @@ const OUT_OF_MEMORY = /out of memory|allocation failed|failed to allocate|ERR_ME
 // ── Child process
 // `ulimit -d` in sh, then exec node: the limit applies to node itself, and
 // if ulimit fails the child never starts (fail closed). Arguments go through
-// "$@", never into the script text.
-function spawnChild(workerUrl, limits) {
-  const args = JSON.stringify({ maxPages: limits.maxPages, options: PDF_OPTIONS });
+// "$@", never into the script text. detached: the child leads its own
+// process group, so a kill reaches Tesseract too.
+function spawnChild(workerUrl, limits, ocrCommand) {
+  const args = JSON.stringify({
+    maxPages: limits.maxPages,
+    options: PDF_OPTIONS,
+    ocr: { command: ocrCommand, maxPages: limits.ocrMaxPages, dpi: limits.ocrDpi, pageTimeoutMs: limits.ocrPageTimeoutMs },
+  });
   return spawn('sh', [
     '-c', 'ulimit -d "$1" && shift && exec "$@"', 'sh',
     String(limits.dataMb * 1024),
@@ -77,10 +97,19 @@ function spawnChild(workerUrl, limits) {
     env: { PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin' },
     stdio: ['pipe', 'ignore', 'pipe', 'ipc'],
     serialization: 'advanced',
+    detached: true,
   });
 }
 
-function runChild(bytes, limits, workerUrl) {
+function killGroup(child) {
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    child.kill('SIGKILL');
+  }
+}
+
+function runChild(bytes, limits, workerUrl, ocrCommand) {
   return new Promise((resolve) => {
     let settled = false;
     let timer = null;
@@ -90,7 +119,7 @@ function runChild(bytes, limits, workerUrl) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      if (child && child.exitCode === null && child.signalCode === null) killGroup(child);
       resolve(result);
     };
     const fail = (reason) => {
@@ -102,7 +131,7 @@ function runChild(bytes, limits, workerUrl) {
       finish({ ok: false, error: reason });
     };
     try {
-      child = spawnChild(workerUrl, limits);
+      child = spawnChild(workerUrl, limits, ocrCommand);
     } catch {
       finish({ ok: false, error: 'broken' });
       return;
@@ -112,8 +141,18 @@ function runChild(bytes, limits, workerUrl) {
     child.stderr.on('data', (chunk) => {
       if (stderr.length < STDERR_KEEP) stderr = (stderr + chunk).slice(0, STDERR_KEEP);
     });
+    // OCR starting: its own cap replaces the parse cap, from now.
     // The child reports a failed allocation it caught itself as memory too.
-    child.once('message', (reply) => (reply?.error === 'memory' ? fail('memory') : finish(reply)));
+    child.on('message', (reply) => {
+      if (reply?.phase === 'ocr') {
+        if (settled) return;
+        clearTimeout(timer);
+        timer = setTimeout(() => fail('timeout'), limits.ocrTimeoutMs);
+        return;
+      }
+      if (reply?.error === 'memory') fail('memory');
+      else finish(reply);
+    });
     child.once('error', () => fail('broken'));
     // No result: out of memory if it says so, or was killed by the kernel
     // (our own kill only comes after settling); else broken.
@@ -127,7 +166,7 @@ function runChild(bytes, limits, workerUrl) {
 }
 
 // ── Read one
-export async function readPdf(bytes, limits = PDF_LIMITS, { workerUrl = WORKER_URL } = {}) {
+export async function readPdf(bytes, limits = PDF_LIMITS, { workerUrl = WORKER_URL, ocrCommand = OCR_COMMAND } = {}) {
   // Checked and copied before any child starts, so bad input never leaves a
   // child waiting for bytes (and a false timeout), and the caller's buffer
   // can change meanwhile without effect.
@@ -135,7 +174,7 @@ export async function readPdf(bytes, limits = PDF_LIMITS, { workerUrl = WORKER_U
   const copy = Buffer.from(bytes);
   let reply;
   try {
-    reply = await runChild(copy, limits, workerUrl);
+    reply = await runChild(copy, limits, workerUrl, ocrCommand);
   } catch {
     reply = { ok: false, error: 'broken' };
   }
@@ -149,15 +188,16 @@ export async function readPdf(bytes, limits = PDF_LIMITS, { workerUrl = WORKER_U
     readPages: reply.pages.length,
     chars: text.length,
     cut,
+    ...(reply.ocr ? { ocr: true, ocrPages: reply.ocrPages } : {}),
   };
 }
 
 // ── Read several
-export async function readPdfs(pdfs, limits = PDF_LIMITS) {
+export async function readPdfs(pdfs, limits = PDF_LIMITS, opts = {}) {
   const results = [];
   const failed = {};
   for (const { bytes } of pdfs) {
-    const result = await readPdf(bytes, limits);
+    const result = await readPdf(bytes, limits, opts);
     if (result.ok) results.push(result);
     else failed[result.error] = (failed[result.error] ?? 0) + 1;
   }
@@ -166,6 +206,7 @@ export async function readPdfs(pdfs, limits = PDF_LIMITS) {
     failed,
     pages: results.reduce((sum, r) => sum + r.readPages, 0),
     chars: results.reduce((sum, r) => sum + r.chars, 0),
+    ocrPages: results.reduce((sum, r) => sum + (r.ocrPages ?? 0), 0),
   };
 }
 
