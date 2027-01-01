@@ -525,7 +525,8 @@ export async function runTripMailCheck({
     return { result: 'failed', ...counts };
   }
   if (running) {
-    logger.warn(`${LOG} run skipped — the previous run is still going`);
+    // routine while a long run (model passes, #776) goes on: info, not warn
+    logger.info(`${LOG} run skipped — the previous run is still going`);
     return { result: 'failed', busy: true, ...counts };
   }
   running = true;
@@ -605,12 +606,15 @@ export async function runTripMailCheck({
     running = false;
     // A run that is only "not configured" says so at debug: the once-per-boot line is the warning
     const level = { ok: 'info', failed: 'warn' }[result] ?? 'debug';
+    const ms = Date.now() - started;
     logger[level](`${LOG} run — checked=${counts.checked} imported=${counts.imported} rejected=${counts.rejected}`
-      + ` unreadable=${counts.unreadable} duplicate=${counts.duplicate} ms=${Date.now() - started} result=${result}`);
+      + ` unreadable=${counts.unreadable} duplicate=${counts.duplicate} ms=${ms} result=${result}`);
     // Only the real check is the Stats row: a test-source run (dev E2E) never paints over it
     if (real) {
       if (result === 'ok') okSinceBoot = true;
-      await recordRun(db, { at: now.toISOString(), result, ...(reason && { reason }), counts });
+      // at is the run's finish (its start plus how long it took): a long run
+      // (model passes, #776) mustn't leave the Stats row already stale (jobStatus.js)
+      await recordRun(db, { at: new Date(now.getTime() + ms).toISOString(), result, ...(reason && { reason }), counts });
     }
   }
 }
