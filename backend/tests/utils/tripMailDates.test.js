@@ -4,7 +4,7 @@
  * are read in code, English only, day-first for numeric dates. Made-up dates only.
  */
 import { describe, it, expect } from 'vitest';
-import { parseHumanDate, humanDatesIn, parseClockTime } from '../../utils/tripMailDates.js';
+import { parseHumanDate } from '../../utils/tripMailDates.js';
 
 const RECEIVED = '2026-12-20T09:00:00Z';
 const parse = (value, receivedAt = RECEIVED) => parseHumanDate(value, receivedAt);
@@ -104,41 +104,5 @@ describe('parseHumanDate: nonsense is refused (null)', () => {
   it('not a string → null', () => {
     expect(parseHumanDate(42, RECEIVED)).toBeNull();
     expect(parseHumanDate(null, RECEIVED)).toBeNull();
-  });
-});
-
-describe('humanDatesIn and parseClockTime (#768 time-only legs)', () => {
-  const RECEIVED = '2026-12-20T10:00:00Z';
-
-  it('finds human-style dates in running text, in order', () => {
-    const found = humanDatesIn('Tue 12 Jan Boeing 787 Wed 13 Jan\nthen 5 March 2027, or Mar 6', RECEIVED);
-    expect(found.map((d) => d.date)).toEqual(['2027-01-12', '2027-01-13', '2027-03-05', '2027-03-06']);
-    expect(found[0]).toMatchObject({ yearInferred: true, dateCheck: false });
-    expect(found[2]).toMatchObject({ yearInferred: false });
-  });
-
-  it('ignores times, durations and aircraft numbers', () => {
-    expect(humanDatesIn('21:05 7h 05m Non-stop\n07:10\nAirbus A350 XQ 301', RECEIVED)).toEqual([]);
-  });
-
-  it('reads 100,000 characters of mixed text quickly', () => {
-    const chunk = 'Tue 12 Jan Airbus A350 12 12 12 Jan Jan 7h 05m 21:05 Mon, ';
-    const big = chunk.repeat(Math.ceil(100_000 / chunk.length)).slice(0, 100_000);
-    const t0 = performance.now();
-    const found = humanDatesIn(big, RECEIVED);
-    expect(performance.now() - t0).toBeLessThan(1000);
-    expect(found.length).toBeGreaterThan(1000);
-  });
-
-  it('flags a weekday that does not match', () => {
-    expect(humanDatesIn('Mon 12 Jan', RECEIVED)[0]).toMatchObject({ date: '2027-01-12', dateCheck: true });
-  });
-
-  it.each([['08:40', '08:40'], ['8:40', '08:40'], ['08:40:00', '08:40'], ['8.40 pm', '20:40'], ['12 am', '00:00'], [' 23:59 ', '23:59']])('reads the clock time %s', (v, out) => {
-    expect(parseClockTime(v)).toBe(out);
-  });
-
-  it.each(['24:00', '8', '08:60', 'Tue 12 Jan 08:40', '2027-01-12T08:40', null])('refuses %s as a bare clock time', (v) => {
-    expect(parseClockTime(v)).toBeNull();
   });
 });
