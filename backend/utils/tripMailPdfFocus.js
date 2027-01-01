@@ -14,7 +14,9 @@
  * ('route'), a booking word such as depart, check-in or hotel ('word'), and a
  * booking reference with its label ('reference', emailReference). A block
  * with at least 2 different kinds is kept, and so is one holding a
- * reference. focusPdf joins the kept blocks as pagesToText joins pages (a
+ * reference. A tour's days are never dropped: when 2 blocks or more start
+ * with a `Day N` heading, every such block is kept, whatever its signals
+ * (a plain day of sightseeing has few). focusPdf joins the kept blocks as pagesToText joins pages (a
  * blank line between blocks); when none is kept the PDF goes in whole, so a
  * layout these signals don't know loses nothing. Code checks never use this:
  * they read the full text.
@@ -28,6 +30,8 @@ import { CODE_STOPLIST } from './tripMailAirports.js';
 import { pdfText, PDF_LIMITS } from './tripMailPdf.js';
 
 const MIN_KINDS = 2;
+const MIN_DAY_BLOCKS = 2;
+const DAY_HEADING_RE = /^day\s*\d{1,2}\b/i;
 
 // ── Blocks
 
@@ -98,18 +102,22 @@ export function isKeptBlock(block) {
   return kinds.size >= MIN_KINDS || kinds.has('reference');
 }
 
+// A block that starts with a Day N heading (a tour itinerary's day)
+const isDayBlock = (block) => Boolean(block.lines[0]?.heading) && DAY_HEADING_RE.test(String(block.lines[0]?.text ?? '').trim());
+
 // ── Focus
 
 /**
  * The text the model is given for one read PDF: { text, blocks (total),
- * kept }. text is the kept blocks joined (lines by \n, blocks by a blank
- * line), cut at the reader's character cap, or the whole PDF (pdfText) when
- * none is kept.
+ * kept, keptBlocks (the kept blocks themselves, for the viewer's marks) }.
+ * text is the kept blocks joined (lines by \n, blocks by a blank line), cut
+ * at the reader's character cap, or the whole PDF (pdfText) when none is kept.
  */
 export function focusPdf(result) {
   const blocks = pdfBlocks(result);
-  const kept = blocks.filter(isKeptBlock);
-  if (!kept.length) return { text: pdfText(result), blocks: blocks.length, kept: 0 };
-  const text = kept.map((b) => b.lines.map((l) => l.text).join('\n')).join('\n\n').slice(0, PDF_LIMITS.maxChars);
-  return { text, blocks: blocks.length, kept: kept.length };
+  const tour = blocks.filter(isDayBlock).length >= MIN_DAY_BLOCKS;
+  const keptBlocks = blocks.filter((b) => (tour && isDayBlock(b)) || isKeptBlock(b));
+  if (!keptBlocks.length) return { text: pdfText(result), blocks: blocks.length, kept: 0, keptBlocks };
+  const text = keptBlocks.map((b) => b.lines.map((l) => l.text).join('\n')).join('\n\n').slice(0, PDF_LIMITS.maxChars);
+  return { text, blocks: blocks.length, kept: keptBlocks.length, keptBlocks };
 }

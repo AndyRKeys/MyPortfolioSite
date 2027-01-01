@@ -492,12 +492,14 @@ npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js       
 # read keep their segments with stand-in dates (dates_standin=N); a breach refuses only its leg
 # (legs_breach=N); an unknown type is repaired to other. PDF travel blocks (#760): the model's two
 # questions get a PDF's travel blocks, the printed-date check still sees a date only in a dropped block;
-# the marker's focus=K/N (focus=off with { focus: false }, which gives the whole PDF)
-npx vitest run tests/utils/tripMailExtract.test.js      # expect: 350 passed
+# the marker's focus=K/N (focus=off with { focus: false }, which gives the whole PDF); a flight block past
+# the budget in the full text still has its printed date and codes checked (the checks read every PDF whole)
+npx vitest run tests/utils/tripMailExtract.test.js      # expect: 351 passed
 # PDF travel blocks (#760): blocks cut at page breaks and headings (a heading right after a heading
 # stays in its block; a tour's Day N headings each start one), each signal kind on one line and its near
-# misses (Page 1, 10.15%, A320), an e-ticket keeps only its flight block (and a reference block), prose whole
-npx vitest run tests/utils/tripMailPdfFocus.test.js     # expect: 10 passed
+# misses (Page 1, 10.15%, A320), an e-ticket keeps only its flight block (and a reference block), prose whole;
+# a tour's Day N blocks (2 or more, heading-marked) all kept, plain days too; a lone Day 1 heading not
+npx vitest run tests/utils/tripMailPdfFocus.test.js     # expect: 13 passed
 # Partly read bookings (#768, owner: one wrong thing never sinks the email): a segment whose start date
 # can't be read kept when it has something real, its start the previous segment's end, else the next
 # one's start, else the received date (London), never after its own end, date-only on both sides,

@@ -2005,7 +2005,8 @@ export function noneBooking(subject, receivedAt) {
  * utils/tripMailPdfFocus.js; a PDF with none kept goes in whole) joined
  * within the budget (readerText, utils/tripMailText.js); airport codes,
  * printed dates, references, salvage and the tour fallback check against
- * the body and the PDFs' full text joined the same way; the
+ * the body and every PDF's full text, joined the same way but never cut at
+ * the budget (with no PDFs, the body cut at the budget, as before); the
  * fixed layouts (Aurigny, Booking.com) and the forwarded sender read the
  * body only, cut at the same budget. env sets the window (TRIPS_OLLAMA_CTX)
  * for the budget and, when no ollama is given, for the model call. focus
@@ -2019,12 +2020,15 @@ export async function extractBookings({ subject, html, text, receivedAt, pdfs = 
   ollama ??= async (prompt) => (await askOllama(prompt, { env })).response;
   const budget = emailBudget(env);
   const bodyText = emailTextFor({ html, text });
-  // the full text for the checks; the model's text with each PDF's travel blocks
-  const reader = readerText({ bodyText, pdfs: pdfs.map((r) => ({ text: pdfText(r), pages: r.readPages })), budget });
+  // the checks' text: with PDFs, the body and every PDF whole (each already
+  // capped at PDF_LIMITS.maxChars), never cut at the model's budget, so a
+  // check reads at least what the model reads; the model's text holds each
+  // PDF's travel blocks within the budget
+  const reader = readerText({ bodyText, pdfs: pdfs.map((r) => ({ text: pdfText(r), pages: r.readPages })), budget: pdfs.length ? Infinity : budget });
   const focused = focus ? pdfs.map((r) => focusPdf(r)) : null;
   const modelReader = focused
     ? readerText({ bodyText, pdfs: pdfs.map((r, i) => ({ text: focused[i].text, pages: r.readPages })), budget })
-    : reader;
+    : readerText({ bodyText, pdfs: pdfs.map((r) => ({ text: pdfText(r), pages: r.readPages })), budget });
   const focusNote = focused
     ? `${focused.reduce((n, f) => n + f.kept, 0)}/${focused.reduce((n, f) => n + f.blocks, 0)}`
     : 'off';

@@ -103,8 +103,9 @@ describe('blockSignals', () => {
 
 describe('focusPdf', () => {
   it('an e-ticket keeps exactly the flight block', () => {
-    const focus = focusPdf(TICKET);
+    const { keptBlocks, ...focus } = focusPdf(TICKET);
     expect(focus).toEqual({ text: FLIGHT_LINES.map((l) => l.text).join('\n'), blocks: 4, kept: 1 });
+    expect(keptBlocks.map((b) => b.lines[0])).toEqual([FLIGHT_LINES[0]]);
   });
 
   it('a booking reference block is kept too, joined with a blank line', () => {
@@ -123,6 +124,31 @@ describe('focusPdf', () => {
 
   it('only prose: nothing kept, the whole PDF', () => {
     const prose = pdfResult([NOTICES, RULES_1]);
-    expect(focusPdf(prose)).toEqual({ text: pdfText(prose), blocks: 2, kept: 0 });
+    expect(focusPdf(prose)).toEqual({ text: pdfText(prose), blocks: 2, kept: 0, keptBlocks: [] });
+  });
+
+  it('a tour\'s days are never dropped: every Day N block is kept, plain days too', () => {
+    const tour = pdfResult([
+      [line('Welcome to your tour', true), line('We are glad you chose us.')],
+      [line('Day 1  Arrival in Example Valley', true), line('Meet your guide in the lobby.')],
+      [line('DAY 2: Old Town walk', true), line('A morning stroll through the market.')],
+      [line('Day 3  Lakeside', true), line('Free afternoon by the water.')],
+    ]);
+    const focus = focusPdf(tour);
+    expect(focus.blocks).toBe(4);
+    expect(focus.kept).toBe(3);
+    expect(focus.keptBlocks.map((b) => b.page)).toEqual([2, 3, 4]);
+    expect(focus.text).not.toContain('glad you chose us');
+    expect(focus.text).toContain('A morning stroll through the market.');
+  });
+
+  it('one Day 1 heading among boilerplate is not kept by the day rule', () => {
+    const one = pdfResult([NOTICES, [line('Day 1  Example Valley', true), line('A morning stroll through the market.')], RULES_1]);
+    expect(focusPdf(one)).toMatchObject({ blocks: 3, kept: 0, text: pdfText(one) });
+  });
+
+  it('a Day N line that is not a heading does not count', () => {
+    const plain = pdfResult([[line('Day 1  walk'), line('Day 2  rest')], [line('Day 3  walk')]]);
+    expect(focusPdf(plain).kept).toBe(0);
   });
 });

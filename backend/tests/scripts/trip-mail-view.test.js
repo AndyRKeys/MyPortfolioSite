@@ -269,7 +269,7 @@ describe('--pdf', () => {
     expect(h.readPdfsImpl).toHaveBeenCalledWith([{ bytes: new Uint8Array([1]), index: 0 }]);
     const out = h.out();
     expect(out).toContain(`=== Attachment 1 (PDF, 2 of 5 pages read, ${ITINERARY.chars} chars) ===`);
-    expect(out).toMatch(/--- page 1 ---\n# Day 1  Arrival in Sampleton \[1\.6×\] \[kept\]\nHotel Example  Check-in 15:00\nGuide: \[email\]\n--- page 2 ---\n# Day 2  Old Town walk \[1\.6×\]/);
+    expect(out).toMatch(/--- page 1 ---\n# Day 1  Arrival in Sampleton \[1\.6×\] \[kept\]\nHotel Example  Check-in 15:00\nGuide: \[email\]\n--- page 2 ---\n# Day 2  Old Town walk \[1\.6×\] \[kept\]/);
     expect(out).not.toContain('guide@example-tours.test');
     expect(out).toMatch(/Model text: body=\d+ pdf=\d+ cut=0 budget=\d+/);
     // everything fits: the cut line after the last attachment
@@ -281,8 +281,9 @@ describe('--pdf', () => {
     const budget = emailBudget();
     const long = 'x'.repeat(budget);
     const big = pdfResult([
-      { number: 1, lines: [line('Day 1  Start', 1.6, true), line(long)] },
-      { number: 2, lines: [line('Day 2  PAST-THE-CUT', 1.6, true)] },
+      // not Day N headings: a tour's days would all be kept, and this PDF is meant to go whole
+      { number: 1, lines: [line('Part one  Start', 1.6, true), line(long)] },
+      { number: 2, lines: [line('Part two  PAST-THE-CUT', 1.6, true)] },
     ]);
     const h = harness({
       message: { ...PDF_MESSAGE, html: null, text: 'Your e-ticket is attached.' },
@@ -292,7 +293,7 @@ describe('--pdf', () => {
     await h.run([LOG_ID, '--pdf']);
     const out = h.out();
     const cut = out.indexOf(CUT_LINE);
-    expect(cut).toBeGreaterThan(out.indexOf('# Day 1  Start'));
+    expect(cut).toBeGreaterThan(out.indexOf('# Part one  Start'));
     expect(out.indexOf('PAST-THE-CUT')).toBeGreaterThan(cut);
     expect(out.indexOf('Your e-ticket is attached.')).toBeLessThan(cut);
     expect(out.match(/--- model reads up to here ---/g)).toHaveLength(1);

@@ -2686,6 +2686,30 @@ describe('PDF attachments: travel blocks for the model (#760)', () => {
     expect(result.marker).toMatch(/ ctx=8192 focus=off$/);
   });
 
+  it('the checks read every PDF whole: a flight block past the budget is still checked', async () => {
+    // notices longer than the model's budget, then the flight block: the
+    // model is given the block; the checks must see its printed date and codes
+    const notices = Array.from({ length: Math.ceil(emailBudget() / 60) + 10 }, () => line('Please read these notices before you travel with us today.'));
+    const long = pdfResult([
+      [line('Important information', true), ...notices],
+      [line('Edinburgh ✈ Copenhagen', true), line('ZZ 104  Edinburgh (EDI)  Copenhagen (CPH)'), line('Departs 10:15  Arrives 13:30')],
+      [line('Payment', true), line('Fares valid until Fri 22 Jan 2027.')],
+    ]);
+    const reply = { bookings: [{ type: 'flight', title: 'Flight', segments: [
+      { kind: 'flight', start_local: '10:15', end_local: '13:30', details: { flight_number: 'ZZ 104', departure_airport: 'EDI', arrival_airport: 'CPH' } },
+    ] }] };
+    const ollama = vi.fn(async (prompt) => JSON.stringify(isSecond(prompt) ? DATES : reply));
+    const result = await extractBookings({ ...EMAIL, pdfs: [long] }, { ollama });
+    expect(ollama.mock.calls[0][0]).toContain('ZZ 104  Edinburgh (EDI)  Copenhagen (CPH)');
+    expect(result.marker).toMatch(/ dates_asked=2 dates_filled=2 dates_refused=0 /);
+    const [{ booking, flags }] = result.bookings;
+    expect(booking.segments[0].start_date).toBe('2027-01-22');
+    expect(booking.segments[0].details.departure_airport).toBe('EDI');
+    expect(booking.segments[0].details.arrival_airport).toBe('CPH');
+    expect(JSON.stringify(flags)).not.toContain('code-unprinted');
+    expect(result.marker).toMatch(/ focus=1\/3$/);
+  });
+
   it('a PDF with no travel block goes in whole', async () => {
     const prose = pdfResult([[line('Notices', true), line('Please read these notices before you travel with us.')]]);
     const ollama = vi.fn(async () => '{"bookings":[]}');

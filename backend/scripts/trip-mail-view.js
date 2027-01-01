@@ -48,7 +48,7 @@ import { UUID_RE } from '../utils/uuid.js';
 import { fetchMessage as graphFetchMessage, fetchPdfAttachments } from '../utils/tripMailGraph.js';
 import { readPdfs, pdfText } from '../utils/tripMailPdf.js';
 import { readerText } from '../utils/tripMailText.js';
-import { focusPdf, pdfBlocks, isKeptBlock } from '../utils/tripMailPdfFocus.js';
+import { focusPdf } from '../utils/tripMailPdfFocus.js';
 import { emailAirportCodes } from '../utils/tripMailAirports.js';
 import {
   extractBookings, askOllama, emailTextFor, scrubMarkers, ollamaSettings, emailBudget,
@@ -218,7 +218,8 @@ async function view({
     const focused = pdfs.map((r) => focusPdf(r));
     const texts = focused.map((f) => scrubMarkers(f.text));
     const reader = readerText({ bodyText: text, pdfs: pdfs.map((r, i) => ({ text: texts[i], pages: r.readPages })), budget });
-    seenText = readerText({ bodyText: text, pdfs: pdfs.map((r) => ({ text: pdfText(r), pages: r.readPages })), budget }).text;
+    // the checks' text: the body and every PDF whole, never cut at the budget (as extractBookings)
+    seenText = readerText({ bodyText: text, pdfs: pdfs.map((r) => ({ text: pdfText(r), pages: r.readPages })), budget: Infinity }).text;
     out(`Characters: ${text.length} (the body; the model reads ${budget} of body and PDFs together)`);
     out(`Model text: body=${reader.bodyChars} pdf=${reader.pdfChars} cut=${reader.cutChars} budget=${budget}`);
     const kept = focused.reduce((n, f) => n + f.kept, 0);
@@ -236,7 +237,7 @@ async function view({
       out('');
       if (focused[i].kept) {
         // the model reads the kept blocks only: no cut line inside the whole PDF
-        const keptFirst = new Set(pdfBlocks(r).filter(isKeptBlock).map((b) => b.lines[0]));
+        const keptFirst = new Set(focused[i].keptBlocks.map((b) => b.lines[0]));
         for (const l of pdfLines(r, i + 1, Infinity, keptFirst).lines) out(l);
         if (given[i] < texts[i].length) {
           out(`--- the model reads ${given[i]} of the ${texts[i].length} chars of the [kept] blocks ---`);
