@@ -19,6 +19,10 @@
  * when a printed weekday doesn't match, when an inferred date is 330 days or
  * more after receipt, or when a printed date is more than 2 days before it.
  * No logging here: the caller logs markers only, never values.
+ *
+ * Also (#768): printedMonthDays, the day and month of every date a text
+ * prints (to check a date the model gives for a time-only leg), and
+ * parseClockTime, a bare clock time with no date.
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -28,7 +32,8 @@ const FAR_DAYS = 330;   // an inferred date this far after receipt may be a wron
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const MONTH = String.raw`(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?`;
 const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
-const WEEKDAY_RE = /^(sun(?:day)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?)\.?,?\s+/;
+const WEEKDAY = String.raw`(sun(?:day)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?)\.?,?\s+`;
+const WEEKDAY_RE = new RegExp(`^${WEEKDAY}`);
 const DAY = String.raw`(\d{1,2})(?:st|nd|rd|th)?`;
 // A year not followed by a time's digits or am/pm (so "30 Jan 18:00" and "30 Jan 10 pm" have no year)
 const YEAR = String.raw`(20\d{2}|\d{2})(?![\d:.]|\s*[ap]\.?m\b)`;
@@ -141,4 +146,37 @@ export function parseHumanDate(value, receivedAt) {
     return { date, time, yearInferred, dateCheck };
   }
   return null;
+}
+
+// A date anywhere in running text: worded ("Tue 12 Jan", "12 January 2027",
+// "Jan 12, 2027") or numeric ("2027-01-12", "12/01/2027", "12.01.27",
+// "12/01"), not inside a word or number and not followed by a time's digits.
+// Each match is read by parseHumanDate, so numeric dates are day-first as there.
+const SCAN_RE = new RegExp([
+  String.raw`(?<![\p{L}\p{N}])(?:${WEEKDAY})?(?:${DAY}[\s-]+${MONTH}(?:[\s-]+${YEAR})?|${MONTH}\s+${DAY}(?:,?\s+${YEAR})?)(?![\p{L}\p{N}]|[:.]\d)`,
+  String.raw`(?<![\p{L}\p{N}/.\-])(?:20\d{2}(?<isoSep>[/.-])\d{1,2}\k<isoSep>\d{1,2}|\d{1,2}(?<sep>[/.-])\d{1,2}\k<sep>(?:20\d{2}|\d{2})|\d{1,2}\/\d{1,2})(?![\p{L}\p{N}/]|[.:\-]\d)`,
+].join('|'), 'giu');
+
+/**
+ * The day and month ('MM-DD') of every date the text prints, as a Set. Used
+ * to check a date the model gives for a time-only leg (#768): one the email
+ * never prints is refused.
+ */
+export function printedMonthDays(text, receivedAt) {
+  const found = new Set();
+  if (typeof text !== 'string') return found;
+  for (const m of text.matchAll(SCAN_RE)) {
+    const h = parseHumanDate(m[0], receivedAt);
+    if (h) found.add(h.date.slice(5));
+  }
+  return found;
+}
+
+const CLOCK_RE = /^(\d{1,2})(?:[:.h](\d{2}))?(?::\d{2})?\s*(am|pm|a\.m\.|p\.m\.)?$/;
+
+/** A bare clock time with no date ('08:40', '8.40 pm', '08:40:00') as 'HH:MM', else null. */
+export function parseClockTime(value) {
+  if (typeof value !== 'string') return null;
+  const m = CLOCK_RE.exec(value.trim().toLowerCase());
+  return m ? timeOf(m[1], m[2], m[3]) : null;
 }

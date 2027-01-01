@@ -467,7 +467,13 @@ npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js       
 # No-thinking fallback: "does not support thinking" (any case) retried once with think: false and its
 # answer used; remembered per model (a second email goes straight to false, one warning); other 400s
 # and a failed retry not retried; no retry with think off; the error body never logged
-npx vitest run tests/utils/tripMailExtract.test.js      # expect: 302 passed
+# Time-only legs (#768): a four-leg return with bare clock times (flight-legs-timeonly.txt, made up) asks
+# the model once more and uses its dates (an overnight next day; every date flagged date-check;
+# dates_asked/filled/refused); the second prompt (fixed instructions, legs by number, codes and times, the
+# email delimited and scrubbed); a date not printed refused; legs out of order or a 10-day arrival refuse
+# every fill; a timeout, junk, bad shapes or a new booking in the answer ignored; extra keys never used;
+# full dates make no second call
+npx vitest run tests/utils/tripMailExtract.test.js      # expect: 313 passed
 # The redaction for the dev mail viewer (round 6): emails in every form, phones (+, leading 0,
 # brackets, layouts), cards, IBANs and URL queries masked; times, dates, flight numbers, prices,
 # postcodes, references, an 8-digit confirmation and masked cards kept; a long mixed email.
@@ -486,7 +492,8 @@ npx vitest run tests/utils/tripMailGraph.test.js        # expect: 5 passed
 # segments) and its flags, and the marker; the real extractBookings end to end; nothing logged; no fs, logger or push import. Review fixes:
 # refused for DB_NAME=portfolio_prod or NODE_ENV=production (env or process) even with DEPLOY_ENV=dev;
 # any unexpected error prints only its name and code (never message or stack) and exits 1
-npx vitest run tests/scripts/trip-mail-view.test.js     # expect: 22 passed
+# #768: a time-only reply prints both model answers, the second as the leg dates question
+npx vitest run tests/scripts/trip-mail-view.test.js     # expect: 23 passed
 # Airport codes read from the email in code (PR #764): pairs (arrows, dashes, "to", "/", times beside
 # them), brackets, terminals, same-line labels; stoplist words only in brackets, passenger types and
 # currencies never; the first pair of a return or connection, legs_seen; no code from a bare word.
@@ -497,7 +504,9 @@ npx vitest run tests/utils/tripMailAirports.test.js     # expect: 102 passed
 # Human-style dates: each style, 2- and 4-digit years, 12 am/pm, day-first numeric dates, the year
 # from the received date across a year end (this year or next only; 29 Feb), never moved: a weekday
 # mismatch, an inferred date 330+ days out or a printed date before receipt sets dateCheck; nonsense refused
-npx vitest run tests/utils/tripMailDates.test.js        # expect: 38 passed
+# #768: printedMonthDays (the day and month of every worded, ISO or numeric date printed; never times,
+# durations or aircraft; 100,000 characters under 1 s) and parseClockTime (bare clock times only)
+npx vitest run tests/utils/tripMailDates.test.js        # expect: 52 passed
 # Titles from the fields for each type, their fallbacks, the room type never a stay's title, a booking
 # site (OTA_PROVIDERS) never a title or part of one, provider prefixes stripped from activity names
 npx vitest run tests/utils/tripMailTitle.test.js        # expect: 47 passed

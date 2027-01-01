@@ -196,6 +196,18 @@ describe('--extract', () => {
     expect(logged).not.toMatch(/Sam Sample|ZQ7KXP|example-air|Heathrow/);
   });
 
+  it('a time-only reply: both model answers are printed, the second labelled (#768)', async () => {
+    const first = JSON.stringify({ type: 'flight', title: 'Flight EY 12', start_local: '18:40', details: { flight_number: 'EY 12', departure_airport: 'LHR', arrival_airport: 'AUH' } });
+    const second = JSON.stringify({ legs: [{ leg: 1, start_date: '2027-01-30' }] });
+    const ask = vi.fn(async (prompt) => ({ response: prompt.startsWith('You find the dates') ? second : first, thinking: null }));
+    const h = harness({ ask, extract: extractBookings });
+    expect(await h.run([LOG_ID, '--extract'])).toBe(0);
+    expect(ask).toHaveBeenCalledTimes(2);
+    const out = h.out();
+    expect(out).toMatch(/== Model raw reply\n\{"type":"flight"[\s\S]*== Model raw reply \(leg dates question\)\n\{"legs"/);
+    expect(out).toMatch(/dates_asked=1 dates_filled=1 dates_refused=0/);
+  });
+
   it('when markup was read the model was not asked: says so', async () => {
     const h = harness({ extract: vi.fn(async () => ({ method: 'schema', bookings: [{ booking: BOOKING, flags: { booking: [], segments: [[]] } }], marker: 'm' })) });
     await h.run([LOG_ID, '--extract']);

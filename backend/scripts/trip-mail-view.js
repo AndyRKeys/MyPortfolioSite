@@ -13,8 +13,9 @@
 // `--- model reads up to here ---` line at the 12,000-character cut.
 // --extract also runs the real extractBookings (the local model, never
 // Anthropic) and prints the model's reasoning (TRIPS_OLLAMA_THINK=on only),
-// its raw reply, the email's airport-code candidates, each booking (with its
-// segments) and its review flags, and the extract log marker.
+// its raw reply (and the time-only leg dates question's, #768), the email's
+// airport-code candidates, each booking (with its segments) and its review
+// flags, and the extract log marker.
 //
 // Everything printed goes through redactText (utils/redactText.js): email
 // addresses, phone, card and account numbers and URL queries are masked;
@@ -118,11 +119,13 @@ async function view({
   const { model, think, timeoutMs } = ollamaSettings(env);
   out('');
   out(`== Extract (model=${model} think=${think ? 'on' : 'off'} timeout_ms=${timeoutMs})`);
-  let reply = null;
+  // the model may be asked twice: the booking, then time-only legs' dates (#768)
+  const replies = [];
   let modelError = null;
   const ollama = async (prompt) => {
     try {
-      reply = await ask(prompt, { env });
+      const reply = await ask(prompt, { env });
+      replies.push(reply);
       return reply.response;
     } catch (err) {
       modelError = err?.name ?? 'Error';
@@ -131,14 +134,22 @@ async function view({
   };
   const result = await extract({ subject: msg.subject, html: msg.html, text: msg.text, receivedAt: msg.receivedDateTime }, { ollama });
 
-  if (reply?.thinking) {
-    out('== Model reasoning');
-    out(reply.thinking);
+  const tagFor = (i) => (i ? ' (leg dates question)' : '');
+  for (const [i, reply] of replies.entries()) {
+    if (reply.thinking) {
+      out(`== Model reasoning${tagFor(i)}`);
+      out(reply.thinking);
+    }
+    out(`== Model raw reply${tagFor(i)}`);
+    out(reply.response);
   }
-  out('== Model raw reply');
-  if (reply) out(reply.response);
-  else if (modelError) out(`(no reply: model error: ${modelError})`);
-  else out(`(not asked: method=${result.method})`);
+  if (modelError) {
+    out(`== Model raw reply${tagFor(replies.length)}`);
+    out(`(no reply: model error: ${modelError})`);
+  } else if (!replies.length) {
+    out('== Model raw reply');
+    out(`(not asked: method=${result.method})`);
+  }
   out('== Airport-code candidates in the email');
   out(json(emailAirportCodes(msg.subject, emailTextFor({ html: msg.html, text: msg.text }).slice(0, MAX_EMAIL_CHARS))));
   const bookings = result.bookings ?? [];

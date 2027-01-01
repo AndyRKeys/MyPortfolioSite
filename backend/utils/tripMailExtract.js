@@ -56,7 +56,8 @@ import {
   airportCodeForAlias, aliasCodesPrinted,
 } from './airports.js';
 import { emailAirportCodes } from './tripMailAirports.js';
-import { parseHumanDate } from './tripMailDates.js';
+import { parseHumanDate, printedMonthDays } from './tripMailDates.js';
+import { timeOnlyLegs, legDatesQuestion, readLegDates, noLegDates } from './tripMailLegDates.js';
 import { titleFromFields, TITLE_MAX, isBookingSite } from './tripMailTitle.js';
 import { forwardedSender, emailReference, emailFlightNumber, isFlightNumber, cleanFare, airlineCodeFor, senderAsProvider } from './tripMailFields.js';
 import { isAurigny, aurignyLegs, isBookingCom, bookingComStay, tourActivity } from './tripMailTemplates.js';
@@ -332,12 +333,14 @@ function joinBodies(bodies, { type } = {}) {
 // Empty flags for a body: none on the booking, none on each segment
 const noFlags = (body) => ({ booking: [], segments: body.segments.map(() => []) });
 
-// ' bookings=N segments=N' for the extract log line, then ' segment_dropped=N'
-// (the model's segments that failed), ' segments_capped=N' (cut at
+// ' bookings=N segments=N' for the extract log line, then ' dates_asked=N
+// dates_filled=N dates_refused=N' when the model was asked again for
+// time-only legs' dates, ' segment_dropped=N' (the model's segments that failed), ' segments_capped=N' (cut at
 // SEGMENTS_MAX) and ' bookings_capped=N' (cut at BOOKINGS_MAX) when not 0: counts only
-function countNote(bookings, { segmentDropped = 0, capped = 0, bookingsCapped = 0 } = {}) {
+function countNote(bookings, { legDates = null, segmentDropped = 0, capped = 0, bookingsCapped = 0 } = {}) {
   const segments = bookings.reduce((n, { booking }) => n + booking.segments.length, 0);
-  const extra = `${segmentDropped ? ` segment_dropped=${segmentDropped}` : ''}${capped ? ` segments_capped=${capped}` : ''}`
+  const asked = legDates ? ` dates_asked=${legDates.asked} dates_filled=${legDates.filled} dates_refused=${legDates.refused}` : '';
+  const extra = `${asked}${segmentDropped ? ` segment_dropped=${segmentDropped}` : ''}${capped ? ` segments_capped=${capped}` : ''}`
     + `${bookingsCapped ? ` bookings_capped=${bookingsCapped}` : ''}`;
   return ` bookings=${bookings.length} segments=${segments}${extra}`;
 }
@@ -602,10 +605,21 @@ export function emailTextFor({ html, text } = {}) {
   return (html ? htmlToText(html) : '') || String(text ?? '');
 }
 
+// The email as delimited data: markers scrubbed, cut at MAX_EMAIL_CHARS
+function emailBlock({ subject, text }) {
+  const email = `Subject: ${scrubMarkers(subject)}\n\n${scrubMarkers(text).slice(0, MAX_EMAIL_CHARS)}`;
+  return `${EMAIL_START}\n${email}\n${EMAIL_END}\n`;
+}
+
 // The fixed instructions, then the email as delimited data
 export function buildPrompt({ subject, text }) {
-  const email = `Subject: ${scrubMarkers(subject)}\n\n${scrubMarkers(text).slice(0, MAX_EMAIL_CHARS)}`;
-  return `${INSTRUCTIONS}\n\n${EMAIL_START}\n${email}\n${EMAIL_END}\n`;
+  return `${INSTRUCTIONS}\n\n${emailBlock({ subject, text })}`;
+}
+
+// The second question for time-only legs (utils/tripMailLegDates.js): its
+// fixed instructions and legs list, then the same email block
+function buildLegDatesPrompt({ subject, text }, legs) {
+  return `${legDatesQuestion(legs)}\n\n${emailBlock({ subject, text })}`;
 }
 
 // ── The local model
@@ -1081,7 +1095,7 @@ function endBeforeStart(b, zones) {
 
 // Picked model keys tidied, places read for zones, times normalised and
 // placed in zones, and the title tidied
-function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = null } = {}) {
+function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = null, legFill = null } = {}) {
   const b = Object.fromEntries(BOOKING_KEYS.filter((k) => value[k] != null).map((k) => [k, value[k]]));
   tidyEmpty(b);
   const read = emailFields(b, subject, emailText);
@@ -1100,6 +1114,12 @@ function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = n
     dates.yearInferred ||= t.human.yearInferred;
     if (t.human.dateCheck) dates.check.push(field);
   };
+  // a time-only leg's date from the model's second answer: always flagged date-check
+  for (const key of ['start_local', 'end_local']) {
+    if (!legFill?.[key]) continue;
+    b[key] = legFill[key];
+    dates.check.push(key);
+  }
   for (const end of ENDS) {
     const key = `${end}_local`;
     if (b[key] == null) continue;
@@ -1272,7 +1292,7 @@ function joinReadings(results, { type, title }, subject) {
 // head (the first booking's earliest reading, for the log line),
 // segmentDropped, capped, bookingsCapped }, or with no valid booking the
 // first failed reading's { reason, … } (else model-no-booking) and the counts.
-function fromModelOutput(raw, subject, emailText, receivedAt) {
+async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama } = {}) {
   let value;
   try {
     value = JSON.parse(raw);
@@ -1289,11 +1309,13 @@ function fromModelOutput(raw, subject, emailText, receivedAt) {
   const listed = modelBookings(value);
   const bookingsCapped = Math.max(0, listed.length - BOOKINGS_MAX);
   if (bookingsCapped) logger.debug(`${LOG} capped — source=model bookings_capped=${bookingsCapped}`);
-  for (const read of listed.slice(0, BOOKINGS_MAX)) {
+  const kept = listed.slice(0, BOOKINGS_MAX);
+  const legDates = await askLegDates(kept, subject, emailText, receivedAt, ollama);
+  for (const read of kept) {
     const results = [];
     let dropped = read.dropped;
     for (const flat of read.flats) {
-      const result = fromValue(flat, subject, emailText, receivedAt);
+      const result = fromValue(flat, subject, emailText, receivedAt, { legFill: legDates?.fills.get(flat) });
       if (result.booking) results.push(result);
       else {
         failed ??= result;
@@ -1311,7 +1333,7 @@ function fromModelOutput(raw, subject, emailText, receivedAt) {
     head ??= joined.head;
     capped += joined.capped + read.capped;
   }
-  if (!bookings.length) return { ...(failed ?? { reason: 'model-no-booking' }), segmentDropped, bookingsCapped };
+  if (!bookings.length) return { ...(failed ?? { reason: 'model-no-booking' }), legDates, segmentDropped, bookingsCapped };
   if (bookings.length > 1) {
     bookings.forEach((entry, i) => {
       if (heads[i].read?.ref !== 'email') return;
@@ -1319,7 +1341,28 @@ function fromModelOutput(raw, subject, emailText, receivedAt) {
       heads[i].read.ref = 'none';
     });
   }
-  return { bookings, head, segmentDropped, capped, bookingsCapped };
+  return { bookings, head, legDates, segmentDropped, capped, bookingsCapped };
+}
+
+// Time-only legs (utils/tripMailLegDates.js): when any kept flight or
+// transport segment has a bare clock time, the same model is asked ONCE more,
+// for the whole email, for those legs' dates; its answer is checked there.
+// On any failure (a timeout, junk, a refused date) the legs stay as they
+// are, refused as before. Logged at debug: the outcome and counts only.
+// The result (fills and counts), or null when nothing was asked.
+async function askLegDates(kept, subject, emailText, receivedAt, ollama) {
+  const legs = timeOnlyLegs(kept.map((read) => read.flats));
+  if (!legs.length) return null;
+  let legDates;
+  try {
+    const answer = await ollama(buildLegDatesPrompt({ subject, text: emailText }, legs));
+    const printed = printedMonthDays(`${subject ?? ''}\n${String(emailText ?? '').slice(0, MAX_EMAIL_CHARS)}`, receivedAt);
+    legDates = readLegDates(answer, legs, printed);
+  } catch (err) {
+    legDates = noLegDates(legs, `model-error err=${err?.name ?? 'Error'}`);
+  }
+  logger.debug(`${LOG} leg dates — outcome=${legDates.outcome} legs=${legs.length} dates_asked=${legDates.asked} dates_filled=${legDates.filled} dates_refused=${legDates.refused}`);
+  return legDates;
 }
 
 // A model-shaped value (the model's answer, or a template's fields over it)
@@ -1597,7 +1640,7 @@ export async function extractBookings({ subject, html, text, receivedAt } = {}, 
   } else {
     let result;
     try {
-      result = fromModelOutput(raw, subject, emailText, receivedAt);
+      result = await fromModelOutput(raw, subject, emailText, receivedAt, { ollama });
     } catch (err) {
       // never thrown for bad output; a bug here still leaves a plain draft
       result = { reason: `model-error err=${err?.name ?? 'Error'}` };

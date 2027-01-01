@@ -4,7 +4,7 @@
  * are read in code, English only, day-first for numeric dates. Made-up dates only.
  */
 import { describe, it, expect } from 'vitest';
-import { parseHumanDate } from '../../utils/tripMailDates.js';
+import { parseHumanDate, printedMonthDays, parseClockTime } from '../../utils/tripMailDates.js';
 
 const RECEIVED = '2026-12-20T09:00:00Z';
 const parse = (value, receivedAt = RECEIVED) => parseHumanDate(value, receivedAt);
@@ -104,5 +104,28 @@ describe('parseHumanDate: nonsense is refused (null)', () => {
   it('not a string → null', () => {
     expect(parseHumanDate(42, RECEIVED)).toBeNull();
     expect(parseHumanDate(null, RECEIVED)).toBeNull();
+  });
+});
+
+describe('printedMonthDays and parseClockTime (#768 time-only legs)', () => {
+  it('collects the day and month of every date the text prints: worded, ISO and numeric', () => {
+    const set = printedMonthDays('Tue 12 Jan Airbus A350 Wed 13 Jan\nreturn 2027-02-05, or 06/03/2027, 7.4.27 and March 8\nat 10.30, 21:05, 7h 05m, XQ 301', '2026-12-20T10:00:00Z');
+    expect([...set].sort()).toEqual(['01-12', '01-13', '02-05', '03-06', '03-08', '04-07']);
+  });
+
+  it('reads 100,000 characters of mixed text quickly', () => {
+    const chunk = 'Tue 12 Jan Airbus A350 12 12 12 Jan Jan 7h 05m 21:05 01/02/2027 Mon, ';
+    const big = chunk.repeat(Math.ceil(100_000 / chunk.length)).slice(0, 100_000);
+    const t0 = performance.now();
+    expect(printedMonthDays(big, RECEIVED).size).toBeGreaterThan(0);
+    expect(performance.now() - t0).toBeLessThan(1000);
+  });
+
+  it.each([['08:40', '08:40'], ['8:40', '08:40'], ['08:40:00', '08:40'], ['8.40 pm', '20:40'], ['12 am', '00:00'], [' 23:59 ', '23:59']])('reads the clock time %s', (v, out) => {
+    expect(parseClockTime(v)).toBe(out);
+  });
+
+  it.each(['24:00', '8', '08:60', 'Tue 12 Jan 08:40', '2027-01-12T08:40', null])('refuses %s as a bare clock time', (v) => {
+    expect(parseClockTime(v)).toBeNull();
   });
 });
