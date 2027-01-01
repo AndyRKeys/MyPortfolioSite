@@ -1,8 +1,9 @@
 /**
  * PDF attachments (#760): the sandboxed reader. PDFs are made up in the test
  * with tests/helpers/makePdf.js (no real airline, route, date or name), read
- * by the real pdfjs-dist in the real worker; the time and heap caps use stub
- * workers that hang or allocate without bound.
+ * by the real pdfjs-dist in the real child process; the time and memory caps
+ * use stub children that hang or allocate without bound, and a real flate
+ * bomb.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { logger } from '../../utils/logger.js';
@@ -124,11 +125,11 @@ describe('readPdf', () => {
       verbosity: 0,
     });
     expect(Object.isFrozen(PDF_OPTIONS)).toBe(true);
-    expect(PDF_LIMITS).toEqual({ maxFiles: 3, maxBytes: 10485760, maxPages: 40, maxChars: 60000, timeoutMs: 15000, heapMb: 256 });
+    expect(PDF_LIMITS).toEqual({ maxFiles: 3, maxBytes: 10485760, maxPages: 40, maxChars: 60000, timeoutMs: 15000, heapMb: 256, dataMb: 1024 });
     expect(Object.isFrozen(PDF_LIMITS)).toBe(true);
   });
 
-  it('terminates a hung worker at the time cap', async () => {
+  it('kills a hung child at the time cap', async () => {
     const warn = vi.spyOn(logger, 'warn');
     const started = Date.now();
     const result = await readPdf(goodPdf(), { ...PDF_LIMITS, timeoutMs: 300 }, stub('hang'));
@@ -137,12 +138,42 @@ describe('readPdf', () => {
     expect(loggedText(warn)).toContain('[trips/mail] pdf worker — reason=timeout');
   });
 
-  it('a worker over its heap dies as memory', async () => {
+  it('a child allocating native memory without bound dies as memory', async () => {
     const warn = vi.spyOn(logger, 'warn');
-    const result = await readPdf(goodPdf(), { ...PDF_LIMITS, heapMb: 32 }, stub('hog'));
+    const result = await readPdf(goodPdf(), PDF_LIMITS, stub('hog'));
     expect(result).toEqual({ ok: false, error: 'memory' });
     expect(loggedText(warn)).toContain('[trips/mail] pdf worker — reason=memory');
   }, 20000);
+
+  it('a child over its V8 heap dies as memory', async () => {
+    const result = await readPdf(goodPdf(), { ...PDF_LIMITS, heapMb: 32 }, stub('heapHog'));
+    expect(result).toEqual({ ok: false, error: 'memory' });
+  }, 20000);
+
+  it('a flate bomb stops at the data limit, outside this process', async () => {
+    // About 2 MB of PDF that inflates to 2 GB of spaces in its content stream.
+    const bomb = makePdf({ pages: [ticketPage('XX 101', 'AAA', 'BBB', '3 March 2031')], padBytes: 2 * 1024 ** 3 });
+    expect(bomb.length).toBeLessThan(3 * 1024 * 1024);
+    const warn = vi.spyOn(logger, 'warn');
+    const before = process.memoryUsage().rss;
+    let peak = before;
+    const sampler = setInterval(() => { peak = Math.max(peak, process.memoryUsage().rss); }, 10);
+    const result = await readPdf(bomb);
+    clearInterval(sampler);
+    expect(result).toEqual({ ok: false, error: 'memory' });
+    expect(peak - before).toBeLessThan(300 * 1024 * 1024);
+    expect(loggedText(warn)).toContain('[trips/mail] pdf worker — reason=memory');
+  }, 20000);
+
+  it('refuses input that is not bytes without starting a child', async () => {
+    const warn = vi.spyOn(logger, 'warn');
+    const started = Date.now();
+    for (const bad of [undefined, null, 'a string', 42, {}, new Uint8Array(0)]) {
+      expect(await readPdf(bad, { ...PDF_LIMITS, timeoutMs: 50 })).toEqual({ ok: false, error: 'broken' });
+    }
+    expect(Date.now() - started).toBeLessThan(50);
+    expect(warn).not.toHaveBeenCalled();
+  });
 
   it('never logs PDF text', async () => {
     const spies = ['debug', 'info', 'warn', 'error'].map((level) => vi.spyOn(logger, level));

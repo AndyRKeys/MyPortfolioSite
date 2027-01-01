@@ -1,27 +1,28 @@
 /**
- * PDF text reader worker (#760). Runs in a worker_thread started by
- * tripMailPdf.js with a heap cap, and is terminated if it runs past the time
- * cap. Reads one PDF given as bytes (never a URL) with pdfjs-dist, page by
- * page up to `maxPages`, and posts back its pages as lines (Task 1's
- * linesFromItems) or a failure reason. No network: pdfjs gets `data` only,
- * fetch is removed before pdfjs loads, and its font and CMap files are read
- * from the package on disk. Nothing here logs: PDF text never reaches a log.
+ * PDF text reader (#760), run as a child process by tripMailPdf.js under an
+ * OS data limit and a V8 heap cap, and killed if it runs past the time cap.
+ * Reads one PDF given as bytes (never a URL) with pdfjs-dist, page by page up
+ * to `maxPages`, and sends back its pages as lines (Task 1's linesFromItems)
+ * or a failure reason. No network: pdfjs gets `data` only, fetch is removed
+ * before pdfjs loads, and its font and CMap files are read from the package
+ * on disk. Nothing here logs: PDF text never reaches a log.
  *
- * workerData: { maxPages, options } (options: PDF_OPTIONS from tripMailPdf.js).
- * Message in: Uint8Array (transferred).
- * Message out: { ok: true, pages: { number, lines }[], pageCount }
- *            | { ok: false, error: 'encrypted' | 'broken' }
+ * argv[2]: JSON { maxPages, options } (options: PDF_OPTIONS from tripMailPdf.js).
+ * stdin: the PDF bytes. One IPC message back:
+ *   { ok: true, pages: { number, lines }[], pageCount }
+ *   | { ok: false, error: 'encrypted' | 'broken' | 'memory' }
  */
-import { parentPort, workerData } from 'node:worker_threads';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { linesFromItems } from './tripMailPdfLines.js';
 
 const BOLD_FONT = /Bold|Black|Heavy/i;
+// A failed allocation caught as an error rather than died of.
+const OUT_OF_MEMORY = /allocation failed|failed to allocate|out of memory|invalid array (buffer )?length/i;
 
 // ── No network
 // pdfjs only ever gets bytes, but take fetch away too so nothing in this
-// thread can reach a host.
+// process can reach a host.
 delete globalThis.fetch;
 
 // pdfjs's own files (standard font metrics, CMaps for CJK text), read from
@@ -80,12 +81,27 @@ async function read(bytes, { maxPages, options }) {
     }
     return { ok: true, pages, pageCount: doc.numPages };
   } catch (err) {
-    return { ok: false, error: err?.name === 'PasswordException' ? 'encrypted' : 'broken' };
+    if (err?.name === 'PasswordException') return { ok: false, error: 'encrypted' };
+    // pdfjs rewraps errors (a RangeError comes back as UnknownErrorException):
+    // go by the message.
+    if (OUT_OF_MEMORY.test(String(err?.message))) return { ok: false, error: 'memory' };
+    return { ok: false, error: 'broken' };
   } finally {
     await task.destroy().catch(() => {});
   }
 }
 
-parentPort.once('message', async (bytes) => {
-  parentPort.postMessage(await read(bytes, workerData));
-});
+// ── Run
+async function readStdin() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  return new Uint8Array(Buffer.concat(chunks));
+}
+
+// If the backend goes away, stop: nobody is waiting for the result.
+process.once('disconnect', () => process.exit(1));
+
+const settings = JSON.parse(process.argv[2]);
+const result = await read(await readStdin(), settings);
+process.removeAllListeners('disconnect');
+process.send(result, () => process.disconnect());

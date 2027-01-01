@@ -1,10 +1,18 @@
 /**
  * PDF attachments for the trips mail reader (#760): the sandbox around
- * pdfjs-dist. Each PDF is read in its own worker_thread
- * (tripMailPdfWorker.js) with a heap cap, terminated at a time cap, with its
- * output discarded, so a hostile or huge PDF costs one failed attachment,
- * never the mail check. PDFs are read from memory only: never written to
- * disk, the database or a log.
+ * pdfjs-dist. Each PDF is read in its own child process
+ * (tripMailPdfWorker.js run by `node`), so a hostile or huge PDF costs one
+ * failed attachment, never the backend:
+ * - an OS data limit (`ulimit -d`, dataMb) caps all of the child's memory,
+ *   ArrayBuffers and native allocations included (a worker thread's heap cap
+ *   only sees the V8 heap: a deflated content stream of spaces grew the
+ *   whole backend past 1.4 GB through one), plus `--max-old-space-size`;
+ * - it is killed (SIGKILL) at the time cap;
+ * - it gets a minimal environment (PATH only: never the backend's secrets),
+ *   the bytes on stdin and one result back over IPC; its stdout is ignored
+ *   and its stderr only scanned for out-of-memory, never logged.
+ * PDFs are read from memory only: never written to disk, the database or a
+ * log.
  *
  * readPdf(bytes, limits) → { ok: true, pages, pageCount, readPages, chars, cut }
  *                        | { ok: false, error } — never throws.
@@ -13,11 +21,16 @@
  * readPdfs(pdfs, limits) reads several one at a time, in order.
  * pdfText(result, maxChars) is a result's text for the booking reader.
  */
-import { Worker } from 'node:worker_threads';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { logger } from './logger.js';
 import { pagesToText } from './tripMailPdfLines.js';
 
 // ── Limits and options
+// dataMb is the child's whole data limit (ulimit -d): node reserves most of
+// it at start (it starts at 704, not at 640), and 1024 still reads an 80 MB
+// decoded content stream, so it leaves room for the V8 heap (heapMb), pdfjs
+// and normal decoded streams.
 export const PDF_LIMITS = Object.freeze({
   maxFiles: 3,
   maxBytes: 10485760,
@@ -25,10 +38,11 @@ export const PDF_LIMITS = Object.freeze({
   maxChars: 60000,
   timeoutMs: 15000,
   heapMb: 256,
+  dataMb: 1024,
 });
 
 // The only pdfjs options, besides `data` (never `url`) and the package's
-// own font and CMap folders on disk, which the worker adds.
+// own font and CMap folders on disk, which the child adds.
 export const PDF_OPTIONS = Object.freeze({
   isEvalSupported: false,
   disableFontFace: true,
@@ -41,18 +55,40 @@ export const PDF_OPTIONS = Object.freeze({
 
 const MIN_TEXT_CHARS = 20;
 const WORKER_URL = new URL('./tripMailPdfWorker.js', import.meta.url);
+// The first bytes of the child's stderr, kept (never logged) to spot OOM: V8
+// prints its out-of-memory line first, then GC traces and a stack.
+const STDERR_KEEP = 16384;
+// What V8, node and pdfjs print when an allocation fails.
+const OUT_OF_MEMORY = /out of memory|allocation failed|failed to allocate|ERR_MEMORY_ALLOCATION_FAILED|heap limit|invalid array (buffer )?length|Cannot allocate/i;
 
-// ── Worker
-function runWorker(bytes, limits, workerUrl) {
+// ── Child process
+// `ulimit -d` in sh, then exec node: the limit applies to node itself, and
+// if ulimit fails the child never starts (fail closed). Arguments go through
+// "$@", never into the script text.
+function spawnChild(workerUrl, limits) {
+  const args = JSON.stringify({ maxPages: limits.maxPages, options: PDF_OPTIONS });
+  return spawn('sh', [
+    '-c', 'ulimit -d "$1" && shift && exec "$@"', 'sh',
+    String(limits.dataMb * 1024),
+    process.execPath, `--max-old-space-size=${limits.heapMb}`, fileURLToPath(workerUrl), args,
+  ], {
+    env: { PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin' },
+    stdio: ['pipe', 'ignore', 'pipe', 'ipc'],
+    serialization: 'advanced',
+  });
+}
+
+function runChild(bytes, limits, workerUrl) {
   return new Promise((resolve) => {
     let settled = false;
     let timer = null;
-    let worker;
+    let child = null;
+    let stderr = '';
     const finish = (result) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      worker?.terminate().catch(() => {});
+      if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       resolve(result);
     };
     const fail = (reason) => {
@@ -62,34 +98,40 @@ function runWorker(bytes, limits, workerUrl) {
       finish({ ok: false, error: reason });
     };
     try {
-      worker = new Worker(workerUrl, {
-        workerData: { maxPages: limits.maxPages, options: PDF_OPTIONS },
-        resourceLimits: { maxOldGenerationSizeMb: limits.heapMb },
-        // pdfjs may print warnings that quote the PDF: never let them out.
-        stdout: true,
-        stderr: true,
-      });
+      child = spawnChild(workerUrl, limits);
     } catch {
       finish({ ok: false, error: 'broken' });
       return;
     }
-    worker.stdout.resume();
-    worker.stderr.resume();
     timer = setTimeout(() => fail('timeout'), limits.timeoutMs);
-    worker.once('message', (reply) => finish(reply));
-    worker.once('error', (err) => fail(err?.code === 'ERR_WORKER_OUT_OF_MEMORY' ? 'memory' : 'broken'));
-    worker.once('exit', () => finish({ ok: false, error: 'broken' }));
-    // A copy, so transferring it never detaches the caller's buffer.
-    const copy = new Uint8Array(bytes);
-    worker.postMessage(copy, [copy.buffer]);
+    child.stderr.setEncoding('latin1');
+    child.stderr.on('data', (chunk) => {
+      if (stderr.length < STDERR_KEEP) stderr = (stderr + chunk).slice(0, STDERR_KEEP);
+    });
+    // The child reports a failed allocation it caught itself as memory too.
+    child.once('message', (reply) => (reply?.error === 'memory' ? fail('memory') : finish(reply)));
+    child.once('error', () => fail('broken'));
+    // No result: out of memory if it says so, or was killed by the kernel
+    // (our own kill only comes after settling); else broken.
+    // 'close' comes after stderr has ended, so all of it has been seen.
+    child.once('close', (code, signal) => {
+      fail(OUT_OF_MEMORY.test(stderr) || signal === 'SIGKILL' ? 'memory' : 'broken');
+    });
+    child.stdin.on('error', () => {});   // EPIPE if the child died first: its exit decides
+    child.stdin.end(bytes);
   });
 }
 
 // ── Read one
 export async function readPdf(bytes, limits = PDF_LIMITS, { workerUrl = WORKER_URL } = {}) {
+  // Checked and copied before any child starts, so bad input never leaves a
+  // child waiting for bytes (and a false timeout), and the caller's buffer
+  // can change meanwhile without effect.
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) return { ok: false, error: 'broken' };
+  const copy = Buffer.from(bytes);
   let reply;
   try {
-    reply = await runWorker(bytes, limits, workerUrl);
+    reply = await runChild(copy, limits, workerUrl);
   } catch {
     reply = { ok: false, error: 'broken' };
   }
