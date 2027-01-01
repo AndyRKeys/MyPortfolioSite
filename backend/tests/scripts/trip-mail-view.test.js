@@ -7,7 +7,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { runView, parseArgs, CUT_LINE } from '../../scripts/trip-mail-view.js';
 import { logger } from '../../utils/logger.js';
-import { MAX_EMAIL_CHARS, extractBookings } from '../../utils/tripMailExtract.js';
+import { emailBudget, extractBookings } from '../../utils/tripMailExtract.js';
 
 const LOG_ID = '11111111-2222-4333-8444-555555555555';
 const MESSAGE_ID = '<sample-1@mail.example.test>';
@@ -28,7 +28,10 @@ const BOOKING = {
 };
 const FLAGS = { booking: [], segments: [[{ field: 'start_tz', reason: 'zone-fallback' }]] };
 
-function harness({ env = { DEPLOY_ENV: 'dev' }, row = { message_id: MESSAGE_ID, outcome: 'imported' }, message = MESSAGE, ask, extract } = {}) {
+function harness({
+  env = { DEPLOY_ENV: 'dev' }, row = { message_id: MESSAGE_ID, outcome: 'imported' }, message = MESSAGE, ask, extract,
+  attachments = { pdfs: [], skipped: {} }, read = { results: [], failed: {}, pages: 0, chars: 0 },
+} = {}) {
   const lines = [];
   const errors = [];
   const db = { query: vi.fn(async () => ({ rows: row ? [row] : [] })) };
@@ -38,8 +41,13 @@ function harness({ env = { DEPLOY_ENV: 'dev' }, row = { message_id: MESSAGE_ID, 
     await ollama('PROMPT');
     return { method: 'model', bookings: [{ booking: BOOKING, flags: FLAGS }], marker: '[trips/mail] extract — method=model type=flight codes=email,email' };
   });
-  const run = (argv) => runView({ argv, env, db, fetchMessage, extract: extractFn, ask: askFn, print: (l) => lines.push(l), printError: (l) => errors.push(l) });
-  return { lines, errors, db, fetchMessage, ask: askFn, extract: extractFn, run, out: () => lines.join('\n') };
+  const fetchPdfs = vi.fn(async () => attachments);
+  const readPdfsImpl = vi.fn(async () => read);
+  const run = (argv) => runView({
+    argv, env, db, fetchMessage, fetchPdfs, readPdfsImpl, extract: extractFn, ask: askFn,
+    print: (l) => lines.push(l), printError: (l) => errors.push(l),
+  });
+  return { lines, errors, db, fetchMessage, fetchPdfs, readPdfsImpl, ask: askFn, extract: extractFn, run, out: () => lines.join('\n') };
 }
 
 let spies;
@@ -49,9 +57,15 @@ const loggerCalls = () => spies.reduce((n, s) => n + s.mock.calls.length, 0);
 
 describe('parseArgs', () => {
   it('takes a log id and an optional --extract', () => {
-    expect(parseArgs([LOG_ID])).toEqual({ id: LOG_ID, extract: false });
-    expect(parseArgs([LOG_ID, '--extract'])).toEqual({ id: LOG_ID, extract: true });
-    expect(parseArgs(['--extract', LOG_ID])).toEqual({ id: LOG_ID, extract: true });
+    expect(parseArgs([LOG_ID])).toEqual({ id: LOG_ID, extract: false, pdf: false });
+    expect(parseArgs([LOG_ID, '--extract'])).toEqual({ id: LOG_ID, extract: true, pdf: false });
+    expect(parseArgs(['--extract', LOG_ID])).toEqual({ id: LOG_ID, extract: true, pdf: false });
+  });
+  it('takes --pdf and --extract in any combination (#760)', () => {
+    expect(parseArgs([LOG_ID, '--pdf'])).toEqual({ id: LOG_ID, extract: false, pdf: true });
+    expect(parseArgs([LOG_ID, '--pdf', '--extract'])).toEqual({ id: LOG_ID, extract: true, pdf: true });
+    expect(parseArgs(['--extract', '--pdf', LOG_ID])).toEqual({ id: LOG_ID, extract: true, pdf: true });
+    expect(parseArgs([LOG_ID, '--pdfs']).error).toMatch(/\[--extract\] \[--pdf\]/);
   });
   it('refuses a missing or malformed id, or an unknown flag', () => {
     expect(parseArgs([]).error).toMatch(/usage/i);
@@ -132,14 +146,15 @@ describe('viewing one email', () => {
     expect(loggerCalls()).toBe(0);
   });
 
-  it('shows where the 12,000-character cut falls in a long email, and the text past it', async () => {
-    const text = `${'a'.repeat(MAX_EMAIL_CHARS)}PAST-THE-CUT`;
+  it('shows where the budget cut falls in a long email, and the text past it', async () => {
+    const budget = emailBudget();
+    const text = `${'a'.repeat(budget)}PAST-THE-CUT`;
     const h = harness({ message: { ...MESSAGE, html: null, text } });
     await h.run([LOG_ID]);
     const out = h.out();
     const cut = out.indexOf(CUT_LINE);
     expect(cut).toBeGreaterThan(-1);
-    expect(out.indexOf('a'.repeat(MAX_EMAIL_CHARS))).toBeLessThan(cut);
+    expect(out.indexOf('a'.repeat(budget))).toBeLessThan(cut);
     expect(out.indexOf('PAST-THE-CUT')).toBeGreaterThan(cut);
   });
 
@@ -224,6 +239,177 @@ describe('--extract', () => {
     expect(await h.run([LOG_ID, '--extract'])).toBe(0);
     expect(h.out()).toMatch(/model error: Error/);
     expect(h.out()).not.toContain('sam@example.org');
+  });
+});
+
+// ── --pdf (#760): made-up PDF reads, injected (no Graph, no pdfjs)
+const PDF_MESSAGE = { ...MESSAGE, graphId: 'graph-1', hasAttachments: true };
+const line = (text, size = 1, heading = false) => ({ text, size, heading });
+function pdfResult(pages, pageCount = pages.length) {
+  const chars = pages.filter((p) => p.lines.length).map((p) => p.lines.map((l) => l.text).join('\n')).join('\n\n').length;
+  return { ok: true, pages, pageCount, readPages: pages.length, chars, cut: 0 };
+}
+const ITINERARY = pdfResult([
+  { number: 1, lines: [line('Day 1  Arrival in Sampleton', 1.6, true), line('Hotel Example  Check-in 15:00'), line('Guide: guide@example-tours.test')] },
+  { number: 2, lines: [line('Day 2  Old Town walk', 1.6, true), line('Breakfast included')] },
+], 5);
+const pdfRead = (results, failed = {}) => ({
+  results, failed, pages: results.reduce((n, r) => n + r.readPages, 0), chars: results.reduce((n, r) => n + r.chars, 0),
+});
+
+describe('--pdf', () => {
+  it('marks a PDF read by OCR as scanned in its header', async () => {
+    const scan = { ...pdfResult([{ number: 1, lines: [line('Day 1  Arrival in Sampleton', 1.6, true), line('Walking tour included')] }], 3), ocr: true, ocrPages: 1 };
+    const h = harness({
+      message: PDF_MESSAGE,
+      attachments: { pdfs: [{ bytes: new Uint8Array([1]), index: 0 }], skipped: {} },
+      read: { ...pdfRead([scan]), ocrPages: 1 },
+    });
+    expect(await h.run([LOG_ID, '--pdf'])).toBe(0);
+    expect(h.out()).toContain(`=== Attachment 1 (PDF, 1 of 3 pages read, ${scan.chars} chars) (scanned, OCR) ===`);
+    expect(loggerCalls()).toBe(0);
+  });
+
+  it('prints pages, headings and the cut line, redacted', async () => {
+    const h = harness({
+      message: PDF_MESSAGE,
+      attachments: { pdfs: [{ bytes: new Uint8Array([1]), index: 0 }], skipped: {} },
+      read: pdfRead([ITINERARY]),
+    });
+    expect(await h.run([LOG_ID, '--pdf'])).toBe(0);
+    expect(h.fetchPdfs).toHaveBeenCalledWith(PDF_MESSAGE);
+    expect(h.readPdfsImpl).toHaveBeenCalledWith([{ bytes: new Uint8Array([1]), index: 0 }]);
+    const out = h.out();
+    expect(out).toContain(`=== Attachment 1 (PDF, 2 of 5 pages read, ${ITINERARY.chars} chars) ===`);
+    expect(out).not.toContain('(scanned, OCR)');
+    expect(out).toMatch(/--- page 1 ---\n# Day 1  Arrival in Sampleton \[1\.6×\] \[kept\]\nHotel Example  Check-in 15:00\nGuide: \[email\]\n--- page 2 ---\n# Day 2  Old Town walk \[1\.6×\] \[kept\]/);
+    expect(out).not.toContain('guide@example-tours.test');
+    expect(out).toMatch(/Model text: body=\d+ pdf=\d+ cut=0 budget=\d+/);
+    // everything fits: the cut line after the last attachment
+    expect(out.indexOf(CUT_LINE)).toBeGreaterThan(out.indexOf('Breakfast included'));
+    expect(loggerCalls()).toBe(0);
+  });
+
+  it('shows where the model stops inside a PDF that does not fit', async () => {
+    const budget = emailBudget();
+    const long = 'x'.repeat(budget);
+    const big = pdfResult([
+      // not Day N headings: a tour's days would all be kept, and this PDF is meant to go whole
+      { number: 1, lines: [line('Part one  Start', 1.6, true), line(long)] },
+      { number: 2, lines: [line('Part two  PAST-THE-CUT', 1.6, true)] },
+    ]);
+    const h = harness({
+      message: { ...PDF_MESSAGE, html: null, text: 'Your e-ticket is attached.' },
+      attachments: { pdfs: [{ bytes: new Uint8Array([1]), index: 0 }], skipped: {} },
+      read: pdfRead([big]),
+    });
+    await h.run([LOG_ID, '--pdf']);
+    const out = h.out();
+    const cut = out.indexOf(CUT_LINE);
+    expect(cut).toBeGreaterThan(out.indexOf('# Part one  Start'));
+    expect(out.indexOf('PAST-THE-CUT')).toBeGreaterThan(cut);
+    expect(out.indexOf('Your e-ticket is attached.')).toBeLessThan(cut);
+    expect(out.match(/--- model reads up to here ---/g)).toHaveLength(1);
+    expect(out).toMatch(/Model text: body=26 pdf=\d+ cut=[1-9]\d* budget=\d+/);
+  });
+
+  // an e-ticket like the owner's: notices, one flight, two pages of rules (made up)
+  const TICKET = pdfResult([
+    { number: 1, lines: [line('Important information', 1.6, true), line('Please read these notices before you travel with us.')] },
+    { number: 2, lines: [
+      line('Sampleton ✈ Exampleville', 1.8, true), line('10:15  11:30', 1.5, true), line('ZZ 104  Airbus A320  Economy'),
+      line('Wed, 13 Jan 2027  1h 15m  Wed, 13 Jan 2027'), line('Booking status: Confirmed'),
+    ] },
+    { number: 3, lines: [line('Baggage rules', 1.6, true), line('Cabin bags must fit the sizer at the gate.')] },
+    { number: 4, lines: [line('Payment and changes', 1.6, true), line('Card payment was taken in full.')] },
+  ]);
+
+  it('marks the travel blocks the model is given and prints focus=K/N', async () => {
+    const h = harness({
+      message: { ...PDF_MESSAGE, html: null, text: 'Your e-ticket is attached.' },
+      attachments: { pdfs: [{ bytes: new Uint8Array([1]), index: 0 }], skipped: {} },
+      read: pdfRead([TICKET]),
+    });
+    expect(await h.run([LOG_ID, '--pdf'])).toBe(0);
+    const out = h.out();
+    expect(out).toContain('Focus: focus=1/4');
+    const flight = TICKET.pages[1].lines.map((l) => l.text).join('\n');
+    // the counts are the model's text: the body and the kept block
+    expect(out).toContain(`Model text: body=26 pdf=${flight.length} cut=0 budget=`);
+    // the whole PDF is still printed, the kept block marked after its first line only
+    expect(out).toMatch(/# Sampleton ✈ Exampleville \[1\.8×\] \[kept\]\n# 10:15  11:30 \[1\.5×\]\nZZ 104/);
+    expect(out.match(/ \[kept\]$/gm)).toHaveLength(1);
+    expect(out).toContain('Please read these notices before you travel with us.');
+    expect(out).toContain('Card payment was taken in full.');
+    // it all fits: one cut line, after the last attachment
+    expect(out.match(/--- model reads up to here ---/g)).toHaveLength(1);
+    expect(out.indexOf(CUT_LINE)).toBeGreaterThan(out.indexOf('Card payment was taken in full.'));
+  });
+
+  it('a focused PDF cut by the budget says so in counts, never a cut line inside the whole PDF', async () => {
+    const long = `Departs 10:15 ${'x'.repeat(emailBudget())}`;
+    const big = pdfResult([
+      { number: 1, lines: [line('Notices', 1.6, true), line('Please read these notices.')] },
+      { number: 2, lines: [line('Sampleton ✈ Exampleville', 1.6, true), line(long)] },
+    ]);
+    const h = harness({
+      message: { ...PDF_MESSAGE, html: null, text: 'Your e-ticket is attached.' },
+      attachments: { pdfs: [{ bytes: new Uint8Array([1]), index: 0 }], skipped: {} },
+      read: pdfRead([big]),
+    });
+    await h.run([LOG_ID, '--pdf']);
+    const out = h.out();
+    expect(out).toContain('Focus: focus=1/2');
+    expect(out).not.toContain(CUT_LINE);
+    expect(out).toMatch(/--- the model reads \d+ of the \d+ chars of the \[kept\] blocks ---/);
+  });
+
+  it('skipped and failed attachments print the reason only', async () => {
+    const h = harness({
+      message: PDF_MESSAGE,
+      attachments: { pdfs: [{ bytes: new Uint8Array([1]), index: 2 }, { bytes: new Uint8Array([1]), index: 3 }], skipped: { 'not-pdf': 2, 'too-big': 1 } },
+      read: pdfRead([], { encrypted: 1, 'ocr-missing': 1 }),
+    });
+    expect(await h.run([LOG_ID, '--pdf'])).toBe(0);
+    const out = h.out();
+    expect(out).toContain('Attachment skipped — reason=not-pdf count=2');
+    expect(out).toContain('Attachment skipped — reason=too-big count=1');
+    expect(out).toContain('Attachment skipped — reason=encrypted count=1');
+    expect(out).toContain('Attachment skipped — reason=ocr-missing count=1');
+    expect(out).toContain('PDFs: found=2 read=0 pages=0 chars=0');
+    expect(out).not.toMatch(/\.pdf|name/i);
+    expect(out).not.toContain('=== Attachment');
+  });
+
+  it('an attachment fetch failure prints its code only and the body still shows', async () => {
+    const h = harness({ message: PDF_MESSAGE });
+    h.fetchPdfs.mockRejectedValue(Object.assign(new Error('Graph said ticket.pdf for sam@example.org'), { code: 'ErrorAccessDenied' }));
+    expect(await h.run([LOG_ID, '--pdf'])).toBe(0);
+    const out = h.out();
+    expect(out).toContain('Attachments not read — code=ErrorAccessDenied');
+    expect(out).not.toMatch(/ticket\.pdf|sam@example/);
+    expect(out).toContain('Dear Sam Sample, booking ZQ7KXP.');
+    expect(h.readPdfsImpl).not.toHaveBeenCalled();
+  });
+
+  it('without --pdf no attachment is fetched or read', async () => {
+    const h = harness({ message: PDF_MESSAGE });
+    await h.run([LOG_ID, '--extract']);
+    expect(h.fetchPdfs).not.toHaveBeenCalled();
+    expect(h.readPdfsImpl).not.toHaveBeenCalled();
+    expect(h.out()).not.toContain('Attachment');
+  });
+
+  it('--pdf --extract passes the PDFs to extract, and the header names ctx', async () => {
+    const h = harness({
+      message: PDF_MESSAGE,
+      attachments: { pdfs: [{ bytes: new Uint8Array([1]), index: 0 }], skipped: {} },
+      read: pdfRead([ITINERARY]),
+    });
+    expect(await h.run([LOG_ID, '--pdf', '--extract'])).toBe(0);
+    const [email] = h.extract.mock.calls[0];
+    expect(email.pdfs).toEqual([ITINERARY]);
+    expect(h.out()).toMatch(/== Extract \(model=\S+ think=off timeout_ms=\d+ ctx=8192\)/);
   });
 });
 

@@ -4,7 +4,10 @@
  * failures, "not configured" logged once per boot, and the refusal of any
  * other mail source outside dev. What a message becomes (drafts, duplicates,
  * rejections) is tested on real PostgreSQL in tests/db/tripMail.db.test.js;
- * here only the push and the file line made from a filed email (#768).
+ * here only the push and the file line made from a filed email (#768), and
+ * PDF attachments (#760): fetched only for an accepted sender, their text
+ * reaching the model, a failed PDF or fetch still leaving a draft, and the
+ * counts-only pdf line (filed through a fake client that saves anything).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
@@ -32,8 +35,10 @@ import { loggedText } from '../helpers/loggedText.js';
 import { TRIPS_MAIL_CRON, TRIPS_MAIL_LOOKBACK_DAYS } from '../../utils/constants.js';
 import {
   runTripMailCheck, graphMailSource, fakeMailSource, startTripMailJob, resetTripMailJobForTests,
-  TRIPS_MAIL_LAST_RUN_KEY, MAIL_READ_SCOPE, isTripMailCheckRunning, filedPush, filedLine,
+  TRIPS_MAIL_LAST_RUN_KEY, MAIL_READ_SCOPE, isTripMailCheckRunning, filedPush, filedLine, pdfLine,
 } from '../../utils/tripMailJob.js';
+import { MailCheckError } from '../../utils/tripMailGraph.js';
+import { makePdf } from '../helpers/makePdf.js';
 
 const NOW = new Date('2027-03-01T10:00:00Z');
 const ENV = {
@@ -57,6 +62,7 @@ const graphMessage = (over = {}) => ({
   body: { contentType: 'html', content: '<p>hi</p>' },
   internetMessageHeaders: [{ name: 'Authentication-Results', value: 'mx.microsoft.com 1; dmarc=pass header.from=example.com' }, { name: 'X-Other', value: 'y' }],
   webLink: 'https://outlook.live.com/owa/?ItemID=AAMk%2Bsample&exvsurl=1&viewmodel=ReadMessageItem',
+  id: 'AAMk-m1', hasAttachments: false,
   ...over,
 });
 
@@ -82,6 +88,159 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); });
 const logged = () => loggedText(spies);
 
+describe('fakeMailSource().pdfAttachments (#760)', () => {
+  const pdf = (n = 100) => { const b = new Uint8Array(n).fill(0x20); b.set([0x25, 0x50, 0x44, 0x46, 0x2d]); return b; };
+  const pdfAtt = (over = {}) => ({ name: 'ticket.pdf', contentType: 'application/pdf', isInline: false, bytes: pdf(), ...over });
+
+  it('applies the same filter and caps as the Graph source', async () => {
+    const source = fakeMailSource([]);
+    const out = await source.pdfAttachments({
+      attachments: [
+        pdfAtt({ isInline: true }),
+        pdfAtt({ '@odata.type': '#microsoft.graph.itemAttachment' }),
+        pdfAtt({ contentType: 'image/png', name: 'logo.png' }),
+        pdfAtt({ bytes: new TextEncoder().encode('not a pdf at all') }),
+        pdfAtt({ bytes: pdf(10485761) }),
+        pdfAtt({ contentType: 'application/octet-stream', name: 'E-TICKET.PDF', bytes: pdf(200) }),
+        pdfAtt({ bytes: pdf(300) }),
+        pdfAtt({ bytes: pdf(400) }),
+        pdfAtt(),
+      ],
+    });
+    expect(out.pdfs.map((p) => [p.index, p.bytes.length])).toEqual([[5, 200], [6, 300]]);
+    expect(out.skipped).toEqual({ inline: 1, item: 1, 'not-pdf': 2, 'too-big': 1, 'over-count': 2 });
+  });
+
+  it('no attachments → nothing', async () => {
+    expect(await fakeMailSource([]).pdfAttachments({})).toEqual({ pdfs: [], skipped: {} });
+  });
+});
+
+describe('runTripMailCheck — PDF attachments (#760)', () => {
+  const DEV_ENV = { ...ENV, DEPLOY_ENV: 'dev' };
+  const AUTH = [{ name: 'Authentication-Results', value: 'mx.microsoft.com 1; dmarc=pass action=none header.from=example.com' }];
+  // Made up: no real airline, route or name
+  const PDF_TEXT = 'Flight ZZ 123 from AAA to AAB on 14 March 2099 at 09:15';
+  const ticket = () => ({ name: 'e-ticket.pdf', contentType: 'application/pdf', isInline: false,
+    bytes: makePdf({ pages: [[{ text: 'E-TICKET', x: 60, y: 780, size: 18, bold: true }, { text: PDF_TEXT, x: 60, y: 740 }]] }) });
+  const mail = (over = {}) => ({
+    internetMessageId: '<pdf-1@example.com>', receivedDateTime: '2099-03-01T09:00:00Z', from: 'owner@example.com',
+    subject: 'Your e-ticket', text: 'Your e-ticket is attached.', html: null, headers: AUTH, attachments: [ticket()], ...over,
+  });
+
+  // A client for fileMessage that saves whatever it is given: bookings and
+  // the log row get ids, every other query (duplicate checks, trip match) finds nothing
+  function filingDb() {
+    const saved = [];
+    const logRows = [];
+    const query = vi.fn(async (sql, params) => {
+      if (/INSERT INTO trip_bookings/.test(sql)) { saved.push({ type: params[1], title: params[3] }); return { rows: [{ id: `b${saved.length}` }] }; }
+      if (/INSERT INTO trip_segments/.test(sql)) return { rows: [{ id: 's1' }] };
+      if (/INSERT INTO trip_mail_log/.test(sql)) { logRows.push({ outcome: params[2] }); return { rows: [{ id: 7 }] }; }
+      return { rows: [], rowCount: 0 };
+    });
+    return { query, connect: vi.fn(async () => ({ query, release: vi.fn() })), saved, logRows };
+  }
+  const run = (over) => runTripMailCheck({ now: NOW, env: DEV_ENV, readSettings: async () => null, send: async () => ({}), ...over });
+  const pdfLines = () => spies.flatMap((s) => s.mock.calls).map((c) => c.find((a) => typeof a === 'string'))
+    .filter((t) => /\[trips\/mail\] pdf —/.test(t ?? ''));
+
+  it('never lists attachments of a rejected sender', async () => {
+    const source = fakeMailSource([mail({ from: 'stranger@example.net' })]);
+    const pdfAttachments = vi.spyOn(source, 'pdfAttachments');
+    const readPdfsImpl = vi.fn();
+    const db = filingDb();
+    const r = await run({ db, source, readPdfsImpl, ollama: vi.fn(async () => '{}') });
+    expect(r.rejected).toBe(1);
+    expect(pdfAttachments).not.toHaveBeenCalled();
+    expect(readPdfsImpl).not.toHaveBeenCalled();
+    expect(pdfLines()).toEqual([]);
+  });
+
+  it('reads PDFs of an accepted email and passes them to the reader', async () => {
+    const prompts = [];
+    const ollama = vi.fn(async (prompt) => { prompts.push(prompt); return '{"bookings":[]}'; });
+    const db = filingDb();
+    const r = await run({ db, source: fakeMailSource([mail()]), ollama });
+    expect(r.result).toBe('ok');
+    expect(prompts.some((p) => p.includes('=== Attachment 1 (PDF, 1 pages) ===') && p.includes(PDF_TEXT))).toBe(true);
+    const lines = pdfLines();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^\[trips\/mail\] pdf — found=1 read=1 pages=1 chars=\d+ ocr_pages=0 skipped=none failed=none ms=\d+$/);
+    expect(db.saved).toHaveLength(1);
+    // never the attachment's name in a log line
+    expect(logged()).not.toContain('e-ticket.pdf');
+  }, 30_000);
+
+  it('an email without attachments fetches nothing and logs no pdf line', async () => {
+    const source = fakeMailSource([mail({ attachments: undefined })]);
+    const pdfAttachments = vi.spyOn(source, 'pdfAttachments');
+    await run({ db: filingDb(), source, ollama: async () => '{"bookings":[]}' });
+    expect(pdfAttachments).not.toHaveBeenCalled();
+    expect(pdfLines()).toEqual([]);
+  });
+
+  it('a PDF that fails still leaves a draft', async () => {
+    const readPdfsImpl = vi.fn(async () => ({ results: [], failed: { timeout: 1 }, pages: 0, chars: 0 }));
+    const db = filingDb();
+    const r = await run({ db, source: fakeMailSource([mail()]), readPdfsImpl, ollama: async () => '{"bookings":[]}' });
+    expect(readPdfsImpl).toHaveBeenCalledTimes(1);
+    expect(r.imported + r.unreadable).toBe(1);
+    expect(db.saved).toHaveLength(1);
+    expect(['imported', 'unreadable']).toContain(db.logRows[0].outcome);
+    expect(pdfLines()[0]).toMatch(/ found=1 read=0 pages=0 chars=0 ocr_pages=0 skipped=none failed=timeout:1 /);
+  });
+
+  it('counts the pages read by OCR on the pdf line', async () => {
+    const readPdfsImpl = vi.fn(async () => ({
+      results: [{ ok: true, pages: [{ number: 1, lines: [{ text: 'Day 1 Stubtown', size: 1.6, heading: true }] }], pageCount: 1, readPages: 1, chars: 14, cut: 0, ocr: true, ocrPages: 1 }],
+      failed: {}, pages: 1, chars: 14, ocrPages: 1,
+    }));
+    await run({ db: filingDb(), source: fakeMailSource([mail()]), readPdfsImpl, ollama: async () => '{"bookings":[]}' });
+    expect(pdfLines()[0]).toMatch(/ found=1 read=1 pages=1 chars=14 ocr_pages=1 skipped=none failed=none /);
+    expect(logged()).not.toContain('Stubtown');
+  });
+
+  it('a fetch error is counted and the email still read', async () => {
+    const source = fakeMailSource([mail()]);
+    source.pdfAttachments = vi.fn(async () => { throw new MailCheckError('ErrorItemNotFound', { status: 404 }); });
+    const readPdfsImpl = vi.fn();
+    const db = filingDb();
+    const r = await run({ db, source, readPdfsImpl, ollama: async () => '{"bookings":[]}' });
+    expect(r.result).toBe('ok');
+    expect(readPdfsImpl).not.toHaveBeenCalled();
+    expect(db.saved).toHaveLength(1);
+    expect(pdfLines()[0]).toMatch(/ found=0 read=0 pages=0 chars=0 ocr_pages=0 skipped=none failed=fetch:1 /);
+    expect(logged()).toMatch(/\[trips\/mail\] pdf fetch failed — status=404 code=ErrorItemNotFound/);
+  });
+
+  it('a network error or timeout while fetching is counted the same way', async () => {
+    const source = fakeMailSource([mail()]);
+    source.pdfAttachments = vi.fn(async () => { throw new DOMException('timed out', 'TimeoutError'); });
+    const db = filingDb();
+    await run({ db, source, ollama: async () => '{"bookings":[]}' });
+    expect(db.saved).toHaveLength(1);
+    expect(pdfLines()[0]).toMatch(/ failed=fetch:1 /);
+  });
+
+  it('the fetch\'s skip counts and the reader\'s failures are on the line, sorted', async () => {
+    const source = fakeMailSource([mail()]);
+    source.pdfAttachments = vi.fn(async () => ({ pdfs: [{ bytes: new Uint8Array(1), index: 0 }, { bytes: new Uint8Array(1), index: 2 }, { bytes: new Uint8Array(1), index: 4 }], skipped: { 'not-pdf': 2, inline: 1 } }));
+    const readPdfsImpl = vi.fn(async () => ({ results: [{ ok: true, pages: [], readPages: 2, chars: 40, cut: 0 }], failed: { 'ocr-missing': 1, encrypted: 1 }, pages: 2, chars: 40 }));
+    const ollama = vi.fn(async () => '{"bookings":[]}');
+    await run({ db: filingDb(), source, readPdfsImpl, ollama, graph: { fetchImpl: 'f' } });
+    expect(source.pdfAttachments).toHaveBeenCalledWith(expect.objectContaining({ internetMessageId: '<pdf-1@example.com>' }), { fetchImpl: 'f' });
+    expect(pdfLines()[0]).toMatch(/ found=3 read=1 pages=2 chars=40 ocr_pages=0 skipped=inline:1,not-pdf:2 failed=encrypted:1,ocr-missing:1 /);
+  });
+
+  it('pdfLine never carries a name or text', () => {
+    const line = pdfLine({ found: 2, read: 1, pages: 3, chars: 900, ocrPages: 0, skipped: { 'too-big': 1 }, failed: {}, ms: 12, name: 'secret-ticket.pdf', text: 'ZZ 123' });
+    expect(line).toMatch(/^\[trips\/mail\] pdf — found=\d+ read=\d+ pages=\d+ chars=\d+ ocr_pages=\d+ skipped=\S+ failed=\S+ ms=\d+$/);
+    expect(line).toBe('[trips/mail] pdf — found=2 read=1 pages=3 chars=900 ocr_pages=0 skipped=too-big:1 failed=none ms=12');
+    expect(line).not.toMatch(/secret|ZZ 123/);
+  });
+});
+
 describe('constants', () => {
   it('every 5 minutes, reading 30 days back', () => {
     expect(TRIPS_MAIL_CRON).toBe('*/5 * * * *');
@@ -106,7 +265,8 @@ describe('graphMailSource', () => {
     const mu = new URL(fetchImpl.mock.calls[1][0]);
     expect(mu.pathname).toBe(`/v1.0/me/mailFolders/${FOLDER_ID}/messages`);
     expect(mu.searchParams.get('$filter')).toBe('receivedDateTime ge 2027-01-30T10:00:00Z');
-    expect(mu.searchParams.get('$select')).toBe('internetMessageId,receivedDateTime,from,subject,body,internetMessageHeaders,webLink');
+    expect(mu.searchParams.get('$select')).toBe('id,internetMessageId,receivedDateTime,from,subject,body,internetMessageHeaders,webLink,hasAttachments');
+    expect(mu.searchParams.get('$select').split(',')).toEqual(expect.arrayContaining(['id', 'hasAttachments']));
     expect(mu.searchParams.get('$top')).toBe('50');
 
     expect(list[0]).toEqual({
@@ -114,6 +274,7 @@ describe('graphMailSource', () => {
       subject: 'Your booking', html: '<p>hi</p>', text: null,
       headers: [{ name: 'Authentication-Results', value: 'mx.microsoft.com 1; dmarc=pass header.from=example.com' }, { name: 'X-Other', value: 'y' }],
       webLink: 'https://outlook.live.com/owa/?ItemID=AAMk%2Bsample&exvsurl=1&viewmodel=ReadMessageItem',
+      graphId: 'AAMk-m1', hasAttachments: false,
     });
     expect(list[1]).toMatchObject({ html: null, text: 'plain' });
   });

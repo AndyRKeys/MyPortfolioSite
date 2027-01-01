@@ -23,7 +23,8 @@
  *                 unfiled one, opened with Check, its review flag shown and
  *                 cleared with Looks right (the badge goes on Cancel), and fixed (I20 k); a
  *                 partly read email still saved, its guessed type and stand-in
- *                 date labelled in the form (I20 k2, #768); the
+ *                 date labelled in the form (I20 k2, #768); an email whose
+ *                 booking is only in its PDF attachment (I20 o, #760); the
  *                 Forwarded emails log, Read again and Check now (I20 l).
  *
  * Auth: mints a short-lived admin JWT from JWT_SECRET and injects it into
@@ -3642,6 +3643,13 @@ try {
   // gets '{}'. It is still one unfiled draft (received in 2097): type activity
   // (its segment's kind, flagged type-guessed), start 2097-08-01 with no time
   // (flagged date-missing), each label shown under its field in the form.
+  // (o) An email whose body only says the e-ticket is attached (#760): the
+  // check downloads the made-up PDF through the real attachment code (the
+  // fake source serves it as Graph would), reads it in its child process and
+  // gives its text to the model, whose fixed reply reads the flight from it.
+  // The draft (dated 2096, where no trip is, so unfiled) has the PDF's
+  // made-up flight number. `finally` deletes it and its log row by id, and
+  // any draft left from its message.
   // (l) Forwarded emails on the Trips page: the log lists (j)'s email, Read
   // again on it shows Queued, and Check now answers with a result line. (j)'s
   // fake message carries an Outlook link, so its row has "Open email ↗" (new
@@ -3672,6 +3680,10 @@ try {
     const partlyMessageId = `<e2e-partly-${runId}@e2e.invalid>`;
     let partlyId = null;
     let partlyLogId = null;
+    // (o): a made-up flight in a made-up PDF attachment
+    const pdfMessageId = `<e2e-pdf-${runId}@e2e.invalid>`;
+    let pdfDraftId = null;
+    let pdfLogId = null;
     const MAIL_LINK = `https://outlook.live.com/owa/?ItemID=E2E-${runId}&exvsurl=1&viewmodel=ReadMessageItem`;
     const BAD_LINK = `https://e2e.invalid/owa/?ItemID=E2E-${runId}`;
     let unfiledId = null;
@@ -3940,6 +3952,49 @@ try {
       await mailPage.$$eval(`${formSel} button.btn-secondary`, (buttons) => buttons.find((b) => b.textContent === 'Cancel').click());
       await mailPage.waitForFunction(() => !document.querySelector('#draft-list .trip-editor'), { timeout: 5000 });
 
+      // (o) The booking is only in the PDF attachment. A one-page PDF built
+      // here (Helvetica text, a correct xref), made up: no real flight.
+      const e2ePdf = (lines) => {
+        const content = lines.map((t, i) => `BT /F1 12 Tf 60 ${760 - i * 20} Td (${t}) Tj ET`).join('\n');
+        const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+          '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+          '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+          `<< /Length ${Buffer.byteLength(content, 'latin1')} >>\nstream\n${content}\nendstream`];
+        let out = '%PDF-1.4\n';
+        const offsets = [];
+        objs.forEach((o, i) => { offsets.push(Buffer.byteLength(out, 'latin1')); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+        const xref = Buffer.byteLength(out, 'latin1');
+        out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offsets.map((n) => `${String(n).padStart(10, '0')} 00000 n \n`).join('')}`
+          + `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+        return Buffer.from(out, 'latin1');
+      };
+      const pdfBytes = e2ePdf(['E2E E-TICKET', `Booking reference E2EPDF${runId.slice(-4).toUpperCase()}`,
+        'Flight ZZ 123 AAC to AAE', '10 May 2096 departs 09:15 arrives 11:40']);
+      let pdfPrompt = '';
+      const pdfRun = await runTripMailCheck({
+        source: fakeMailSource([{ ...message, internetMessageId: pdfMessageId, subject: 'E2E e-ticket', html: null,
+          text: 'Your e-ticket is attached.', webLink: BAD_LINK,
+          attachments: [{ name: 'e2e-ticket.pdf', contentType: 'application/pdf', isInline: false, bytes: new Uint8Array(pdfBytes) }] }]),
+        env: { DEPLOY_ENV: process.env.DEPLOY_ENV, TRIPS_ALLOWED_SENDERS: MAIL_SENDER },
+        send: async () => ({ status: 'skipped' }),
+        ollama: async (prompt) => {
+          if (!pdfPrompt) pdfPrompt = prompt;
+          return JSON.stringify({ bookings: [{ type: 'flight', title: 'Flight ZZ123 AAC to AAE', segments: [{ kind: 'flight',
+            start_local: '2096-05-10T09:15', end_local: '2096-05-10T11:40',
+            details: { flight_number: 'ZZ123', departure_airport: 'AAC', arrival_airport: 'AAE' } }] }] });
+        },
+      });
+      const pdfLog = (await db.query('SELECT id, outcome, booking_id FROM trip_mail_log WHERE message_id = $1', [pdfMessageId])).rows[0];
+      pdfLogId = pdfLog?.id ?? null;
+      pdfDraftId = pdfLog?.booking_id ?? null;
+      const pdfDraft = (await api('GET', '/api/trips')).json?.drafts?.find((d) => d.id === pdfDraftId);
+      interact('Trips mail I20 (o) — an emailed PDF attachment fills the draft',
+        pdfRun.imported === 1 && pdfLog?.outcome === 'imported' && pdfPrompt.includes('=== Attachment 1 (PDF, 1 pages) ===')
+          && pdfPrompt.includes('Flight ZZ 123 AAC to AAE') && pdfDraft?.type === 'flight'
+          && /^ZZ ?123$/.test(pdfDraft?.segments?.[0]?.details?.flight_number ?? ''),
+        JSON.stringify({ imported: pdfRun.imported, outcome: pdfLog?.outcome, attachmentInPrompt: pdfPrompt.includes('=== Attachment 1'),
+          type: pdfDraft?.type, flight: pdfDraft?.segments?.[0]?.details?.flight_number }));
+
       // (l) Forwarded emails: the log lists (j)'s email; Read again queues it (the
       // fake message isn't in the real mailbox, so the server's check leaves it
       // queued); Check now answers with a result line. Both run the server's
@@ -4018,11 +4073,18 @@ try {
         if (partlyId) await api('DELETE', `/api/trips/bookings/${partlyId}`);
       } catch {}
       try {
-        for (const id of [mailLogId, unfiledLogId, partlyLogId].filter(Boolean)) {
+        if (pdfDraftId) await api('DELETE', `/api/trips/bookings/${pdfDraftId}`);
+      } catch {}
+      try {
+        for (const id of [mailLogId, unfiledLogId, partlyLogId, pdfLogId].filter(Boolean)) {
           if (!db) break;
           await db.query("DELETE FROM notification_sends WHERE kind = 'trip-mail' AND item_id = $1", [id]);
           await db.query('DELETE FROM trip_mail_log WHERE id = $1', [id]);
         }
+      } catch {}
+      // (o)'s draft has a flight title, so the title sweep below misses it: by its message
+      try {
+        if (db) await db.query("DELETE FROM trip_bookings WHERE source = 'email' AND status = 'draft' AND source_message_id = $1", [pdfMessageId]);
       } catch {}
       // A check that threw midway may leave E2E drafts unfiled (no id recorded):
       // sweep them by their title prefix, log rows (and their sends) first, as

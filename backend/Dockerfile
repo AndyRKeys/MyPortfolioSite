@@ -10,6 +10,8 @@ FROM node:26-bookworm-slim
 # wget: relied on by docker-compose.yml/.local.yml healthchecks and the
 # migration-restore.sh / server-setup.sh readiness polls — Debian's slim
 # base doesn't ship it the way Alpine's busybox did.
+# tesseract-ocr + tesseract-ocr-eng: OCR for scanned trip PDFs (#760). It only
+# ever reads page images our own renderer made, never the PDF itself.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
@@ -19,6 +21,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     ffmpeg \
     libvips-dev \
+    tesseract-ocr \
+    tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/*
 
 # Docker CLI + Compose plugin (official Docker apt repo)
@@ -52,8 +56,16 @@ COPY package*.json ./
 # optional download (sharp's prebuilt libvips is an optional dependency) is
 # otherwise skipped without a word. The require() check then fails the build,
 # not the backend's startup, if sharp's native binary is missing (#640).
+# The same for OCR of scanned trip PDFs (#760): @napi-rs/canvas (pdfjs's
+# optional dependency, renders the pages) and the tesseract command; without
+# them a scan would only fail at run time, as ocr-missing. prlimit
+# (util-linux) starts each PDF reader under its memory limit; without it
+# every PDF would fail at run time.
 RUN npm ci --no-audit --no-fund \
-    && node -e "require('sharp'); console.log('[build] sharp ok — libvips', require('sharp').versions.vips)"
+    && node -e "require('sharp'); console.log('[build] sharp ok — libvips', require('sharp').versions.vips)" \
+    && node -e "require('@napi-rs/canvas'); console.log('[build] canvas ok')" \
+    && tesseract --version >/dev/null && echo '[build] tesseract ok' \
+    && prlimit --version >/dev/null && echo '[build] prlimit ok'
 
 # Install Playwright's managed Chromium + Firefox (patched builds) with all
 # required system libraries. --with-deps runs apt to satisfy browser deps.

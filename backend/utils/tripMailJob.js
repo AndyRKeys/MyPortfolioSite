@@ -12,7 +12,15 @@
  *     sender (cut to 120 characters), never read further; one "Trips email
  *     rejected" push per run, with the count when there were several. The
  *     sender check runs on a re-read too;
- *   - else extractBookings reads it (at most 20 bookings, #768) and every
+ *   - else, only now and only when the message has attachments (Graph's
+ *     hasAttachments, or a fake message's attachments), its PDF attachments
+ *     are fetched (source.pdfAttachments: at most 3, in memory, never
+ *     written anywhere) and read (readPdfs, each in its own memory-limited
+ *     child process). A fetch that throws (a Graph refusal, a network error,
+ *     the 30 s timeout) or a PDF that can't be read is counted on the pdf
+ *     line and the email is read without it: it never stops the email being
+ *     read and filed;
+ *   - then extractBookings reads it, with the PDFs' text (at most 20 bookings, #768) and every
  *     booking is filed in the email's one transaction (fileMessage). A
  *     message already imported (a draft held with its source_message_id, its
  *     log row deleted by hand) → `duplicate`, nothing filed. Else each booking
@@ -60,6 +68,18 @@
  *   [trips/mail] run — checked=N imported=N rejected=N unreadable=N duplicate=N ms=…   (emails)
  *   [trips/mail] rejected — reason=not-owner|auth-failed sender=<masked>
  *   [trips/mail] extract — method=…            (tripMailExtract.js)
+ *   [trips/mail] pdf — found=N read=N pages=N chars=N ocr_pages=N skipped=<r:N,…> failed=<r:N,…> ms=N
+ *       (per email with attachments, accepted senders only; never a name or
+ *       any text) found: PDFs downloaded and handed to the reader; read: those
+ *       read (the rest are in failed); pages/chars: pages and characters of
+ *       text read from them; ocr_pages: of those pages, the ones read by
+ *       OCR (scanned PDFs, no text layer); skipped: attachments not downloaded or not
+ *       handed over, by reason (not-pdf, inline, item, too-big, over-count);
+ *       failed: PDFs the reader couldn't read, by reason (encrypted, broken,
+ *       timeout, memory, no-text, ocr-missing), plus fetch:1 when fetching
+ *       them threw;
+ *       ms: fetch and read time. Reasons sorted, `none` when there are none.
+ *   [trips/mail] pdf fetch failed — status=… code=…   (warn; read without PDFs)
  *   [trips/mail] graph failed — status=… code=…
  *   [trips/mail] not configured — reason=no-outlook|no-mail-read
  *   [trips/mail] token refused — status=… code=…
@@ -75,10 +95,11 @@ import cron from 'node-cron';
 import { pool } from '../db/pool.js';
 import { logger } from './logger.js';
 import { isOAuth2Configured, redactEmail } from './email.js';
-import { graphMailSource, MAIL_READ_SCOPE, MailCheckError } from './tripMailGraph.js';
+import { graphMailSource, fetchPdfAttachments, MAIL_READ_SCOPE, MailCheckError } from './tripMailGraph.js';
 import { checkSender } from './tripMailSender.js';
 import { outlookWebLink } from './tripMailLink.js';
 import { extractBookings, noneBooking, noneFlags } from './tripMailExtract.js';
+import { readPdfs } from './tripMailPdf.js';
 import { insertBooking, matchTrip, TripRequestError } from './trips.js';
 import { sendToAllDevices } from './push.js';
 import { readPushSettings } from './pushSettings.js';
@@ -115,9 +136,36 @@ export function resetTripMailJobForTests() {
 
 // ── Mail sources
 
-/** A source handing back fixed messages (tests and the admin E2E, dev only). */
+// A fetch serving a fake message's attachments as Graph would (the listing,
+// then each one's bytes as a stream), so fakeMailSource runs the real filter,
+// byte cap and %PDF- check in fetchPdfAttachments
+function fakeAttachmentFetch(attachments) {
+  const list = attachments.map((a, i) => ({
+    '@odata.type': a['@odata.type'] ?? '#microsoft.graph.fileAttachment',
+    id: `fake-${i}`, name: a.name ?? '', contentType: a.contentType ?? '', size: a.bytes?.length ?? 0, isInline: a.isInline === true,
+  }));
+  return async (url) => {
+    const at = /\/attachments\/fake-(\d+)\/\$value$/.exec(new URL(url).pathname);
+    if (!at) return new Response(JSON.stringify({ value: list }), { status: 200 });
+    return new Response(attachments[Number(at[1])]?.bytes ?? new Uint8Array(0), { status: 200 });
+  };
+}
+
+/**
+ * A source handing back fixed messages (tests and the admin E2E, dev only). A
+ * message may carry attachments: [{ '@odata.type'?, name, contentType,
+ * isInline, bytes }], read by pdfAttachments through the real code path.
+ */
 export function fakeMailSource(messages) {
-  return { list: async () => messages.map((m) => ({ ...m })) };
+  return {
+    list: async () => messages.map((m) => ({ ...m })),
+    pdfAttachments: async (message) => {
+      const attachments = Array.isArray(message?.attachments) ? message.attachments : [];
+      if (!attachments.length) return { pdfs: [], skipped: {} };
+      return fetchPdfAttachments({ graphId: 'fake-message', hasAttachments: true },
+        { fetchImpl: fakeAttachmentFetch(attachments), getToken: async () => 'fake-token' });
+    },
+  };
 }
 
 // ── One message
@@ -297,6 +345,60 @@ export function filedPush({ outcome, logId, saved }) {
   return mailMessage(heading, `${title}, ${day}`, url, logId);
 }
 
+// ── PDF attachments
+
+// reason:count pairs, sorted by reason; 'none' when there are none
+function reasonCounts(counts) {
+  const pairs = Object.entries(counts ?? {}).filter(([, n]) => n > 0).sort(([a], [b]) => a.localeCompare(b));
+  return pairs.length ? pairs.map(([r, n]) => `${r}:${n}`).join(',') : 'none';
+}
+
+/**
+ * The pdf line: counts and reasons only, never a name or any text (see the
+ * header comment for each count). Exported for the unit tests.
+ */
+export function pdfLine({ found = 0, read = 0, pages = 0, chars = 0, ocrPages = 0, skipped = {}, failed = {}, ms = 0 }) {
+  return `${LOG} pdf — found=${found} read=${read} pages=${pages} chars=${chars} ocr_pages=${ocrPages}`
+    + ` skipped=${reasonCounts(skipped)} failed=${reasonCounts(failed)} ms=${Math.max(0, Math.round(ms))}`;
+}
+
+const hasAttachments = (msg) => msg.hasAttachments === true || (Array.isArray(msg.attachments) && msg.attachments.length > 0);
+
+// An accepted email's PDF attachments, read: readPdfs' ok results ([] when
+// there are none or none could be read). Never throws: a fetch that fails is
+// counted as fetch:1 and the email is read without PDFs.
+async function readAttachments(msg, { source, graph, readPdfsImpl }) {
+  if (!hasAttachments(msg) || typeof source?.pdfAttachments !== 'function') return [];
+  const started = Date.now();
+  let fetched = { pdfs: [], skipped: {} };
+  const failed = {};
+  try {
+    fetched = await source.pdfAttachments(msg, graph);
+  } catch (err) {
+    failed.fetch = 1;
+    logger.warn(`${LOG} pdf fetch failed — status=${err?.status ?? 'none'} code=${err?.code ?? err?.name ?? 'error'}`);
+  }
+  const pdfs = Array.isArray(fetched?.pdfs) ? fetched.pdfs : [];
+  let read = { results: [], failed: {}, pages: 0, chars: 0 };
+  if (pdfs.length) {
+    try {
+      read = await readPdfsImpl(pdfs);
+    } catch {
+      // readPdfs never throws; should it, the email is still read
+      read = { results: [], failed: { broken: pdfs.length }, pages: 0, chars: 0 };
+    }
+  }
+  for (const [reason, n] of Object.entries(read.failed ?? {})) failed[reason] = (failed[reason] ?? 0) + n;
+  const results = Array.isArray(read.results) ? read.results : [];
+  logger.info(pdfLine({
+    found: pdfs.length, read: results.length, pages: read.pages ?? 0, chars: read.chars ?? 0, ocrPages: read.ocrPages ?? 0,
+    skipped: fetched?.skipped, failed, ms: Date.now() - started,
+  }));
+  return results;
+}
+
+// ── One message, read
+
 // rereadLogId: the `requeued` log row when this is a Read again, else null
 async function checkMessage(raw, counts, deps, rereadLogId = null) {
   const { db, env, ollama } = deps;
@@ -315,8 +417,11 @@ async function checkMessage(raw, counts, deps, rereadLogId = null) {
     deps.rejectedIds.push(logId);   // one push for the run's rejects, after the loop
     return;
   }
+  // Only now, with the sender accepted, are any attachments fetched
+  const pdfs = await readAttachments(msg, deps);
   let read = await extractBookings(
-    { subject: msg.subject, html: msg.html, text: msg.text, receivedAt: msg.receivedDateTime }, ollama ? { ollama } : {},
+    { subject: msg.subject, html: msg.html, text: msg.text, receivedAt: msg.receivedDateTime, pdfs },
+    { env, ...(ollama && { ollama }) },
   );
   if (!read.bookings?.length) {
     // extractBookings always gives one; never file an email as a duplicate of nothing
@@ -411,7 +516,7 @@ function markNotConfigured(reason) {
  */
 export async function runTripMailCheck({
   now = new Date(), db = pool, env = process.env, source = graphMailSource, send = sendToAllDevices,
-  readSettings = readPushSettings, ollama, graph = {}, clearNotConfigured = false,
+  readSettings = readPushSettings, ollama, graph = {}, clearNotConfigured = false, readPdfsImpl = readPdfs,
 } = {}) {
   const counts = { checked: 0, imported: 0, rejected: 0, unreadable: 0, duplicate: 0 };
   const real = source === graphMailSource;
@@ -480,7 +585,7 @@ export async function runTripMailCheck({
       logger.warn({ err: err?.message }, `${LOG} could not read the push settings — no trip-mail push this run`);
       return null;
     });
-    const deps = { db, env, send, settings, now, ollama, rejectedIds: [] };
+    const deps = { db, env, send, settings, now, ollama, source, graph, readPdfsImpl, rejectedIds: [] };
     for (const msg of fresh) {
       try {
         await checkMessage(msg, counts, deps, rereadOf(msg));
