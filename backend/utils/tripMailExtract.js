@@ -2068,8 +2068,8 @@ export async function extractBookings({ subject, html, text, receivedAt, pdfs = 
   // the focused passes (#776, utils/tripMailPasses.js): the model path's own checks read their answers
   const passContext = {
     subject, bodyText: seen, emailText, modelText, pdfs, receivedAt, budget, provider: senderProvider, ollama, now,
-    readBookings: async (value) => {
-      const read = await fromModelOutput(JSON.stringify(value), subject, emailText, receivedAt, { ollama, budget, modelText, sender });
+    readBookings: async (value, passOllama = ollama) => {
+      const read = await fromModelOutput(JSON.stringify(value), subject, emailText, receivedAt, { ollama: passOllama, budget, modelText, sender });
       return read.bookings ?? [];
     },
   };
@@ -2153,10 +2153,12 @@ export async function extractBookings({ subject, html, text, receivedAt, pdfs = 
     const reason = result.fields ? `${result.reason} fields=${result.fields}` : result.reason;
     none = { reason, tail: repairNote(result), level: 'info', counts: result };
   }
-  // No booking read: the focused passes, unless the model itself failed (the
-  // passes ask the same model). None found: the tour fallback or plain draft as before.
+  // No booking read, or the single question failed (a timeout on a long
+  // email, which small questions can survive): the focused passes. The first
+  // pass call that throws stops the rest. None found: the tour fallback or
+  // plain draft as before.
   let passNote = '';
-  if (passes && !modelError) {
+  if (passes) {
     const found = await safely(() => runPasses(passContext), { bookings: [], note: '' });
     passNote = found.note;
     if (found.bookings.length) {

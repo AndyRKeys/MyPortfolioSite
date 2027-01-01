@@ -2874,12 +2874,55 @@ describe('focused passes', () => {
     expect(tour.bookings[0].booking.segments).toHaveLength(1);
   });
 
-  it('a model error on the single question: no passes (the same model is down or slow)', async () => {
+  it('a timeout on the single question: the passes still run, the flights pass reads the flight', async () => {
+    const timeout = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+    const answer = canned({ flights: { legs: [LEG] } });
+    const ollama = vi.fn(async (prompt, opts) => {
+      if (questionOf(prompt) === 'single') throw timeout;
+      return answer(prompt, opts);
+    });
+    const result = await extractBookings(TICKET_EMAIL, { ollama });
+    expect(result.method).toBe('passes');
+    expect(result.bookings[0].booking.type).toBe('flight');
+    expect(result.bookings[0].booking.segments[0].start_date).toBe('2027-03-12');
+    expect(result.marker).toMatch(/method=passes type=flight model=model-error passes=flights /);
+  });
+
+  it('the single question and the first pass call both throw: no more calls, today\'s tour fallback', async () => {
+    const email = { ...TOUR_EMAIL, pdfs: [TOUR_PDF, TICKET] };
+    const ollama = vi.fn(async () => { throw new Error('down'); });
+    const result = await extractBookings(email, { ollama });
+    const old = await extractBookings(email, { ollama: vi.fn(async () => { throw new Error('down'); }), passes: false });
+    // the single question, then the first day question: nothing after it
+    expect(ollama).toHaveBeenCalledTimes(2);
+    expect(result.method).toBe(old.method);
+    expect(result.bookings).toEqual(old.bookings);
+    // today's tour fallback, its model=model-error kept
+    expect(result.method).toBe('template:tour');
+    expect(result.marker).toContain(' model=model-error passes=tour days=4 days_read=0 ');
+    expect(allLogs()).toMatch(/days_unread=3 reason=model-error/);
+  });
+
+  it('the single question and the flights pass both throw on an e-ticket: today\'s plain draft, reason=model-error', async () => {
     const ollama = vi.fn(async () => { throw new Error('down'); });
     const result = await extractBookings(TICKET_EMAIL, { ollama });
-    expect(ollama).toHaveBeenCalledTimes(1);
+    const old = await extractBookings(TICKET_EMAIL, { ollama: vi.fn(async () => { throw new Error('down'); }), passes: false });
+    expect(ollama).toHaveBeenCalledTimes(2);
     expect(result.method).toBe('none');
-    expect(result.marker).not.toContain(' passes=');
+    expect(result.bookings).toEqual(old.bookings);
+    expect(result.marker).toMatch(/method=none reason=model-error err=Error .* passes=flights bookings=1 /);
+  });
+
+  it('a flights pass that throws on a plain e-ticket: the items pass is not asked', async () => {
+    const email = { ...TICKET_EMAIL, text: 'Your e-ticket is attached. Hotel check-in on Fri 12 Mar 2027.' };
+    const ollama = vi.fn(async (prompt) => {
+      if (questionOf(prompt) === 'single') return JSON.stringify(NONE);
+      throw new Error('down');
+    });
+    const result = await extractBookings(email, { ollama });
+    expect(ollama).toHaveBeenCalledTimes(2);
+    expect(result.method).toBe('none');
+    expect(result.marker).toContain(' passes=flights ');
   });
 
   it('emails that read today: the same model calls as before, no passes on the marker', async () => {

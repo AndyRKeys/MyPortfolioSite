@@ -30,6 +30,11 @@
  *     flights pass runs once, and fills only those empty fields on the legs
  *     its flight numbers match (fillFlights). Nothing read is replaced.
  *
+ * The first pass model call that throws (a timeout, Ollama down) stops every
+ * later pass and day question for that email (withStop): no long waits on a
+ * model that is down. The single question's own error doesn't stop them (a
+ * timeout on the big question is what the small ones can survive).
+ *
  * The model's answers are data, checked in code by the modules above. Logs
  * carry counts and outcomes only: a debug line per model call
  * (`pass=flights|items|tour-day outcome=… legs=N|items=N|day=N ms=N`), the
@@ -78,6 +83,23 @@ export function passSignals({ bodyText = '', pdfs = [] } = {}) {
 
 // ── The model calls
 
+// ctx with its ollama wrapped: the first call that throws marks the model
+// down (logged once), and every later call throws at once without asking
+function withStop(ctx) {
+  const state = { down: false };
+  const ollama = async (prompt, opts) => {
+    if (state.down) throw new Error('model down');
+    try {
+      return await ctx.ollama(prompt, opts);
+    } catch (err) {
+      state.down = true;
+      logger.debug(`${LOG} passes stopped — reason=model-error err=${err?.name ?? 'Error'}`);
+      throw err;
+    }
+  };
+  return { ...ctx, ollama, isDown: () => state.down };
+}
+
 // One flights or items question: its checked value (null when none), one debug line
 async function askPass(name, prompt, read, { ollama, now }) {
   const started = now();
@@ -110,9 +132,10 @@ function numberingNote(chunks) {
 /**
  * The tour's days read a question at a time: { days (readDay's day per
  * chunk, null when unread or unusable), asked, read (days with a town) }.
- * At most DAY_QUESTIONS_MAX questions, none started after TOUR_TIME_MS.
+ * At most DAY_QUESTIONS_MAX questions, none started after TOUR_TIME_MS or
+ * once isDown() (the model threw).
  */
-export async function readTourDays(chunks, { ollama, now }) {
+export async function readTourDays(chunks, { ollama, now, isDown }) {
   const started = now();
   const days = chunks.map(() => null);
   let asked = 0;
@@ -120,6 +143,7 @@ export async function readTourDays(chunks, { ollama, now }) {
   for (const [i, chunk] of chunks.entries()) {
     if (i >= DAY_QUESTIONS_MAX) { stop = 'cap'; break; }
     if (now() - started >= TOUR_TIME_MS) { stop = 'time'; break; }
+    if (isDown?.()) { stop = 'model-error'; break; }
     const t0 = now();
     let outcome;
     try {
@@ -164,10 +188,11 @@ export function passesNote({ ran = [], filled = null, days = null, daysRead = nu
  * { bookings (tour, flights, items, in that order), note }. ctx: subject,
  * bodyText, emailText (the checks' text), modelText (the model's), pdfs,
  * receivedAt, budget, provider (the sender as provider), ollama, now, and
- * readBookings(value) (the model path's checks on a pass's value: its
- * bookings, or []).
+ * readBookings(value, ollama) (the model path's checks on a pass's value,
+ * with the pass's ollama for its leg-dates question: its bookings, or []).
  */
-export async function runPasses(ctx) {
+export async function runPasses(given) {
+  const ctx = withStop(given);
   const ran = [];
   const bookings = [];
   const chunks = dayChunks({ pdfs: ctx.pdfs, bodyText: ctx.bodyText });
@@ -183,15 +208,15 @@ export async function runPasses(ctx) {
     }
   }
   const signals = passSignals(ctx);
-  if (signals.flight) {
+  if (signals.flight && !ctx.isDown()) {
     ran.push('flights');
     const answer = await askFlights(ctx);
-    if (answer.value) bookings.push(...await ctx.readBookings(answer.value));
+    if (answer.value) bookings.push(...await ctx.readBookings(answer.value, ctx.ollama));
   }
-  if (signals.items && !tourFound) {
+  if (signals.items && !tourFound && !ctx.isDown()) {
     ran.push('items');
     const answer = await askItems(ctx);
-    if (answer.value) bookings.push(...await ctx.readBookings(answer.value));
+    if (answer.value) bookings.push(...await ctx.readBookings(answer.value, ctx.ollama));
   }
   return { bookings, note: passesNote({ ran, days: chunks.length, daysRead }) };
 }
@@ -346,7 +371,8 @@ export function fillFlights(entries, legs, emailText) {
  * flights pass. { bookings, note } (the note '' when nothing ran). ctx as
  * runPasses'.
  */
-export async function improveBookings(entries, ctx) {
+export async function improveBookings(entries, given) {
+  const ctx = withStop(given);
   const ran = [];
   let bookings = entries;
   let filled = null;
@@ -362,7 +388,7 @@ export async function improveBookings(entries, ctx) {
       bookings = bookings.map((e, j) => (j === i ? tour.entry : e));
     }
   }
-  if (bookings.some(needsFill)) {
+  if (bookings.some(needsFill) && !ctx.isDown()) {
     ran.push('flights');
     const answer = await askFlights(ctx);
     const legs = answer.value?.bookings[0].segments ?? [];
