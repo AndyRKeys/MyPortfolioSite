@@ -6,9 +6,11 @@
  * The budget, in characters, is the window less the fixed instructions (at
  * about 3 characters a token, rounded up) and REPLY_RESERVE_TOKENS for the
  * reply, times 3. When the body and the PDFs fit, all of it is given. When
- * they don't, the body keeps at most a quarter of the budget and the PDFs
- * share the rest in order: the first takes what it needs, the next what is
- * left, and a PDF with no room left is cut whole (counted in cutChars).
+ * they don't, the body is sure of a quarter of the budget (or all of it, if
+ * shorter) and the PDFs share the rest in order: the first takes what it
+ * needs, the next what is left, and a PDF with no room left is cut whole.
+ * Room the PDFs leave goes back to the body. What is left out is counted in
+ * cutChars.
  * Each PDF comes after a header line, `=== Attachment N (PDF, P pages) ===`
  * (N from 1 in the order given, P the pages read), and a blank line sits
  * between parts; headers and separators count against the budget.
@@ -53,24 +55,35 @@ export function readerText({ bodyText, pdfs = [], budget }) {
     return { text: whole, bodyChars: body.length, pdfChars, cutChars: 0 };
   }
 
-  const kept = body.slice(0, Math.floor(budget / 4));
-  let text = kept;
+  // the body's sure share; the PDFs fill in after it, in order
+  const bodyMin = Math.min(body.length, Math.floor(budget / 4));
+  let pdfPart = '';
   let pdfChars = 0;
-  let cutChars = body.length - kept.length;
+  let cutChars = 0;
   for (const part of parts) {
-    const lead = (text ? SEPARATOR : '') + part.header;
-    const room = budget - text.length - lead.length;
+    const lead = (body || pdfPart ? SEPARATOR : '') + part.header;
+    const room = budget - bodyMin - pdfPart.length - lead.length;
     // no room for any of its text: cut whole, header and all
     if (room <= 0) {
       cutChars += part.text.length;
       continue;
     }
     const given = part.text.slice(0, room);
-    text += lead + given;
+    pdfPart += lead + given;
     pdfChars += given.length;
     cutChars += part.text.length - given.length;
   }
-  return { text, bodyChars: kept.length, pdfChars, cutChars };
+  // room the PDFs left goes back to the body
+  const kept = body.slice(0, Math.max(bodyMin, budget - pdfPart.length));
+  cutChars += body.length - kept.length;
+  return { text: kept + pdfPart, bodyChars: kept.length, pdfChars, cutChars };
+}
+
+const HEADER_LINE_RE = /^=== Attachment \d+ \(PDF, \d+ pages\) ===$/gm;
+
+/** The text with readerText's attachment header lines blanked (their words, like PDF, are never the email's). */
+export function withoutHeaders(text) {
+  return String(text ?? '').replace(HEADER_LINE_RE, '');
 }
 
 // The first attachment's header where readerText put it: at the start, or after a blank line

@@ -1340,23 +1340,23 @@ describe('model settings: TRIPS_OLLAMA_THINK and TRIPS_OLLAMA_TIMEOUT_MS', () =>
 });
 
 describe('model settings: TRIPS_OLLAMA_CTX (#760)', () => {
-  it('unset is 8192; a whole number in 2048-32768 is used', () => {
+  it('unset is 8192; a whole number in 4096-32768 is used', () => {
     expect(ollamaSettings({}).ctx).toBe(8192);
     expect(ollamaSettings({ TRIPS_OLLAMA_CTX: '' }).ctx).toBe(8192);
     expect(ollamaSettings({ TRIPS_OLLAMA_CTX: '16384' }).ctx).toBe(16384);
-    expect(ollamaSettings({ TRIPS_OLLAMA_CTX: '2048' }).ctx).toBe(2048);
+    expect(ollamaSettings({ TRIPS_OLLAMA_CTX: '4096' }).ctx).toBe(4096);
     expect(ollamaSettings({ TRIPS_OLLAMA_CTX: '32768' }).ctx).toBe(32768);
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
   it('outside that, or not a whole number: 8192 with one warning per bad value', () => {
-    for (const bad of ['1000', '40000', '8k']) {
+    for (const bad of ['1000', '2048', '4095', '40000', '8k']) {
       expect(ollamaSettings({ TRIPS_OLLAMA_CTX: bad }).ctx).toBe(8192);
       ollamaSettings({ TRIPS_OLLAMA_CTX: bad });
     }
     const warns = logger.warn.mock.calls.flat().filter((l) => String(l).includes('TRIPS_OLLAMA_CTX'));
-    expect(warns).toHaveLength(3);
-    expect(warns[0]).toMatch(/TRIPS_OLLAMA_CTX out of range .*using 8192/);
+    expect(warns).toHaveLength(5);
+    expect(warns[0]).toMatch(/TRIPS_OLLAMA_CTX out of range \(allowed 4096-32768\) .*using 8192/);
   });
 
   it('askOllama sends num_ctx', async () => {
@@ -2603,6 +2603,18 @@ describe('PDF attachments: the combined text (#760)', () => {
       ['2027-03-19', '18:20', 'Europe/Copenhagen', '2027-03-19', '19:45', 'Europe/London'],
     ]);
     expect(result.marker).toMatch(/ dates_asked=4 dates_filled=4 dates_refused=0 pdfs=1 /);
+  });
+
+  it('the attachment header\'s PDF is never a printed airport code', async () => {
+    const ticket = pdfResult([['Flight XQ 411 departs Fri 12 Mar 2027 07:40, arrives 10:55']]);
+    const reply = { bookings: [{ type: 'flight', title: 'Flight', provider: 'Sample Air', segments: [
+      leg('XQ 411', 'PDF', 'CPH', '2027-03-12T07:40', '2027-03-12T10:55'),
+    ] }] };
+    const result = await extractBookings({ ...EMAIL, pdfs: [ticket] }, { ollama: async () => JSON.stringify(reply) });
+    const [{ booking, flags }] = result.bookings;
+    expect(booking.segments[0].details?.departure_airport).not.toBe('PDF');
+    expect(booking.segments[0].start_tz).not.toBe('America/Bahia');
+    expect(flags.segments[0]).toEqual(expect.arrayContaining([{ field: 'details.departure_airport', reason: 'code-unprinted' }]));
   });
 
   it('without the PDF the same dates are not printed, so they are refused', async () => {

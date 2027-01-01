@@ -4,7 +4,7 @@
  * Made-up text only.
  */
 import { describe, it, expect } from 'vitest';
-import { REPLY_RESERVE_TOKENS, textBudget, readerText, readerBody, scrubMarkers } from '../../utils/tripMailText.js';
+import { REPLY_RESERVE_TOKENS, textBudget, readerText, readerBody, withoutHeaders, scrubMarkers } from '../../utils/tripMailText.js';
 
 const HEADER_1 = '=== Attachment 1 (PDF, 3 pages) ===';
 
@@ -54,6 +54,16 @@ describe('readerText', () => {
     expect(r.bodyChars + r.pdfChars + r.cutChars).toBe(60_000);
   });
 
+  it('room a small PDF leaves goes back to the body', () => {
+    const r = readerText({ bodyText: 'b'.repeat(30_000), pdfs: [{ text: 'p'.repeat(500), pages: 3 }], budget: 20_000 });
+    const pdfPart = `\n\n${HEADER_1}\n${'p'.repeat(500)}`;
+    expect(r.pdfChars).toBe(500);
+    expect(r.bodyChars).toBe(20_000 - pdfPart.length);
+    expect(r.text).toBe('b'.repeat(r.bodyChars) + pdfPart);
+    expect(r.text.length).toBe(20_000);
+    expect(r.cutChars).toBe(30_000 - r.bodyChars);
+  });
+
   it('a short body is kept whole and the PDFs get the rest', () => {
     const r = readerText({ bodyText: 'b'.repeat(100), pdfs: [{ text: 'p'.repeat(50_000), pages: 3 }], budget: 20_000 });
     expect(r.bodyChars).toBe(100);
@@ -101,5 +111,12 @@ describe('readerBody', () => {
     expect(readerBody(text)).toBe('Forwarded body');
     expect(readerBody(`${HEADER_1}\nPDF only`)).toBe('');
     expect(readerBody('No PDFs here')).toBe('No PDFs here');
+  });
+});
+
+describe('withoutHeaders', () => {
+  it('blanks the attachment header lines only', () => {
+    expect(withoutHeaders(`Body PDF\n\n${HEADER_1}\nLeg`)).toBe('Body PDF\n\n\nLeg');
+    expect(withoutHeaders('=== Attachment one ===')).toBe('=== Attachment one ===');
   });
 });

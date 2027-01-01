@@ -75,7 +75,7 @@ import { titleFromFields, flightLegsTitle, TITLE_MAX, isBookingSite } from './tr
 import { TRIP_NOTES_MAX } from './constants.js';
 import { forwardedSender, emailReference, emailFlightNumber, isFlightNumber, cleanFare, airlineCodeFor, senderAsProvider } from './tripMailFields.js';
 import { isAurigny, aurignyLegs, isBookingCom, bookingComStay, tourActivity } from './tripMailTemplates.js';
-import { scrubMarkers, textBudget, readerText, readerBody } from './tripMailText.js';
+import { scrubMarkers, textBudget, readerText, readerBody, withoutHeaders } from './tripMailText.js';
 import { pdfText } from './tripMailPdf.js';
 import {
   CreateBookingSchema, REVIEW_FLAGS_MAX, SEGMENTS_MAX, BOOKING_REVIEW_FIELDS, BOOKING_TYPES, SEGMENT_KINDS, flagFitsKind,
@@ -87,7 +87,7 @@ const OLLAMA_TIMEOUT_MIN_MS = 10_000;
 const OLLAMA_TIMEOUT_MAX_MS = 600_000;
 // The model's window in tokens (TRIPS_OLLAMA_CTX, sent as num_ctx)
 export const OLLAMA_CTX = 8192;
-const OLLAMA_CTX_MIN = 2048;
+const OLLAMA_CTX_MIN = 4096;
 const OLLAMA_CTX_MAX = 32768;
 const NONE_TITLE = 'Forwarded booking';
 const NONE_ZONE = 'Europe/London';
@@ -678,7 +678,7 @@ const ctxWarned = new Set();       // each bad TRIPS_OLLAMA_CTX value is warned 
  * think: TRIPS_OLLAMA_THINK=on (anything else is off). timeoutMs:
  * TRIPS_OLLAMA_TIMEOUT_MS, 10000 to 600000, else 60000 (a value outside that,
  * or not a whole number, is warned about once; empty is the default, quietly).
- * ctx: TRIPS_OLLAMA_CTX, the tokens the model reads at once, 2048 to 32768,
+ * ctx: TRIPS_OLLAMA_CTX, the tokens the model reads at once, 4096 to 32768,
  * else 8192 (warned about once per bad value, the same way).
  */
 export function ollamaSettings(env = process.env) {
@@ -954,9 +954,10 @@ function reconcileCodes(b, subject, emailText) {
   return result;
 }
 
-// Every whole upper-case three-letter word in the subject and the email text the model saw
+// Every whole upper-case three-letter word in the subject and the email text
+// the model saw, attachment header lines left out (their PDF is an airport code)
 function codeWords(subject, text) {
-  return new Set(`${subject ?? ''}\n${String(text ?? '')}`.match(/(?<![\p{L}\p{N}])[A-Z]{3}(?![\p{L}\p{N}])/gu) ?? []);
+  return new Set(`${subject ?? ''}\n${withoutHeaders(text)}`.match(/(?<![\p{L}\p{N}])[A-Z]{3}(?![\p{L}\p{N}])/gu) ?? []);
 }
 
 // ── Empty and number values
