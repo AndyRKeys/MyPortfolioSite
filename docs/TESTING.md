@@ -473,13 +473,18 @@ npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js       
 # email delimited and scrubbed); a date not printed refused; legs out of order or a 10-day arrival refuse
 # every fill; a timeout, junk, bad shapes or a new booking in the answer ignored; extra keys never used;
 # full dates make no second call. Review round: a guessed year refused; a filled start before a leg the first
-# answer dated refused; an end-only answer unused; a train, a stay and a car hire asked about too
-npx vitest run tests/utils/tripMailExtract.test.js      # expect: 317 passed
+# answer dated refused; an end-only answer unused; a train, a stay and a car hire asked about too; a wrong
+# year from the model takes the printed year. Seen on dev: one booking per leg under one reference (case
+# and spaces varying) merged into one in time order, flags aligned, bookings_merged=N, type other when the
+# types differ; both ends given one place, or a place naming both cities, replaced by the table's airports
+# (places=table); a routing word never a fare; a Proton-style header's date and time never the provider
+npx vitest run tests/utils/tripMailExtract.test.js      # expect: 322 passed
 # The second question and its checks (utils/tripMailLegDates.js): every kind with a bare time is a leg,
 # named by kind, index, table-known codes or cities and times (no other text); exact printed dates (a
 # guessed year refused); end-only fills dropped; order with the first answer's dates; connections; a
-# journey's 2-day span; a stay's or car's end on or after its start; junk answers
-npx vitest run tests/utils/tripMailLegDates.test.js     # expect: 11 passed
+# journey's 2-day span; a stay's or car's end on or after its start; junk answers; the year always the
+# printed date's (a wrong model year corrected; a month and day printed in two years, or none, refused)
+npx vitest run tests/utils/tripMailLegDates.test.js     # expect: 13 passed
 # The redaction for the dev mail viewer (round 6): emails in every form, phones (+, leading 0,
 # brackets, layouts), cards, IBANs and URL queries masked; times, dates, flight numbers, prices,
 # postcodes, references, an 8-digit confirmation and masked cards kept; a long mixed email.
@@ -539,8 +544,10 @@ npx vitest run tests/utils/tripMailExtractRound7.test.js   # expect: 70 passed
 # hostile 20,000-repeat inputs under 0.5 s. Batch review: header words (BOOKING INFORMATION,
 # RESERVATION POLICY…) and phones never references; postcodes (LS19 7TU, BA1 1AA), times and
 # prices never flight numbers; an unknown airline's code two letters, spaced only after its name;
-# the innermost forwarded From; senderAsProvider (brands yes, a person's two-word name no)
-npx vitest run tests/utils/tripMailFields.test.js         # expect: 134 passed
+# the innermost forwarded From; senderAsProvider (brands yes, a person's two-word name no). #768: a
+# Proton-style "On <day>, dd/mm/yy at hh:mm <name>" loses its date and time (none when digits or nothing
+# remain); routing words however written (Non‑stop, Nonstop flight, 7h 05m Non-stop) never a fare
+npx vitest run tests/utils/tripMailFields.test.js         # expect: 151 passed
 # The layout readers' edge cases: an Aurigny leg without a fare line, the same place twice, hour 24;
 # a part-hour printed offset; six tour date-range styles (also across a year end); hostile input fast.
 # Batch review: a leg-like line that isn't a leg, or a header without route and times, is a miss

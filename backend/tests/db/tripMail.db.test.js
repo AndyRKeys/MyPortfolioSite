@@ -369,18 +369,20 @@ describe('filing several bookings from one email', () => {
     expect(filedLines()[0]).toMatch(/filed — saved=1 duplicate=1 refused=1 outcome=unreadable /);
   });
 
-  it('two bookings in one email with the same reference and first date: two drafts, neither a duplicate of the other', async () => {
+  it('two bookings in one email with the same reference: merged into one draft with both segments, never a duplicate of itself (#768)', async () => {
     const seg = (start) => ({ kind: 'activity', start_local: start, start_place: { city: 'Porto', country: 'PT' } });
     ollama = vi.fn(async () => JSON.stringify({ bookings: [
       { type: 'activity', title: 'Sample walking tour', reference: 'TEST45', segments: [seg('2027-06-10T09:00')] },
-      { type: 'activity', title: 'Sample river cruise', reference: 'TEST45', segments: [seg('2027-06-10T15:00')] },
+      { type: 'activity', title: 'Sample river cruise', reference: 'test45', segments: [seg('2027-06-10T15:00')] },
     ] }));
     const r = await run([message({ internetMessageId: '<two-same-ref@example.com>', html: '<p>Your activities</p>' })]);
     expect(r).toMatchObject({ checked: 1, imported: 1, duplicate: 0 });
     const all = await bookings();
-    expect(all.map((b) => [b.reference, b.start_local])).toEqual([['TEST45', '2027-06-10T09:00'], ['TEST45', '2027-06-10T15:00']]);
-    expect((await mailLog())[0]).toMatchObject({ outcome: 'imported', booking_count: 2 });
-    expect(filedLines()[0]).toMatch(/filed — saved=2 duplicate=0 refused=0 outcome=imported /);
+    expect(all.map((b) => [b.reference, b.start_local])).toEqual([['TEST45', '2027-06-10T09:00']]);
+    const { rows } = await pool.query('SELECT start_time FROM trip_segments WHERE booking_id = $1 ORDER BY position', [all[0].id]);
+    expect(rows.map((row) => String(row.start_time).slice(0, 5))).toEqual(['09:00', '15:00']);
+    expect((await mailLog())[0]).toMatchObject({ outcome: 'imported', booking_count: 1 });
+    expect(filedLines()[0]).toMatch(/filed — saved=1 duplicate=0 refused=0 outcome=imported /);
   });
 
   it('a re-read sets booking_count again on the same row, and files every booking beside the old drafts', async () => {

@@ -333,14 +333,15 @@ function joinBodies(bodies, { type } = {}) {
 // Empty flags for a body: none on the booking, none on each segment
 const noFlags = (body) => ({ booking: [], segments: body.segments.map(() => []) });
 
-// ' bookings=N segments=N' for the extract log line, then ' dates_asked=N
+// ' bookings=N segments=N' for the extract log line, then ' bookings_merged=N'
+// (the model's bookings folded into one with the same reference), ' dates_asked=N
 // dates_filled=N dates_refused=N' when the model was asked again for
 // time-only legs' dates, ' segment_dropped=N' (the model's segments that failed), ' segments_capped=N' (cut at
 // SEGMENTS_MAX) and ' bookings_capped=N' (cut at BOOKINGS_MAX) when not 0: counts only
-function countNote(bookings, { legDates = null, segmentDropped = 0, capped = 0, bookingsCapped = 0 } = {}) {
+function countNote(bookings, { bookingsMerged = 0, legDates = null, segmentDropped = 0, capped = 0, bookingsCapped = 0 } = {}) {
   const segments = bookings.reduce((n, { booking }) => n + booking.segments.length, 0);
   const asked = legDates ? ` dates_asked=${legDates.asked} dates_filled=${legDates.filled} dates_refused=${legDates.refused}` : '';
-  const extra = `${asked}${segmentDropped ? ` segment_dropped=${segmentDropped}` : ''}${capped ? ` segments_capped=${capped}` : ''}`
+  const extra = `${bookingsMerged ? ` bookings_merged=${bookingsMerged}` : ''}${asked}${segmentDropped ? ` segment_dropped=${segmentDropped}` : ''}${capped ? ` segments_capped=${capped}` : ''}`
     + `${bookingsCapped ? ` bookings_capped=${bookingsCapped}` : ''}`;
   return ` bookings=${bookings.length} segments=${segments}${extra}`;
 }
@@ -848,9 +849,6 @@ function reconcileCodes(b, subject, emailText) {
   const result = { sources: [], legsSeen: 0, ignored: [], mismatched: [], fromCity: [] };
   if (b.type !== 'flight' || (b.details !== undefined && !isObject(b.details))) return result;
   const details = { ...(b.details ?? {}) };
-  if (typeof details.fare === 'string') details.fare = details.fare.trim().slice(0, FARE_MAX).trim();
-  // a routing or refund word (Non-stop, Refundable) is not a fare: removed quietly
-  if (typeof details.fare === 'string' && !cleanFare(details.fare)) delete details.fare;
   const seen = String(emailText ?? '').slice(0, MAX_EMAIL_CHARS);
   const words = codeWords(subject, seen);
   const email = emailAirportCodes(subject, seen);
@@ -887,6 +885,12 @@ function reconcileCodes(b, subject, emailText) {
       if (code) result.mismatched.push(leg);
     }
     result.sources.push(source);
+  }
+  // a routing or refund word (Non-stop, Refundable) is never a fare: removed quietly,
+  // also when it came from a code field
+  if (typeof details.fare === 'string') {
+    const fare = cleanFare(details.fare.trim().slice(0, FARE_MAX).trim());
+    if (fare) details.fare = fare; else delete details.fare;
   }
   if (b.details !== undefined || Object.keys(details).length) b.details = details;
   return result;
@@ -953,7 +957,7 @@ function fixFlightNumber(b, text) {
   else {
     const digits = given && /^\d{1,4}$/.test(given) ? given : null;
     if (given && !digits) {
-      if (details.fare == null && /^[\p{L} ]{2,60}$/u.test(given) && cleanFare(given)) details.fare = given;
+      if (details.fare == null && /^[\p{L} ]{2,60}$/u.test(given) && cleanFare(given)) details.fare = cleanFare(given);
       delete details.flight_number;
     }
     const printed = emailFlightNumber(text, details.airline, { digits });
@@ -1093,6 +1097,28 @@ function endBeforeStart(b, zones) {
   return true;
 }
 
+const foldText = (v) => (typeof v === 'string' ? v.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ').trim() : '');
+
+// A flight whose two airport codes are in use (after reconcileCodes, so
+// trusted) and in the table, but whose places the model muddled (#768): both
+// ends given the same place, or a place named with both ends' cities ("<dep
+// city> <arr city>"). Both places are removed, so applyAirports gives each
+// end the table's airport. Changes b in place; true when it did.
+function tablePlaces(b) {
+  if (b.type !== 'flight' || !isObject(b.details)) return false;
+  const [dep, arr] = [lookupAirport(b.details.departure_airport), lookupAirport(b.details.arrival_airport)];
+  if (!dep || !arr) return false;
+  const [start, end] = [b.start_place, b.end_place];
+  const key = (p) => (isObject(p) ? JSON.stringify([foldText(p.name), foldText(p.city), foldText(p.address)]) : null);
+  const same = key(start) !== null && key(start) === key(end) && key(start) !== JSON.stringify(['', '', '']);
+  const cities = [dep.city, arr.city].map(foldText);
+  const namesBoth = (p) => isObject(p) && cities.every((c) => c && foldText(p.name).includes(c));
+  if (!same && !namesBoth(start) && !namesBoth(end)) return false;
+  delete b.start_place;
+  delete b.end_place;
+  return true;
+}
+
 // Picked model keys tidied, places read for zones, times normalised and
 // placed in zones, and the title tidied
 function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = null, legFill = null } = {}) {
@@ -1100,6 +1126,7 @@ function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = n
   tidyEmpty(b);
   const read = emailFields(b, subject, emailText);
   const codes = reconcileCodes(b, subject, emailText);
+  const placesFromTable = tablePlaces(b);
   const airportsIgnored = codes.ignored;
   const facts = placeFacts(b);
   applyAirports(b);
@@ -1146,7 +1173,7 @@ function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = n
   // the provider, else the subject: the same kind of title for every email of a kind
   const named = titleFromFields(b, { modelTitle: b.title, cities: { start: facts.start.city, end: facts.end.city }, subject: subjectTitle(subject) });
   b.title = named.title ?? subjectTitle(subject);
-  return { booking: b, raw, titleFrom: named.from ?? 'subject', airportsIgnored, codes, zones, dropped, dates, facts, read };
+  return { booking: b, raw, titleFrom: named.from ?? 'subject', airportsIgnored, codes, zones, dropped, dates, facts, read, placesFromTable };
 }
 
 // ── Review flags
@@ -1244,7 +1271,7 @@ function modelBookings(value) {
     if (!isObject(b)) return { flats: [], listed: false, dropped: 0, capped: 0 };
     if (!Array.isArray(b.segments)) {
       const flat = b.type === 'tour' ? { ...b, type: 'stay' } : b;
-      return { type: b.type, title: b.title, flats: [flat], listed: false, dropped: 0, capped: 0 };
+      return { type: b.type, title: b.title, reference: b.reference, flats: [flat], listed: false, dropped: 0, capped: 0 };
     }
     const fields = pick(b, BODY_KEYS);
     const flats = [];
@@ -1255,8 +1282,42 @@ function modelBookings(value) {
       if (kind == null) dropped += 1;
       else flats.push({ ...pick(segment, SEGMENT_KEYS), ...fields, type: kind });
     }
-    return { type: b.type, title: b.title, flats, listed: true, dropped, capped };
+    return { type: b.type, title: b.title, reference: b.reference, flats, listed: true, dropped, capped };
   });
+}
+
+// A reference compared without case or spaces ('qzx 4tp' is 'QZX4TP'); '' for none
+const referenceKey = (ref) => (typeof ref === 'string' ? ref.replace(/\s+/g, '').toUpperCase() : '');
+
+// The model's bookings with the same non-empty reference as one (#768: a
+// small model may give one booking per leg under one reference, though the
+// prompt says parts under one reference are one booking's segments): in the
+// order first listed, their segments together (joinReadings then puts them
+// in time order, at most SEGMENTS_MAX), the first one's reference on each, and
+// type other when their types differ, as markup grouping does. Before the
+// bookings cap and the one-booking reference rule. { reads, merged } (how
+// many bookings were folded into another, a count for the log).
+function mergeByReference(reads) {
+  const out = [];
+  const byRef = new Map();
+  let merged = 0;
+  for (const read of reads) {
+    const key = referenceKey(read.reference);
+    const into = key ? byRef.get(key) : null;
+    if (!into) {
+      const copy = { ...read, flats: [...read.flats] };
+      out.push(copy);
+      if (key) byRef.set(key, copy);
+      continue;
+    }
+    merged += 1;
+    into.flats.push(...read.flats.map((flat) => ({ ...flat, reference: into.reference })));
+    if (into.type !== read.type) into.type = 'other';
+    into.listed = true;
+    into.dropped += read.dropped;
+    into.capped += read.capped;
+  }
+  return { reads: out, merged };
 }
 
 // One booking's valid readings (fromValue results) as one booking entry:
@@ -1306,7 +1367,8 @@ async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama } =
   let segmentDropped = 0;
   let capped = 0;
   const heads = [];
-  const listed = modelBookings(value);
+  const { reads: listed, merged: bookingsMerged } = mergeByReference(modelBookings(value));
+  if (bookingsMerged) logger.debug(`${LOG} merged — source=model bookings_merged=${bookingsMerged}`);
   const bookingsCapped = Math.max(0, listed.length - BOOKINGS_MAX);
   if (bookingsCapped) logger.debug(`${LOG} capped — source=model bookings_capped=${bookingsCapped}`);
   const kept = listed.slice(0, BOOKINGS_MAX);
@@ -1333,7 +1395,7 @@ async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama } =
     head ??= joined.head;
     capped += joined.capped + read.capped;
   }
-  if (!bookings.length) return { ...(failed ?? { reason: 'model-no-booking' }), legDates, segmentDropped, bookingsCapped };
+  if (!bookings.length) return { ...(failed ?? { reason: 'model-no-booking' }), legDates, bookingsMerged, segmentDropped, bookingsCapped };
   if (bookings.length > 1) {
     bookings.forEach((entry, i) => {
       if (heads[i].read?.ref !== 'email') return;
@@ -1341,7 +1403,7 @@ async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama } =
       heads[i].read.ref = 'none';
     });
   }
-  return { bookings, head, legDates, segmentDropped, capped, bookingsCapped };
+  return { bookings, head, legDates, bookingsMerged, segmentDropped, capped, bookingsCapped };
 }
 
 // Time-only legs (utils/tripMailLegDates.js): when any kept segment has a
@@ -1369,7 +1431,7 @@ async function askLegDates(kept, subject, emailText, receivedAt, ollama) {
 // A model-shaped value (the model's answer, or a template's fields over it)
 // as a valid booking, repaired as the model's is, or { reason } why not
 function fromValue(value, subject, emailText, receivedAt, options = {}) {
-  const { booking, raw: rawTimes, titleFrom: modelTitle, airportsIgnored, codes, zones, dropped, dates, facts, read } = normalised(value, subject, emailText, receivedAt, options);
+  const { booking, raw: rawTimes, titleFrom: modelTitle, airportsIgnored, codes, zones, dropped, dates, facts, read, placesFromTable } = normalised(value, subject, emailText, receivedAt, options);
   let titleFrom = modelTitle;
   const shapes = {};
   for (let pass = 0; pass <= MAX_REPAIRS; pass += 1) {
@@ -1378,7 +1440,7 @@ function fromValue(value, subject, emailText, receivedAt, options = {}) {
       const body = parsed.data;
       const final = flatView(body);
       const flags = reviewFlags({ booking: final, zones, titleFrom, airportsIgnored, mismatched: codes.mismatched, fromCity: codes.fromCity, dropped, dateChecks: dates.check, flightno: read?.flightno });
-      return { booking: body, flat: final, flags, dropped, shapes, titleFrom, airportsIgnored, codes, dates, read, ...zoneMarkers(final, zones, facts) };
+      return { booking: body, flat: final, flags, dropped, shapes, titleFrom, airportsIgnored, codes, dates, read, placesFromTable, ...zoneMarkers(final, zones, facts) };
     }
     const { paths } = parsed;
     for (const path of paths) {
@@ -1441,8 +1503,9 @@ function zoneMarkers(booking, zones, facts) {
 // for the extract log line (where the title came from when not the model,
 // whether human-style dates were read in code and a year inferred, zone
 // sources, field names, shapes); shapes last but for the counts (countNote), as they may hold spaces
-function repairNote({ dropped = [], shapes = {}, titleFrom, zoneSources = [], zoneMisses = [], dates }) {
+function repairNote({ dropped = [], shapes = {}, titleFrom, zoneSources = [], zoneMisses = [], dates, placesFromTable = false }) {
   const parts = titleFrom && titleFrom !== 'model' ? [`title=${titleFrom}`] : [];
+  if (placesFromTable) parts.push('places=table');
   if (dates?.parsed) parts.push('dates=parsed');
   if (dates?.yearInferred) parts.push('year=inferred');
   if (zoneSources.length) parts.push(`zones=${zoneSources.join(',')}`);

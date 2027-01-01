@@ -52,9 +52,21 @@ describe('readLegDates: the checks', () => {
     ]);
   });
 
-  it('the year must match a printed date exactly: a guessed 2026 is refused', () => {
+  it('the year is never the model\'s: a wrong 2026 takes the printed date\'s year (month and day match one printed date)', () => {
     const { result } = read([TWO[0]], [{ leg: 1, start_date: '2026-01-12', end_date: '2026-01-13' }]);
-    expect(result).toMatchObject({ filled: 0, refused: 2, outcome: 'none' });
+    expect(result).toMatchObject({ filled: 2, refused: 0, outcome: 'filled' });
+    expect([...result.fills.values()]).toEqual([{ start_local: '2027-01-12T21:05', end_local: '2027-01-13T07:10' }]);
+  });
+
+  it('a month and day printed in two years is ambiguous: refused', () => {
+    const printed = new Set([...PRINTED, '2028-01-12']);
+    const { result } = read([TWO[0]], [{ leg: 1, start_date: '2027-01-12', end_date: '2027-01-13' }], printed);
+    expect(result).toMatchObject({ filled: 0, refused: 2 });
+  });
+
+  it('a month and day the email never prints: refused', () => {
+    const { result } = read([TWO[0]], [{ leg: 1, start_date: '2027-01-14', end_date: '2027-01-15' }]);
+    expect(result).toMatchObject({ filled: 0, refused: 2 });
   });
 
   it('an end-only fill is dropped when the start stays bare, and not counted', () => {

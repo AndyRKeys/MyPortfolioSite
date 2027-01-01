@@ -2251,11 +2251,12 @@ describe('time-only legs: the model is asked once more for their dates (#768)', 
     expect(result.bookings[0].booking.title).not.toMatch(/Injected/);
   });
 
-  it('a guessed year (2026 for a January 2027 trip) is refused: the email prints no such date', async () => {
+  it('a wrong year (2026 for a trip printed without a year, forwarded in December 2026): the printed year is used', async () => {
     const legs = GOOD.map((l) => ({ ...l, start_date: l.start_date.replace('2027', '2026'), end_date: l.end_date.replace('2027', '2026') }));
     const result = await run(models(reply(TIME_ONLY), { legs }));
-    expect(result.method).toBe('none');
-    expect(result.marker).toMatch(/ dates_asked=8 dates_filled=0 dates_refused=8/);
+    expect(result.method).toBe('model');
+    expect(result.bookings[0].booking.segments.map(dated)).toEqual(EXPECTED);
+    expect(result.marker).toMatch(/ dates_asked=8 dates_filled=8 dates_refused=0$/);
   });
 
   it('a filled start earlier than a leg the first answer dated before it: every fill refused', async () => {
@@ -2301,5 +2302,85 @@ describe('time-only legs: the model is asked once more for their dates (#768)', 
     expect(ollama).toHaveBeenCalledTimes(1);
     expect(result.bookings[0].booking.segments.map(dated)).toEqual(EXPECTED);
     expect(result.marker).not.toMatch(/dates_asked|date-check/);
+  });
+});
+
+describe('what the model reads wrong on a multi-leg flight email (#768, seen on dev)', () => {
+  const text = fixture('flight-legs-timeonly.txt');
+  const RECEIVED = '2026-12-20T10:15:00Z';
+  const extractLog = () => logger.info.mock.calls.flat().filter((l) => String(l).startsWith('[trips/mail] extract')).join('\n');
+  // one booking per leg, as the model gave them: the same reference (case and spaces vary),
+  // both places "<dep city> <arr city>" with the arrival city, and a routing word as the fare
+  const legBooking = (ref, number, from, to, fromCity, toCity, start, end) => ({
+    type: 'flight', title: `Flight ${number}`, provider: 'Example Airways', reference: ref,
+    segments: [{
+      kind: 'flight', start_local: start, end_local: end,
+      start_place: { name: `${fromCity} ${toCity}`, city: toCity }, end_place: { name: `${fromCity} ${toCity}`, city: toCity },
+      details: { flight_number: number, airline: 'Example Airways', departure_airport: from, arrival_airport: to, fare: 'Non-stop' },
+    }],
+  });
+  const FOUR = [
+    legBooking('QZX4TP', 'XQ 846', 'SIN', 'DOH', 'Singapore', 'Doha', '2027-01-23T23:15', '2027-01-24T02:35'),   // listed out of order
+    legBooking('qzx4tp', 'XQ 301', 'MAN', 'DOH', 'Manchester', 'Doha', '2027-01-12T21:05', '2027-01-13T07:10'),
+    legBooking(' QZX 4TP ', 'XQ 845', 'DOH', 'SIN', 'Doha', 'Singapore', '2027-01-13T09:20', '2027-01-13T21:40'),
+    legBooking('QZX4TP', 'XQ 302', 'DOH', 'MAN', 'Doha', 'Manchester', '2027-01-24T08:00', '2027-01-24T12:45'),
+  ];
+  const run = (bookings, email = {}) => extractBookings({ subject: 'Fwd: Your Example Airways itinerary', text, receivedAt: RECEIVED, ...email }, { ollama: async () => JSON.stringify({ bookings }) });
+
+  it('bookings under one reference become one booking, its segments in time order, flags aligned', async () => {
+    const result = await run(FOUR);
+    expect(result.method).toBe('model');
+    expect(result.bookings).toHaveLength(1);
+    const [{ booking, flags }] = result.bookings;
+    valid(booking);
+    expect(booking).toMatchObject({ type: 'flight', reference: 'QZX4TP' });
+    expect(booking.segments.map((s) => s.details.flight_number)).toEqual(['XQ 301', 'XQ 845', 'XQ 846', 'XQ 302']);
+    expect(flags.segments).toHaveLength(4);
+    expect(result.marker).toMatch(/ bookings=1 segments=4 bookings_merged=3$/);
+  });
+
+  it('each leg gets the airport table\'s places when the model gave both ends one place, and never a routing word as its fare', async () => {
+    const { bookings: [{ booking }] } = await run(FOUR);
+    const [first] = booking.segments;
+    expect(first.start_place).toMatchObject({ name: 'Manchester Airport (MAN)', address: 'Manchester, GB' });
+    expect(first.end_place).toMatchObject({ name: 'Hamad International Airport (DOH)', address: 'Doha, QA' });
+    for (const s of booking.segments) expect(s.details).not.toHaveProperty('fare');
+    expect(extractLog()).toMatch(/ places=table/);
+    expect(allLogs()).not.toMatch(/Manchester|Doha|QZX/);
+  });
+
+  it('a place naming both ends\' cities is replaced too; distinct, sensible places are kept', async () => {
+    const one = legBooking('QZX4TP', 'XQ 301', 'MAN', 'DOH', 'Manchester', 'Doha', '2027-01-12T21:05', '2027-01-13T07:10');
+    one.segments[0].start_place = { name: 'Manchester to Doha', city: 'Manchester' };
+    one.segments[0].end_place = { name: 'Arrivals hall', city: 'Doha' };
+    const r1 = await run([one]);
+    expect(r1.bookings[0].booking.segments[0].start_place.name).toBe('Manchester Airport (MAN)');
+    expect(r1.bookings[0].booking.segments[0].end_place.name).toBe('Hamad International Airport (DOH)');
+    const kept = legBooking('QZX4TP', 'XQ 301', 'MAN', 'DOH', 'Manchester', 'Doha', '2027-01-12T21:05', '2027-01-13T07:10');
+    kept.segments[0].start_place = { name: 'Terminal 2', city: 'Manchester' };
+    kept.segments[0].end_place = { name: 'Arrivals hall', city: 'Doha' };
+    const r2 = await run([kept]);
+    expect(r2.bookings[0].booking.segments[0].start_place.name).toBe('Terminal 2');
+    expect(r2.marker).not.toMatch(/places=table/);
+  });
+
+  it('same reference, different types: one booking of type other; different references stay apart', async () => {
+    const stay = { type: 'stay', title: 'Sample Inn', reference: 'qzx4tp', segments: [{ kind: 'stay', start_local: '2027-01-14', end_local: '2027-01-23', start_place: { name: 'Sample Inn', city: 'Singapore', country: 'SG' } }] };
+    const r1 = await run([FOUR[1], stay]);
+    expect(r1.bookings).toHaveLength(1);
+    expect(r1.bookings[0].booking.type).toBe('other');
+    expect(r1.bookings[0].booking.segments.map((s) => s.kind)).toEqual(['flight', 'stay']);
+    const r2 = await run([FOUR[1], { ...stay, reference: 'OTHER1' }]);
+    expect(r2.bookings).toHaveLength(2);
+    expect(r2.marker).not.toMatch(/bookings_merged/);
+  });
+
+  it('a Proton-style forward header never gives a date and time as the plain draft\'s provider', async () => {
+    const header = 'On Tuesday, 20/12/26 at 10:15 Example Airways <noreply@example.com> wrote:\n';
+    const r1 = await extractBookings({ subject: 'Fwd: itinerary', text: `${header}Nothing to read`, receivedAt: RECEIVED }, { ollama: async () => '{"bookings":[]}' });
+    expect(r1.method).toBe('none');
+    expect(r1.bookings[0].booking.provider).toBe('Example Airways');
+    const r2 = await extractBookings({ subject: 'Fwd: itinerary', text: 'On Tuesday, 20/12/26 at 10:15 Flight 301 <noreply@example.com> wrote:\nNothing', receivedAt: RECEIVED }, { ollama: async () => '{"bookings":[]}' });
+    expect(r2.bookings[0].booking).not.toHaveProperty('provider');
   });
 });

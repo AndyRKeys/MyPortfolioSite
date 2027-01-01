@@ -7,9 +7,11 @@
  * question and checks the answer.
  *
  * The answer is data: it is only parsed as JSON, and only each listed leg's
- * start_date and end_date are read. A date is used only when it equals a
- * full date the email prints (printedDates: the printed year, else the year
- * inferred from the received date), joined to the leg's bare time; an end
+ * start_date and end_date are read. The year is never the model's: a date's
+ * month and day are used only when exactly one date the email prints has
+ * them (printedDates: the printed year, else the year inferred from the
+ * received date), and that date's year is taken; several years, or none,
+ * refuse it. The date is joined to the leg's bare time; an end
  * is used only when the leg's start is dated too. The fills must then hold
  * together with every dated segment of their booking, in listed order:
  * starts never go backwards; a flight's or transport's end falls within 2
@@ -165,7 +167,8 @@ function breach(groups, fills) {
  * The model's second answer read for the legs: { fills: Map(flat → {
  * start_local?, end_local? } as 'YYYY-MM-DDTHH:MM'), asked, filled, refused,
  * outcome (filled, partial, none, not-json, no-legs, order, span,
- * connection) }. printed: the full 'YYYY-MM-DD' dates the email prints
+ * connection) }. printed: the full 'YYYY-MM-DD' dates the email prints, each
+ * month and day used only when one printed date has it
  * (printedDates); groups: each booking's flats in listed order.
  */
 export function readLegDates(raw, legs, printed, groups) {
@@ -181,7 +184,13 @@ export function readLegDates(raw, legs, printed, groups) {
     if (!isObject(item) || !Number.isInteger(item.leg) || item.leg < 1 || item.leg > legs.length || answers.has(item.leg)) continue;
     answers.set(item.leg, item);
   }
-  const usable = (date) => (realIsoDate(date) && printed.has(date) ? date : null);
+  // the model gives the month and day; the year is always the printed date's (one only)
+  const byMonthDay = new Map();
+  for (const date of printed) byMonthDay.set(date.slice(5), [...(byMonthDay.get(date.slice(5)) ?? []), date]);
+  const usable = (date) => {
+    const found = realIsoDate(date) ? byMonthDay.get(date.slice(5)) : null;
+    return found?.length === 1 ? found[0] : null;
+  };
   const fills = new Map();
   let filled = 0;
   for (const leg of legs) {
