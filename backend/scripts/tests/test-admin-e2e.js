@@ -4086,12 +4086,17 @@ try {
       const dialogsBefore = mailDialogs.length;
       const reread = mailPage.waitForResponse((r) => r.request().method() === 'POST'
         && new URL(r.url()).pathname === `/api/trips/mail/log/${mailLogId}/reread`, { timeout: 60000 });
+      // after Read again the page reloads the drafts and the log (afterRun, mail-log.js); Check now is
+      // pressed only once that reload is done, so the list moving can't take the click elsewhere
+      const rereadReloaded = mailPage.waitForResponse((r) => r.request().method() === 'GET'
+        && new URL(r.url()).pathname === '/api/trips/mail/log', { timeout: 60000 });
       await watchMailStatus();
       await mailPage.click(`${rowSel} .trip-mail-reread`);
       const rereadStarted = Date.now();
       const rereadRes = await reread;
       const rereadMs = Date.now() - rereadStarted;
       await mailPage.waitForFunction((sel) => document.querySelector(`${sel} .trip-mail-queued`)?.textContent === 'Queued', { timeout: 15000 }, rowSel);
+      await rereadReloaded;
       const rereadSeen = await mailStatusSeen();
       interact('Trips mail I20 (l) — while Read again waits, the status says PDFs and tours can take a few minutes (#776)',
         rereadSeen.includes(MAIL_WAIT), JSON.stringify(rereadSeen));
@@ -4113,7 +4118,8 @@ try {
         status: document.getElementById('trip-mail-status')?.textContent ?? null,
         alert: document.getElementById('trip-mail-alert')?.textContent ?? null,
       })).catch(() => null);
-      await mailPage.click('#trip-mail-check');
+      // pressed on the element itself, not at screen coordinates a re-render could move
+      await mailPage.$eval('#trip-mail-check', (b) => b.click());
       const checkRes = await checked.catch(async (e) => {
         throw new Error(`${e.message} — check-now sent=${JSON.stringify(checkSent)} page=${JSON.stringify(await checkState())}`);
       }).finally(() => mailPage.off('request', onCheckRequest));
