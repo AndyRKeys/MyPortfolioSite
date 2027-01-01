@@ -363,6 +363,7 @@ const FLAG_TEXT = {
     'date-missing':   'Date missing: set it',
     'type-guessed':   'Type guessed from the segments: check it',
     'model-unchecked': 'Read by the model but not checked: check it',
+    'layout-read':    "Read from the ticket's layout: check it",
 };
 export const flagText = reason => FLAG_TEXT[reason] || 'Check this';
 

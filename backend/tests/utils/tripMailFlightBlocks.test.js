@@ -19,16 +19,18 @@ function pdfResult(pages) {
 }
 
 // One flight in the column layout: the route heading, the table header, the
-// times heading, the flight row, the dates row, the cities and airports
+// times heading, the flight row, the dates row, the cities and airports. The
+// places are made up; the airports line prints two big-hub codes the table
+// has, so each end is an airport (a column ticket prints them under the cities)
 const flightBlock = ({ route = 'Sampleton ✈ Exampleville', times = '08:05  09:20', row = 'ZZ 123  Sample 100  Economy',
-  dates = 'Mon, 13 Jan 2031  1 hr 15 min  Mon, 13 Jan 2031', cities = 'Sampleton  Exampleville' } = {}) => [
+  dates = 'Mon, 13 Jan 2031  1 hr 15 min  Mon, 13 Jan 2031', cities = 'Sampleton  Exampleville', airports = 'JFK  ORD' } = {}) => [
   line(route, true),
   'Flight  Aircraft  Class',
   line(times, true),
   row,
   dates,
   cities,
-  'Sampleton Field  Exampleville Airport',
+  airports,
   'Booking Status  CONFIRMED',
 ];
 
@@ -87,7 +89,7 @@ describe('flightBlockLegs', () => {
 
   it('a two-leg ticket (a block per leg): two legs in order', () => {
     const back = flightBlock({ route: 'Exampleville ✈ Sampleton', times: '17:45  19:00', row: 'ZZ 124  Sample 100  Economy',
-      dates: 'Mon, 20 Jan 2031  1 hr 15 min  Mon, 20 Jan 2031', cities: 'Exampleville  Sampleton' });
+      dates: 'Mon, 20 Jan 2031  1 hr 15 min  Mon, 20 Jan 2031', cities: 'Exampleville  Sampleton', airports: 'ORD  JFK' });
     const legs = read([NOTICES, [...flightBlock(), ...back]]);
     expect(legs.map((l) => [l.flight_number, l.from, l.to, l.date, l.departs])).toEqual([
       ['ZZ 123', 'Sampleton', 'Exampleville', '2031-01-13', '08:05'],
@@ -98,7 +100,7 @@ describe('flightBlockLegs', () => {
   it('two legs in one block (no headings): each route read with its own times, number and date', () => {
     const plain = (block) => block.map((l) => (typeof l === 'string' ? l : l.text));
     const back = flightBlock({ route: 'Exampleville → Sampleton', times: '17:45  19:00', row: 'ZZ 124  Sample 100  Economy',
-      dates: 'Mon, 20 Jan 2031  1 hr 15 min  Mon, 20 Jan 2031', cities: 'Exampleville  Sampleton' });
+      dates: 'Mon, 20 Jan 2031  1 hr 15 min  Mon, 20 Jan 2031', cities: 'Exampleville  Sampleton', airports: 'ORD  JFK' });
     const legs = read([[line('Your flights', true), ...plain(flightBlock()), ...plain(back)]]);
     expect(legs.map((l) => [l.flight_number, l.date])).toEqual([['ZZ 123', '2031-01-13'], ['ZZ 124', '2031-01-20']]);
   });
@@ -197,6 +199,76 @@ describe('flightBlockLegs', () => {
     expect(read([[...flightBlock(), 'Bag drop-off closes 45 min before departure']])).toHaveLength(1);
   });
 
+  it('the re-review\'s transfers and car hire with a Flight column or label give no leg', () => {
+    // a transfer table: airport to resort
+    expect(read([[line('Sampleton Airport → Lantern Resort', true), 'Flight  Meet  Depart', '08:30  09:15', 'ZZ 123  Arrivals hall',
+      'Mon, 13 Jan 2031']])).toEqual([]);
+    // a coach transfer, the same layout
+    expect(read([[line('Sampleton Airport → Lantern Resort', true), 'Flight  Coach  Arrives', '08:30  10:15', 'ZZ 123  Coach 4',
+      'Mon, 13 Jan 2031']])).toEqual([]);
+    // a transfer with a label
+    expect(read([[line('Sampleton Airport → Lantern Resort', true), 'Flight: ZZ 123', 'Meeting point  Arrivals hall', '08:30  09:15',
+      'Mon, 13 Jan 2031']])).toEqual([]);
+    // a car hire as a table, between two airports
+    expect(read([[line('JFK → ORD', true), 'Flight  Collect  Return', '10:00  17:00', 'ZZ 123  Group B', 'Mon, 13 Jan 2031']])).toEqual([]);
+  });
+
+  it('an airport-to-hotel route with a clean flight layout gives no leg: the hotel end is no airport', () => {
+    const block = flightBlock({ route: 'Sampleton ✈ Lantern Plaza', cities: 'Sampleton  Lantern Plaza', airports: 'JFK  Lantern Plaza' });
+    expect(read([block])).toEqual([]);
+  });
+
+  it('a title like Airport transfer above the route is seen: no leg', () => {
+    expect(read([[line('Airport transfer', true), ...flightBlock()]])).toEqual([]);
+  });
+
+  it('a route end with no airport in the table, code, name or column gives no leg', () => {
+    expect(read([flightBlock({ airports: 'Sampleton Field  Exampleville Airport' })])).toEqual([]);
+    // a made-up code the table doesn't have is no airport either
+    expect(read([flightBlock({ route: 'Sampleton (ZQA) ✈ Exampleville (ZQB)', airports: 'Sampleton Field  Exampleville Airport' })])).toEqual([]);
+  });
+
+  it('a city with several airports in the table, its airport\'s name printed below: a leg', () => {
+    const legs = read([flightBlock({ route: 'New York ✈ Chicago', cities: 'New York  Chicago',
+      airports: 'John F Kennedy International Airport  Chicago O\'Hare International Airport' })]);
+    expect(legs).toHaveLength(1);
+    expect([legs[0].from, legs[0].to]).toEqual(['New York', 'Chicago']);
+    // made-up cities, the airports' full names in their columns: a leg
+    expect(read([flightBlock({ airports: 'John F Kennedy International Airport  Chicago O\'Hare International Airport' })])).toHaveLength(1);
+  });
+
+  it('a plane route over a bag-drop, lounge or check-in table gives no leg', () => {
+    const notice = (header, times) => [line('Sampleton ✈ Exampleville', true), header, times, 'ZZ 123  Desk 14', 'Mon, 13 Jan 2031', 'JFK  ORD'];
+    expect(read([notice('Bag drop  Opens  Closes', '06:00  07:20')])).toEqual([]);
+    expect(read([notice('Lounge  Opens  Closes', '05:30  07:45')])).toEqual([]);
+    expect(read([notice('Online check-in', '06:00  07:20')])).toEqual([]);
+  });
+
+  it('a plane route whose two times sit far from the flight number gives no leg', () => {
+    expect(read([[line('Sampleton ✈ Exampleville', true), 'ZZ 123  Sample 100', 'Mon, 13 Jan 2031', 'JFK  ORD', 'Gate  B12',
+      'Seat  14A', 'Desk 14', '05:30  07:45']])).toEqual([]);
+  });
+
+  it('a boarding pass: the departure times two lines under the flight row', () => {
+    expect(read([[line('Sampleton ✈ Exampleville', true), 'Flight  Date  Seat', 'ZZ 123  Mon, 13 Jan 2031  14A',
+      'Boarding 07:35  Gate closes 07:50', 'Departs  Arrives', '08:05  09:20', 'JFK  ORD']])).toEqual([
+      { flight_number: 'ZZ 123', from: 'Sampleton', to: 'Exampleville', date: '2031-01-13', departs: '08:05', arrives: '09:20' },
+    ]);
+  });
+
+  it('an itinerary summary with three plane routes: three legs in order', () => {
+    const leg = (route, times, number, date) => [route, times, `${number}  Economy`, date, 'JFK  ORD'];
+    const legs = read([[line('Your itinerary', true),
+      ...leg('Sampleton ✈ Exampleville', '08:05  09:20', 'ZZ 123', 'Mon, 13 Jan 2031'),
+      ...leg('Exampleville ✈ Testford', '11:00  12:10', 'ZZ 125', 'Mon, 13 Jan 2031'),
+      ...leg('Testford ✈ Sampleton', '17:45  19:00', 'ZZ 127', 'Mon, 20 Jan 2031')]]);
+    expect(legs.map((l) => [l.flight_number, l.departs])).toEqual([['ZZ 123', '08:05'], ['ZZ 125', '11:00'], ['ZZ 127', '17:45']]);
+  });
+
+  it('a return flight heading is no stop word: the leg is read', () => {
+    expect(read([[line('Return flight', true), ...flightBlock()]])).toHaveLength(1);
+  });
+
   it('a flight number after "Flight" is read', () => {
     expect(read([flightBlock({ row: 'Flight ZZ 123  Sample 100' })])[0].flight_number).toBe('ZZ 123');
   });
@@ -224,7 +296,7 @@ describe('pdfFlightLegs', () => {
   it('reads every PDF on its own blocks, legs in PDF order', () => {
     const one = pdfResult([flightBlock()]);
     const two = pdfResult([flightBlock({ route: 'Exampleville ✈ Sampleton', times: '17:45  19:00', row: 'ZZ 124  Sample 100  Economy',
-      dates: 'Mon, 20 Jan 2031  1 hr 15 min  Mon, 20 Jan 2031', cities: 'Exampleville  Sampleton' })]);
+      dates: 'Mon, 20 Jan 2031  1 hr 15 min  Mon, 20 Jan 2031', cities: 'Exampleville  Sampleton', airports: 'ORD  JFK' })]);
     const text = `${pdfText(one)}\n\n${pdfText(two)}`;
     expect(pdfFlightLegs([one, two], { text, receivedAt: RECEIVED }).map((l) => l.flight_number)).toEqual(['ZZ 123', 'ZZ 124']);
     expect(pdfFlightLegs([], { text, receivedAt: RECEIVED })).toEqual([]);

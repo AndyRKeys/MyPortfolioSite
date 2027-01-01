@@ -546,8 +546,11 @@ npx vitest run tests/utils/tripMailPassFlights.test.js  # expect: 29 passed
 # order; no flight number, not exactly two times, no printed date, a dash or two routes per number: no leg;
 # codes only printed next to the place; a number not printed whole dropped by flightsValue; the same leg once;
 # never a flight: a transfer voucher, car-hire vouchers, a train ticket, a hotel block, a tour day, an arrow with
-# flight only in prose, times with words on their line, a connection; a ticket's bag drop-off line still reads
-npx vitest run tests/utils/tripMailFlightBlocks.test.js # expect: 30 passed
+# flight only in prose, times with words on their line, a connection, transfers and car hire under a Flight
+# column or label, an airport-to-hotel route, an 'Airport transfer' title, ends with no airport, a bag-drop,
+# lounge or check-in table, times far from the number; still legs: a bag drop-off line, a boarding pass, a
+# three-flight summary, a city with several airports with its airport's name below, a Return flight heading
+npx vitest run tests/utils/tripMailFlightBlocks.test.js # expect: 40 passed
 # The items pass (#776): stay, car and activity only; a printed start date needed, an unprinted end left
 # out; name and town kept only when printed; a stay's end not after its start dropped, never swapped;
 # an activity's end time on its start date; one booking per item in the single question's shape

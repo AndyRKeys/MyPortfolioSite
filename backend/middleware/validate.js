@@ -473,6 +473,7 @@ export const REVIEW_REASONS = [
   'date-missing',   // no start date could be read: a stand-in date (a nearby segment's, else when the email arrived), no time (#768)
   'type-guessed',   // the booking type was missing or invalid: taken from the segments' kinds, else other (#768)
   'model-unchecked', // a plain draft kept what the model read (type, provider, reference, notes lines) though the booking failed (#768)
+  'layout-read',    // a flight leg read in code from an e-ticket's layout, not by the model (#776)
 ];
 export const REVIEW_FLAGS_MAX = 40;
 const reviewField = z.string('Must be a field name').trim().min(1, 'Must be a field name').max(64, 'Must be 64 characters or fewer');

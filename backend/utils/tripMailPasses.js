@@ -165,6 +165,11 @@ function blocksWhenStopped(fallback) {
   return result;
 }
 
+// Every segment read from the flight blocks is flagged for the owner to check (layout-read)
+const LAYOUT_FLAG = { field: 'start_date', reason: 'layout-read' };
+const withLayoutFlag = (flags) => (flags.some((f) => f.reason === LAYOUT_FLAG.reason) ? flags : [...flags, LAYOUT_FLAG]);
+const layoutFlagged = (entry) => ({ ...entry, flags: { ...entry.flags, segments: entry.flags.segments.map(withLayoutFlag) } });
+
 const askFlights = (ctx, fallback = null) => askPass('flights', buildFlightsPrompt({ subject: ctx.subject, text: ctx.modelText, budget: ctx.budget }),
   (raw) => flightsValue(raw, { text: ctx.emailText, receivedAt: ctx.receivedAt }), ctx, fallback);
 const askItems = (ctx) => askPass('items', buildItemsPrompt({ subject: ctx.subject, text: ctx.modelText, budget: ctx.budget }),
@@ -270,7 +275,10 @@ export async function runPasses(given) {
     if (answer) {
       ran.push('flights');
       flightBlocks = answer.blocks ?? 0;
-      if (answer.value) bookings.push(...await ctx.readBookings(answer.value, ctx.ollama));
+      if (answer.value) {
+        const read = await ctx.readBookings(answer.value, ctx.ollama);
+        bookings.push(...(answer.source === 'blocks' ? read.map(layoutFlagged) : read));
+      }
     }
   }
   if (signals.items && !tourFound && !ctx.isDown()) {
@@ -339,7 +347,7 @@ function withBlockGaps(ctx, entries) {
     const added = blockSegments(ctx).filter((l) => missing.has(normNumber(l.details?.flight_number)));
     if (!added.length) return result;
     const segments = [...modelLegs, ...added];
-    return { outcome: result.outcome, legs: segments.length, value: { bookings: [{ type: 'flight', segments }] }, source: 'blocks', blocks: added.length };
+    return { outcome: result.outcome, legs: segments.length, value: { bookings: [{ type: 'flight', segments }] }, source: 'blocks', blocks: added.length, layoutLegs: new Set(added) };
   };
 }
 
@@ -417,9 +425,11 @@ function endBeforeStart(s) {
  * times, and an empty airport code printed in emailText and in the airport
  * table (that end's zone then from the table, its zone flag cleared). A
  * segment whose filled form fails the schema, or ends before it starts,
- * is kept as it was. { bookings (new entries), filled (fields filled) }.
+ * is kept as it was. A segment filled from a leg in layoutLegs (read from
+ * the flight blocks) is flagged layout-read. { bookings (new entries),
+ * filled (fields filled) }.
  */
-export function fillFlights(entries, legs, emailText) {
+export function fillFlights(entries, legs, emailText, layoutLegs = new Set()) {
   let filled = 0;
   const bookings = entries.map((entry) => {
     if (!needsFill(entry)) return entry;
@@ -435,7 +445,7 @@ export function fillFlights(entries, legs, emailText) {
       const parsed = CreateBookingSchema.safeParse({ ...entry.booking, segments: segments.map((x, j) => (j === i ? fill.segment : x)) });
       if (!parsed.success) return;
       segments[i] = parsed.data.segments[i];
-      segmentFlags[i] = fill.flags;
+      segmentFlags[i] = layoutLegs.has(leg) ? withLayoutFlag(fill.flags) : fill.flags;
       changed += fill.filled;
     });
     if (!changed) return entry;
@@ -520,7 +530,7 @@ export async function improveBookings(entries, given) {
       ran.push('flights');
       flightBlocks = answer.blocks ?? 0;
       const legs = answer.value?.bookings[0].segments ?? [];
-      ({ bookings, filled } = fillFlights(bookings, legs, ctx.emailText));
+      ({ bookings, filled } = fillFlights(bookings, legs, ctx.emailText, answer.layoutLegs));
     }
   }
   return { bookings, note: passesNote({ ran, flightBlocks, filled, days: chunks.length, daysRead }) };

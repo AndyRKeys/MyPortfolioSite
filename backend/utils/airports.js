@@ -408,6 +408,17 @@ export function airportCodeForCity(city, country) {
   return null;
 }
 
+/**
+ * Whether the table knows the city at all: one airport or several (London),
+ * anywhere, matched as zoneForCity matches (an island's name too). Used to
+ * tell an airport end of a route from a hotel or resort (#776).
+ */
+export function isAirportCity(city) {
+  if (typeof city !== 'string' || !city.trim()) return false;
+  const { byCityAnywhere } = nameIndex();
+  return queryKeys(city, null).some((key) => byCityAnywhere.has(key) || ISLAND_AIRPORTS.has(key));
+}
+
 // A few airports people call by a short or local name (round 7), keys as
 // fullKey gives them: 'Heathrow Airport' is 'heathrow'
 const AIRPORT_ALIASES = new Map([

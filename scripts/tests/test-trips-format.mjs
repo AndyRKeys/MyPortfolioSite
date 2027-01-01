@@ -223,6 +223,7 @@ test('review flags: reason texts, grouped by field, summary and badge counts (#7
     assert.equal(flagText('date-missing'), 'Date missing: set it');
     assert.equal(flagText('type-guessed'), 'Type guessed from the segments: check it');
     assert.equal(flagText('model-unchecked'), 'Read by the model but not checked: check it');
+    assert.equal(flagText('layout-read'), "Read from the ticket's layout: check it");
     const flags = [
         { field: 'start_tz', reason: 'zone-country' }, { field: 'title', reason: 'title-subject' },
         { field: 'start_tz', reason: 'zone-model' }, { field: 'start_tz', reason: 'zone-country' },
