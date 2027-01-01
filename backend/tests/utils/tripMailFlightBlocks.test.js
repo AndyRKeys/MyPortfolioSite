@@ -244,6 +244,26 @@ describe('flightBlockLegs', () => {
     expect(read([notice('Online check-in', '06:00  07:20')])).toEqual([]);
   });
 
+  it('a times header naming departure but another thing\'s times (lounge, bag drop, check-in, parking) gives no leg', () => {
+    const notice = (header, times) => [line('Sampleton ✈ Exampleville', true), header, times, 'ZZ 123  Desk 14', 'Mon, 13 Jan 2031', 'JFK  ORD'];
+    expect(read([notice('Departure lounge  Opens  Closes', '05:30  07:45')])).toEqual([]);
+    expect(read([notice('Bag drop at departure  Opens  Closes', '06:00  07:20')])).toEqual([]);
+    expect(read([notice('Check-in for departure  Opens  Closes', '06:00  07:20')])).toEqual([]);
+    expect(read([notice('Parking from departure  In  Out', '05:00  22:00')])).toEqual([]);
+    expect(read([notice('Departure gate  Boarding  Closes', '07:35  07:50')])).toEqual([]);
+    // a real flight header naming departure still reads
+    expect(read([notice('Scheduled departure  Scheduled arrival', '08:05  09:20')])).toHaveLength(1);
+  });
+
+  it('a route whose two ends are the same airport (an inter-terminal transfer) gives no leg', () => {
+    expect(read([[line('JFK ✈ JFK', true), 'Flight  Depart  Arrive', '08:30  08:50', 'ZZ 123  Seat 4', 'Mon, 13 Jan 2031']])).toEqual([]);
+    expect(read([flightBlock({ route: 'Sampleton ✈ Exampleville', airports: 'JFK  JFK' })])).toEqual([]);
+    expect(read([flightBlock({ route: 'Heathrow ✈ London Heathrow', cities: 'London  London', airports: 'Heathrow  Heathrow' })])).toEqual([]);
+    // one city's two airports, told apart by their column: a leg
+    const legs = read([flightBlock({ route: 'London ✈ London', cities: 'London  London', airports: 'LHR  LGW' })]);
+    expect(legs).toHaveLength(1);
+  });
+
   it('a plane route whose two times sit far from the flight number gives no leg', () => {
     expect(read([[line('Sampleton ✈ Exampleville', true), 'ZZ 123  Sample 100', 'Mon, 13 Jan 2031', 'JFK  ORD', 'Gate  B12',
       'Seat  14A', 'Desk 14', '05:30  07:45']])).toEqual([]);

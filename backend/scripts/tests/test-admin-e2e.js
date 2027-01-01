@@ -28,7 +28,8 @@
  *                 itinerary PDF read a day at a time (I20 p, #776); the
  *                 Forwarded emails log, Read again and Check now (I20 l);
  *                 Settings → Trips email reading: change the model timeout,
- *                 save, reload, reset to the .env defaults (I21, #772).
+ *                 save, reload, reset to the .env defaults (I21, #772; real
+ *                 only on dev with nothing saved, else answered in the page).
  *
  * Auth: mints a short-lived admin JWT from JWT_SECRET and injects it into
  * localStorage.adminToken — no passkey ceremony needed. This is a listed
@@ -3622,20 +3623,25 @@ try {
   // ── I21 (#772): Settings → Trips email reading ─────────────────────────────
   // The card shows the trips model settings as GET /api/trips/mail/settings
   // answers them, the timeout in seconds; changing the timeout and saving
-  // sends only { timeout_ms }, the field then reads "Saved here", a reload
-  // keeps it, and Reset to .env defaults puts every field back to "From .env".
-  // On dev the save and the reset are real; the settings as they were (any
-  // saved values) are put back in `finally`. On prod the PUT and DELETE are
-  // answered here, so prod's settings never change (the reload step is left out).
+  // sends only { timeout_ms }, the field then reads "Saved here", and Reset to
+  // .env defaults puts every field back to "From .env".
+  // The owner's saved settings are never touched. The save and the reset are
+  // real (mode "live", with a reload between them) only when the site says it
+  // is dev (env exactly 'dev') and nothing is saved before the step, so the
+  // reset leaves it as it was. In every other case (something saved, prod, an
+  // unknown env) the card's PUT and DELETE are answered here in the page
+  // (mode "in-page"), nothing is written, and the reload step is left out.
+  // The page goes to Settings before the first api() call: a new page is at
+  // about:blank, where a relative fetch('/api/…') throws (final review 2, C1).
   // The model list is read live from Ollama: the step never changes the model.
   console.log('\n🧠 I21 — Trips email reading settings');
   {
     const modelPage = await browser.newPage();
     const modelErrors = [];
     const sent = [];   // PUT/DELETE bodies from the page
-    let siteEnv = null;
     let real = null;
-    let changed = false;
+    let live = false;      // true only on dev with nothing saved: the save and reset go to the site
+    let leftSaved = false; // live mode saved the timeout and its own reset hasn't cleared it yet
     const api = (method, path, body) => modelPage.evaluate(async ({ method, path, body, token }) => {
       const res = await fetch(path, {
         method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
@@ -3658,6 +3664,7 @@ try {
       await modelPage.goto(`${baseUrl}/admin/settings.html`, { waitUntil: 'networkidle0', timeout: 20000 });
       await modelPage.waitForFunction(() => !document.getElementById('trips-model-save-btn')?.disabled, { timeout: 15000 });
     };
+    const mode = () => (live ? 'live' : 'in-page');
     try {
       await modelPage.setRequestInterception(true);
       modelPage.on('request', (req) => {
@@ -3665,7 +3672,9 @@ try {
         if (url.pathname === '/api/debug/errors') return req.respond({ status: 204, body: '' });
         if (url.pathname === '/api/trips/mail/settings' && (req.method() === 'PUT' || req.method() === 'DELETE')) {
           sent.push(`${req.method()} ${req.postData() || ''}`);
-          if (siteEnv === 'prod' && real) {
+          // in-page unless live was decided: nothing reaches the site
+          if (!live) {
+            if (!real) return req.respond({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'E2E: settings not read yet' }) });
             const answer = req.method() === 'PUT'
               ? { ...real, ...JSON.parse(req.postData() || '{}'), source: { ...real.source, timeout_ms: 'saved' } }
               : { ...real, ...real.defaults, source: { model: 'env', think: 'env', timeout_ms: 'env', ctx: 'env' } };
@@ -3677,13 +3686,17 @@ try {
       modelPage.on('console', (msg) => { if (msg.type() === 'error') modelErrors.push(msg.text()); });
       modelPage.on('pageerror', (err) => modelErrors.push(err.message));
 
-      siteEnv = (await api('GET', '/api/deploy/status')).json?.env ?? null;
+      // Settings first (see above): api() needs a page on the site's origin
+      await openCard();
+      const siteEnv = (await api('GET', '/api/deploy/status')).json?.env ?? null;
       const got = await api('GET', '/api/trips/mail/settings');
       real = got.json;
-      await openCard();
+      const nothingSaved = Boolean(real?.source) && ['model', 'think', 'timeout_ms', 'ctx'].every((f) => real.source[f] === 'env');
+      live = siteEnv === 'dev' && got.status === 200 && nothingSaved;
+      console.log(`   I21 mode: ${mode()} (env=${siteEnv ?? 'unknown'}, ${nothingSaved ? 'nothing saved' : 'settings saved or unread'})`);
       const first = await readCard();
       // (a) the card shows the values in force, the timeout in seconds, and each field's source
-      interact('Trips model I21 (a) — the card shows the settings in force (timeout in seconds) and each one\'s source',
+      interact(`Trips model I21 (a) [${mode()}] — the card shows the settings in force (timeout in seconds) and each one's source`,
         got.status === 200 && first.timeout === String(Math.round(real.timeout_ms / 1000)) && first.ctx === String(real.ctx)
           && first.model === real.model && first.think === real.think
           && first.hints.every((h) => /^(From \.env\.|Saved here \(\.env: )/.test(h)),
@@ -3691,7 +3704,6 @@ try {
 
       // (b) change the timeout (to 123 s, or 124 if that is what it is) and save: only { timeout_ms } is sent
       const secs = Math.round(real.timeout_ms / 1000) === 123 ? 124 : 123;
-      changed = siteEnv !== 'prod';
       const saved = modelPage.waitForResponse((res) => res.request().method() === 'PUT' && res.url().includes('/api/trips/mail/settings'), { timeout: 15000 });
       await modelPage.evaluate((v) => {
         const box = document.getElementById('trips-model-timeout');
@@ -3700,19 +3712,20 @@ try {
       }, secs);
       await clickCentred(modelPage, '#trips-model-save-btn');
       const putRes = await saved;
+      if (live && putRes.status() === 200) leftSaved = true;
       await modelPage.waitForFunction(() => /^Saved: /.test(document.getElementById('trips-model-message')?.textContent ?? ''), { timeout: 15000 }).catch(() => {});
       const after = await readCard();
-      interact(`Trips model I21 (b) — a ${secs} s timeout sends only { timeout_ms: ${secs * 1000} } and reads "Saved here"`,
+      interact(`Trips model I21 (b) [${mode()}] — a ${secs} s timeout sends only { timeout_ms: ${secs * 1000} } and reads "Saved here"`,
         sent.length === 1 && sent[0] === `PUT ${JSON.stringify({ timeout_ms: secs * 1000 })}` && putRes.status() === 200
           && after.timeout === String(secs) && after.timeoutHint.startsWith('Saved here') && after.message.startsWith('Saved: timeout'),
         JSON.stringify({ sent, status: putRes.status(), after }));
 
-      // (c) a reload keeps it (dev: the real save)
-      if (siteEnv !== 'prod') {
+      // (c) a reload keeps it (live only: the real save)
+      if (live) {
         await openCard();
         const reloaded = await readCard();
         const stored = (await api('GET', '/api/trips/mail/settings')).json;
-        interact('Trips model I21 (c) — after a reload the saved timeout is kept',
+        interact('Trips model I21 (c) [live] — after a reload the saved timeout is kept',
           reloaded.timeout === String(secs) && reloaded.timeoutHint.startsWith('Saved here') && stored?.timeout_ms === secs * 1000 && stored?.source?.timeout_ms === 'saved',
           JSON.stringify({ reloaded, stored: stored && { timeout_ms: stored.timeout_ms, source: stored.source } }));
       }
@@ -3721,27 +3734,33 @@ try {
       const reset = modelPage.waitForResponse((res) => res.request().method() === 'DELETE' && res.url().includes('/api/trips/mail/settings'), { timeout: 15000 });
       await clickCentred(modelPage, '#trips-model-reset-btn');
       const delRes = await reset;
+      if (delRes.status() === 200) leftSaved = false;
       await modelPage.waitForFunction(() => /^Reset: /.test(document.getElementById('trips-model-message')?.textContent ?? ''), { timeout: 15000 }).catch(() => {});
       const cleared = await readCard();
-      interact('Trips model I21 (d) — Reset to .env defaults: every field reads "From .env", the timeout the .env one',
+      interact(`Trips model I21 (d) [${mode()}] — Reset to .env defaults: every field reads "From .env", the timeout the .env one`,
         delRes.status() === 200 && cleared.hints.every((h) => h.startsWith('From .env.'))
           && cleared.timeout === String(Math.round(real.defaults.timeout_ms / 1000)) && cleared.message.startsWith('Reset:'),
         JSON.stringify({ status: delRes.status(), cleared }));
 
-      interact('Trips model I21 (e) — no console errors on Settings', modelErrors.length === 0, modelErrors.join('; '));
+      // (d2) live: the site really holds nothing saved again, as before the step
+      if (live) {
+        const after2 = await api('GET', '/api/trips/mail/settings');
+        interact('Trips model I21 (d2) [live] — after the reset nothing is saved, as before the step',
+          after2.status === 200 && ['model', 'think', 'timeout_ms', 'ctx'].every((f) => after2.json?.source?.[f] === 'env'),
+          JSON.stringify({ status: after2.status, source: after2.json?.source }));
+      }
+
+      interact(`Trips model I21 (e) [${mode()}] — no console errors on Settings`, modelErrors.length === 0, modelErrors.join('; '));
     } catch (e) {
-      interact('Trips model (I21)', false, e.message);
+      interact(`Trips model (I21) [${mode()}]`, false, e.message);
     } finally {
+      // Live mode began with nothing saved, so clearing puts the site back as it was (no Ollama
+      // needed); only when the step failed after its save and before its own reset
       try {
-        // Put back what was saved before (the reset cleared it all); nothing if nothing was saved
-        if (changed && real?.source) {
-          const back = Object.fromEntries(Object.entries(real.source).filter(([, s]) => s === 'saved').map(([f]) => [f, real[f]]));
-          const restored = Object.keys(back).length
-            ? await api('PUT', '/api/trips/mail/settings', back)
-            : await api('DELETE', '/api/trips/mail/settings');
-          interact('Trips model I21 — the settings as they were are put back',
-            restored.status === 200 && ['model', 'think', 'timeout_ms', 'ctx'].every((f) => restored.json?.[f] === real[f] && restored.json?.source?.[f] === real.source[f]),
-            JSON.stringify({ status: restored.status, back }));
+        if (live && leftSaved) {
+          const cleared = await api('DELETE', '/api/trips/mail/settings');
+          interact('Trips model I21 [live] — the timeout this step saved is cleared again (nothing was saved before)',
+            cleared.status === 200, JSON.stringify({ status: cleared.status }));
         }
       } catch {}
       await modelPage.close().catch(() => {});

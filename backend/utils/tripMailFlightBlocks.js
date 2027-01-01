@@ -35,7 +35,11 @@
  *     line in the section; a hotel, resort or city centre never is;
  *   - the times line at most 3 lines from the flight number line, and under
  *     no other header: a words-only line right above it must name departure,
- *     arrival or the flight ('Bag drop  Opens  Closes' never does).
+ *     arrival or the flight ('Bag drop  Opens  Closes' never does) and name
+ *     no opening, closing, lounge, bag, check-in, boarding, gate or parking
+ *     times ('Departure lounge  Opens  Closes' never is the flight's);
+ *   - two different airports: ends that resolve to the same one (an
+ *     inter-terminal transfer 'LHR → LHR') are no flight.
  * The stop words are checked over the whole block, its heading too. Day
  * blocks (a tour itinerary's days, isDayBlock) are never read. Every leg
  * read here is flagged layout-read by utils/tripMailPasses.js.
@@ -52,7 +56,7 @@ import { printedDates, parseClockTime } from './tripMailDates.js';
 import { isFlightNumber } from './tripMailFields.js';
 import { pdfBlocks, isKeptBlock, isDayBlock } from './tripMailPdfFocus.js';
 import { printedDateOf } from './tripMailPassFlights.js';
-import { lookupAirport, isAirportCity, airportCodeForName, airportCodeForAlias } from './airports.js';
+import { lookupAirport, isAirportCity, airportCodeForName, airportCodeForAlias, airportCodeForCity } from './airports.js';
 
 const ARROW_RE = /✈\uFE0F?|→/u;
 const ROUTE_RE = /^(.*?\p{L}.*?)\s*(✈\uFE0F?|→)\s*(.*?\p{L}.*?)$/u;
@@ -63,6 +67,9 @@ const FLIGHT_HEADER_RE = /^flights?$/i;
 const NOT_FLIGHT_RE = /(?<!\p{L})(?:transfers?|pick[- ]?ups?|shuttles?|cars?|hire|rentals?|vehicles?|collect(?:ion)?s?|coach(?:es)?|resorts?|meet|meeting points?|arrivals? hall|taxis?|drivers?|chauffeurs?|minibus(?:es)?|buses|bus|trains?|rail(?:way)?s?|platforms?|carriages?|stations?|ferr(?:y|ies)|sailings?|hotels?|check[- ]?outs?|rooms?|nights?|guest ?houses?|hostels?|lodges?|apartments?|accommodation)(?!\p{L})/iu;
 // A words-only line above the times that names them as a flight's ('Departs  Arrives', 'Flight  Aircraft')
 const TIMES_HEADER_RE = /(?<!\p{L})(?:dep(?:arts?|arture|arting)?|arr(?:ives?|ival|iving)?|take[- ]?off|lands?|landing|flights?)(?!\p{L})/iu;
+// ...and names no other times a ticket prints near a flight ('Departure lounge  Opens  Closes',
+// 'Bag drop at departure', 'Check-in for departure', 'Parking from departure  In  Out', a gate's)
+const OTHER_TIMES_HEADER_RE = /(?<!\p{L})(?:opens?|opening|closes?|closing|lounges?|bags?|baggage|check[- ]?ins?|boarding|gates?|parking)(?!\p{L})/iu;
 // Lines the times line may sit from the flight-number line ('ZZ 123 …' straight after the times, or a
 // boarding pass's 'Boarding 07:35  Gate closes 07:50' and 'Departs  Arrives' between them)
 const TIMES_NEAR = 3;
@@ -157,15 +164,18 @@ function placeOf(side, sectionText) {
 
 const cellsOf = (line) => line.trim().split(/\s{2,}/).map((c) => c.trim()).filter(Boolean);
 
+// A text's airport code: a table code (bare or in brackets), else the airport its name or short name names
+function airportCodeOfText(textValue, city) {
+  const t = textValue.trim();
+  if (/^[A-Z]{3}$/.test(t) && lookupAirport(t)) return t;
+  const coded = /[([]\s*([A-Z]{3})\s*[)\]]/.exec(t);
+  if (coded && lookupAirport(coded[1])) return coded[1];
+  return airportCodeForName(t, city) || airportCodeForAlias(t) || null;
+}
+
 // A text naming an airport the table has: a code (bare or in brackets), the airport's name (with
 // the end's city in front if given), or a common short name
-function isAirportText(textValue, city) {
-  const t = textValue.trim();
-  if (/^[A-Z]{3}$/.test(t) && lookupAirport(t)) return true;
-  const coded = /[([]\s*([A-Z]{3})\s*[)\]]/.exec(t);
-  if (coded && lookupAirport(coded[1])) return true;
-  return Boolean(airportCodeForName(t, city) || airportCodeForAlias(t));
-}
+const isAirportText = (textValue, city) => Boolean(airportCodeOfText(textValue, city));
 
 /**
  * Whether a route end (index 0 from, 1 to) is an airport: a table code
@@ -185,6 +195,25 @@ function isAirportEnd(side, index, texts) {
   });
 }
 
+/**
+ * The one airport a route end (index 0 from, 1 to) resolves to, as isAirportEnd finds it: a code
+ * printed with it, its own name, that end's column of a two-column line, else its city's only
+ * airport; null when it can't be told (a city with several airports and no column).
+ */
+function endCode(side, index, texts) {
+  const city = (CODED_RE.exec(side)?.[1] ?? side).trim();
+  const code = placeOf(side, texts.join('\n'));
+  if (/^[A-Z]{3}$/.test(code) && lookupAirport(code)) return code;
+  const own = airportCodeOfText(side, null);
+  if (own) return own;
+  for (const line of texts) {
+    const cells = cellsOf(line);
+    const found = cells.length === 2 ? airportCodeOfText(cells[index], city) : null;
+    if (found) return found;
+  }
+  return airportCodeForCity(city);
+}
+
 // One section (a route line to the next): its leg, or null when it isn't read whole
 function legOf(texts, { text, receivedAt }) {
   const route = routeOf(texts[0]);
@@ -196,9 +225,13 @@ function legOf(texts, { text, receivedAt }) {
   // the times belong to the flight: near its number line, and under no other header ('Bag drop  Opens  Closes')
   if (!numbersAt.some((i) => Math.abs(i - timesAt[0]) <= TIMES_NEAR)) return null;
   const above = timesAt[0] > 0 ? texts[timesAt[0] - 1] : null;
-  if (above && !routeOf(above) && !/\d/.test(above) && /\p{L}/u.test(above) && !TIMES_HEADER_RE.test(above)) return null;
+  if (above && !routeOf(above) && !/\d/.test(above) && /\p{L}/u.test(above)
+    && (!TIMES_HEADER_RE.test(above) || OTHER_TIMES_HEADER_RE.test(above))) return null;
   // both ends airports: a transfer to a hotel or resort is never a flight
   if (!isAirportEnd(route.from, 0, texts) || !isAirportEnd(route.to, 1, texts)) return null;
+  // and two airports: a route whose ends are the same airport (an inter-terminal transfer) is none
+  const fromCode = endCode(route.from, 0, texts);
+  if (fromCode && fromCode === endCode(route.to, 1, texts)) return null;
   // a flight's context, by structure only: a plane route, a table header whose first column is
   // Flight, or a flight number labelled directly; and no transfer, car hire, train or stay word
   const header = texts.some((t) => {
