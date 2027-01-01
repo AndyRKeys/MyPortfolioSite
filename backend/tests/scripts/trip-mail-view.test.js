@@ -8,6 +8,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { runView, parseArgs, CUT_LINE } from '../../scripts/trip-mail-view.js';
 import { logger } from '../../utils/logger.js';
 import { emailBudget, extractBookings } from '../../utils/tripMailExtract.js';
+import { FLIGHTS_QUESTION } from '../../utils/tripMailPassFlights.js';
+import { ITEMS_QUESTION } from '../../utils/tripMailPassItems.js';
+import { DAY_CTX, buildDayPrompt } from '../../utils/tripMailTour.js';
+import { legDatesQuestion } from '../../utils/tripMailLegDates.js';
+
+// the single question's first words (its instructions aren't exported)
+const INSTRUCTIONS_FIRST_LINE = 'You extract the travel bookings from a confirmation email.';
 
 const LOG_ID = '11111111-2222-4333-8444-555555555555';
 const MESSAGE_ID = '<sample-1@mail.example.test>';
@@ -219,7 +226,7 @@ describe('--extract', () => {
     expect(await h.run([LOG_ID, '--extract'])).toBe(0);
     expect(ask).toHaveBeenCalledTimes(2);
     const out = h.out();
-    expect(out).toMatch(/== Model raw reply\n\{"type":"flight"[\s\S]*== Model raw reply \(leg dates question\)\n\{"legs"/);
+    expect(out).toMatch(/== Model raw reply \(single question\)\n\{"type":"flight"[\s\S]*== Model raw reply \(leg dates question\)\n\{"legs"/);
     expect(out).toMatch(/dates_asked=1 dates_filled=1 dates_refused=0/);
   });
 
@@ -239,6 +246,58 @@ describe('--extract', () => {
     expect(await h.run([LOG_ID, '--extract'])).toBe(0);
     expect(h.out()).toMatch(/model error: Error/);
     expect(h.out()).not.toContain('sam@example.org');
+  });
+});
+
+// ── --extract with the passes (#776): each reply labelled by its question,
+// the day questions sent at their own window, a model error shown in its place
+describe('--extract with the focused passes (#776)', () => {
+  const reply = (response) => ({ response, thinking: null });
+  const passesExtract = vi.fn(async (email, { ollama }) => {
+    await ollama(`${INSTRUCTIONS_FIRST_LINE}\n\nemail`).catch(() => {});
+    await ollama(`${FLIGHTS_QUESTION}\n\nemail`);
+    await ollama(legDatesQuestion([{ line: 'Leg 1: ZZ 104 ZZA to ZZB, departs 10:00' }]));
+    await ollama(`${ITEMS_QUESTION}\n\nemail`);
+    await ollama(buildDayPrompt({ heading: 'Day 1', text: 'Day 1 Sampleton' }), { ctx: DAY_CTX });
+    await ollama(buildDayPrompt({ heading: 'Day 2', text: 'Day 2 Exampleville' }), { ctx: DAY_CTX });
+    return { method: 'passes', bookings: [{ booking: BOOKING, flags: FLAGS }], marker: 'm passes=tour,flights,items' };
+  });
+
+  it('sends each day question at the day window (4096) and everything else at TRIPS_OLLAMA_CTX, as the mail check does', async () => {
+    const ask = vi.fn(async (prompt) => reply(prompt.startsWith('You read one day') ? '{"town":"Sampleton"}' : '{}'));
+    const h = harness({ ask, extract: passesExtract, env: { DEPLOY_ENV: 'dev', TRIPS_OLLAMA_CTX: '8192' } });
+    expect(await h.run([LOG_ID, '--extract'])).toBe(0);
+    const ctxOf = (call) => call[1].env.TRIPS_OLLAMA_CTX;
+    const dayCalls = ask.mock.calls.filter(([p]) => p.startsWith('You read one day'));
+    expect(dayCalls).toHaveLength(2);
+    expect(dayCalls.map(ctxOf)).toEqual([String(DAY_CTX), String(DAY_CTX)]);
+    expect(DAY_CTX).toBe(4096);
+    const otherCalls = ask.mock.calls.filter(([p]) => !p.startsWith('You read one day'));
+    expect(otherCalls.map(ctxOf)).toEqual(['8192', '8192', '8192', '8192']);
+  });
+
+  it('labels every reply by the question it answers, and shows a single-question error in its place while the passes carry on', async () => {
+    const ask = vi.fn(async (prompt) => {
+      if (prompt.startsWith(INSTRUCTIONS_FIRST_LINE)) throw new Error('Ollama said sam@example.org');
+      if (prompt.startsWith('You list the flight legs')) return reply('{"legs":["flights reply"]}');
+      if (prompt.startsWith('You find the dates')) return reply('{"legs":["leg dates reply"]}');
+      if (prompt.startsWith('You list the hotel stays')) return reply('{"items":["items reply"]}');
+      return reply(prompt.includes('Sampleton') ? '{"town":"day one reply"}' : '{"town":"day two reply"}');
+    });
+    const h = harness({ ask, extract: passesExtract });
+    expect(await h.run([LOG_ID, '--extract'])).toBe(0);
+    const out = h.out();
+    expect(out).toMatch(new RegExp([
+      '== Model raw reply \\(single question\\)\\n\\(no reply: model error: Error\\)',
+      '== Model raw reply \\(flights pass\\)\\n\\{"legs":\\["flights reply"\\]\\}',
+      '== Model raw reply \\(leg dates question\\)\\n\\{"legs":\\["leg dates reply"\\]\\}',
+      '== Model raw reply \\(items pass\\)\\n\\{"items":\\["items reply"\\]\\}',
+      '== Model raw reply \\(day 1\\)\\n\\{"town":"day one reply"\\}',
+      '== Model raw reply \\(day 2\\)\\n\\{"town":"day two reply"\\}',
+    ].join('\\n')));
+    // the error is shown once, in its place, by kind only
+    expect(out.match(/model error/g)).toHaveLength(1);
+    expect(out).not.toContain('sam@example.org');
   });
 });
 
