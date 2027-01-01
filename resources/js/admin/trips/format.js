@@ -356,6 +356,9 @@ const FLAG_TEXT = {
     'code-from-city': 'Airport guessed from the city: check it',
     'flightno-email': 'Flight number read from the email: check it',
     'dropped':        "Couldn't read this: please fill it in",
+    'date-missing':   'Date missing: set it',
+    'type-guessed':   'Type guessed from the segments: check it',
+    'model-unchecked': 'Read by the model but not checked: check it',
 };
 export const flagText = reason => FLAG_TEXT[reason] || 'Check this';
 

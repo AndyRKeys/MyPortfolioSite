@@ -42,7 +42,10 @@
  * email's, a value dropped) comes back as { field, reason }, split into the
  * booking's ({ booking: [] }) and each segment's ({ segments: [[]] }), saved
  * on the draft so the page can mark the field (migrations 014, 016). Nothing
- * from markup is flagged.
+ * from markup is flagged. One wrong thing never sinks a whole email (#768): a
+ * segment whose start date can't be read is kept on a stand-in date
+ * (date-missing), a bad booking type is repaired (type-guessed), and a plain
+ * draft keeps what the model read that passes the checks (model-unchecked).
  * No Anthropic call: callOllama talks to Ollama directly, never through generateWithAI.
  * Logs carry the method, type, reason, dropped field names, masked time shapes,
  * which flight legs matched an airport, where each code and zone came from
@@ -56,9 +59,10 @@ import {
   airportCodeForAlias, aliasCodesPrinted,
 } from './airports.js';
 import { emailAirportCodes } from './tripMailAirports.js';
-import { parseHumanDate, printedDates } from './tripMailDates.js';
+import { parseHumanDate, printedDates, parseClockTime } from './tripMailDates.js';
 import { timeOnlyLegs, legDatesQuestion, readLegDates, noLegDates } from './tripMailLegDates.js';
 import { titleFromFields, flightLegsTitle, TITLE_MAX, isBookingSite } from './tripMailTitle.js';
+import { TRIP_NOTES_MAX } from './constants.js';
 import { forwardedSender, emailReference, emailFlightNumber, isFlightNumber, cleanFare, airlineCodeFor, senderAsProvider } from './tripMailFields.js';
 import { isAurigny, aurignyLegs, isBookingCom, bookingComStay, tourActivity } from './tripMailTemplates.js';
 import {
@@ -310,10 +314,11 @@ const inTimeOrder = (items, body = (x) => x) => [...items]
 // One-segment bodies of one purchase as one body: the segments in time order
 // (at most SEGMENTS_MAX, the earliest; capped counts the rest), the type
 // given (the model's booking type) else the one they share (else other), the
-// earliest one's title and reference, and the first provider and notes given.
+// earliest one's title and reference, and the first provider and notes given
+// (ordered: the bodies are already in the order wanted, not sorted again).
 // { body, capped }; body null when the result doesn't pass the schema.
-function joinBodies(bodies, { type } = {}) {
-  const sorted = inTimeOrder(bodies);
+function joinBodies(bodies, { type, ordered = false } = {}) {
+  const sorted = ordered ? bodies : inTimeOrder(bodies);
   const kept = sorted.slice(0, SEGMENTS_MAX);
   const [head] = kept;
   const given = (key) => kept.find((b) => b[key] != null)?.[key];
@@ -349,13 +354,17 @@ const noFlags = (body) => ({ booking: [], segments: body.segments.map(() => []) 
 // ' bookings=N segments=N' for the extract log line, then ' bookings_merged=N'
 // (the model's bookings folded into one with the same reference), ' dates_asked=N
 // dates_filled=N dates_refused=N' when the model was asked again for
-// time-only legs' dates, ' segment_dropped=N' (the model's segments that failed), ' segments_capped=N' (cut at
+// time-only legs' dates (' legs_breach=N' when a span or connection refused
+// some), ' dates_standin=N' (segments kept with a stand-in start date),
+// ' type_repaired=N' (bookings whose type came from their segments),
+// ' segment_dropped=N' (the model's segments that failed), ' segments_capped=N' (cut at
 // SEGMENTS_MAX) and ' bookings_capped=N' (cut at BOOKINGS_MAX) when not 0: counts only
-function countNote(bookings, { bookingsMerged = 0, legDates = null, segmentDropped = 0, capped = 0, bookingsCapped = 0 } = {}) {
+function countNote(bookings, { bookingsMerged = 0, legDates = null, standIns = 0, typeRepaired = 0, segmentDropped = 0, capped = 0, bookingsCapped = 0 } = {}) {
   const segments = bookings.reduce((n, { booking }) => n + booking.segments.length, 0);
   const asked = legDates ? ` dates_asked=${legDates.asked} dates_filled=${legDates.filled} dates_refused=${legDates.refused}` : '';
-  const extra = `${bookingsMerged ? ` bookings_merged=${bookingsMerged}` : ''}${asked}${segmentDropped ? ` segment_dropped=${segmentDropped}` : ''}${capped ? ` segments_capped=${capped}` : ''}`
-    + `${bookingsCapped ? ` bookings_capped=${bookingsCapped}` : ''}`;
+  const counts = [['legs_breach', legDates?.breached], ['dates_standin', standIns], ['type_repaired', typeRepaired],
+    ['segment_dropped', segmentDropped], ['segments_capped', capped], ['bookings_capped', bookingsCapped]];
+  const extra = `${bookingsMerged ? ` bookings_merged=${bookingsMerged}` : ''}${asked}${counts.map(([k, n]) => (n ? ` ${k}=${n}` : '')).join('')}`;
   return ` bookings=${bookings.length} segments=${segments}${extra}`;
 }
 
@@ -1140,9 +1149,53 @@ function tablePlaces(b, codes) {
   return true;
 }
 
+// ── Stand-in start dates (#768, owner: one wrong thing never sinks the email)
+//
+// A segment whose start date can't be read is kept when it has something
+// real: a kind plus a flight number, a place name, an airport code the table
+// knows or a time. Its start is a stand-in date with no time (so it never
+// pushes), flagged date-missing: the nearest date its booking knows (the
+// previous segment's end, else the next segment's start; fromModelOutput),
+// else the date the email arrived in London, never after the segment's own
+// readable end. An end that can't be read either is the start's date.
+
+const TIME_IN_RE = /(?<!\d)\d{1,2}:\d{2}(?!\d)/;
+const LOCAL_DATE_RE = /^(\d{4}-\d{2}-\d{2})(?:T\d{2}:\d{2})?$/;
+
+// A local value's date when it is a real 'YYYY-MM-DD[THH:MM]', else null
+function realDate(local) {
+  const m = typeof local === 'string' ? LOCAL_DATE_RE.exec(local) : null;
+  if (!m) return null;
+  const day = new Date(`${m[1]}T00:00:00Z`);
+  return !Number.isNaN(day.getTime()) && day.toISOString().slice(0, 10) === m[1] ? m[1] : null;
+}
+
+// Whether a flat reading holds something real enough to keep with a stand-in date
+function hasSomethingReal(flat) {
+  if (!SEGMENT_KINDS.includes(flat.type)) return false;
+  const d = isObject(flat.details) ? flat.details : {};
+  if (isFlightNumber(asText(d.flight_number))) return true;
+  if ([d.departure_airport, d.arrival_airport].some((c) => lookupAirport(airportCode(c)))) return true;
+  const named = (p) => isObject(p) && ['name', 'city'].some((k) => typeof p[k] === 'string' && p[k].trim());
+  if (named(flat.start_place) || named(flat.end_place)) return true;
+  return [flat.start_local, flat.end_local].some((v) => typeof v === 'string' && (parseClockTime(v) || TIME_IN_RE.test(v)));
+}
+
+// The stand-in start (and end, when it can't be read) on b, date-only;
+// dates.standIn names the fields set (flagged date-missing). Changes b in place.
+function applyStandIn(b, standIn, receivedAt, dates) {
+  const end = b.end_local == null ? null : realDate(modelTime(b.end_local, receivedAt).local);
+  const start = end && end < standIn ? end : standIn;
+  b.start_local = start;
+  dates.standIn.push('start_local');
+  if (b.end_local == null) return;
+  if (!end) dates.standIn.push('end_local');
+  b.end_local = end ?? start;
+}
+
 // Picked model keys tidied, places read for zones, times normalised and
 // placed in zones, and the title tidied
-function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = null, legFill = null } = {}) {
+function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = null, legFill = null, standIn = null } = {}) {
   const b = Object.fromEntries(BOOKING_KEYS.filter((k) => value[k] != null).map((k) => [k, value[k]]));
   tidyEmpty(b);
   const read = emailFields(b, subject, emailText);
@@ -1155,7 +1208,7 @@ function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = n
   const offsets = {};
   // Human-style dates read in code: whether any was, whether a year was
   // inferred, and the fields whose printed weekday didn't match (date-check)
-  const dates = { parsed: false, yearInferred: false, check: [] };
+  const dates = { parsed: false, yearInferred: false, check: [], standIn: [] };
   const noteHuman = (t, field) => {
     if (!t.human) return;
     dates.parsed = true;
@@ -1168,6 +1221,7 @@ function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = n
     b[key] = legFill[key];
     dates.check.push(key);
   }
+  if (standIn) applyStandIn(b, standIn, receivedAt, dates);
   for (const end of ENDS) {
     const key = `${end}_local`;
     if (b[key] == null) continue;
@@ -1236,12 +1290,14 @@ function splitFlags(flags, kind) {
 
 // The model booking's flags (flat booking), for the fields it still has (and
 // the ones it lost), as { booking, segments: [segment] }
-function reviewFlags({ booking, zones, titleFrom, airportsIgnored, mismatched = [], fromCity = [], dropped, dateChecks = [], flightno = null }) {
+function reviewFlags({ booking, zones, titleFrom, airportsIgnored, mismatched = [], fromCity = [], dropped, dateChecks = [], standIn = [], flightno = null }) {
   // a title from the fields, the model or the provider is not flagged; the subject or the default is
   const flags = ['subject', 'default'].includes(titleFrom) ? [titleFlag(booking.title)] : [];
   for (const end of booking.end_local != null ? ENDS : ['start']) {
     if (ZONE_REASONS[zones[end]]) flags.push({ field: `${end}_tz`, reason: ZONE_REASONS[zones[end]] });
   }
+  // a stand-in date: no start date could be read
+  for (const field of standIn) if (booking[field] != null) flags.push({ field, reason: 'date-missing' });
   // a printed weekday that matches neither guessed year: only on fields still there
   for (const field of dateChecks) {
     const [top, key] = field.split('.');
@@ -1276,34 +1332,50 @@ const logKey = (k) => (/^[a-z_]{1,40}$/.test(String(k)) ? String(k) : '?');
 const SEGMENT_KEYS = ['start_local', 'start_tz', 'end_local', 'end_tz', 'start_place', 'end_place', 'details'];
 const pick = (obj, keys) => Object.fromEntries(keys.filter((k) => k in obj).map((k) => [k, obj[k]]));
 
-// The model's answer as bookings, each { type, title, flats, listed,
-// dropped, capped }: flats are its segments read flat (the booking's fields
-// with one segment's, the segment's kind as the type); listed when they came
-// from a segments list, the first SEGMENTS_MAX listed only (capped counts the
-// rest, cut before any repair); dropped counts the listed segments that
-// can't be read so (not an object, or no kind and a booking type that is no
-// kind: a tour's stop must say it is a stay). Read: { bookings: [...] }; one
-// booking with segments; today's flat booking, and a listed booking with no
-// segments list, as one segment (a tour's as one stay, as fromTour reads
-// one, the booking keeping type tour).
+// A model type or kind in the list given, in any case ('Flight' is flight), else null
+const knownIn = (list) => (v) => {
+  const t = typeof v === 'string' ? v.trim().toLowerCase() : null;
+  return list.includes(t) ? t : null;
+};
+const knownType = knownIn(BOOKING_TYPES);
+const knownKind = knownIn(SEGMENT_KINDS);
+
+// The model's answer as bookings, each { type, typeRepaired, title,
+// provider, reference, flats, all, listed, dropped, capped }: flats are its
+// segments read flat (the booking's fields with one segment's, the
+// segment's kind as the type); all is every segment as the model gave it,
+// in its order (the plain draft's lines, when nothing can be saved); listed
+// when they came from a segments list, the first SEGMENTS_MAX listed only
+// (capped counts the rest, cut before any repair); dropped counts the listed
+// segments that can't be read so (not an object, or no known kind and a
+// booking type that is no kind: a tour's stop must say it is a stay). A
+// segment's unknown kind is the booking's, when that is a kind. type is the
+// booking's type when known, else undefined with typeRepaired (#768: the
+// segments' kinds decide it in joinBodies, else other). Read: { bookings:
+// [...] }; one booking with segments; today's flat booking, and a listed
+// booking with no segments list, as one segment (a tour's as one stay, as
+// fromTour reads one, the booking keeping type tour; an unknown type's as other).
 function modelBookings(value) {
   const list = Array.isArray(value.bookings) ? value.bookings : [value];
   return list.map((b) => {
-    if (!isObject(b)) return { flats: [], listed: false, dropped: 0, capped: 0 };
+    if (!isObject(b)) return { flats: [], all: [], listed: false, dropped: 0, capped: 0 };
+    const type = knownType(b.type) ?? undefined;
+    const own = { type, typeRepaired: !type, title: b.title, provider: b.provider, reference: b.reference };
     if (!Array.isArray(b.segments)) {
-      const flat = b.type === 'tour' ? { ...b, type: 'stay' } : b;
-      return { type: b.type, title: b.title, reference: b.reference, flats: [flat], listed: false, dropped: 0, capped: 0 };
+      const flat = { ...b, type: type === 'tour' ? 'stay' : type ?? 'other' };
+      return { ...own, flats: [flat], all: [b], listed: false, dropped: 0, capped: 0 };
     }
     const fields = pick(b, BODY_KEYS);
     const flats = [];
     let dropped = 0;
     const capped = Math.max(0, b.segments.length - SEGMENTS_MAX);
-    for (const segment of b.segments.slice(0, SEGMENTS_MAX)) {
-      const kind = isObject(segment) ? segment.kind ?? (SEGMENT_KINDS.includes(b.type) ? b.type : null) : null;
+    const segments = b.segments.slice(0, SEGMENTS_MAX);
+    for (const segment of segments) {
+      const kind = isObject(segment) ? knownKind(segment.kind) ?? knownKind(b.type) : null;
       if (kind == null) dropped += 1;
       else flats.push({ ...pick(segment, SEGMENT_KEYS), ...fields, type: kind });
     }
-    return { type: b.type, title: b.title, reference: b.reference, flats, listed: true, dropped, capped };
+    return { ...own, flats, all: segments.filter(isObject), listed: true, dropped, capped };
   });
 }
 
@@ -1330,7 +1402,8 @@ function referenceKey(ref, printed) {
 // order first listed, their segments together (joinReadings then puts them
 // in time order, at most SEGMENTS_MAX), the first one's reference set on each
 // (in place: the same flat objects, which time-only leg dates are keyed by),
-// and type other when their types differ, as markup grouping does. Only
+// and type other when their known types differ, as markup grouping does (an
+// unknown type gives way to a known one). Only
 // references that look real and are printed merge (referenceKey). Before the
 // bookings cap and the one-booking reference rule. { reads (each with
 // sources: the model's bookings it holds, as listed), merged (how many were
@@ -1343,7 +1416,7 @@ function mergeByReference(reads, printed) {
     const key = referenceKey(read.reference, printed);
     const into = key ? byRef.get(key) : null;
     if (!into) {
-      const copy = { ...read, flats: [...read.flats], sources: [read] };
+      const copy = { ...read, flats: [...read.flats], all: [...read.all], sources: [read] };
       out.push(copy);
       if (key) byRef.set(key, copy);
       continue;
@@ -1351,8 +1424,12 @@ function mergeByReference(reads, printed) {
     merged += 1;
     for (const flat of read.flats) flat.reference = into.reference;
     into.flats.push(...read.flats);
+    into.all = [...into.all, ...read.all];
     into.sources.push(read);
-    if (into.type !== read.type) into.type = 'other';
+    // an unknown type gives way to a known one; two known types that differ are other
+    if (into.type === undefined) into.type = read.type;
+    else if (read.type !== undefined && into.type !== read.type) into.type = 'other';
+    into.typeRepaired &&= read.typeRepaired;
     into.listed = true;
     into.dropped += read.dropped;
     into.capped += read.capped;
@@ -1361,19 +1438,24 @@ function mergeByReference(reads, printed) {
 }
 
 // One booking's valid readings (fromValue results) as one booking entry:
-// joined in time order (joinBodies), with each segment's flags in the same
-// order (inTimeOrder is stable, so joinBodies keeps this order) and the
-// booking's flags from its earliest reading. The model's booking type wins
-// when it is one; a tour's title is the model's own (a tour builds none from
+// sorted here in time order (a stable sort; a stand-in date beside its
+// neighbour), joined so (joinBodies), each segment's flags in the same order,
+// and the booking's flags from its earliest reading. The model's booking
+// type wins when it is one (else the segments' shared kind, else other,
+// flagged type-guessed); a tour's title is the model's own (a tour builds none from
 // its fields, and its earliest stop's would name a hotel). { entry, head,
 // capped } or null when the joined booking fails the schema.
-function joinReadings(results, { type, title }, subject) {
-  const sorted = inTimeOrder(results, (r) => r.booking);
-  const { body, capped } = joinBodies(sorted.map((r) => r.booking), { type: BOOKING_TYPES.includes(type) ? type : undefined });
+function joinReadings(results, { type, title, typeRepaired }, subject) {
+  // a stand-in date sorts with the neighbour it came from (readFlats: sortAt)
+  const at = (r) => r.sortAt ?? startInstant(r.booking.segments[0]);
+  const sorted = [...results].sort((a, b) => at(a) - at(b));
+  const { body, capped } = joinBodies(sorted.map((r) => r.booking), { type: BOOKING_TYPES.includes(type) ? type : undefined, ordered: true });
   if (!body) return null;
   const [head] = sorted;
   if (head.titleFrom === 'fields') withLegsTitle(body, sorted.slice(0, SEGMENTS_MAX).map((r) => ({ start: r.facts?.start.city, end: r.facts?.end.city })));
   let bookingFlags = head.flags.booking;
+  // a missing or unknown booking type: the segments' kind, else other (joinBodies), flagged
+  if (typeRepaired) bookingFlags = [...bookingFlags, { field: 'type', reason: 'type-guessed' }];
   if (body.type === 'tour') {
     const named = titleFromFields({ type: 'tour', provider: body.provider }, { modelTitle: title, subject: subjectTitle(subject) });
     if (named.title) {
@@ -1385,15 +1467,49 @@ function joinReadings(results, { type, title }, subject) {
   return { entry: { booking: body, flags: { booking: bookingFlags, segments } }, head, capped };
 }
 
+// One booking's flat readings read (fromValue), as { flat, result } in the
+// order listed, then each whose start alone failed and that holds something
+// real read again with a stand-in start date (applyStandIn): the nearest
+// segment before it with a date of its own (its end, else its start), else
+// the nearest after it (its start), else the date the email arrived in
+// London. A stand-in never counts as a neighbour's own date. Its sortAt
+// keeps it beside that neighbour in time order (the same instant: the sort
+// is stable, so the listed order decides), else with the other stand-ins.
+// { tries, standIns } (how many were saved so).
+function readFlats(flats, subject, emailText, receivedAt, legDates) {
+  const tries = flats.map((flat) => {
+    const legFill = legDates?.fills.get(flat);
+    return { flat, legFill, result: fromValue(flat, subject, emailText, receivedAt, { legFill }) };
+  });
+  const own = (t) => (t.result.booking && !t.standIn ? t.result.booking.segments[0] : null);
+  let standIns = 0;
+  tries.forEach((t, i) => {
+    const { result } = t;
+    if (result.booking || result.fatalFields?.join() !== 'start_local' || !hasSomethingReal(t.flat)) return;
+    const before = tries.slice(0, i).reverse().map(own).find(Boolean);
+    const after = tries.slice(i + 1).map(own).find(Boolean);
+    const standIn = before ? before.end_date ?? before.start_date : after?.start_date ?? londonLocal(receivedAt).slice(0, 10);
+    const again = fromValue(t.flat, subject, emailText, receivedAt, { legFill: t.legFill, standIn });
+    if (!again.booking) return;
+    const sortAt = before || after ? startInstant(before ?? after) : Date.parse(`${standIn}T00:00:00Z`);
+    t.result = { ...again, shapes: { ...result.shapes, ...again.shapes }, sortAt };
+    t.standIn = true;
+    standIns += 1;
+  });
+  return { tries, standIns };
+}
+
 // The model's answer as valid bookings: the first BOOKINGS_MAX it lists (a
 // cut logged at debug, before any repair), each segment repaired and checked
-// as one flat reading (fromValue), the valid ones joined per booking; a
+// as one flat reading (fromValue; one whose start date alone can't be read
+// kept with a stand-in date: readFlats), the valid ones joined per booking; a
 // booking with none is dropped (logged at debug, counts only). The email's
 // own printed reference (fixReference) stays only when one booking is read:
 // with several, whose it is can't be known. { bookings: [{ booking, flags }],
 // head (the first booking's earliest reading, for the log line),
-// segmentDropped, capped, bookingsCapped }, or with no valid booking the
-// first failed reading's { reason, … } (else model-no-booking) and the counts.
+// standIns, typeRepaired, segmentDropped, capped, bookingsCapped }, or with
+// no valid booking the first failed reading's { reason, … } (else
+// model-no-booking), the counts and salvage (what the plain draft may keep: salvageOf).
 async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama } = {}) {
   let value;
   try {
@@ -1407,6 +1523,8 @@ async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama } =
   let failed = null;
   let segmentDropped = 0;
   let capped = 0;
+  let standIns = 0;
+  let typeRepaired = 0;
   const heads = [];
   const printedRefs = `${subject ?? ''}\n${String(emailText ?? '').slice(0, MAX_EMAIL_CHARS)}`.replace(/\s+/g, '').toUpperCase();
   const { reads: listed, merged: bookingsMerged } = mergeByReference(modelBookings(value), printedRefs);
@@ -1419,8 +1537,8 @@ async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama } =
   for (const read of kept) {
     const results = [];
     let dropped = read.dropped;
-    for (const flat of read.flats) {
-      const result = fromValue(flat, subject, emailText, receivedAt, { legFill: legDates?.fills.get(flat) });
+    const flats = readFlats(read.flats, subject, emailText, receivedAt, legDates);
+    for (const { result } of flats.tries) {
       if (result.booking) results.push(result);
       else {
         failed ??= result;
@@ -1433,12 +1551,17 @@ async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama } =
       logger.debug(`${LOG} skipped — reason=no-valid-segment source=model segment_dropped=${dropped}`);
       continue;
     }
+    standIns += flats.standIns;
+    if (read.typeRepaired) typeRepaired += 1;
     bookings.push(joined.entry);
     heads.push(joined.head);
     head ??= joined.head;
     capped += joined.capped + read.capped;
   }
-  if (!bookings.length) return { ...(failed ?? { reason: 'model-no-booking' }), legDates, bookingsMerged, segmentDropped, bookingsCapped };
+  if (!bookings.length) {
+    const salvage = salvageOf(kept, subject, emailText, printedRefs);
+    return { ...(failed ?? { reason: 'model-no-booking' }), legDates, bookingsMerged, segmentDropped, bookingsCapped, salvage };
+  }
   if (bookings.length > 1) {
     bookings.forEach((entry, i) => {
       if (heads[i].read?.ref !== 'email') return;
@@ -1446,14 +1569,91 @@ async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama } =
       heads[i].read.ref = 'none';
     });
   }
-  return { bookings, head, legDates, bookingsMerged, segmentDropped, capped, bookingsCapped };
+  return { bookings, head, legDates, bookingsMerged, standIns, typeRepaired, segmentDropped, capped, bookingsCapped };
+}
+
+// ── What a plain draft keeps (#768, owner)
+//
+// When no booking in the model's answer can be saved, the plain draft still
+// keeps what the model read that passes the checks: the first known booking
+// type, the first provider that is text, the first reference the email
+// prints, and a line per segment with a flight number or an airport code
+// the email prints ("EY 62 LHR→AUH 08:40", then the date when one is read),
+// in the notes. Each is checked again against the schema where it is put
+// (keepSalvage); all are flagged model-unchecked. Never a value that failed a check.
+
+const SALVAGE_FIELDS = ['type', 'provider', 'reference', 'notes'];
+
+// One segment as the model gave it, as a line: its flight number when it is
+// one, its airport codes when the email prints them, its start date and time
+// when they can be read. null without a flight number or a code.
+function salvageLine(segment, words) {
+  const d = isObject(segment.details) ? segment.details : {};
+  const number = asText(d.flight_number);
+  const flightNo = isFlightNumber(number) ? number.trim() : null;
+  const code = (v) => {
+    const c = typeof v === 'string' && /^[A-Z]{3}$/.test(v.trim()) ? v.trim() : null;
+    return c && words.has(c) ? c : null;
+  };
+  const [dep, arr] = [code(d.departure_airport), code(d.arrival_airport)];
+  if (!flightNo && !dep && !arr) return null;
+  const start = typeof segment.start_local === 'string' ? segment.start_local.trim() : '';
+  const m = MODEL_TIME_RE.exec(start);
+  const date = realDate(m ? m[1] : start);
+  const time = parseClockTime(start) ?? (m && date ? m[2] : null);
+  return [flightNo, dep || arr ? `${dep ?? '?'}→${arr ?? '?'}` : null, date, time].filter(Boolean).join(' ');
+}
+
+// Lines joined, cut to TRIP_NOTES_MAX on a line boundary
+function notesOf(lines) {
+  const out = [];
+  let length = 0;
+  for (const line of lines) {
+    if (length + line.length + (out.length ? 1 : 0) > TRIP_NOTES_MAX) break;
+    length += line.length + (out.length ? 1 : 0);
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
+// What the plain draft may keep from the model's bookings: { type, provider,
+// reference, notes, lines (how many) }, each only when it passes its check
+function salvageOf(reads, subject, emailText, printedRefs) {
+  const sources = reads.flatMap((read) => read.sources ?? [read]);
+  const text = (v) => {
+    const t = asText(v);
+    return typeof t === 'string' && t.replace(/\0/g, '').trim() ? t.replace(/\0/g, '').trim() : null;
+  };
+  const type = sources.map((r) => r.type).find(Boolean);
+  const provider = sources.map((r) => text(r.provider)).find(Boolean);
+  const reference = sources.map((r) => text(r.reference))
+    .find((ref) => ref && printedRefs.includes(ref.replace(/\s+/g, '').toUpperCase()));
+  const words = codeWords(subject, emailText);
+  const lines = reads.flatMap((read) => read.all ?? []).slice(0, SEGMENTS_MAX).map((s) => salvageLine(s, words)).filter(Boolean);
+  return { type, provider: provider && clip(provider, 200), reference, notes: lines.length ? notesOf(lines) : undefined, lines: lines.length };
+}
+
+// The salvage put on the plain draft, one field at a time, each kept only
+// when the draft still passes the schema with it. Changes booking in place;
+// returns the fields kept, in SALVAGE_FIELDS order.
+function keepSalvage(booking, salvage) {
+  const kept = [];
+  for (const field of SALVAGE_FIELDS) {
+    if (salvage?.[field] == null) continue;
+    const before = booking[field];
+    booking[field] = salvage[field];
+    if (CreateBookingSchema.safeParse(booking).success) kept.push(field);
+    else if (before === undefined) delete booking[field];
+    else booking[field] = before;
+  }
+  return kept;
 }
 
 // Time-only legs (utils/tripMailLegDates.js): when any kept segment has a
 // bare clock time, the same model is asked ONCE more,
 // for the whole email, for those legs' dates; its answer is checked there.
-// On any failure (a timeout, junk, a refused date) the legs stay as they
-// are, refused as before. Logged at debug: the outcome and counts only.
+// On any failure (a timeout, junk, a refused date or a leg in a breach) the
+// legs stay as they are, and readFlats keeps them with a stand-in date. Logged at debug: the outcome and counts only.
 // The result (fills and counts), or null when nothing was asked.
 async function askLegDates(groups, subject, emailText, receivedAt, ollama) {
   const legs = timeOnlyLegs(groups);
@@ -1466,7 +1666,8 @@ async function askLegDates(groups, subject, emailText, receivedAt, ollama) {
   } catch (err) {
     legDates = noLegDates(legs, `model-error err=${err?.name ?? 'Error'}`);
   }
-  logger.debug(`${LOG} leg dates — outcome=${legDates.outcome} legs=${legs.length} dates_asked=${legDates.asked} dates_filled=${legDates.filled} dates_refused=${legDates.refused}`);
+  const breach = legDates.breached ? ` legs_breach=${legDates.breached} breach=${[...new Set(legDates.breaches)].join(',')}` : '';
+  logger.debug(`${LOG} leg dates — outcome=${legDates.outcome} legs=${legs.length} dates_asked=${legDates.asked} dates_filled=${legDates.filled} dates_refused=${legDates.refused}${breach}`);
   return legDates;
 }
 
@@ -1481,7 +1682,7 @@ function fromValue(value, subject, emailText, receivedAt, options = {}) {
     if (parsed.success) {
       const body = parsed.data;
       const final = flatView(body);
-      const flags = reviewFlags({ booking: final, zones, titleFrom, airportsIgnored, mismatched: codes.mismatched, fromCity: codes.fromCity, dropped, dateChecks: dates.check, flightno: read?.flightno });
+      const flags = reviewFlags({ booking: final, zones, titleFrom, airportsIgnored, mismatched: codes.mismatched, fromCity: codes.fromCity, dropped, dateChecks: dates.check, standIn: dates.standIn, flightno: read?.flightno });
       return { booking: body, flat: final, flags, dropped, shapes, titleFrom, airportsIgnored, codes, dates, read, placesFromTable, ...zoneMarkers(final, zones, facts) };
     }
     const { paths } = parsed;
@@ -1491,7 +1692,8 @@ function fromValue(value, subject, emailText, receivedAt, options = {}) {
     }
     const fatal = paths.some(([top]) => REQUIRED.has(top) || (top === 'title' && booking.title === NONE_TITLE));
     if (fatal || pass === MAX_REPAIRS) {
-      return { reason: 'model-invalid', fields: [...new Set(paths.map((p) => p[0]))].join(','), dropped, shapes, dates };
+      const fatalFields = [...new Set(paths.map(([top]) => top).filter((top) => REQUIRED.has(top) || (top === 'title' && booking.title === NONE_TITLE)))];
+      return { reason: 'model-invalid', fields: [...new Set(paths.map((p) => p[0]))].join(','), fatalFields, dropped, shapes, dates };
     }
     for (const [top, key] of paths) {
       if (top === 'title') {
@@ -1675,8 +1877,10 @@ export function noneBooking(subject, receivedAt) {
  * markup or Aurigny). Markup gives one booking per reservation number, the
  * model one per booking it lists; every other path one booking. marker: the
  * extract log line, exactly as logged (markers only, never content), ending
- * ' bookings=N segments=N', then segment_dropped=N, segments_capped=N and
- * bookings_capped=N when not 0. At most BOOKINGS_MAX bookings, the first.
+ * ' bookings=N segments=N', then the counts countNote names when not 0
+ * (dates_standin, type_repaired, segment_dropped, segments_capped, bookings_capped…).
+ * A plain draft (method none) keeps what the model read that passes the
+ * checks (keepSalvage), flagged model-unchecked. At most BOOKINGS_MAX bookings, the first.
  * @returns {Promise<{ method: 'schema'|'template:aurigny'|'template:booking'|'template:tour'|'model'|'none', bookings: { booking: object, flags: { booking: object[], segments: object[][] } }[], marker: string }>}
  */
 export async function extractBookings({ subject, html, text, receivedAt } = {}, { ollama = callOllama } = {}) {
@@ -1770,12 +1974,17 @@ export async function extractBookings({ subject, html, text, receivedAt } = {}, 
     logger.info(marker);
     return { method: 'template:tour', bookings, marker };
   }
-  // The plain draft still carries the reference and the sender the email prints (round 7)
+  // The plain draft keeps what the model read that passes the checks (#768),
+  // else the reference and the sender the email prints (round 7)
   const booking = noneBooking(subject, receivedAt);
-  const ref = fixReference(booking, `${subject ?? ''}\n${emailText.slice(0, MAX_EMAIL_CHARS)}`);
-  if (senderProvider) booking.provider = clip(senderProvider, 200);
-  const bookings = one(booking, noneFlags(booking));
-  marker = `${LOG} method=none reason=${none.reason} ref=${ref}${none.tail}${countNote(bookings, none.counts)}`;
+  const kept = keepSalvage(booking, none.counts?.salvage);
+  const ref = kept.includes('reference') ? 'model' : fixReference(booking, `${subject ?? ''}\n${emailText.slice(0, MAX_EMAIL_CHARS)}`);
+  if (senderProvider && !kept.includes('provider')) booking.provider = clip(senderProvider, 200);
+  const flags = noneFlags(booking);
+  flags.booking.push(...kept.map((field) => ({ field, reason: 'model-unchecked' })));
+  const bookings = one(booking, flags);
+  const keptNote = kept.length ? ` kept=${kept.join(',')}${kept.includes('notes') ? ` kept_lines=${none.counts.salvage.lines}` : ''}` : '';
+  marker = `${LOG} method=none reason=${none.reason} ref=${ref}${none.tail}${keptNote}${countNote(bookings, none.counts)}`;
   logger[none.level](marker);
   return { method: 'none', bookings, marker };
 }

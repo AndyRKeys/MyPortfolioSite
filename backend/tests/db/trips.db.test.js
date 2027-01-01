@@ -688,6 +688,14 @@ describe('trip booking queries', () => {
     expect(flagsAfterEdit(null, before, before)).toEqual([]);
   });
 
+  it('flagsAfterEdit: a guessed type keeps its flag until the type changes or Looks right clears it (#768)', () => {
+    const flags = [{ field: 'type', reason: 'type-guessed' }, { field: 'notes', reason: 'model-unchecked' }];
+    const before = { type: 'other', title: 'Fwd: trip', notes: 'EX 31 LGW→BCN 10:05', days: null };
+    expect(flagsAfterEdit(flags, before, { ...before })).toEqual(flags);
+    expect(flagsAfterEdit(flags, before, { ...before, type: 'flight' }).map((f) => f.field)).toEqual(['notes']);
+    expect(flagsAfterEdit(flags, before, { ...before }, ['type']).map((f) => f.field)).toEqual(['notes']);
+  });
+
   it('flagsAfterEdit compares days by value, not key order (stored JSONB reads back {lines, offset})', () => {
     const flags = [{ field: 'days', reason: 'dropped' }];
     const before = { days: [{ lines: ['Walk the old town'], offset: 0 }] };

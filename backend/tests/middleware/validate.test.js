@@ -265,7 +265,7 @@ describe('review flags (#731, migration 014; split by #768)', () => {
   const SEG_ID = '1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed';
 
   it('a booking marks its own fields, a segment its own', () => {
-    expect([...BOOKING_REVIEW_FIELDS]).toEqual(['title', 'provider', 'reference', 'notes', 'days']);
+    expect([...BOOKING_REVIEW_FIELDS]).toEqual(['type', 'title', 'provider', 'reference', 'notes', 'days']);
     for (const field of ['start_date', 'start_time', 'start_tz', 'end_date', 'end_time', 'end_tz', 'start_place', 'end_place',
       'details.airline', 'details.flight_number', 'details.seat', 'details.terminal', 'details.checkin_opens',
       'details.departure_airport', 'details.arrival_airport', 'details.fare', 'details.room_type', 'details.pickup_instructions']) {
@@ -332,6 +332,9 @@ describe('review flags (#731, migration 014; split by #768)', () => {
     expect(REVIEW_REASONS).toContain('time-unknown');
     expect(REVIEW_REASONS).toContain('code-mismatch');
     expect(REVIEW_REASONS).toContain('code-from-city');
+    // #768: partly read bookings are kept, their guesses flagged
+    expect(REVIEW_REASONS).toEqual(expect.arrayContaining(['date-missing', 'type-guessed', 'model-unchecked']));
+    expect(BookingReviewFlagsSchema.safeParse([{ field: 'type', reason: 'type-guessed' }]).success).toBe(true);
     expect(REVIEW_REASONS).toContain('flightno-email');
   });
 

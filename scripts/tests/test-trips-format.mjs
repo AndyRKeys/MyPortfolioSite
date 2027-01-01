@@ -215,6 +215,10 @@ test('review flags: reason texts, grouped by field, summary and badge counts (#7
     assert.equal(flagText('code-mismatch'), 'The model read a different airport: check it');
     assert.equal(flagText('code-from-city'), 'Airport guessed from the city: check it');
     assert.equal(flagText('flightno-email'), 'Flight number read from the email: check it');
+    // #768: partly read bookings are kept, their guesses labelled
+    assert.equal(flagText('date-missing'), 'Date missing: set it');
+    assert.equal(flagText('type-guessed'), 'Type guessed from the segments: check it');
+    assert.equal(flagText('model-unchecked'), 'Read by the model but not checked: check it');
     const flags = [
         { field: 'start_tz', reason: 'zone-country' }, { field: 'title', reason: 'title-subject' },
         { field: 'start_tz', reason: 'zone-model' }, { field: 'start_tz', reason: 'zone-country' },

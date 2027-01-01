@@ -470,6 +470,9 @@ export const REVIEW_REASONS = [
   'code-from-city', // the airport code is the city's only airport in the table, not printed or named
   'flightno-email', // the flight number was read from the email for an airline not in the known list (round 7)
   'dropped',        // the model's value failed the checks: the field is empty
+  'date-missing',   // no start date could be read: a stand-in date (a nearby segment's, else when the email arrived), no time (#768)
+  'type-guessed',   // the booking type was missing or invalid: taken from the segments' kinds, else other (#768)
+  'model-unchecked', // a plain draft kept what the model read (type, provider, reference, notes lines) though the booking failed (#768)
 ];
 export const REVIEW_FLAGS_MAX = 40;
 const reviewField = z.string('Must be a field name').trim().min(1, 'Must be a field name').max(64, 'Must be 64 characters or fewer');
@@ -477,7 +480,7 @@ const reviewField = z.string('Must be a field name').trim().min(1, 'Must be a fi
 // The fields the booking form can mark, on the booking and on each segment: a
 // flag on anything else (the bare details object, an unknown key) could be
 // counted but never shown or cleared
-export const BOOKING_REVIEW_FIELDS = new Set(['title', 'provider', 'reference', 'notes', 'days']);
+export const BOOKING_REVIEW_FIELDS = new Set(['type', 'title', 'provider', 'reference', 'notes', 'days']);
 export const SEGMENT_REVIEW_FIELDS = new Set(['start_date', 'start_time', 'start_tz', 'end_date', 'end_time', 'end_tz',
   'start_place', 'end_place', ...Object.keys(anySegmentDetails.shape).map(key => `details.${key}`)]);
 

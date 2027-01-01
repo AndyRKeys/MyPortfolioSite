@@ -174,6 +174,29 @@ describe('importing a forwarded booking', () => {
     expect(await storedFlags()).toEqual([{ booking: null, segments: [[{ field: 'start_tz', reason: 'zone-model' }]] }]);
   });
 
+  it('a partly read email is still imported (#768): the type from its segment, a stand-in start date, both flags stored', async () => {
+    ollama = vi.fn(async (prompt) => (prompt.startsWith('You find the dates of travel legs') ? '{}' : JSON.stringify({ bookings: [{
+      type: 'event', title: 'Museum tour', segments: [{ kind: 'activity', start_local: '10:00', start_tz: 'Europe/Madrid', start_place: { name: 'Sample Museum' } }] }] })));
+    const r = await run([message({ html: '<p>Your museum tour at 10:00 is booked.</p>' })]);
+    expect(r).toMatchObject({ imported: 1, unreadable: 0 });
+    // the received date in London, date-only: a stand-in never pushes
+    expect((await bookings())[0]).toMatchObject({ type: 'activity', status: 'draft', start_local: '2027-02-28' });
+    const [flags] = await storedFlags();
+    expect(flags.booking).toEqual([{ field: 'type', reason: 'type-guessed' }]);
+    expect(flags.segments[0]).toContainEqual({ field: 'start_date', reason: 'date-missing' });
+  });
+
+  it('an email no reading can save keeps what the model read on the plain draft, flagged (#768)', async () => {
+    ollama = vi.fn(async () => JSON.stringify({ bookings: [{ type: 'journey', provider: 'Example Air',
+      segments: [{ start_local: '10:05', details: { flight_number: 'EX 31', departure_airport: 'LGW', arrival_airport: 'BCN' } }] }] }));
+    const r = await run([message({ html: '<p>Flight EX 31 LGW to BCN, departs 10:05.</p>' })]);
+    expect(r).toMatchObject({ imported: 0, unreadable: 1 });
+    const { rows: [b] } = await pool.query('SELECT type, provider, notes FROM trip_bookings');
+    expect(b).toEqual({ type: 'other', provider: 'Example Air', notes: 'EX 31 LGW→BCN 10:05' });
+    const [flags] = await storedFlags();
+    expect(flags.booking).toEqual(expect.arrayContaining([{ field: 'provider', reason: 'model-unchecked' }, { field: 'notes', reason: 'model-unchecked' }]));
+  });
+
   it('a draft from markup has no review flags', async () => {
     await run([message()]);
     expect(await storedFlags()).toEqual([{ booking: null, segments: [null] }]);

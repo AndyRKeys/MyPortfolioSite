@@ -16,9 +16,12 @@
  * together with every dated segment of their booking, in time order: a
  * flight's or transport's end falls within 2 days of its start (a day
  * earlier allowed, for the date line) and no later than the next flight or
- * transport leaves; any other kind ends on or after its start. Any breach refuses every fill from that answer. Anything
- * refused stays as the model gave it, so the segment is refused as before.
- * Never a guess.
+ * transport leaves; any other kind ends on or after its start. A breach
+ * refuses only the legs in it (each leg judged on its own): a span breach
+ * the leg itself; a connection the later leg, then the earlier one if that
+ * doesn't clear it. The fills that pass are kept. A refused leg stays as the
+ * model gave it: utils/tripMailExtract.js then keeps it with a stand-in
+ * date, flagged date-missing. Never a guess.
  *
  * No logging here: the caller logs outcomes and counts only, never dates,
  * numbers or places.
@@ -107,10 +110,10 @@ const askedCount = (legs) => legs.reduce((n, l) => n + (l.start ? 1 : 0) + (l.en
 /** No fills: every date asked for refused, with the outcome named (for the log). */
 export function noLegDates(legs, outcome) {
   const asked = askedCount(legs);
-  return { fills: new Map(), asked, filled: 0, refused: asked, outcome };
+  return { fills: new Map(), asked, filled: 0, refused: asked, breached: 0, breaches: [], outcome };
 }
 
-// A flat's start and end as { kind, start, end } local values ('YYYY-MM-DD'
+// A flat's start and end as { flat, kind, start, end } local values ('YYYY-MM-DD'
 // or 'YYYY-MM-DDTHH:MM'), from its fill or its own dated value, each with
 // filled: whether a fill gave it. null for a side with no date.
 function sides(flat, fill) {
@@ -119,7 +122,7 @@ function sides(flat, fill) {
     const p = partsOf(flat[key]);
     return p.date ? { at: localOf(p.date, p.time), filled: false } : null;
   };
-  return { kind: flat.type, start: side('start_local'), end: side('end_local') };
+  return { flat, kind: flat.type, start: side('start_local'), end: side('end_local') };
 }
 
 const dayOf = (at) => dayNumber(at.slice(0, 10));
@@ -130,32 +133,54 @@ const isBefore = (a, b) => (a.length > 10 && b.length > 10 ? a < b : a.slice(0, 
 // Local values a before b, the same or after: by date and time when both have a time, else by date
 const compareAt = (a, b) => (isBefore(a, b) ? -1 : isBefore(b, a) ? 1 : 0);
 
-// The fills must hold together with every dated segment of their booking, in
-// time order (not the listed order: a model may list a return first), a pair
-// checked only when a fill is in it. The breach (span, connection), or null.
-function breach(groups, fills) {
+// The first place the fills don't hold together with every dated segment of
+// their booking, in time order (not the listed order: a model may list a
+// return first), a pair checked only when a fill is in it: { outcome (span,
+// connection), refuse (the legs whose fill may go, the one to refuse first
+// first) }, or null. A span is the leg's own; a connection refuses the later
+// leg first, then the earlier.
+function firstBreach(groups, fills) {
   for (const flats of groups) {
     const dated = flats.map((flat) => sides(flat, fills.get(flat))).filter((x) => x.start)
       .sort((a, b) => compareAt(a.start.at, b.start.at));
-    let lastJourneyEnd = null;
-    for (const { kind, start, end } of dated) {
+    let last = null;   // the previous journey
+    for (const leg of dated) {
+      const { kind, start, end } = leg;
       if (end && (start.filled || end.filled)) {
         const days = dayOf(end.at) - dayOf(start.at);
-        if (JOURNEY_KINDS.has(kind) ? days > SPAN_AFTER_DAYS || days < -SPAN_BEFORE_DAYS : days < 0) return 'span';
+        if (JOURNEY_KINDS.has(kind) ? days > SPAN_AFTER_DAYS || days < -SPAN_BEFORE_DAYS : days < 0) return { outcome: 'span', refuse: [leg.flat] };
       }
       if (!JOURNEY_KINDS.has(kind)) continue;
       // a journey leaves no earlier than the previous journey arrived
-      if (lastJourneyEnd && (start.filled || lastJourneyEnd.filled) && isBefore(start.at, lastJourneyEnd.at)) return 'connection';
-      lastJourneyEnd = end;
+      if (last?.end && (start.filled || last.end.filled) && isBefore(start.at, last.end.at)) {
+        return { outcome: 'connection', refuse: [leg.flat, last.flat] };
+      }
+      last = leg;
     }
   }
   return null;
 }
 
+// Refuses, one at a time, the fill of a leg in the first breach left, until
+// none is: { breached (legs refused), breaches (their outcomes, in order) }.
+// Changes fills in place.
+function refuseBreaches(groups, fills) {
+  const breaches = [];
+  for (let b = firstBreach(groups, fills); b; b = firstBreach(groups, fills)) {
+    const flat = b.refuse.find((f) => fills.has(f));
+    if (!flat) break;   // not reached: a breach is only checked when a fill is in it
+    fills.delete(flat);
+    breaches.push(b.outcome);
+  }
+  return { breached: breaches.length, breaches };
+}
+
 /**
  * The model's second answer read for the legs: { fills: Map(flat → {
  * start_local?, end_local? } as 'YYYY-MM-DDTHH:MM'), asked, filled, refused,
- * outcome (filled, partial, none, not-json, no-legs, span, connection) }. printed: the full 'YYYY-MM-DD' dates the email prints, each
+ * breached (legs whose fill a span or connection breach refused), breaches
+ * (those outcomes, in order), outcome (filled, partial, none, not-json,
+ * no-legs) }. printed: the full 'YYYY-MM-DD' dates the email prints, each
  * month and day used only when one printed date has it
  * (printedDates); groups: each booking's flats in listed order.
  */
@@ -182,7 +207,6 @@ export function readLegDates(raw, legs, printed, groups) {
     return found?.length === 1 ? found[0] : null;
   };
   const fills = new Map();
-  let filled = 0;
   for (const leg of legs) {
     const answer = answers.get(leg.n);
     if (!answer) continue;
@@ -192,13 +216,10 @@ export function readLegDates(raw, legs, printed, groups) {
     // an end only for a leg whose start is dated (filled now, or by the first answer)
     const endDate = leg.end && (startDate || leg.startDate) && usable(answer.end_date);
     if (endDate) fill.end_local = `${endDate}T${leg.end}`;
-    const count = Object.keys(fill).length;
-    if (!count) continue;
-    fills.set(leg.flat, fill);
-    filled += count;
+    if (Object.keys(fill).length) fills.set(leg.flat, fill);
   }
-  const broken = breach(groups, fills);
-  if (broken) return noLegDates(legs, broken);
+  const { breached, breaches } = refuseBreaches(groups, fills);
+  const filled = [...fills.values()].reduce((n, fill) => n + Object.keys(fill).length, 0);
   const asked = askedCount(legs);
-  return { fills, asked, filled, refused: asked - filled, outcome: filled === asked ? 'filled' : filled ? 'partial' : 'none' };
+  return { fills, asked, filled, refused: asked - filled, breached, breaches, outcome: filled === asked ? 'filled' : filled ? 'partial' : 'none' };
 }

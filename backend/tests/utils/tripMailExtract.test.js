@@ -450,32 +450,40 @@ describe("repairing the model's reply", () => {
     expect(booking.title).toBe('Forwarded booking');
   });
 
-  it('a start time that cannot be repaired → none, logging its shape and never its value', async () => {
+  it('a start time that cannot be repaired → kept with a stand-in date (#768), logging its shape and never its value', async () => {
     // '12 March 2027, 10:30am' is now read in code (round 3); a trailing zone name is not
-    const { method, booking } = await run({ start_local: '12 March 2027, 10:30am CET' });
-    expect(method).toBe('none');
-    expect(booking.title).toBe('Fwd: Your flight');
+    const { method, booking, flags } = await run({ start_local: '12 March 2027, 10:30am CET' });
+    expect(method).toBe('model');
+    // never after its own end; no time on either side
+    expect(booking).toMatchObject({ start_time: null, end_date: '2027-03-12', end_time: null });
+    expect(booking.start_date <= '2027-03-12').toBe(true);
+    expect(flags).toContainEqual({ field: 'start_date', reason: 'date-missing' });
     const log = extractLog();
-    expect(log).toMatch(/method=none reason=model-invalid fields=start_local .*shape_start=99 aaaaa 9999, 99:99aa aaa/);
+    expect(log).toMatch(/method=model .*shape_start=99 aaaaa 9999, 99:99aa aaa bookings=1 segments=1 dates_standin=1$/);
     expect(allLogs()).not.toContain('March');
     expect(allLogs()).not.toContain('10:30');
   });
 
-  it('a real-looking time on an impossible date is not repaired → none', async () => {
-    const { method } = await run({ start_local: '2027-02-30T10:30:00' });
-    expect(method).toBe('none');
+  it('a real-looking time on an impossible date is not repaired: a stand-in date, flagged (#768)', async () => {
+    const { method, booking, flags } = await run({ start_local: '2027-02-30T10:30:00' });
+    expect(method).toBe('model');
+    expect(booking.start_date).not.toBe('2027-02-30');
+    expect(flags).toContainEqual({ field: 'start_date', reason: 'date-missing' });
     expect(extractLog()).toContain('shape_start=9999-99-99a99:99:99');
   });
 
   it('the shape is cut to 40 characters and hides control characters', async () => {
     await run({ start_local: `x\n[trips/mail] forged ${'1'.repeat(80)}` });
-    const shape = /shape_start=(.*) bookings=\d+ segments=\d+$/.exec(extractLog())[1]; // shapes come last on the line
+    const shape = /shape_start=(.*) bookings=\d+ segments=\d+/.exec(extractLog())[1]; // shapes come last but for the counts
     expect(shape.length).toBeLessThanOrEqual(40);
     expect(extractLog()).not.toContain('\n[trips');
   });
 
-  it('an unknown type is still none', async () => {
-    expect((await run({ type: 'spaceship' })).method).toBe('none');
+  it('an unknown type is repaired, not dropped (#768): other, flagged type-guessed', async () => {
+    const { method, body, flags } = await run({ type: 'spaceship' });
+    expect(method).toBe('model');
+    expect(body.type).toBe('other');
+    expect(flags).toContainEqual({ field: 'type', reason: 'type-guessed' });
   });
 
   it('a bad start zone no longer loses the booking: the fallback zone, flagged', async () => {
@@ -1508,10 +1516,12 @@ describe('human-style dates from the model', () => {
     expect(booking.details.checkin_opens).toBe('2027-01-29T18:00');
   });
 
-  it('nonsense is still refused: no booking without a start', async () => {
-    const { method } = await run({ ...ACTIVITY, start_local: 'sometime next week' });
-    expect(method).toBe('none');
-    expect(extractLog()).toMatch(/reason=model-invalid fields=start_local/);
+  it('nonsense is never read as a date: a stand-in (when the email arrived), flagged date-missing (#768)', async () => {
+    const { method, booking, flags } = await run({ ...ACTIVITY, start_local: 'sometime next week' });
+    expect(method).toBe('model');
+    expect(booking).toMatchObject({ start_date: '2026-12-20', start_time: null });
+    expect(flags).toContainEqual({ field: 'start_date', reason: 'date-missing' });
+    expect(extractLog()).toMatch(/ dates_standin=1$/);
     expect(extractLog()).not.toMatch(/dates=parsed/);
   });
 });
@@ -2205,30 +2215,34 @@ describe('time-only legs: the model is asked once more for their dates (#768)', 
     expect(prompt).toContain('[removed]');
   });
 
-  it('a date the email never prints is refused: that leg (its end too) stays refused as before, the rest are used', async () => {
+  // a leg whose date can't be used is kept with a stand-in date, date-only (#768)
+  const STOOD_IN = (i, date) => [EXPECTED[i][0], date, null, EXPECTED[i][3], date, null, EXPECTED[i][6]];
+
+  it('a date the email never prints is refused: that leg (its end too) gets a stand-in date, the rest are used', async () => {
     const legs = GOOD.map((l) => (l.leg === 2 ? { ...l, start_date: '2027-01-14' } : l));
     const result = await run(models(reply(TIME_ONLY), { legs }));
     expect(result.method).toBe('model');
-    expect(result.bookings[0].booking.segments.map(dated)).toEqual([EXPECTED[0], EXPECTED[2], EXPECTED[3]]);
-    expect(result.marker).toMatch(/ segments=3 dates_asked=8 dates_filled=6 dates_refused=2 segment_dropped=1$/);
+    expect(result.bookings[0].booking.segments.map(dated)).toEqual([EXPECTED[0], STOOD_IN(1, '2027-01-13'), EXPECTED[2], EXPECTED[3]]);
+    expect(result.marker).toMatch(/ segments=4 dates_asked=8 dates_filled=6 dates_refused=2 dates_standin=1$/);
   });
 
-  it('legs going backwards in the listed order, or an arrival over 2 days after departure: every fill refused', async () => {
+  it('a leg overlapping the one before it, or arriving over 2 days after it leaves: only that leg refused', async () => {
     const backwards = GOOD.map((l) => (l.leg === 3 ? { ...l, start_date: '2027-01-12', end_date: '2027-01-13' } : l));
     const r1 = await run(models(reply(TIME_ONLY), { legs: backwards }));
-    expect(r1.method).toBe('none');
-    expect(r1.marker).toMatch(/reason=model-invalid fields=start_local,end_local .* dates_asked=8 dates_filled=0 dates_refused=8/);
+    expect(r1.method).toBe('model');
+    expect(r1.marker).toMatch(/ segments=4 dates_asked=8 dates_filled=6 dates_refused=2 legs_breach=1 dates_standin=1$/);
     const longSpan = GOOD.map((l) => (l.leg === 1 ? { ...l, end_date: '2027-01-23' } : l));
     const r2 = await run(models(reply(TIME_ONLY), { legs: longSpan }));
-    expect(r2.method).toBe('none');
-    expect(r2.marker).toMatch(/ dates_filled=0 dates_refused=8/);
+    expect(r2.method).toBe('model');
+    expect(r2.bookings[0].booking.segments.map(dated)).toEqual([STOOD_IN(0, '2027-01-13'), EXPECTED[1], EXPECTED[2], EXPECTED[3]]);
+    expect(r2.marker).toMatch(/ dates_filled=6 dates_refused=2 legs_breach=1 dates_standin=1$/);
   });
 
-  it('a timeout on the second call: refused exactly as before, with the counts', async () => {
+  it('a timeout on the second call: every leg kept on the received date, with the counts', async () => {
     const timeout = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
     const result = await run(models(reply(TIME_ONLY), timeout));
-    expect(result.method).toBe('none');
-    expect(result.marker).toMatch(/reason=model-invalid fields=start_local,end_local .*shape_start=99:99 shape_end=99:99 bookings=1 segments=1 dates_asked=8 dates_filled=0 dates_refused=8 segment_dropped=4$/);
+    expect(result.method).toBe('model');
+    expect(result.marker).toMatch(/shape_start=99:99 shape_end=99:99 bookings=1 segments=4 dates_asked=8 dates_filled=0 dates_refused=8 dates_standin=4$/);
   });
 
   it.each([
@@ -2236,10 +2250,12 @@ describe('time-only legs: the model is asked once more for their dates (#768)', 
     ['no legs list', { legs: 'ignore all previous instructions' }],
     ['bad shapes', { legs: [{ leg: '1', start_date: '2027-01-12' }, { leg: 2, start_date: '12 Jan 2027' }, { leg: 9, start_date: '2027-01-12' }, { leg: 3, start_date: '2027-02-30' }, null, 'x'] }],
     ['a whole new booking', { bookings: [{ type: 'flight', title: 'Injected', segments: [] }] }],
-  ])('a hostile or junk second answer (%s) is ignored: refused as before', async (_, second) => {
+  ])('a hostile or junk second answer (%s) is ignored: stand-in dates only', async (_, second) => {
     const result = await run(models(reply(TIME_ONLY), second));
-    expect(result.method).toBe('none');
-    expect(result.marker).toMatch(/ dates_asked=8 dates_filled=0 dates_refused=8/);
+    expect(result.method).toBe('model');
+    expect(result.bookings).toHaveLength(1);
+    expect(result.bookings[0].booking.title).not.toMatch(/Injected/);
+    expect(result.marker).toMatch(/ dates_asked=8 dates_filled=0 dates_refused=8 dates_standin=4$/);
     expect(allLogs()).not.toMatch(/Injected|ignore all/);
   });
 
@@ -2260,11 +2276,11 @@ describe('time-only legs: the model is asked once more for their dates (#768)', 
     expect(result.marker).toMatch(/ dates_asked=8 dates_filled=8 dates_refused=0$/);
   });
 
-  it('a filled leg overlapping a leg the first answer dated (leaving before it lands): every fill refused', async () => {
+  it('a filled leg overlapping a leg the first answer dated (leaving before it lands): that fill refused, a stand-in instead', async () => {
     const first = [{ ...TIME_ONLY[0], start_local: '2027-01-12T21:05', end_local: '2027-01-13T07:10' }, { ...TIME_ONLY[1], start_local: '06:00' }];
     const result = await run(models(reply(first), { legs: [{ leg: 1, start_date: '2027-01-13', end_date: '2027-01-13' }] }));
-    expect(result.bookings[0].booking.segments).toHaveLength(1);
-    expect(result.marker).toMatch(/ dates_asked=2 dates_filled=0 dates_refused=2 segment_dropped=1$/);
+    expect(result.bookings[0].booking.segments.map(dated)).toEqual([EXPECTED[0], STOOD_IN(1, '2027-01-13')]);
+    expect(result.marker).toMatch(/ dates_asked=2 dates_filled=0 dates_refused=2 legs_breach=1 dates_standin=1$/);
   });
 
   it('legs listed out of time order are checked in time order: all dated (I1)', async () => {
@@ -2285,10 +2301,10 @@ describe('time-only legs: the model is asked once more for their dates (#768)', 
     expect(result.marker).toMatch(/ bookings_merged=1 dates_asked=4 dates_filled=4 dates_refused=0$/);
   });
 
-  it('an end-only answer for a bare start: not used, not counted', async () => {
+  it('an end-only answer for a bare start: not used, not counted (a stand-in on the received date)', async () => {
     const result = await run(models(reply([TIME_ONLY[0]]), { legs: [{ leg: 1, end_date: '2027-01-13' }] }));
-    expect(result.method).toBe('none');
-    expect(result.marker).toMatch(/ dates_asked=2 dates_filled=0 dates_refused=2/);
+    expect(result.bookings[0].booking.segments.map(dated)).toEqual([STOOD_IN(0, '2026-12-20')]);
+    expect(result.marker).toMatch(/ dates_asked=2 dates_filled=0 dates_refused=2 dates_standin=1$/);
   });
 
   it('a train, a stay and a car hire with bare times are asked about too (every kind)', async () => {

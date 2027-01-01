@@ -91,23 +91,49 @@ describe('readLegDates: the checks', () => {
     expect([...result.fills.values()]).toEqual([{ start_local: '2028-02-29T21:05', end_local: '2028-02-29T23:10' }]);
   });
 
-  it('a journey leaving before the previous one arrived: refused (connection)', () => {
+  it('a journey leaving before the previous one arrived: only the later leg refused (connection)', () => {
     const flats = [flight('XQ 301', 'MAN', 'DOH', '2027-01-12T21:05', '2027-01-13T07:10'), flight('XQ 845', 'DOH', 'SIN', '06:00', '21:40')];
     const { result } = read(flats, [{ leg: 1, start_date: '2027-01-13', end_date: '2027-01-13' }]);
-    expect(result.outcome).toBe('connection');
+    expect(result).toMatchObject({ filled: 0, refused: 2, breached: 1, breaches: ['connection'], outcome: 'none' });
+  });
+
+  it('each leg judged on its own: an overlap refuses the later leg only, the other fills kept', () => {
+    const flats = [flight('XQ 301', 'MAN', 'DOH', '21:05', '07:10'), flight('XQ 845', 'DOH', 'SIN', '06:00', '21:40'), flight('XQ 846', 'SIN', 'DOH', '23:15', '02:35')];
+    const { result } = read(flats, [
+      { leg: 1, start_date: '2027-01-12', end_date: '2027-01-13' },
+      { leg: 2, start_date: '2027-01-13', end_date: '2027-01-13' },   // leaves 06:00, before leg 1 lands at 07:10
+      { leg: 3, start_date: '2027-01-23', end_date: '2027-01-24' },
+    ]);
+    expect(result).toMatchObject({ asked: 6, filled: 4, refused: 2, breached: 1, breaches: ['connection'], outcome: 'partial' });
+    expect(result.fills.has(flats[0])).toBe(true);
+    expect(result.fills.has(flats[1])).toBe(false);
+    expect(result.fills.has(flats[2])).toBe(true);
+  });
+
+  it('a later leg dated by the first answer: the earlier filled leg is refused instead', () => {
+    const flats = [flight('XQ 301', 'MAN', 'DOH', '21:05', '07:10'), flight('XQ 845', 'DOH', 'SIN', '2027-01-13T06:00', '2027-01-13T21:40')];
+    const { result } = read(flats, [{ leg: 1, start_date: '2027-01-12', end_date: '2027-01-13' }]);
+    expect(result).toMatchObject({ filled: 0, breached: 1, breaches: ['connection'] });
+  });
+
+  it('a span breach refuses that leg only', () => {
+    const flats = [flight('XQ 301', 'MAN', 'DOH', '21:05', '07:10'), flight('XQ 846', 'SIN', 'DOH', '23:15', '02:35')];
+    const { result } = read(flats, [{ leg: 1, start_date: '2027-01-12', end_date: '2027-01-20' }, { leg: 2, start_date: '2027-01-23', end_date: '2027-01-24' }]);
+    expect(result).toMatchObject({ filled: 2, refused: 2, breached: 1, breaches: ['span'], outcome: 'partial' });
+    expect([...result.fills.values()]).toEqual([{ start_local: '2027-01-23T23:15', end_local: '2027-01-24T02:35' }]);
   });
 
   it('a flight or transport ending more than 2 days after it starts: refused (span)', () => {
     const transport = { type: 'transport', start_local: '09:00', end_local: '11:30' };
     const { result } = read([transport], [{ leg: 1, start_date: '2027-01-20', end_date: '2027-01-23' }]);
-    expect(result.outcome).toBe('span');
+    expect(result).toMatchObject({ filled: 0, breaches: ['span'], outcome: 'none' });
   });
 
   it('a stay or car hire may span many days, but never end before it starts', () => {
     const stay = { type: 'stay', start_local: '15:00', end_local: '11:00' };
     expect(read([stay], [{ leg: 1, start_date: '2027-01-12', end_date: '2027-01-20' }]).result).toMatchObject({ filled: 2, outcome: 'filled' });
     const car = { type: 'car', start_local: '10:00', end_local: '09:00' };
-    expect(read([car], [{ leg: 1, start_date: '2027-01-20', end_date: '2027-01-13' }]).result.outcome).toBe('span');
+    expect(read([car], [{ leg: 1, start_date: '2027-01-20', end_date: '2027-01-13' }]).result).toMatchObject({ filled: 0, breaches: ['span'] });
   });
 
   it('junk: not JSON, no legs list, bad shapes, out-of-range legs', () => {
@@ -116,6 +142,6 @@ describe('readLegDates: the checks', () => {
     expect(readLegDates('{"legs":"x"}', legs, PRINTED, [[TWO[0]]]).outcome).toBe('no-legs');
     expect(readLegDates(answer([{ leg: '1', start_date: '2027-01-12' }, { leg: 2, start_date: '2027-01-12' }, { leg: 1, start_date: '2027-02-30' }]), legs, PRINTED, [[TWO[0]]]))
       .toMatchObject({ filled: 0, outcome: 'none' });
-    expect(noLegDates(legs, 'model-error err=TimeoutError')).toMatchObject({ asked: 2, filled: 0, refused: 2 });
+    expect(noLegDates(legs, 'model-error err=TimeoutError')).toMatchObject({ asked: 2, filled: 0, refused: 2, breached: 0 });
   });
 });

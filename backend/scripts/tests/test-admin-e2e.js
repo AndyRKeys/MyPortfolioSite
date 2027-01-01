@@ -21,7 +21,9 @@
  *                 mail check with the test mail source files a two-segment
  *                 emailed draft, which is shifted and accepted (I20 j), and an
  *                 unfiled one, opened with Check, its review flag shown and
- *                 cleared with Looks right (the badge goes on Cancel), and fixed (I20 k); the
+ *                 cleared with Looks right (the badge goes on Cancel), and fixed (I20 k); a
+ *                 partly read email still saved, its guessed type and stand-in
+ *                 date labelled in the form (I20 k2, #768); the
  *                 Forwarded emails log, Read again and Check now (I20 l).
  *
  * Auth: mints a short-lived admin JWT from JWT_SECRET and injects it into
@@ -3635,6 +3637,11 @@ try {
   // fix is saved, and it stays an unfiled draft. Nothing may go to Nominatim
   // while it is open (#731 privacy rule). `finally` deletes it and its
   // trip_mail_log row by id.
+  // (k2) A second check with a partly read email (#768): the fixed model reply
+  // has an unknown booking type and a bare start time, and the dates question
+  // gets '{}'. It is still one unfiled draft (received in 2097): type activity
+  // (its segment's kind, flagged type-guessed), start 2097-08-01 with no time
+  // (flagged date-missing), each label shown under its field in the form.
   // (l) Forwarded emails on the Trips page: the log lists (j)'s email, Read
   // again on it shows Queued, and Check now answers with a result line. (j)'s
   // fake message carries an Outlook link, so its row has "Open email ↗" (new
@@ -3659,6 +3666,12 @@ try {
     const UNFILED_EVENT = `Activity · ${UNFILED_NAME}`;
     const UNFILED_FIXED = `E2E unfiled fixed ${runId}`;
     const unfiledMessageId = `<e2e-unfiled-${runId}@e2e.invalid>`;
+    // (k2): a partly read email; "E2E unfiled …" so the sweep below finds it too
+    const PARTLY_NAME = `E2E unfiled partly ${runId}`;
+    const PARTLY_EVENT = `Activity · ${PARTLY_NAME}`;
+    const partlyMessageId = `<e2e-partly-${runId}@e2e.invalid>`;
+    let partlyId = null;
+    let partlyLogId = null;
     const MAIL_LINK = `https://outlook.live.com/owa/?ItemID=E2E-${runId}&exvsurl=1&viewmodel=ReadMessageItem`;
     const BAD_LINK = `https://e2e.invalid/owa/?ItemID=E2E-${runId}`;
     let unfiledId = null;
@@ -3885,6 +3898,48 @@ try {
       interact('Trips mail I20 (k) — nothing went to Nominatim while the draft was open or saved',
         nominatimRequests.length === lookupsBefore, JSON.stringify(nominatimRequests.slice(lookupsBefore)));
 
+      // (k2) A partly read email (#768): the model's booking type is unknown and its
+      // start is a bare time, and the dates question gets no answer. The draft is
+      // still saved: the type from its segment's kind (flagged), the start a
+      // stand-in date (the day the email arrived, set in 2097 so it stays
+      // unfiled), each flag shown with its plain label in the booking form.
+      const partlyRun = await runTripMailCheck({
+        source: fakeMailSource([{ ...message, internetMessageId: partlyMessageId, subject: 'E2E partly read booking',
+          receivedDateTime: '2097-08-01T09:00:00Z', html: '<html><body><p>Your E2E event at 10:00, E2E Partly Hall.</p></body></html>', webLink: BAD_LINK }]),
+        env: { DEPLOY_ENV: process.env.DEPLOY_ENV, TRIPS_ALLOWED_SENDERS: MAIL_SENDER },
+        send: async () => ({ status: 'skipped' }),
+        ollama: async (prompt) => (prompt.startsWith('You find the dates of travel legs') ? '{}'
+          : JSON.stringify({ bookings: [{ type: 'event', title: PARTLY_NAME, segments: [{ kind: 'activity', start_local: '10:00', start_place: { name: 'E2E Partly Hall' } }] }] })),
+      });
+      const partlyLog = (await db.query('SELECT id, outcome, booking_id FROM trip_mail_log WHERE message_id = $1', [partlyMessageId])).rows[0];
+      partlyLogId = partlyLog?.id ?? null;
+      partlyId = partlyLog?.booking_id ?? null;
+      const partly = (await api('GET', '/api/trips')).json?.drafts?.find((d) => d.id === partlyId);
+      const partlyFlags = { booking: partly?.review_flags, segment: partly?.segments?.[0]?.review_flags };
+      interact('Trips mail I20 (k2) — a partly read email is still a draft: type from its segment, a date-only stand-in start, both flagged',
+        partlyRun.imported === 1 && partlyLog?.outcome === 'imported' && partly?.type === 'activity' && partly?.title === PARTLY_EVENT
+          && partly?.segments?.length === 1 && partly.segments[0].start_date === '2097-08-01' && partly.segments[0].start_time === null
+          && (partlyFlags.booking ?? []).some((f) => f.field === 'type' && f.reason === 'type-guessed')
+          && (partlyFlags.segment ?? []).some((f) => f.field === 'start_date' && f.reason === 'date-missing'),
+        JSON.stringify({ imported: partlyRun.imported, outcome: partlyLog?.outcome, type: partly?.type, start: partly?.segments?.[0]?.start_date,
+          time: partly?.segments?.[0]?.start_time, flags: partlyFlags }));
+      await mailPage.goto(`${baseUrl}/admin/trips.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await mailPage.click(`#draft-list button[aria-label="Check ${PARTLY_EVENT}"]`);
+      await mailPage.waitForSelector(`${formSel} button[type=submit]`, { timeout: 5000 });
+      const partlyShown = await mailPage.$eval(formSel, (form) => {
+        const reason = (input) => input?.closest('.field-flag-wrap')?.querySelector('.field-flag-text')?.textContent || '';
+        return {
+          type: reason(form.querySelector('[name="type"]')),
+          date: reason(form.querySelector('.trip-segment [name="start_date"]')),
+          dateValue: form.querySelector('.trip-segment [name="start_date"]').value,
+        };
+      });
+      interact('Trips mail I20 (k2) — the form marks the type "Type guessed from the segments: check it" and the date "Date missing: set it"',
+        partlyShown.type === 'Type guessed from the segments: check it' && partlyShown.date === 'Date missing: set it' && partlyShown.dateValue === '2097-08-01',
+        JSON.stringify(partlyShown));
+      await mailPage.$$eval(`${formSel} button.btn-secondary`, (buttons) => buttons.find((b) => b.textContent === 'Cancel').click());
+      await mailPage.waitForFunction(() => !document.querySelector('#draft-list .trip-editor'), { timeout: 5000 });
+
       // (l) Forwarded emails: the log lists (j)'s email; Read again queues it (the
       // fake message isn't in the real mailbox, so the server's check leaves it
       // queued); Check now answers with a result line. Both run the server's
@@ -3960,7 +4015,10 @@ try {
         if (unfiledId) await api('DELETE', `/api/trips/bookings/${unfiledId}`);
       } catch {}
       try {
-        for (const id of [mailLogId, unfiledLogId].filter(Boolean)) {
+        if (partlyId) await api('DELETE', `/api/trips/bookings/${partlyId}`);
+      } catch {}
+      try {
+        for (const id of [mailLogId, unfiledLogId, partlyLogId].filter(Boolean)) {
           if (!db) break;
           await db.query("DELETE FROM notification_sends WHERE kind = 'trip-mail' AND item_id = $1", [id]);
           await db.query('DELETE FROM trip_mail_log WHERE id = $1', [id]);

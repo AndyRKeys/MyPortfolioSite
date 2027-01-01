@@ -212,7 +212,7 @@ export function buildBookingEditor(booking, { tripId, mode = booking ? 'edit' : 
     if (booking?.review_flags?.length) {
         bookingMarks = buildFlagMarks(booking.review_flags, looksRight, updateSummary);
         const text = input => () => input.value.trim();
-        for (const [fieldKey, box, input, name] of [['title', labels.title, title, 'Title'], ['provider', labels.provider, provider, 'Provider'],
+        for (const [fieldKey, box, input, name] of [['type', labels.type, type, 'Type'], ['title', labels.title, title, 'Title'], ['provider', labels.provider, provider, 'Provider'],
             ['reference', labels.reference, reference, 'Booking reference'], ['notes', labels.notes, notes, 'Notes']]) {
             bookingMarks.mark(fieldKey, { box, inputs: [input], name, value: text(input) });
         }
