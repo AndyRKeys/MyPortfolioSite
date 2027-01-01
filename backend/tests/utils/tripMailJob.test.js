@@ -654,3 +654,52 @@ describe('startTripMailJob', () => {
     expect(scheduled[1].opts).toMatchObject({ name: 'trips-mail', noOverlap: true });
   });
 });
+
+describe('runTripMailCheck — the Settings page\'s model settings (#772)', () => {
+  const DEV_ENV = { ...ENV, DEPLOY_ENV: 'dev', TRIPS_OLLAMA_TIMEOUT_MS: '60000', TRIPS_OLLAMA_CTX: '8192', TRIPS_OLLAMA_MODEL: 'env-model', OLLAMA_HOST: 'http://ollama.test:11434' };
+  const AUTH = [{ name: 'Authentication-Results', value: 'mx.microsoft.com 1; dmarc=pass action=none header.from=example.com' }];
+  const mail = () => ({
+    internetMessageId: '<settings-1@example.com>', receivedDateTime: '2099-03-01T09:00:00Z', from: 'owner@example.com',
+    subject: 'Your booking', text: 'Booking for a stay somewhere made up.', html: null, headers: AUTH,
+  });
+  // saves anything; the trips model settings read answers `saved`
+  function settingsDb(saved) {
+    const query = vi.fn(async (sql, params) => {
+      if (/FROM app_settings WHERE key = ANY/.test(sql) && params?.[0]?.includes('trips_ollama_timeout_ms')) {
+        return { rows: Object.entries(saved).map(([key, value]) => ({ key, value })) };
+      }
+      if (/INSERT INTO trip_bookings/.test(sql)) return { rows: [{ id: 'b1' }] };
+      if (/INSERT INTO trip_segments/.test(sql)) return { rows: [{ id: 's1' }] };
+      if (/INSERT INTO trip_mail_log/.test(sql)) return { rows: [{ id: 7 }] };
+      return { rows: [], rowCount: 0 };
+    });
+    return { query, connect: vi.fn(async () => ({ query, release: vi.fn() })) };
+  }
+  const run = (db) => runTripMailCheck({ now: NOW, env: DEV_ENV, db, source: fakeMailSource([mail()]), readSettings: async () => null, send: async () => ({}) });
+  const generateBodies = (fetchMock) => fetchMock.mock.calls.filter(([u]) => String(u).endsWith('/api/generate')).map(([, o]) => JSON.parse(o.body));
+
+  it('the saved model, window and timeout reach the model call, and the debug line says settings=saved', async () => {
+    const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ response: '{"bookings":[]}' }) }));
+    vi.stubGlobal('fetch', fetchMock);
+    const db = settingsDb({ trips_ollama_model: 'saved-model', trips_ollama_timeout_ms: '300000', trips_ollama_ctx: '16384' });
+    const r = await run(db);
+    vi.unstubAllGlobals();
+    expect(r.result).toBe('ok');
+    const bodies = generateBodies(fetchMock);
+    expect(bodies.length).toBeGreaterThan(0);
+    expect(bodies[0]).toMatchObject({ model: 'saved-model', options: { num_ctx: 16384 } });
+    expect(logged()).toContain('asking the local model — model=saved-model think=off timeout_ms=300000 ctx=16384 settings=saved');
+    // read once for the run, not once per model call
+    const reads = db.query.mock.calls.filter(([sql, p]) => /FROM app_settings WHERE key = ANY/.test(sql) && p?.[0]?.includes('trips_ollama_timeout_ms'));
+    expect(reads).toHaveLength(1);
+  });
+
+  it('nothing saved → the env values, settings=env', async () => {
+    const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ response: '{"bookings":[]}' }) }));
+    vi.stubGlobal('fetch', fetchMock);
+    await run(settingsDb({}));
+    vi.unstubAllGlobals();
+    expect(generateBodies(fetchMock)[0]).toMatchObject({ model: 'env-model', options: { num_ctx: 8192 } });
+    expect(logged()).toContain('model=env-model think=off timeout_ms=60000 ctx=8192 settings=env');
+  });
+});

@@ -94,8 +94,8 @@ import {
 
 const LOG = '[trips/mail] extract —';
 export const OLLAMA_TIMEOUT_MS = 60_000;
-const OLLAMA_TIMEOUT_MIN_MS = 10_000;
-const OLLAMA_TIMEOUT_MAX_MS = 600_000;
+export const OLLAMA_TIMEOUT_MIN_MS = 10_000;
+export const OLLAMA_TIMEOUT_MAX_MS = 600_000;
 // The model's window in tokens (TRIPS_OLLAMA_CTX, sent as num_ctx)
 export const OLLAMA_CTX = 8192;
 export const OLLAMA_CTX_MIN = 4096;
@@ -683,6 +683,9 @@ const ctxWarned = new Set();       // each bad TRIPS_OLLAMA_CTX value is warned 
  * or not a whole number, is warned about once; empty is the default, quietly).
  * ctx: TRIPS_OLLAMA_CTX, the tokens the model reads at once, 4096 to 32768,
  * else 8192 (warned about once per bad value, the same way).
+ * The Settings page's saved values (#772, utils/tripsModelSettings.js) reach
+ * this through env: the mail check and the scripts lay them over env as
+ * TRIPS_OLLAMA_* once per run (tripsModelEnv), so env stays the one input.
  */
 export function ollamaSettings(env = process.env) {
   const raw = String(env.TRIPS_OLLAMA_TIMEOUT_MS ?? '').trim();
@@ -754,11 +757,14 @@ async function refusedThinking(res) {
 // the same request once more with think: false, and remembered (per model,
 // until a restart) so later emails skip straight to think: false; any other
 // error is thrown as before, never retried.
-// Logged at debug: the model's name, think, the timeout and the window only.
+// Logged at debug: the model's name, think, the timeout, the window and
+// where the settings came from (settings=saved|env) only.
 export async function askOllama(prompt, { env = process.env } = {}) {
   const { host, model, think: wanted, timeoutMs, ctx } = ollamaSettings(env);
   const think = wanted && !cannotThink.has(model);
-  logger.debug(`${LOG} asking the local model — model=${model} think=${think ? 'on' : 'off'} timeout_ms=${timeoutMs} ctx=${ctx}`);
+  // settings=saved: the Settings page's values (#772, utils/tripsModelSettings.js), laid over env by the caller
+  const from = env.TRIPS_OLLAMA_SETTINGS === 'saved' ? 'saved' : 'env';
+  logger.debug(`${LOG} asking the local model — model=${model} think=${think ? 'on' : 'off'} timeout_ms=${timeoutMs} ctx=${ctx} settings=${from}`);
   // think off by default: a thinking model (granite4.2) can reason for
   // minutes; TRIPS_OLLAMA_THINK=on trades that time for accuracy
   const body = { model, prompt, format: 'json', stream: false, think, options: { temperature: 0, num_ctx: ctx } };

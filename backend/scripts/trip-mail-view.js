@@ -62,6 +62,7 @@ import {
   extractBookings, askOllama, emailTextFor, scrubMarkers, ollamaSettings, emailBudget,
 } from '../utils/tripMailExtract.js';
 // Dev only (DEPLOY_ENV=dev, never a prod database or NODE_ENV=production)
+import { readTripsModelSettings, tripsModelEnv } from '../utils/tripsModelSettings.js';
 import { isDev, refusedLine, safeCode, errorSummary } from './devOnly.js';
 
 export const CUT_LINE = '--- model reads up to here ---';
@@ -175,6 +176,7 @@ export async function runView(opts) {
 async function view({
   argv, env = process.env, db, fetchMessage = graphFetchMessage, extract = extractBookings, ask = askOllama,
   fetchPdfs = fetchPdfAttachments, readPdfsImpl = readPdfs, print = console.log, printError,
+  readModelEnv = async (d, e) => tripsModelEnv(e, await readTripsModelSettings(d, e)),
 }) {
   if (!isDev(env)) {
     printError(refusedLine('trip-mail-view', env));
@@ -187,6 +189,9 @@ async function view({
   }
   // The only way anything reaches the screen: redacted
   const out = (s = '') => print(redactText(s));
+  // the model settings as the mail check reads them: the Settings page's, else TRIPS_OLLAMA_* (#772);
+  // a database error ends the run like any other (exit 1, its name and code only)
+  env = await readModelEnv(db, env);
 
   const { rows } = await db.query('SELECT message_id, outcome FROM trip_mail_log WHERE id = $1', [args.id]);
   if (!rows.length) {
@@ -267,7 +272,7 @@ async function view({
 
   const { model, think, timeoutMs, ctx } = ollamaSettings(env);
   out('');
-  out(`== Extract (model=${model} think=${think ? 'on' : 'off'} timeout_ms=${timeoutMs} ctx=${ctx})`);
+  out(`== Extract (model=${model} think=${think ? 'on' : 'off'} timeout_ms=${timeoutMs} ctx=${ctx} settings=${env.TRIPS_OLLAMA_SETTINGS === 'saved' ? 'saved' : 'env'})`);
   // the model may be asked several times: the single question, time-only
   // legs' dates (#768), then the focused passes (#776); each call is kept in
   // order with the question it answers, a model error in its place (the

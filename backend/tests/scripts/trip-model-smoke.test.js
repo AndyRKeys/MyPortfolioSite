@@ -5,7 +5,7 @@
  * how it judges an answer, what it prints and its exit code.
  */
 import { describe, it, expect } from 'vitest';
-import { CASES, missingFields, runSmoke, smokeTimeoutMs } from '../../scripts/tests/trip-model-smoke.js';
+import { CASES, missingFields, runSmoke, smokeTimeoutMs, smokeMain } from '../../scripts/tests/trip-model-smoke.js';
 import { readPdfs } from '../../utils/tripMailPdf.js';
 import { focusPdf } from '../../utils/tripMailPdfFocus.js';
 import { dayChunks } from '../../utils/tripMailTour.js';
@@ -297,5 +297,44 @@ describe('trip-model-smoke: a model that can\'t think (round 6 fallback)', () =>
     const lines = [];
     await runSmoke({ extract: async () => GOOD.flight, readPdfs: READ_OK, probe: async () => ({ ok: true }), log: (l) => lines.push(l), timeoutMs: 1000, model: 'm', think: true, cannotThink: () => false });
     expect(lines.join('\n')).not.toMatch(/can't think/);
+  });
+});
+
+describe('trip-model-smoke: the Settings page\'s model settings (#772)', () => {
+  const SAVED = { trips_ollama_model: 'saved-model:7b', trips_ollama_think: 'on', trips_ollama_timeout_ms: '300000', trips_ollama_ctx: '16384' };
+  const dbWith = (saved) => ({ query: async () => ({ rows: Object.entries(saved).map(([key, value]) => ({ key, value })) }) });
+  const ENV = { TRIPS_OLLAMA_MODEL: 'env-model', TRIPS_OLLAMA_TIMEOUT_MS: '60000', OLLAMA_HOST: 'http://ollama.test:1' };
+
+  it('--timeout-ms prints the model timeout in force and where it came from, and runs nothing', async () => {
+    const lines = [];
+    const extract = async () => { throw new Error('not run'); };
+    expect(await smokeMain({ argv: ['--timeout-ms'], env: ENV, db: dbWith(SAVED), log: (l) => lines.push(l), extract })).toBe(0);
+    expect(lines).toEqual(['timeout_ms=300000 settings=saved']);
+    const e = [];
+    expect(await smokeMain({ argv: ['--timeout-ms'], env: ENV, db: dbWith({}), log: (l) => e.push(l), extract })).toBe(0);
+    expect(e).toEqual(['timeout_ms=60000 settings=env']);
+  });
+
+  it('a run reads with the saved settings: the model, think and timeout on the first line, the env reaching the reader and the probe', async () => {
+    const lines = [];
+    const envs = [];
+    let probed;
+    const code = await smokeMain({
+      argv: [], env: ENV, db: dbWith(SAVED), log: (l) => lines.push(l), readPdfs: READ_OK,
+      extract: async (email, { env }) => { envs.push(env); return GOOD[CASES.find((c) => c.email.subject === email.subject).name]; },
+      probe: async (env) => { probed = env; return { ok: true }; },
+    });
+    expect(code).toBe(0);
+    expect(lines[0]).toBe('[trip-model-smoke] model=saved-model:7b think=on timeout_ms=300000 settings=saved');
+    expect(envs).toHaveLength(5);
+    for (const env of envs) expect(env).toMatchObject({ TRIPS_OLLAMA_MODEL: 'saved-model:7b', TRIPS_OLLAMA_CTX: '16384', TRIPS_OLLAMA_TIMEOUT_MS: '300000' });
+    expect(probed).toMatchObject({ TRIPS_OLLAMA_MODEL: 'saved-model:7b', OLLAMA_HOST: 'http://ollama.test:1' });
+  });
+
+  it('a database that can\'t be read: the .env values (settings=env), still runs', async () => {
+    const lines = [];
+    const db = { query: async () => { throw Object.assign(new Error('down'), { code: 'ECONNREFUSED' }); } };
+    expect(await smokeMain({ argv: ['--timeout-ms'], env: ENV, db, log: (l) => lines.push(l) })).toBe(0);
+    expect(lines).toEqual(['timeout_ms=60000 settings=env']);
   });
 });

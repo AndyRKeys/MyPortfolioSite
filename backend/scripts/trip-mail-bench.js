@@ -9,7 +9,8 @@
 // confirmed booking from an email in trip_mail_log, with its segments;
 // drafts and hand-entered bookings never. Each email is read through Graph
 // once (fetchMessage, then fetchPdfAttachments and readPdfs unless --no-pdf:
-// in memory only), then, for each --ctx value (default: TRIPS_OLLAMA_CTX), run
+// in memory only), then, for each --ctx value (default: the window in force, the
+// Settings page's else TRIPS_OLLAMA_CTX, #772), run
 // through the real extractBookings with TRIPS_OLLAMA_CTX set to it (the local
 // model, never Anthropic) and scored (utils/tripMailBench.js). The model is
 // given each PDF's travel blocks (utils/tripMailPdfFocus.js) as in the mail
@@ -39,6 +40,7 @@ import {
   extractBookings, askOllama, ollamaSettings, OLLAMA_CTX_MIN, OLLAMA_CTX_MAX,
 } from '../utils/tripMailExtract.js';
 import { bookingsWithSegments } from '../utils/trips.js';
+import { readTripsModelEnv } from '../utils/tripsModelSettings.js';
 import {
   KEY_SQL, groupKey, scoreEmail, emptyTotal, addScores, formatEmailLine, formatTotals,
 } from '../utils/tripMailBench.js';
@@ -123,7 +125,7 @@ export async function runBench(opts) {
 async function bench({
   argv, env = process.env, db, fetchMessage = graphFetchMessage, fetchPdfs = fetchPdfAttachments,
   readPdfsImpl = readPdfs, extract = extractBookings, ask = askOllama, fetchImpl = globalThis.fetch,
-  now = () => performance.now(), print = console.log, printError,
+  now = () => performance.now(), print = console.log, printError, readModelEnv = readTripsModelEnv,
 }) {
   if (!isDev(env)) {
     printError(refusedLine(SCRIPT, env));
@@ -134,6 +136,8 @@ async function bench({
     printError(args.error);
     return 1;
   }
+  // the model settings as the mail check reads them: the Settings page's, else TRIPS_OLLAMA_* (#772)
+  env = await readModelEnv(db, env);
   const key = await loadKey(db, { logId: args.logId });
   if (!key.length) {
     printError(`[${SCRIPT}] no accepted email bookings to score`);

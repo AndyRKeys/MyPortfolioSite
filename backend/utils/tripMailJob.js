@@ -20,7 +20,8 @@
  *     the 30 s timeout) or a PDF that can't be read is counted on the pdf
  *     line and the email is read without it: it never stops the email being
  *     read and filed;
- *   - then extractBookings reads it, with the PDFs' text (at most 20 bookings, #768) and every
+ *   - then extractBookings reads it, with the PDFs' text (at most 20 bookings, #768), with the
+ *     model settings read once for the run (the Settings page's, else TRIPS_OLLAMA_*, #772), and every
  *     booking is filed in the email's one transaction (fileMessage). A
  *     message already imported (a draft held with its source_message_id, its
  *     log row deleted by hand) → `duplicate`, nothing filed. Else each booking
@@ -103,6 +104,7 @@ import { readPdfs } from './tripMailPdf.js';
 import { insertBooking, matchTrip, TripRequestError } from './trips.js';
 import { sendToAllDevices } from './push.js';
 import { readPushSettings } from './pushSettings.js';
+import { readTripsModelEnv } from './tripsModelSettings.js';
 import { NOTIFY_KINDS, claimSend, finishSends, stateFor } from './notificationSends.js';
 import { trySend } from './reminderCommon.js';
 import { TRIPS_MAIL_CRON, TRIPS_MAIL_LOOKBACK_DAYS, REMINDER_TTL_S } from './constants.js';
@@ -401,7 +403,7 @@ async function readAttachments(msg, { source, graph, readPdfsImpl }) {
 
 // rereadLogId: the `requeued` log row when this is a Read again, else null
 async function checkMessage(raw, counts, deps, rereadLogId = null) {
-  const { db, env, ollama } = deps;
+  const { db, env, modelEnv, ollama } = deps;
   if (rereadLogId) logger.info(`${LOG} reread — log=${rereadLogId}`);
   // Only Outlook's own link to the email is kept (utils/tripMailLink.js); never the URL in a log line
   const { link, dropped } = outlookWebLink(raw.webLink);
@@ -421,7 +423,7 @@ async function checkMessage(raw, counts, deps, rereadLogId = null) {
   const pdfs = await readAttachments(msg, deps);
   let read = await extractBookings(
     { subject: msg.subject, html: msg.html, text: msg.text, receivedAt: msg.receivedDateTime, pdfs },
-    { env, ...(ollama && { ollama }) },
+    { env: modelEnv ?? env, ...(ollama && { ollama }) },
   );
   if (!read.bookings?.length) {
     // extractBookings always gives one; never file an email as a duplicate of nothing
@@ -517,6 +519,7 @@ function markNotConfigured(reason) {
 export async function runTripMailCheck({
   now = new Date(), db = pool, env = process.env, source = graphMailSource, send = sendToAllDevices,
   readSettings = readPushSettings, ollama, graph = {}, clearNotConfigured = false, readPdfsImpl = readPdfs,
+  readModelEnv = readTripsModelEnv,
 } = {}) {
   const counts = { checked: 0, imported: 0, rejected: 0, unreadable: 0, duplicate: 0 };
   const real = source === graphMailSource;
@@ -586,7 +589,10 @@ export async function runTripMailCheck({
       logger.warn({ err: err?.message }, `${LOG} could not read the push settings — no trip-mail push this run`);
       return null;
     });
-    const deps = { db, env, send, settings, now, ollama, source, graph, readPdfsImpl, rejectedIds: [] };
+    // The model settings (#772): the Settings page's values over the TRIPS_OLLAMA_* defaults,
+    // read once for the run (Check now and Read again run this too); never throws
+    const modelEnv = await readModelEnv(db, env);
+    const deps = { db, env, modelEnv, send, settings, now, ollama, source, graph, readPdfsImpl, rejectedIds: [] };
     for (const msg of fresh) {
       try {
         await checkMessage(msg, counts, deps, rereadOf(msg));

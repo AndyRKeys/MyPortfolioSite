@@ -33,11 +33,13 @@ const PREDICTED = {
   'Fwd: Brackwater ferry': { type: 'transport', title: 'Ferry', reference: 'FRY889', segments: [{ kind: 'transport', start_date: '2027-09-03', start_tz: 'Europe/London', start_place: { city: 'Brackwater Bay' } }] },
 };
 
-function harness({ env = { DEPLOY_ENV: 'dev' }, keyRows = KEY_ROWS, extract, ps, pdfError } = {}) {
+function harness({ env = { DEPLOY_ENV: 'dev' }, keyRows = KEY_ROWS, extract, ps, pdfError, savedSettings = {} } = {}) {
   const lines = [];
   const errors = [];
   const db = {
     query: vi.fn(async (sql, params) => {
+      // the Settings page's trips model settings (#772)
+      if (/FROM app_settings/.test(sql)) return { rows: Object.entries(savedSettings).map(([key, value]) => ({ key, value })) };
       if (/FROM trip_segments/.test(sql)) return { rows: params[0].flatMap((id) => SEGMENTS[id] ?? []) };
       const logId = params?.[0];
       return { rows: logId ? keyRows.filter((r) => r.log_id === logId) : keyRows };
@@ -185,6 +187,18 @@ describe('a run', () => {
     expect(h.fetchPdfs).not.toHaveBeenCalled();
     expect(h.readPdfsImpl).not.toHaveBeenCalled();
     for (const call of h.extract.mock.calls) expect(call[0].pdfs).toEqual([]);
+  });
+
+  it('reads with the Settings page\'s saved model settings (#772); --ctx still wins for the window', async () => {
+    const h = harness({ savedSettings: { trips_ollama_model: 'saved-model:7b', trips_ollama_ctx: '16384', trips_ollama_timeout_ms: '300000' } });
+    expect(await h.run()).toBe(0);
+    for (const [, opts] of h.extract.mock.calls) {
+      expect(opts.env).toMatchObject({ TRIPS_OLLAMA_MODEL: 'saved-model:7b', TRIPS_OLLAMA_CTX: '16384', TRIPS_OLLAMA_TIMEOUT_MS: '300000', TRIPS_OLLAMA_SETTINGS: 'saved' });
+    }
+    expect(h.lines.at(-1)).toMatch(/^ctx=16384 /);
+    const c = harness({ savedSettings: { trips_ollama_ctx: '16384' } });
+    expect(await c.run(['--ctx', '4096'])).toBe(0);
+    expect(c.extract.mock.calls.map((x) => x[1].env.TRIPS_OLLAMA_CTX)).toEqual(['4096', '4096']);
   });
 
   it('runs each email once per --ctx value, with that window in the env and the model', async () => {

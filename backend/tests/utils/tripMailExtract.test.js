@@ -1268,7 +1268,16 @@ describe('callOllama', () => {
     process.env.TRIPS_OLLAMA_MODEL = 'granite-sample';
     await callOllama('P');
     expect(logger.debug.mock.calls.flat().join('\n'))
-      .toContain('[trips/mail] extract — asking the local model — model=granite-sample think=off timeout_ms=60000');
+      .toContain('[trips/mail] extract — asking the local model — model=granite-sample think=off timeout_ms=60000 ctx=8192 settings=env');
+  });
+  it('with the Settings page\'s values laid over env (#772) the call uses them and the line says settings=saved', async () => {
+    const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ response: '{}' }) }));
+    vi.stubGlobal('fetch', fetchMock);
+    const env = { TRIPS_OLLAMA_MODEL: 'saved-model', TRIPS_OLLAMA_THINK: 'off', TRIPS_OLLAMA_TIMEOUT_MS: '300000', TRIPS_OLLAMA_CTX: '16384', TRIPS_OLLAMA_SETTINGS: 'saved' };
+    await askOllama('P', { env });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ model: 'saved-model', options: { num_ctx: 16384 } });
+    expect(logger.debug.mock.calls.flat().join('\n'))
+      .toContain('asking the local model — model=saved-model think=off timeout_ms=300000 ctx=16384 settings=saved');
   });
 });
 

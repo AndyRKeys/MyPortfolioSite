@@ -168,8 +168,15 @@ echo "── check_trip_model_smoke: dev only, warning only (#731)"
 # docker is a fake on PATH (the step runs it under timeout, so a function won't
 # do): it records its arguments and prints SMOKE_OUT, exiting SMOKE_RC.
 mkdir -p "$WORK/bin"
+# The --timeout-ms call (the model timeout in force, #772) is answered from
+# SMOKE_TIMEOUT_OUT / SMOKE_TIMEOUT_RC and recorded apart, in SMOKE_TIMEOUT_ARGS.
 cat > "$WORK/bin/docker" <<'FAKE'
 #!/usr/bin/env bash
+if [[ "$*" == *--timeout-ms ]]; then
+  printf '%s\n' "$*" > "$SMOKE_TIMEOUT_ARGS"
+  printf '%b\n' "${SMOKE_TIMEOUT_OUT:-}"
+  exit "${SMOKE_TIMEOUT_RC:-0}"
+fi
 printf '%s\n' "$*" > "$SMOKE_ARGS"
 printf '%b\n' "$SMOKE_OUT"
 exit "${SMOKE_RC:-0}"
@@ -178,11 +185,11 @@ chmod +x "$WORK/bin/docker"
 eval "$(grep -E '^_kv_str\(\)' "$ROOT/scripts/deploy/deploy-lib.sh")"
 _log_cmd() { cat >> "$LOG_FILE"; }
 export -f _kv_str _log_cmd
-export SMOKE_ARGS="$WORK/smoke-args" COMPOSE_FILE=docker-compose.yml
-smoke() { : > "$LOG_FILE"; rm -f "$SMOKE_ARGS"; OUT=$(PATH="$WORK/bin:$PATH" bash -c 'set -euo pipefail; source "$1"; check_trip_model_smoke backend; echo "RC=$?"' _ "$ROOT/scripts/deploy/deploy-lib-tests.sh" 2>&1); }
+export SMOKE_ARGS="$WORK/smoke-args" SMOKE_TIMEOUT_ARGS="$WORK/smoke-timeout-args" COMPOSE_FILE=docker-compose.yml
+smoke() { : > "$LOG_FILE"; rm -f "$SMOKE_ARGS" "$SMOKE_TIMEOUT_ARGS"; OUT=$(PATH="$WORK/bin:$PATH" bash -c 'set -euo pipefail; source "$1"; check_trip_model_smoke backend; echo "RC=$?"' _ "$ROOT/scripts/deploy/deploy-lib-tests.sh" 2>&1); }
 
 SMOKE_OUT='[trip-model-smoke] model=m\n[trip-model-smoke] flight ok ms=9\n[trip-model-smoke] hotel ok ms=7\n[trip-model-smoke] status=ok passed=2 total=2' SMOKE_RC=0 DEPLOY_ENV=prod smoke
-assert "prod: not run, no line" '[ ! -e "$SMOKE_ARGS" ] && [[ "$OUT" != *trip-model-smoke* ]] && [[ "$OUT" == *"RC=0"* ]]'
+assert "prod: not run, no line" '[ ! -e "$SMOKE_ARGS" ] && [ ! -e "$SMOKE_TIMEOUT_ARGS" ] && [[ "$OUT" != *trip-model-smoke* ]] && [[ "$OUT" == *"RC=0"* ]]'
 
 SMOKE_OUT='[trip-model-smoke] model=m\n[trip-model-smoke] flight ok ms=9\n[trip-model-smoke] hotel ok ms=7\n[trip-model-smoke] status=ok passed=2 total=2' SMOKE_RC=0 DEPLOY_ENV=dev smoke
 assert "dev: runs the script in the backend container" '[ "$(cat "$SMOKE_ARGS")" = "compose -f docker-compose.yml exec -T backend node scripts/tests/trip-model-smoke.js" ]'
@@ -239,8 +246,23 @@ assert "its timeout warning names the scaled limit, still warning only" '[[ "$OU
 SMOKE_OUT='' SMOKE_RC=124 DEPLOY_ENV=dev smoke
 assert "by default the limit is 1635 s" '[ "$(cat "$SMOKE_LIMIT")" = 1635 ] && [[ "$OUT" == *"timed out after 1635 s"* ]]'
 
+# The limit follows the model timeout in force (#772): the Settings page's saved
+# one when there is one, asked of the backend first (the script's --timeout-ms);
+# .env's TRIPS_OLLAMA_TIMEOUT_MS when the backend can't say
+SMOKE_TIMEOUT_OUT='timeout_ms=300000 settings=saved' SMOKE_OUT='' SMOKE_RC=124 DEPLOY_ENV=dev smoke
+assert "it asks the backend for the timeout in force" '[ "$(cat "$SMOKE_TIMEOUT_ARGS")" = "compose -f docker-compose.yml exec -T backend node scripts/tests/trip-model-smoke.js --timeout-ms" ]'
+assert "a saved 300 s timeout (nothing in .env) gives the 7155 s limit, said in the log" '[ "$(cat "$SMOKE_LIMIT")" = 7155 ] && [[ "$OUT" == *"timed out after 7155 s"* ]] && [[ "$OUT" == *"INFO Trips model timeout in force: 300000 ms (settings=saved)"* ]]'
+SMOKE_TIMEOUT_OUT='timeout_ms=600000 settings=saved' SMOKE_OUT='' SMOKE_RC=124 DEPLOY_ENV=dev TRIPS_OLLAMA_TIMEOUT_MS=60000 smoke
+assert "the saved timeout wins over .env (600 s → 14055 s)" '[ "$(cat "$SMOKE_LIMIT")" = 14055 ]'
+SMOKE_TIMEOUT_OUT='timeout_ms=60000 settings=env' SMOKE_OUT='' SMOKE_RC=124 DEPLOY_ENV=dev TRIPS_OLLAMA_TIMEOUT_MS=300000 smoke
+assert "the backend's answer wins even when it is the .env value it read itself (60 s → 1635 s)" '[ "$(cat "$SMOKE_LIMIT")" = 1635 ] && [[ "$OUT" == *"(settings=env)"* ]]'
+SMOKE_TIMEOUT_OUT='{"level":40,"msg":"x"}\ntimeout_ms=soon' SMOKE_OUT='' SMOKE_RC=124 DEPLOY_ENV=dev TRIPS_OLLAMA_TIMEOUT_MS=300000 smoke
+assert "no usable answer: .env's timeout (300 s → 7155 s), said so" '[ "$(cat "$SMOKE_LIMIT")" = 7155 ] && [[ "$OUT" == *"INFO Trips model timeout: the backend did not say"* ]] && [[ "$OUT" == *"RC=0"* ]]'
+SMOKE_TIMEOUT_OUT='timeout_ms=300000 settings=saved' SMOKE_TIMEOUT_RC=1 SMOKE_OUT='' SMOKE_RC=124 DEPLOY_ENV=dev smoke
+assert "the ask failing (exit 1): .env's timeout (unset → 1635 s), still warning only" '[ "$(cat "$SMOKE_LIMIT")" = 1635 ] && [[ "$OUT" == *"RC=0"* ]]'
+
 SMOKE_OUT='x' SMOKE_RC=0 DEPLOY_ENV=dev SKIP_VITEST=1 smoke
-assert "--skip-vitest leaves it out, said so" '[ ! -e "$SMOKE_ARGS" ] && [[ "$OUT" == *"STATUS trip-model-smoke engine=ollama status=skipped reason=skip-flag"* ]]'
+assert "--skip-vitest leaves it out, said so" '[ ! -e "$SMOKE_ARGS" ] && [ ! -e "$SMOKE_TIMEOUT_ARGS" ] && [[ "$OUT" == *"STATUS trip-model-smoke engine=ollama status=skipped reason=skip-flag"* ]]'
 
 echo
 test_summary

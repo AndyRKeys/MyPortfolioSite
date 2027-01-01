@@ -37,11 +37,14 @@ const FLAGS = { booking: [], segments: [[{ field: 'start_tz', reason: 'zone-fall
 
 function harness({
   env = { DEPLOY_ENV: 'dev' }, row = { message_id: MESSAGE_ID, outcome: 'imported' }, message = MESSAGE, ask, extract,
-  attachments = { pdfs: [], skipped: {} }, read = { results: [], failed: {}, pages: 0, chars: 0 },
+  attachments = { pdfs: [], skipped: {} }, read = { results: [], failed: {}, pages: 0, chars: 0 }, savedSettings = {},
 } = {}) {
   const lines = [];
   const errors = [];
-  const db = { query: vi.fn(async () => ({ rows: row ? [row] : [] })) };
+  // the Settings page's trips model settings (#772), else the log row
+  const db = { query: vi.fn(async (sql) => (/FROM app_settings/.test(sql)
+    ? { rows: Object.entries(savedSettings).map(([key, value]) => ({ key, value })) }
+    : { rows: row ? [row] : [] })) };
   const fetchMessage = vi.fn(async () => message);
   const askFn = ask ?? vi.fn(async () => ({ response: REPLY, thinking: 'Sample reasoning: the guest sam@example.org flies EY 12' }));
   const extractFn = extract ?? vi.fn(async (email, { ollama }) => {
@@ -468,7 +471,15 @@ describe('--pdf', () => {
     expect(await h.run([LOG_ID, '--pdf', '--extract'])).toBe(0);
     const [email] = h.extract.mock.calls[0];
     expect(email.pdfs).toEqual([ITINERARY]);
-    expect(h.out()).toMatch(/== Extract \(model=\S+ think=off timeout_ms=\d+ ctx=8192\)/);
+    expect(h.out()).toMatch(/== Extract \(model=\S+ think=off timeout_ms=\d+ ctx=8192 settings=env\)/);
+  });
+
+  it('reads with the Settings page\'s saved model settings (#772), named in the header', async () => {
+    const h = harness({ savedSettings: { trips_ollama_model: 'saved-model:7b', trips_ollama_think: 'on', trips_ollama_timeout_ms: '300000', trips_ollama_ctx: '16384' } });
+    expect(await h.run([LOG_ID, '--extract'])).toBe(0);
+    expect(h.out()).toContain('== Extract (model=saved-model:7b think=on timeout_ms=300000 ctx=16384 settings=saved)');
+    expect(h.extract.mock.calls[0][1].env).toMatchObject({ TRIPS_OLLAMA_MODEL: 'saved-model:7b', TRIPS_OLLAMA_CTX: '16384' });
+    expect(h.ask.mock.calls[0][1].env).toMatchObject({ TRIPS_OLLAMA_TIMEOUT_MS: '300000', TRIPS_OLLAMA_SETTINGS: 'saved' });
   });
 });
 

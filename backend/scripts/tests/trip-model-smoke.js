@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Trips model smoke check (#731): does the local model still read a booking
-// email? Runs the real extractBookings (real Ollama, TRIPS_OLLAMA_MODEL else
-// OLLAMA_MODEL, with its focused passes, #776) on five made-up emails, inside
+// email? Runs the real extractBookings (real Ollama with the model settings in
+// force: the Settings page's, else TRIPS_OLLAMA_MODEL else OLLAMA_MODEL, #772;
+// with its focused passes, #776) on five made-up emails, inside
 // the backend container, and judges the first booking. The third is an
 // e-ticket whose flight is only in its PDF, and the fourth a 4-day tour
 // whose days are only in its PDF, in an OCR-style plain DAY N layout; each
@@ -14,7 +15,7 @@
 // in scripts/deploy/deploy-lib-tests.sh). One line per email, field names only,
 // never a value from the email or the answer:
 //
-//   [trip-model-smoke] model=granite4.2:3b think=off timeout_ms=60000
+//   [trip-model-smoke] model=granite4.2:3b think=off timeout_ms=60000 settings=env   (saved: the Settings page's)
 //   [trip-model-smoke] flight ok ms=4210
 //   [trip-model-smoke] hotel miss ms=3900 missing=end
 //   [trip-model-smoke] e-ticket-pdf ok ms=6120          (missing=pdf: the PDF didn't read)
@@ -25,13 +26,18 @@
 //
 // Exit 0: all read right. 1: a miss (a wrong field, a plain draft or the tour
 // fallback, a PDF that didn't read, an error or over the email's time limit:
-// its worst-case model calls (the case's calls) × the model timeout,
-// TRIPS_OLLAMA_TIMEOUT_MS, plus 45 s (30 s slack and the 15 s PDF read,
+// its worst-case model calls (the case's calls) × the model timeout in force
+// (the Settings page's, else TRIPS_OLLAMA_TIMEOUT_MS), plus 45 s (30 s slack and the 15 s PDF read,
 // #760)). 2: Ollama unreachable, or the model isn't pulled there. The deploy
 // wrapper allows the sum of all five (23 calls × the timeout + 5 × 45 s) plus
-// 30 s, at least 300 s (_trip_smoke_budget_s).
+// 30 s, at least 300 s (_trip_smoke_budget_s), with the timeout this script
+// prints first when run with --timeout-ms:
+//
+//   docker compose exec backend node scripts/tests/trip-model-smoke.js --timeout-ms
+//   timeout_ms=300000 settings=saved
 import { pathToFileURL } from 'node:url';
 import { extractBookings, ollamaSettings, modelCannotThink } from '../../utils/tripMailExtract.js';
+import { readTripsModelEnv } from '../../utils/tripsModelSettings.js';
 import { readPdfs as readPdfsReal } from '../../utils/tripMailPdf.js';
 // tests/ is in the image (backend/.dockerignore keeps it): this script needs it
 import { makePdf } from '../../tests/helpers/makePdf.js';
@@ -237,8 +243,9 @@ async function caseEmail(c, readPdfs) {
 // Exit code: 0 all read right, 1 a miss, 2 Ollama not there. extract, probe
 // and readPdfs are injected so the unit test needs no model.
 // timeoutMs: the model timeout; each email gets calls × it + slackMs.
-export async function runSmoke({ extract, probe, readPdfs = readPdfsReal, log = console.log, timeoutMs = ollamaSettings().timeoutMs, slackMs = SLACK_MS, model, think = false, cannotThink = () => false }) {
-  log(`${PREFIX} model=${model} think=${think ? 'on' : 'off'} timeout_ms=${timeoutMs}`);
+// settings: where the model settings came from (saved|env, #772), on the first line when given.
+export async function runSmoke({ extract, probe, readPdfs = readPdfsReal, log = console.log, timeoutMs = ollamaSettings().timeoutMs, slackMs = SLACK_MS, model, think = false, cannotThink = () => false, settings }) {
+  log(`${PREFIX} model=${model} think=${think ? 'on' : 'off'} timeout_ms=${timeoutMs}${settings ? ` settings=${settings}` : ''}`);
   const reach = await probe();
   if (!reach.ok) {
     log(`${PREFIX} status=unavailable reason=${reach.reason}`);
@@ -270,15 +277,13 @@ export async function runSmoke({ extract, probe, readPdfs = readPdfsReal, log = 
 
 // ── Ollama as the mail check uses it
 
-const ollamaHost = () => ollamaSettings().host;
-const ollamaModel = () => ollamaSettings().model;
-
 // Ollama answers and has the model pulled ('llama3.1' means 'llama3.1:latest')
-async function probeOllama() {
-  const want = ollamaModel().includes(':') ? ollamaModel() : `${ollamaModel()}:latest`;
+async function probeOllama(env = process.env) {
+  const { host, model } = ollamaSettings(env);
+  const want = model.includes(':') ? model : `${model}:latest`;
   let tags;
   try {
-    const res = await fetch(`${ollamaHost()}/api/tags`, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+    const res = await fetch(`${host}/api/tags`, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
     if (!res.ok) return { ok: false, reason: 'unreachable' };
     tags = await res.json();
   } catch {
@@ -288,7 +293,41 @@ async function probeOllama() {
   return names.includes(want) ? { ok: true } : { ok: false, reason: 'model-missing' };
 }
 
+/**
+ * The script: the model settings as the mail check reads them (the Settings
+ * page's, else TRIPS_OLLAMA_*, #772; the .env values if the database can't
+ * be read), then the five emails. --timeout-ms prints only
+ * `timeout_ms=N settings=saved|env` and exits 0: the deploy wrapper's limit
+ * (_trip_smoke_budget_s) follows the timeout in force.
+ */
+export async function smokeMain({
+  argv = [], env = process.env, db, readModelEnv = readTripsModelEnv, log = console.log,
+  extract = extractBookings, probe = probeOllama, readPdfs = readPdfsReal,
+}) {
+  const modelEnv = await readModelEnv(db, env);
+  const { model, think, timeoutMs } = ollamaSettings(modelEnv);
+  const settings = modelEnv.TRIPS_OLLAMA_SETTINGS === 'saved' ? 'saved' : 'env';
+  if (argv.includes('--timeout-ms')) {
+    log(`timeout_ms=${timeoutMs} settings=${settings}`);
+    return 0;
+  }
+  return runSmoke({
+    extract: (email) => extract(email, { env: modelEnv }), probe: () => probe(modelEnv), readPdfs, log,
+    timeoutMs, model, think, settings, cannotThink: modelCannotThink,
+  });
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const code = await runSmoke({ extract: (email) => extractBookings(email), probe: probeOllama, model: ollamaModel(), think: ollamaSettings().think, cannotThink: modelCannotThink });
+  // The pool only when run (the unit test injects a db)
+  let code = 1;
+  let pool;
+  try {
+    ({ pool } = await import('../../db/pool.js'));
+    code = await smokeMain({ argv: process.argv.slice(2), db: pool });
+  } catch (err) {
+    console.log(`${PREFIX} crashed — err=${err?.name ?? 'Error'} code=${err?.code ?? 'none'}`);
+  } finally {
+    await pool?.end().catch(() => {});
+  }
   process.exit(code);
 }
