@@ -3,7 +3,7 @@
 // bookings the owner accepted and scores the reader against them as they are
 // now. Dev only, print only, counts only, inside the dev backend container:
 //
-//   docker compose exec backend node scripts/trip-mail-bench.js [--ctx 4096,8192,16384] [--no-pdf] [--no-focus] [--log <id>] [--reader single|multipass]
+//   docker compose exec backend node scripts/trip-mail-bench.js [--ctx 4096,8192,16384] [--no-pdf] [--no-focus] [--log <id>] [--reader single|multipass] [--detail N]
 //
 // The answer key (loadKey: KEY_SQL in utils/tripMailBench.js) is every
 // confirmed booking from an email in trip_mail_log, with its segments;
@@ -18,7 +18,13 @@
 // (the default) reads as the mail check does, with the focused passes
 // (#776, utils/tripMailPasses.js; a day question's own window reaches the
 // model for that call); --reader single is PR 1's reader (passes: false),
-// to compare. Nothing is saved: the filing code is never called.
+// to compare. --detail N (the email's number in the run) adds, after that
+// email's line, its detail lines (detailLines in utils/tripMailBench.js): the
+// marker's count tokens (passes run, fields filled, flight blocks, dates
+// counted), then per booking and segment pair their positions, the scored
+// field NAMES right/wrong/missing/extra and the segment's review flags as
+// field:reason. Names, positions and counts only, never a value. Nothing is
+// saved: the filing code is never called.
 //
 // It prints counts only, the same whatever is in the mailbox: one line per
 // email, numbered in run order (`#3 method=model pdfs=1 bookings 1/1 segments
@@ -42,19 +48,19 @@ import {
 import { bookingsWithSegments } from '../utils/trips.js';
 import { readTripsModelEnv } from '../utils/tripsModelSettings.js';
 import {
-  KEY_SQL, groupKey, scoreEmail, emptyTotal, addScores, formatEmailLine, formatTotals,
+  KEY_SQL, groupKey, scoreEmail, emptyTotal, addScores, formatEmailLine, formatTotals, detailLines,
 } from '../utils/tripMailBench.js';
 // Dev only (DEPLOY_ENV=dev, never a prod database or NODE_ENV=production)
 import { isDev, refusedLine, errorSummary } from './devOnly.js';
 
 const SCRIPT = 'trip-mail-bench';
-const USAGE = `usage: node scripts/${SCRIPT}.js [--ctx N[,N…]] [--no-pdf] [--no-focus] [--log <trip_mail_log id>] [--reader single|multipass]`;
+const USAGE = `usage: node scripts/${SCRIPT}.js [--ctx N[,N…]] [--no-pdf] [--no-focus] [--log <trip_mail_log id>] [--reader single|multipass] [--detail N]`;
 const READERS = ['single', 'multipass'];
 const PS_TIMEOUT_MS = 5000;
 
-/** { ctx: number[] | null, pdf, focus, logId, reader } from the arguments, or { error }. */
+/** { ctx: number[] | null, pdf, focus, logId, reader, detail (an email number or null) } from the arguments, or { error }. */
 export function parseArgs(argv = []) {
-  const out = { ctx: null, pdf: true, focus: true, logId: null, reader: 'multipass' };
+  const out = { ctx: null, pdf: true, focus: true, logId: null, reader: 'multipass', detail: null };
   const bad = { error: USAGE };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -66,12 +72,15 @@ export function parseArgs(argv = []) {
       out.focus = false;
       continue;
     }
-    if (!['--ctx', '--log', '--reader'].includes(a) || i + 1 >= argv.length) return bad;
+    if (!['--ctx', '--log', '--reader', '--detail'].includes(a) || i + 1 >= argv.length) return bad;
     const v = argv[++i];
     if (a === '--ctx') {
       const values = v.split(',');
       if (!values.every((x) => /^\d+$/.test(x) && Number(x) >= OLLAMA_CTX_MIN && Number(x) <= OLLAMA_CTX_MAX)) return bad;
       out.ctx = values.map(Number);
+    } else if (a === '--detail') {
+      if (!/^[1-9]\d{0,3}$/.test(v)) return bad;
+      out.detail = Number(v);
     } else if (a === '--log') {
       if (!UUID_RE.test(v)) return bad;
       out.logId = v;
@@ -196,6 +205,7 @@ async function bench({
         print(formatEmailLine(n, {
           method: result.method, pdfs: loaded.email.pdfs.length, pdfFail: loaded.pdfFail, score, seconds: took,
         }));
+        if (args.detail === n) for (const line of detailLines(result.bookings ?? [], entry.bookings, result.marker)) print(line);
       } catch (err) {
         failed = true;
         printError(`#${n} failed — ${errorSummary(err)}`);

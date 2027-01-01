@@ -208,3 +208,64 @@ export function formatTotals(total) {
   lines.push(`overall ${(all.counted ? (100 * all.right) / all.counted : 0).toFixed(1)}%`);
   return lines;
 }
+
+// ── Detail for one email (counts and names only)
+
+// Each field's outcome on one pair (either side may be null): { right, wrong, missing, extra } lists of field names
+function fieldNames(predicted, key) {
+  const out = { right: [], wrong: [], missing: [], extra: [] };
+  for (const f of Object.keys(predicted ?? key)) {
+    const p = predicted?.[f] ?? null;
+    const k = key?.[f] ?? null;
+    if (p == null && k == null) continue;
+    if (k == null) out.extra.push(f);
+    else if (p == null) out.missing.push(f);
+    else out[p === k ? 'right' : 'wrong'].push(f);
+  }
+  return out;
+}
+
+const namesPart = (names) => ['right', 'wrong', 'missing', 'extra']
+  .map((c) => `${c}=${names[c].length ? names[c].join(',') : '-'}`).join(' ');
+
+// A segment's review flags as field:reason (names the code sets, never a value)
+const flagNames = (flags) => {
+  const list = (Array.isArray(flags) ? flags : [])
+    .map((f) => `${String(f?.field ?? '').replace(/[^\w.]/g, '')}:${String(f?.reason ?? '').replace(/[^\w-]/g, '')}`);
+  return list.length ? list.join(',') : '-';
+};
+
+// The marker's count tokens only (passes run, fields filled, blocks and dates counted): never a shape, code or place
+const MARKER_TOKENS = ['method', 'passes', 'flight_blocks', 'filled', 'days', 'days_read', 'tour_fallback',
+  'bookings', 'segments', 'dates_asked', 'dates_filled', 'dates_refused', 'dates_standin', 'legs_breach'];
+const TOKEN_RE = new RegExp(`(?:^|\\s)(${MARKER_TOKENS.join('|')})=([\\w:,-]+)`, 'g');
+const safeToken = (name, value) => (name === 'method' || name === 'passes' ? /^[a-z:,_-]+$/.test(value) : /^\d+$/.test(value));
+
+/**
+ * One email in detail, for --detail: the marker's count tokens, then per
+ * booking pair its field names by outcome, and per segment pair its
+ * positions (predicted p=, key k=, 1-based; '-' when unmatched), field names
+ * by outcome and its review flags as field:reason. Names and positions only,
+ * never a value. entries: the reader's { booking, flags }; key as scoreEmail.
+ */
+export function detailLines(entries, key, marker = '') {
+  const lines = [];
+  const tokens = [...String(marker).matchAll(TOKEN_RE)].filter(([, n, v]) => safeToken(n, v)).map(([, n, v]) => `${n}=${v}`);
+  lines.push(`detail marker ${tokens.length ? tokens.join(' ') : '-'}`);
+  const predicted = entries.map((e) => e.booking);
+  const flagsOf = (b) => entries[predicted.indexOf(b)]?.flags?.segments ?? [];
+  const m = matchBookings(predicted, key);
+  const pos = (list, item) => (item ? list.indexOf(item) + 1 : '-');
+  const segmentLine = (b, p, k, ps, ks) => `detail booking p=${pos(predicted, p)} k=${pos(key, k)} segment p=${pos(p?.segments ?? [], ps)} k=${pos(k?.segments ?? [], ks)}`
+    + ` ${namesPart(fieldNames(ps ? segmentFields(ps) : null, ks ? segmentFields(ks) : null))} flags=${ps ? flagNames(flagsOf(b)[(p.segments ?? []).indexOf(ps)]) : '-'}`;
+  for (const [p, k] of m.pairs) {
+    lines.push(`detail booking p=${pos(predicted, p)} k=${pos(key, k)} ${namesPart(fieldNames(bookingFields(p), bookingFields(k)))}`);
+    const segs = pairUp(p.segments ?? [], k.segments ?? [], [kindAndDate], { byPosition: true });
+    for (const [ps, ks] of segs.pairs) lines.push(segmentLine(p, p, k, ps, ks));
+    for (const ks of segs.missing) lines.push(segmentLine(p, p, k, null, ks));
+    for (const ps of segs.extra) lines.push(segmentLine(p, p, k, ps, null));
+  }
+  for (const k of m.missing) lines.push(`detail booking p=- k=${pos(key, k)} unmatched segments=${k.segments?.length ?? 0}`);
+  for (const p of m.extra) lines.push(`detail booking p=${pos(predicted, p)} k=- unmatched segments=${p.segments?.length ?? 0}`);
+  return lines;
+}

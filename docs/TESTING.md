@@ -655,7 +655,7 @@ npx vitest run tests/scripts/trip-mail-view.test.js     # expect: 36 passed
 # an attachments failure scores the email on its body with pdf_fail=1, the error's text never printed;
 # --reader single|multipass (#776; default multipass, single passes passes: false, anything else a usage error)
 # #772: the Settings page's saved model settings reach the reader; --ctx still wins for the window
-npx vitest run tests/utils/tripMailBench.test.js tests/scripts/trip-mail-bench.test.js   # expect: 35 passed
+npx vitest run tests/utils/tripMailBench.test.js tests/scripts/trip-mail-bench.test.js   # expect: 39 passed
 # The answer key on real PostgreSQL: confirmed email bookings with segments; drafts and manual ones never
 npx vitest run --config vitest.db.config.js tests/db/tripMailBench.db.test.js          # expect: 2 passed
 # Airport codes read from the email in code (PR #764): pairs (arrows, dashes, "to", "/", times beside
@@ -751,7 +751,11 @@ docker compose exec backend node scripts/tests/trip-model-smoke.js
 cd ~/MyPortfolioSite-dev && docker compose exec backend node scripts/trip-mail-bench.js --ctx 4096,8192,16384
 # PR 1's reader without the focused passes (#776), to compare with the default --reader multipass
 cd ~/MyPortfolioSite-dev && docker compose exec backend node scripts/trip-mail-bench.js --reader single
+# One email in detail (N = its number in the run): field NAMES right/wrong/missing/extra per booking and segment pair, positions, flags, the marker's counts
+cd ~/MyPortfolioSite-dev && docker compose exec backend node scripts/trip-mail-bench.js --detail 2
 ```
+
+`--detail N` adds, after email N's line, `detail marker …` (the marker's count tokens only: `method`, `passes`, `filled`, `flight_blocks`, `dates_*`, `bookings`, `segments`), then one `detail booking p=1 k=1 right=… wrong=… missing=… extra=…` line per booking pair and one `detail booking p=1 k=1 segment p=2 k=1 right=… wrong=… missing=… extra=… flags=field:reason,…` line per segment pair (p = position in the reading, k = in the accepted booking, 1-based; `-` unmatched). Field names, positions, flag reasons and counts only, never a value, so it may be run like the rest of the benchmark. Use it to see which fields of one email a change broke, and whether legs were paired out of order (p ≠ k).
 
 Its logic is unit-tested (`tests/utils/tripMailBench.test.js`, `tests/scripts/trip-mail-bench.test.js`, `tests/db/tripMailBench.db.test.js` above).
 

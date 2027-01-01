@@ -75,13 +75,13 @@ const CTX_LINE = /^ctx=\d+ s_per_email=[\d.]+ gpu=(?:full|partial|unknown)$/;
 
 describe('parseArgs', () => {
   it('takes --ctx, --no-pdf, --no-focus, --log and --reader single|multipass (default multipass, #776)', () => {
-    expect(parseArgs([])).toEqual({ ctx: null, pdf: true, focus: true, logId: null, reader: 'multipass' });
-    expect(parseArgs(['--ctx', '4096,8192', '--no-pdf', '--no-focus', '--log', LOG_A, '--reader', 'single']))
-      .toEqual({ ctx: [4096, 8192], pdf: false, focus: false, logId: LOG_A, reader: 'single' });
+    expect(parseArgs([])).toEqual({ ctx: null, pdf: true, focus: true, logId: null, reader: 'multipass', detail: null });
+    expect(parseArgs(['--ctx', '4096,8192', '--no-pdf', '--no-focus', '--log', LOG_A, '--reader', 'single', '--detail', '2']))
+      .toEqual({ ctx: [4096, 8192], pdf: false, focus: false, logId: LOG_A, reader: 'single', detail: 2 });
     expect(parseArgs(['--reader', 'multipass']).reader).toBe('multipass');
   });
   it('refuses a bad window, a bad log id, another reader or an unknown flag', () => {
-    for (const argv of [['--ctx', '100'], ['--ctx', '8192,abc'], ['--ctx'], ['--log', 'nope'], ['--reader', 'current'], ['--reader', 'fast'], ['--reader'], ['--write'], ['extra']]) {
+    for (const argv of [['--ctx', '100'], ['--ctx', '8192,abc'], ['--ctx'], ['--log', 'nope'], ['--reader', 'current'], ['--reader', 'fast'], ['--reader'], ['--detail'], ['--detail', '0'], ['--detail', 'x1'], ['--write'], ['extra']]) {
       expect(parseArgs(argv).error).toMatch(/usage/);
     }
   });
@@ -121,6 +121,35 @@ describe('--reader (#776)', () => {
     const h = harness({ extract });
     expect(await h.run(['--ctx', '8192', '--log', LOG_B])).toBe(0);
     expect(h.ask.mock.calls.map((c) => [c[0], c[1].env.TRIPS_OLLAMA_CTX])).toEqual([['BIG', '8192'], ['DAY', '4096']]);
+  });
+});
+
+describe('--detail N (#776): one email\'s field names, positions and flags, never a value', () => {
+  const DETAIL_LINE = /^detail (?:marker (?:-|[a-z_]+=[\w:,-]+(?: [a-z_]+=[\w:,-]+)*)|booking p=[\d-]+ k=[\d-]+ (?:unmatched segments=\d+|(?:segment p=[\d-]+ k=[\d-]+ )?right=\S+ wrong=\S+ missing=\S+ extra=\S+(?: flags=\S+)?))$/;
+
+  it('prints the detail lines after that email\'s line only, in the counts-only shape', async () => {
+    const extract = vi.fn(async (email) => ({
+      method: 'model',
+      bookings: [{ booking: PREDICTED[email.subject], flags: { booking: [], segments: [[{ field: 'start_date', reason: 'date-missing' }]] } }],
+      marker: '[trips/mail] extract — method=model type=flight shape_start=99 aaa passes=flights filled=2 ref=email bookings=1 segments=1',
+    }));
+    const h = harness({ extract });
+    expect(await h.run(['--detail', '2'])).toBe(0);
+    const i = h.lines.findIndex((l) => l.startsWith('#2 '));
+    const detail = h.lines.filter((l) => l.startsWith('detail '));
+    expect(h.lines.slice(i + 1, i + 1 + detail.length)).toEqual(detail);
+    expect(detail[0]).toBe('detail marker method=model passes=flights filled=2 bookings=1 segments=1');
+    // #2's start date differs from the key's: matched by position, start_date wrong
+    expect(detail).toContain('detail booking p=1 k=1 right=type,reference wrong=- missing=provider extra=-');
+    expect(detail.find((l) => / segment p=1 k=1 /.test(l))).toMatch(/ wrong=start_date .* flags=start_date:date-missing$/);
+    for (const line of detail) expect(line).toMatch(DETAIL_LINE);
+    for (const secret of SECRETS) expect(h.all()).not.toContain(secret);
+  });
+
+  it('no --detail: no detail lines', async () => {
+    const h = harness();
+    expect(await h.run()).toBe(0);
+    expect(h.lines.some((l) => l.startsWith('detail '))).toBe(false);
   });
 });
 

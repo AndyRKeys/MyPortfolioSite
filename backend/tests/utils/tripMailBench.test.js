@@ -5,7 +5,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
-  SCORED, matchBookings, scoreEmail, emptyTotal, addScores, formatEmailLine, formatTotals,
+  SCORED, matchBookings, scoreEmail, emptyTotal, addScores, formatEmailLine, formatTotals, detailLines,
 } from '../../utils/tripMailBench.js';
 
 // A stored (key) segment: flat place columns, times as the reads give them
@@ -162,5 +162,33 @@ describe('totals and lines', () => {
       'overall 87.5%',
     ]);
     expect(formatTotals(emptyTotal()).at(-1)).toBe('overall 0.0%');
+  });
+});
+
+describe('detailLines (--detail, #776)', () => {
+  const s = (number, time) => ({ kind: 'flight', start_date: '2027-05-02', start_time: time, start_tz: 'Europe/London', details: { flight_number: number } });
+  const key = [{ type: 'flight', reference: 'QX1', provider: null, segments: [s('ZZ 1', '07:00'), s('ZZ 2', null)] }];
+
+  it('two same-day legs in swapped order: positions and wrong field names show it, never a value', () => {
+    const entries = [{ booking: { type: 'flight', reference: 'QX1', segments: [s('ZZ 2', null), s('ZZ 1', '07:00')] },
+      flags: { booking: [], segments: [[{ field: 'start_date', reason: 'date-check' }], []] } }];
+    const lines = detailLines(entries, key, 'x — method=model passes=flights filled=1 bookings=1 segments=2');
+    expect(lines).toEqual([
+      'detail marker method=model passes=flights filled=1 bookings=1 segments=2',
+      'detail booking p=1 k=1 right=type,reference wrong=- missing=- extra=-',
+      'detail booking p=1 k=1 segment p=1 k=1 right=kind,start_date,start_tz wrong=flight_number missing=start_time extra=- flags=start_date:date-check',
+      'detail booking p=1 k=1 segment p=2 k=2 right=kind,start_date,start_tz wrong=flight_number missing=- extra=start_time flags=-',
+    ]);
+    expect(lines.join('\n')).not.toMatch(/ZZ|QX1|2027|07:00|London/);
+  });
+
+  it('drops marker tokens that aren\'t counts, and strips odd characters from flags', () => {
+    const entries = [{ booking: { type: 'flight', segments: [s('ZZ 1', '07:00')] }, flags: { segments: [[{ field: 'start_date', reason: 'date check<b>' }]] } }];
+    const lines = detailLines(entries, [], 'method=model filled=ZZ1 passes=Flights segments=1 ref=QX1');
+    expect(lines[0]).toBe('detail marker method=model segments=1');
+    expect(lines[1]).toBe('detail booking p=1 k=- unmatched segments=1');
+    const paired = detailLines(entries, key);
+    expect(paired.find((l) => / segment p=1 /.test(l))).toMatch(/ flags=start_date:datecheckb$/);
+    expect(paired.some((l) => /ZZ|QX1/.test(l))).toBe(false);
   });
 });
