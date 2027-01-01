@@ -19,9 +19,10 @@
 // It prints counts only, the same whatever is in the mailbox: one line per
 // email, numbered in run order (`#3 method=model pdfs=1 bookings 1/1 segments
 // 2/2 fields 21/24 s=14.2`; ` pdf_fail=1` after pdfs=N when its attachments
-// couldn't be fetched or read, and it was scored on the body alone), the totals per field and overall, then
-// `ctx=N s_per_email=X gpu=full|partial|unknown` (Ollama's /api/ps: whether
-// the model in use is all in VRAM). Never a subject, body, value, reference,
+// couldn't be fetched or read, and it was scored on the body alone), the
+// totals per field and overall, then `ctx=N s_per_email=X
+// gpu=full|partial|unknown` (Ollama's /api/ps: whether the model in use is
+// all in VRAM). Never a subject, body, value, reference,
 // place, date, title or log id; an error prints its name and code only. The
 // logger is silenced for the run so the extractor's own lines don't show.
 // Refused (exit 2) off dev, like the viewer (scripts/devOnly.js). Exit 0

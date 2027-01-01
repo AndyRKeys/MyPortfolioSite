@@ -1,6 +1,6 @@
 # Trip emails: PDF attachments and focused multi-pass reading — design
 
-Issues #760 and #776, part of epic #734. Status: **approved by the owner, 2027-01-01** (PR 1 to be planned and built; PR 2 detailed in an addendum after PR 1's benchmark).
+Issues #760 and #776, part of epic #734. Status: **approved by the owner, 2027-01-01**. **PR 1 is built** (branch `feature/issue-760-pdf-attachments`): PDF fetch and sandboxed reading, the combined text and `TRIPS_OLLAMA_CTX`, the viewer's `--pdf`, the benchmark, travel blocks, OCR and the smoke case, as written below with the addendum's changes. PR 2 (passes and tours) is not built; it is detailed in an addendum after PR 1's benchmark.
 
 **Builds on:** #731 (the mail check, `2026-12-27-trip-tracking-design.md`) and #768 (trip → booking → segment, `2026-12-31-trip-segments-design.md`, merged as #773). Everything there stays true unless this document changes it.
 
@@ -83,17 +83,17 @@ The owner expects the PDF text alone to fix the e-ticket, and multi-pass reading
 - Only Graph's own URLs are followed, as today. Nothing is written to disk.
 - `fakeMailSource` messages may carry `attachments: [{ contentType, name, bytes, isInline }]`, served by the same code path through an injected fetch (tests and the E2E only; dev only, as today).
 
-**Limits (calls, the owner may change them):** at most **3 PDFs** per email, **10 MB** each, **40 pages** each, **60,000 characters** of text each, **15 s** parse time each, **256 MB** worker heap. An e-ticket is typically well under 1 MB and 1–3 pages; a long illustrated itinerary a few MB and 10–30 pages.
+**Limits (calls, the owner may change them):** at most **3 PDFs** per email, **10 MB** each, **40 pages** each, **60,000 characters** of text each, **15 s** parse time each, **256 MB** heap for the reader (`--max-old-space-size`, plus the 1 GB data limit from the addendum). An e-ticket is typically well under 1 MB and 1–3 pages; a long illustrated itinerary a few MB and 10–30 pages.
 
 ### Reading a PDF (`tripMailPdf.js` + `tripMailPdfWorker.js`)
 
-- `readPdf(bytes, limits)` starts a `worker_thread` (`resourceLimits.maxOldGenerationSizeMb` = the heap cap), posts the bytes (transferred, not copied), and resolves with the worker's answer or `{ error: 'timeout' }` after terminating the worker at the time cap. One worker per PDF, one PDF at a time (the check is a background job; no pool).
-- The worker loads `pdfjs-dist`'s Node ("legacy") build with:
+- `readPdf(bytes, limits)` starts **one child process per PDF** (built; changed from the planned worker thread, see the addendum): `sh -c 'ulimit -d <dataMb × 1024> && exec node --max-old-space-size=256 tripMailPdfWorker.js <args>'`, so the OS data limit (`dataMb` 1024) caps all of the child's memory, native allocations and ArrayBuffers included, and if `ulimit` fails the child never starts. The child gets a minimal environment (`PATH` only), leads its own process group (`detached`), takes the bytes (a copy) on stdin and sends one result over IPC; its stdout is ignored and its stderr only scanned for an out-of-memory line (V8's, node's, pdfjs's, or the C++ runtime's `std::bad_alloc`), never logged. At the time cap the whole group is killed with SIGKILL and the result is `{ error: 'timeout' }`; a child that dies with an out-of-memory line, or is killed by the kernel, is `memory`; any other death is `broken`. One child per PDF, one PDF at a time (the check is a background job; no pool).
+- The child (`tripMailPdfWorker.js`) deletes `fetch`, then loads `pdfjs-dist`'s Node ("legacy") build with:
   - `data` only (never a `url`), `isEvalSupported: false`, `disableFontFace: true`, `useSystemFonts: false`, `enableXfa: false`, `disableAutoFetch: true`, `disableStream: true`, `verbosity: 0`, no standard-font or CMap fetching from the network (pdfjs's packaged data read from disk, or none);
   - JavaScript in the PDF is never run (pdfjs only runs scripts in a browser with scripting enabled; we never create a scripting sandbox); annotations, forms and attachments inside the PDF are ignored.
 - Per page (up to the page cap), `getTextContent()` items are rebuilt into lines: items grouped by baseline (y within a tolerance of the text height), sorted left to right, joined with a space where the gap is wider than a character, a tab-like wide gap kept as `  ` (two spaces) so table columns stay apart. Lines are ordered top to bottom.
 - Each line carries `{ text, size, heading }`: `size` the median text height relative to the page's body size (1.0 = body), `heading` true when it is at least 1.25× body size, or bold (font name containing `Bold`/`Black`/`Heavy`) and short (≤ 80 characters) on its own line. A heuristic, tested on fixtures; PR 2 may refine it.
-- Result: `{ pages: [{ number, lines: [...] }], pageCount, readPages, chars, cut }` or `{ error }` with a reason: `encrypted` (password needed), `broken` (pdfjs refused it), `timeout`, `memory` (the worker died over its heap cap), `no-text` (parsed, but under 20 characters of text over all pages: a scan).
+- Result: `{ pages: [{ number, lines: [...] }], pageCount, readPages, chars, cut }` or `{ error }` with a reason: `encrypted` (password needed), `broken` (pdfjs refused it), `timeout`, `memory` (the child ran out of memory: an out-of-memory line on stderr, `std::bad_alloc` included, or killed by the kernel), `no-text` (parsed, but under 20 characters of text over all pages: a scan).
 - `pdfText(result)` joins pages into plain text with a blank line between pages, cut at the character cap; the structure stays available to PR 2 and the viewer.
 
 ### Feeding the reader (`tripMailExtract.js`, `tripMailJob.js`)
@@ -117,9 +117,9 @@ The owner expects the PDF text alone to fix the e-ticket, and multi-pass reading
 
 All `[trips/mail]`, counts only:
 
-- `[trips/mail] pdf — found=N read=N pages=N chars=N skipped=<reason:N,…> failed=<reason:N,…> ms=N` once per email that has attachments.
-- The extract marker gains ` pdfs=N pdf_chars=N cut_chars=N ctx=N` when PDFs were read.
-- `[trips/mail] pdf worker — reason=timeout|memory` at warn when a worker had to be stopped.
+- `[trips/mail] pdf — found=N read=N pages=N chars=N ocr_pages=N skipped=<reason:N,…> failed=<reason:N,…> ms=N` once per email that has attachments (`ocr_pages` from the OCR addendum; `failed` also counts `fetch` when Graph refused the attachments, with a `[trips/mail] pdf fetch failed — status=… code=…` warning).
+- The extract marker gains ` pdfs=N pdf_chars=N cut_chars=N ctx=N focus=K/N` when PDFs were read (`focus` from the travel-blocks addendum).
+- `[trips/mail] pdf worker — reason=timeout|memory` at warn when a PDF's child process had to be stopped.
 - Never a file name, text, page content, or the attachment's id.
 
 ### The dev viewer (`trip-mail-view.js`)
@@ -143,7 +143,7 @@ Dev only, print only, same guards as the viewer.
 
 ### The model smoke check
 
-`trip-model-smoke.js` (run on dev deploys, warning only) gains one made-up e-ticket email with a made-up PDF, and its per-email budget in `deploy-lib-tests.sh` is raised to allow PDF parsing and the bigger window.
+`trip-model-smoke.js` (run on dev deploys, warning only) gains one made-up e-ticket email with a made-up PDF, and its per-email budget in `deploy-lib-tests.sh` is raised to allow PDF parsing and the bigger window. Built: the case `e-ticket-pdf` (body "Your e-ticket is attached."; a `makePdf` PDF with the e-ticket layout, invented places, a ZZ flight number and a far-off date, then two pages of rules) is read by the real `readPdfs` and then `extractBookings`, judged on the flight number and start date (`missing=pdf` when the PDF doesn't read); each email is allowed 2 × the model timeout + 45 s, and the deploy wrapper 3 × that + 30 s, at least 300 s (525 s by default).
 
 ### Dependency
 
@@ -162,7 +162,7 @@ Dev only, print only, same guards as the viewer.
 
 ### Docs (PR 1)
 
-CHANGELOG; SECURITY (the Mail section: attachments read in memory, limits, the worker sandbox, never stored; the Personal data table unchanged, as nothing new is kept); TESTING (the benchmark, the new tests); RUNBOOK (reading the `pdf` log line, `TRIPS_OLLAMA_CTX`, running the benchmark); `.env` examples (`TRIPS_OLLAMA_CTX`); DEPENDENCIES; CLAUDE.md and AI.md (the trip email rule, the new files); `/privacy/` only if its wording about forwarded emails doesn't already cover attachments.
+CHANGELOG; SECURITY (the Mail section: attachments read in memory, limits, the child-process sandbox, never stored; the Personal data table unchanged, as nothing new is kept); TESTING (the benchmark, the new tests); RUNBOOK (reading the `pdf` log line, `TRIPS_OLLAMA_CTX`, running the benchmark); `.env` examples (`TRIPS_OLLAMA_CTX`); DEPENDENCIES; CLAUDE.md and AI.md (the trip email rule, the new files); `/privacy/` only if its wording about forwarded emails doesn't already cover attachments.
 
 ## PR 1 addendum: what the real PDFs showed (owner decisions, 2027-01-01)
 
@@ -171,16 +171,16 @@ The owner deployed the branch (after Task 6) and the PDFs were read with the vie
 - **The e-ticket:** the PDF's text comes out cleanly (about 12,500 characters over 4 pages, all within the budget), with the one flight laid out as a route heading, the two clock times on one line, the flight number, the dates, the cities and the airport names (no three-letter codes). The rest is baggage rules, payment details and notices. **The model still answered with no bookings**: the small model loses the one flight in the boilerplate.
 - **A tour itinerary (text PDF):** 16 pages, about 27,000 characters; all 13 "Day N" headings are marked by the size rule; each day is 500–1,400 characters on pages 4–9, with a hotel mention and meals and almost no clock times; the start date is printed once near the start. At an 8,192-token window the model reads to about page 8. This confirms PR 2's day-by-day reading.
 - **Another tour itinerary is a scan:** no text layer at all (`no-text`).
-- Sandbox changes made while building (recorded here so the design stays true): each PDF is parsed in a **child process** (not a worker thread) under an OS data limit (`ulimit -d`, `dataMb` 1024) plus `--max-old-space-size=256`, killed on the time cap, with a minimal environment; a worker thread's heap cap didn't cover pdfjs's decoded buffers (a small compressed PDF could exhaust the backend's memory). `TRIPS_OLLAMA_CTX` is 4096–32768 (at 2048 the budget is 0). When body and PDFs overflow, the body is guaranteed a quarter and gets back whatever room the PDFs leave.
+- Sandbox changes made while building (recorded here so the design stays true): each PDF is parsed in a **child process** (not a worker thread) under an OS data limit (`ulimit -d`, `dataMb` 1024) plus `--max-old-space-size=256`, in its own process group, killed with SIGKILL (the whole group) at the time cap, with a minimal environment (`PATH` only); a child that dies printing `std::bad_alloc` (a native allocation failing under the data limit before V8 says anything) counts as `memory`, not `broken`; a worker thread's heap cap didn't cover pdfjs's decoded buffers (a small compressed PDF could exhaust the backend's memory). `TRIPS_OLLAMA_CTX` is 4096–32768 (at 2048 the budget is 0). When body and PDFs overflow, the body is guaranteed a quarter and gets back whatever room the PDFs leave.
 
-### Travel blocks: give the model the parts that matter (owner chose, 2027-01-01)
+### Travel blocks: give the model the parts that matter (owner chose, 2027-01-01; built)
 
-- `focusPdf(result) → { text, blocks, kept }` (new `tripMailPdfFocus.js`) splits a read PDF into **blocks**: a heading line starts a new block, and a page break always does. Each block is scored by travel signals, all read in code: clock times, dates (`printedDates`-style parsing), flight numbers (`isFlightNumber`), airport codes or names in the airport table, a `✈`/`→` between two place names, and booking words (depart, arrive, check-in, check-out, pick-up, drop-off, flight, train, hotel, reference, confirmation). A block needs at least **2 different signal kinds** to be kept; the block holding a booking reference label is kept too.
-- **The model** (the main question and the leg-dates question) gets the body plus each PDF's kept blocks, in order, when at least one block of that PDF was kept; a PDF with none kept goes in whole (nothing is lost for a layout the scorer doesn't know). **Code checks** (printed dates, airport codes, references, salvage, the tour fallback) keep reading the full combined text, so a value the model gives can still be checked against everything the email prints.
+- `focusPdf(result) → { text, blocks, kept }` (new `tripMailPdfFocus.js`; built) splits a read PDF into **blocks**: a heading line starts a new block, and a page break always does. A heading directly after another heading (not a `Day N` one) stays in that heading's block, so a route heading and its times line (also marked by size) are one block. A **`Day N` heading always starts a block**, even right after a title heading; a heading under it (the day's town) stays in its block. Each block is scored by travel signals, all read in code: clock times, dates (`printedDates`-style parsing), flight numbers (`isFlightNumber`), airport codes or names in the airport table, a `✈`/`→` between two place names, and booking words (depart, arrive, check-in, check-out, pick-up, drop-off, flight, train, hotel, reference, confirmation). A block needs at least **2 different signal kinds** to be kept; the block holding a booking reference label is kept too. **A tour's days are never dropped:** when a PDF has 2 or more blocks starting with a `Day N` heading, every such block is kept, whatever its signals (a plain day of sightseeing has few); a lone Day 1 heading is not a tour.
+- **The model** (the main question and the leg-dates question) gets the body plus each PDF's kept blocks, in order, when at least one block of that PDF was kept; a PDF with none kept goes in whole (nothing is lost for a layout the scorer doesn't know). **Code checks** (printed dates, airport codes, references, salvage, the tour fallback) read the body plus **every read PDF whole** (each up to its 60,000-character cap), never cut at the model's budget, so a check always sees at least what the model read and a value the model gives can still be checked against everything the email prints.
 - Logged counts only: the extract marker gains ` focus=K/N` (blocks kept / total, over all PDFs). The viewer's `--pdf` marks kept blocks (`[kept]` after the block's first line) and prints `focus=K/N`. The benchmark gets `--no-focus` to compare.
 - PR 2's tour reader uses the same blocks (a "Day N" heading starts each day's block).
 
-### OCR for scanned PDFs (owner chose, 2027-01-01)
+### OCR for scanned PDFs (owner chose, 2027-01-01; built)
 
 - When a PDF reads as `no-text`, the same child process renders each page (up to **20 pages**) with pdfjs onto `@napi-rs/canvas` (already installed as pdfjs's optional dependency; now used) at **200 dpi**, and runs **Tesseract** (Debian `tesseract-ocr` + `tesseract-ocr-eng`, added to the backend image) on each page image with `execFile` (no shell), reading its **TSV** output. Words become text items with their box heights, so `linesFromItems` rebuilds lines and marks headings exactly as for text PDFs.
 - Limits: 20 pages, **120 s** for the whole OCR of one PDF (the 15 s parse cap stays for text PDFs), 30 s per page for Tesseract, the same `dataMb` limit (Tesseract runs as a child of the PDF child and inherits it), no network. A PDF whose OCR gives under 20 characters stays `no-text`; a timeout is `timeout`.
@@ -223,8 +223,8 @@ Each pass fills only what's still missing and every answer is checked before use
 - When over budget with PDFs: body guaranteed a quarter, PDFs share the rest, unused room back to the body.
 - `TRIPS_OLLAMA_CTX` (4096–32768), default 8,192, same on dev and prod; budget from the window at about 3 characters a token, 1,500 tokens kept for the reply.
 - One child process per PDF under an OS data limit, killed on time or memory (changed from a worker thread, see the addendum).
-- Heading heuristic: ≥ 1.25× body size (bold can't be read through pdfjs's text extraction; enough for the real itinerary).
-- Travel blocks: 2 signal kinds to keep a block; a PDF with none kept goes in whole; code checks read everything.
+- Heading heuristic: ≥ 1.25× body size, or every item of the line in a bold font (the font's real name matching `Bold`/`Black`/`Heavy`, read in the child) and the line ≤ 80 characters.
+- Travel blocks: 2 signal kinds to keep a block; a PDF with none kept goes in whole; code checks read the body and every PDF whole. A `Day N` heading always starts a block; when a PDF has 2 or more Day blocks, all are kept.
 - OCR: 20 pages, 200 dpi, 120 s a PDF, 30 s a page, Tesseract TSV through `linesFromItems`.
 - The benchmark's key is confirmed email bookings as they are now; drafts of the same email ignored; titles and notes unscored; matching by reference then date.
 - (Owner's decision, not a call: AI helpers may run the benchmark without asking each time; the viewer stays "only when asked".)
