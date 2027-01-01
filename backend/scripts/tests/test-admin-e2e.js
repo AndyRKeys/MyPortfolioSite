@@ -3701,6 +3701,18 @@ try {
     let unfiledLogId = null;
     const nominatimRequests = [];   // (k): every request to the Nominatim host
     const mailDialogs = [];         // (l): confirm() questions, in order
+    // (l): the status line while Check now or Read again waits (#776: PDFs and tours take minutes)
+    const MAIL_WAIT = 'Checking… this can take a few minutes for PDFs and tours';
+    // Records every text #trip-mail-status shows, so a waiting line that is
+    // replaced as soon as the reply lands is still seen
+    const watchMailStatus = () => mailPage.evaluate(() => {
+      window.__mailStatusSeen = [];
+      const line = document.getElementById('trip-mail-status');
+      window.__mailStatusObserver?.disconnect();
+      window.__mailStatusObserver = new MutationObserver(() => window.__mailStatusSeen.push(line.textContent));
+      window.__mailStatusObserver.observe(line, { childList: true, characterData: true, subtree: true });
+    });
+    const mailStatusSeen = () => mailPage.evaluate(() => window.__mailStatusSeen);
     const BLANK_TILE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
     let mailTripId = null;
     let mailLogId = null;
@@ -4074,9 +4086,13 @@ try {
       const dialogsBefore = mailDialogs.length;
       const reread = mailPage.waitForResponse((r) => r.request().method() === 'POST'
         && new URL(r.url()).pathname === `/api/trips/mail/log/${mailLogId}/reread`, { timeout: 60000 });
+      await watchMailStatus();
       await mailPage.click(`${rowSel} .trip-mail-reread`);
       const rereadRes = await reread;
       await mailPage.waitForFunction((sel) => document.querySelector(`${sel} .trip-mail-queued`)?.textContent === 'Queued', { timeout: 15000 }, rowSel);
+      const rereadSeen = await mailStatusSeen();
+      interact('Trips mail I20 (l) — while Read again waits, the status says PDFs and tours can take a few minutes (#776)',
+        rereadSeen.includes(MAIL_WAIT), JSON.stringify(rereadSeen));
       const queuedRow = (await db.query('SELECT outcome, booking_id FROM trip_mail_log WHERE id = $1', [mailLogId])).rows[0];
       const stillHeld = (await api('GET', `/api/trips/${mailTripId}`)).json?.bookings?.some((b) => b.title === MAIL_EVENT);
       interact('Trips mail I20 (l) — Read again asks first, then the row shows Queued; the old booking stays',
@@ -4085,13 +4101,17 @@ try {
         JSON.stringify({ status: rereadRes.status(), dialog: mailDialogs[dialogsBefore], row: queuedRow, stillHeld }));
       const checked = mailPage.waitForResponse((r) => r.request().method() === 'POST'
         && new URL(r.url()).pathname === '/api/trips/mail/check-now', { timeout: 60000 });
+      await watchMailStatus();
       await mailPage.click('#trip-mail-check');
       const checkRes = await checked;
       const checkBody = await checkRes.json().catch(() => ({}));
-      await mailPage.waitForFunction(() => {
+      await mailPage.waitForFunction((waiting) => {
         const line = document.getElementById('trip-mail-status').textContent;
-        return (line && line !== 'Checking…') || document.getElementById('trip-mail-alert').textContent;
-      }, { timeout: 15000 });
+        return (line && line !== waiting) || document.getElementById('trip-mail-alert').textContent;
+      }, { timeout: 15000 }, MAIL_WAIT);
+      const checkSeen = await mailStatusSeen();
+      interact('Trips mail I20 (l) — while Check now waits, the status says PDFs and tours can take a few minutes (#776)',
+        checkSeen.includes(MAIL_WAIT), JSON.stringify(checkSeen));
       const checkLine = await mailPage.$eval('#trip-mail-status', (p) => p.textContent);
       const checkAlert = await mailPage.$eval('#trip-mail-alert', (p) => p.textContent);
       interact('Trips mail I20 (l) — Check now answers with a result line (ok or not set up on dev; 409 while the timer runs)',

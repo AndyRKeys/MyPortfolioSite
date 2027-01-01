@@ -7,7 +7,7 @@ import {
     mailCheckText, mailOutcome, mailReasonText, mailReceivedText, flagText, flagsByField, flagSummaryText, flagBadgeText, zoneKey,
     outlookLink, OUTLOOK_HOSTS, segmentRowTitle, stayPlace, tourDayText,
     flagsForSegment, flagCount, shiftPreview, placeFromSegment, placeColumns, bookingChanges, linesFromText, daysFromTexts,
-    mailBookingsText, SEGMENT_KINDS, BOOKING_TYPES, shiftedText, routeLines, segmentError, endBeforeStart, same,
+    mailBookingsText, MAIL_WAIT_TEXT, SEGMENT_KINDS, BOOKING_TYPES, shiftedText, routeLines, segmentError, endBeforeStart, same,
 } from '../../resources/js/admin/trips/format.js';
 import { OUTLOOK_HOSTS as SERVER_OUTLOOK_HOSTS } from '../../backend/utils/tripMailLink.js';
 import { bookingDayNumber, bookingLastDate, buildDays, dayBoxes, nightsCovered } from '../../resources/js/admin/trips/days.js';
@@ -184,6 +184,10 @@ test('mailCheckText says what Check now found, or why it could not look', () => 
     assert.equal(mailCheckText(counts({ result: 'not-configured' })), "Mail isn't set up yet");
     assert.equal(mailCheckText(counts({ result: 'failed' })), "The check failed. Try again in a few minutes");
     assert.equal(mailCheckText(counts({ result: 'failed', checked: 2, imported: 1 })), 'Checked 2: 1 imported. The check failed. Try again in a few minutes');
+});
+
+test('MAIL_WAIT_TEXT: Check now and Read again warn that PDFs and tours take minutes (#776)', () => {
+    assert.equal(MAIL_WAIT_TEXT, 'Checking… this can take a few minutes for PDFs and tours');
 });
 
 test('mailOutcome labels each log outcome with an activity-badge tone; requeued shows as Queued', () => {

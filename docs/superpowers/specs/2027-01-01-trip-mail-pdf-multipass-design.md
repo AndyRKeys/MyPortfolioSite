@@ -211,6 +211,18 @@ Each pass fills only what's still missing and every answer is checked before use
 
 ## PR 2 addendum: after PR 1's benchmark (2027-01-01; approved by the owner with two changes: passes for stays, cars and activities too, and more time rather than less accuracy)
 
+**Status: built** on `feature/issue-776-focused-passes` (PR 2). Every part below is in the code; the benchmark's bar is checked on dev before merge. Where the build differs from this text, the build is what runs:
+
+- **When the passes run:** whenever the single question gives no booking, **including after a model error** (a timeout on the big question is what the small ones can survive), not only after a fallback. The first pass call that throws stops every remaining pass and day question for that email.
+- **Filling what's missing:** the flights pass runs on a read flight booking when a leg is on a stand-in date (`date-missing`), has no departure time, or has an empty code with a fallback zone. Nothing read is replaced.
+- **The tour reader on a read tour:** only when that tour has at most one segment or a segment on a stand-in date (not whenever it has fewer segments than the days); its booking replaces the read one when it has more segments.
+- **Several bookings from the passes:** none keeps the email's printed reference (whose it is can't be known).
+- **The items pass** doesn't run when the tour reader gave a booking.
+- **Day questions:** `num_ctx` 4096, at most 20, none started after 600 s; later days keep their `Day N` heading as the day line.
+- **Smoke:** cases `flight`, `hotel`, `e-ticket-pdf`, `tour-pdf`, `guesthouse`, with worst-case model calls 4/4/4/7/4 = 23; each email gets calls × the timeout + 45 s, the wrapper 23 × the timeout + 5 × 45 s + 30 s (1635 s at 60 s), at least 300 s.
+- **Modules:** `utils/tripMailPasses.js` (the runner), `tripMailPassFlights.js`, `tripMailPassItems.js`, `tripMailTour.js`; shared constants moved to `tripMailText.js`.
+- **nginx and the page:** as in Risks below, in all three templates, tested by `scripts/tests/test-nginx-versions.sh`.
+
 ### What PR 1's numbers showed
 
 On dev, with the owner's three PDF emails corrected and accepted into the key (10 emails, window 8,192), the current reader scores **48.9%** of fields, at about 21 s per email, with the GPU only partly holding the model at that window (`gpu=partial`):

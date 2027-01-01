@@ -302,6 +302,10 @@ export const mailReasonText = reason => (reason ? MAIL_REASONS[reason] || reason
 export const mailBookingsText = n => (n > 1 ? plural(n, 'booking') : '');
 
 // "Checked 2: 1 imported, 1 unreadable", "Checked: no new emails", "Mail isn't set up yet"
+// The status line while Check now or Read again waits: PDFs and tours are read
+// with several model questions, so a reply can take minutes (#776)
+export const MAIL_WAIT_TEXT = 'Checking… this can take a few minutes for PDFs and tours';
+
 export function mailCheckText(r) {
     if (r.result === 'not-configured') return "Mail isn't set up yet";
     const parts = ['imported', 'unreadable', 'duplicate', 'rejected'].filter(k => r[k]).map(k => `${r[k]} ${k}`);
