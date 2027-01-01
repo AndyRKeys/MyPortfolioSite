@@ -32,7 +32,7 @@ The owner expects the PDF text alone to fix the e-ticket, and multi-pass reading
 
 ## Non-goals
 
-- **OCR for scanned (image-only) PDFs.** They give no text; the email is read as if it had none, with a count in the log. Revisit only if a real forwarded booking needs it.
+- ~~OCR for scanned PDFs~~: now in scope (owner, 2027-01-01, after a real tour itinerary turned out to be a scan). See the addendum below.
 - **Storing attachments.** PDFs are never written to disk, the database or logs. Storing documents stays with #736. A Read again fetches them again from Outlook.
 - **Other attachment types:** images, `.ics`, `.eml` / forwarded-as-attachment (#770), Office files.
 - **Showing the PDF on the Trips page** or linking to it (the Open email link, #767, already reaches the message in Outlook).
@@ -108,7 +108,7 @@ The owner expects the PDF text alone to fix the e-ticket, and multi-pass reading
 
 ### The context window
 
-- New env `TRIPS_OLLAMA_CTX` (tokens; whole number 2,048–32,768; default **8,192**; a bad value warned about once and the default used), sent as `options.num_ctx` on every trips request (the main question, leg dates, and PR 2's passes). Generate with AI is untouched.
+- New env `TRIPS_OLLAMA_CTX` (tokens; whole number 4,096–32,768 (changed from 2,048, see the addendum); default **8,192**; a bad value warned about once and the default used), sent as `options.num_ctx` on every trips request (the main question, leg dates, and PR 2's passes). Generate with AI is untouched.
 - The character budget is `(num_ctx − instruction tokens − reply reserve) × 3` characters, rounded down, with 1,500 tokens reserved for the reply. The 3-characters-per-token figure is conservative for email text full of numbers and codes; the builder checks it against Ollama's `prompt_eval_count` on the fixtures and on the smoke check, and adjusts.
 - The benchmark's `--ctx` option compares windows (4,096 / 8,192 / 16,384) on score, seconds per email, and whether the model stayed fully on the GPU (`/api/ps` `size_vram` equal to `size`). PR 1's default stays 8,192 unless the numbers say otherwise; the owner sets `TRIPS_OLLAMA_CTX` in `.env` on dev and prod if they choose a different one.
 - Both dev and prod share one Ollama: a different `num_ctx` per request makes Ollama reload the model. Dev and prod use the same value (documented in the env templates).
@@ -164,6 +164,31 @@ Dev only, print only, same guards as the viewer.
 
 CHANGELOG; SECURITY (the Mail section: attachments read in memory, limits, the worker sandbox, never stored; the Personal data table unchanged, as nothing new is kept); TESTING (the benchmark, the new tests); RUNBOOK (reading the `pdf` log line, `TRIPS_OLLAMA_CTX`, running the benchmark); `.env` examples (`TRIPS_OLLAMA_CTX`); DEPENDENCIES; CLAUDE.md and AI.md (the trip email rule, the new files); `/privacy/` only if its wording about forwarded emails doesn't already cover attachments.
 
+## PR 1 addendum: what the real PDFs showed (owner decisions, 2027-01-01)
+
+The owner deployed the branch (after Task 6) and the PDFs were read with the viewer's `--pdf` mode. Patterns only:
+
+- **The e-ticket:** the PDF's text comes out cleanly (about 12,500 characters over 4 pages, all within the budget), with the one flight laid out as a route heading, the two clock times on one line, the flight number, the dates, the cities and the airport names (no three-letter codes). The rest is baggage rules, payment details and notices. **The model still answered with no bookings**: the small model loses the one flight in the boilerplate.
+- **A tour itinerary (text PDF):** 16 pages, about 27,000 characters; all 13 "Day N" headings are marked by the size rule; each day is 500–1,400 characters on pages 4–9, with a hotel mention and meals and almost no clock times; the start date is printed once near the start. At an 8,192-token window the model reads to about page 8. This confirms PR 2's day-by-day reading.
+- **Another tour itinerary is a scan:** no text layer at all (`no-text`).
+- Sandbox changes made while building (recorded here so the design stays true): each PDF is parsed in a **child process** (not a worker thread) under an OS data limit (`ulimit -d`, `dataMb` 1024) plus `--max-old-space-size=256`, killed on the time cap, with a minimal environment; a worker thread's heap cap didn't cover pdfjs's decoded buffers (a small compressed PDF could exhaust the backend's memory). `TRIPS_OLLAMA_CTX` is 4096–32768 (at 2048 the budget is 0). When body and PDFs overflow, the body is guaranteed a quarter and gets back whatever room the PDFs leave.
+
+### Travel blocks: give the model the parts that matter (owner chose, 2027-01-01)
+
+- `focusPdf(result) → { text, blocks, kept }` (new `tripMailPdfFocus.js`) splits a read PDF into **blocks**: a heading line starts a new block, and a page break always does. Each block is scored by travel signals, all read in code: clock times, dates (`printedDates`-style parsing), flight numbers (`isFlightNumber`), airport codes or names in the airport table, a `✈`/`→` between two place names, and booking words (depart, arrive, check-in, check-out, pick-up, drop-off, flight, train, hotel, reference, confirmation). A block needs at least **2 different signal kinds** to be kept; the block holding a booking reference label is kept too.
+- **The model** (the main question and the leg-dates question) gets the body plus each PDF's kept blocks, in order, when at least one block of that PDF was kept; a PDF with none kept goes in whole (nothing is lost for a layout the scorer doesn't know). **Code checks** (printed dates, airport codes, references, salvage, the tour fallback) keep reading the full combined text, so a value the model gives can still be checked against everything the email prints.
+- Logged counts only: the extract marker gains ` focus=K/N` (blocks kept / total, over all PDFs). The viewer's `--pdf` marks kept blocks (`[kept]` after the block's first line) and prints `focus=K/N`. The benchmark gets `--no-focus` to compare.
+- PR 2's tour reader uses the same blocks (a "Day N" heading starts each day's block).
+
+### OCR for scanned PDFs (owner chose, 2027-01-01)
+
+- When a PDF reads as `no-text`, the same child process renders each page (up to **20 pages**) with pdfjs onto `@napi-rs/canvas` (already installed as pdfjs's optional dependency; now used) at **200 dpi**, and runs **Tesseract** (Debian `tesseract-ocr` + `tesseract-ocr-eng`, added to the backend image) on each page image with `execFile` (no shell), reading its **TSV** output. Words become text items with their box heights, so `linesFromItems` rebuilds lines and marks headings exactly as for text PDFs.
+- Limits: 20 pages, **120 s** for the whole OCR of one PDF (the 15 s parse cap stays for text PDFs), 30 s per page for Tesseract, the same `dataMb` limit (Tesseract runs as a child of the PDF child and inherits it), no network. A PDF whose OCR gives under 20 characters stays `no-text`; a timeout is `timeout`.
+- The result carries `ocr: true`; the `pdf —` log line gains `ocr_pages=N`; the viewer shows `(scanned, OCR)` in the attachment header. The model's attachment header stays `=== Attachment N (PDF, P pages) ===`.
+- OCR text has errors (dates, names). Code checks treat it like any text: a value is used only if it passes the same checks; nothing extra is assumed.
+- Dependency note in DEPENDENCIES.md: Tesseract is a Debian package (updated with the image), it only ever sees page images our own renderer produced, never the PDF.
+- Cost: a larger image (~40 MB), a few seconds per page on the CPU. Check now and Read again on a scanned PDF may run past nginx's 60 s reply timeout; the job still finishes (see Risks, #769).
+
 ## PR 2 outline (settled in an addendum after PR 1's benchmark)
 
 **The focused passes (#776):**
@@ -195,10 +220,12 @@ Each pass fills only what's still missing and every answer is checked before use
 - The limits: 3 PDFs, 10 MB, 40 pages, 60,000 characters, 15 s, 256 MB.
 - PDFs are fetched only after the sender check passes; names are never used or logged.
 - Fixed layouts read the body only; the model, dates, codes, references and the tour fallback read body plus PDFs.
-- When over budget with PDFs: body at most a quarter, PDFs share the rest.
-- `TRIPS_OLLAMA_CTX`, default 8,192, same on dev and prod; budget from the window at about 3 characters a token, 1,500 tokens kept for the reply.
-- One worker thread per PDF, terminated on time or memory.
-- Heading heuristic: ≥ 1.25× body size, or short and bold on its own line.
+- When over budget with PDFs: body guaranteed a quarter, PDFs share the rest, unused room back to the body.
+- `TRIPS_OLLAMA_CTX` (4096–32768), default 8,192, same on dev and prod; budget from the window at about 3 characters a token, 1,500 tokens kept for the reply.
+- One child process per PDF under an OS data limit, killed on time or memory (changed from a worker thread, see the addendum).
+- Heading heuristic: ≥ 1.25× body size (bold can't be read through pdfjs's text extraction; enough for the real itinerary).
+- Travel blocks: 2 signal kinds to keep a block; a PDF with none kept goes in whole; code checks read everything.
+- OCR: 20 pages, 200 dpi, 120 s a PDF, 30 s a page, Tesseract TSV through `linesFromItems`.
 - The benchmark's key is confirmed email bookings as they are now; drafts of the same email ignored; titles and notes unscored; matching by reference then date.
 - (Owner's decision, not a call: AI helpers may run the benchmark without asking each time; the viewer stays "only when asked".)
 - PR 2's switch only if it scores higher overall.

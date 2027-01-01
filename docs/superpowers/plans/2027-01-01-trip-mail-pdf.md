@@ -236,7 +236,49 @@ Pure code, no PDF library yet.
 - [ ] **Step 5: Update the rule** in `CLAUDE.md` (Trip emails paragraph) and `docs/AI.md` (the trip emails bullet): add that an AI helper may run `backend/scripts/trip-mail-bench.js` on dev (`docker compose exec backend node scripts/trip-mail-bench.js [--ctx …] [--no-pdf]`) whenever it is working on the trip mail reader, without asking each time, because it prints scores and counts only; the viewer keeps "only when the owner has asked"; everything else unchanged. Name the new files in CLAUDE.md's trips mail line.
 - [ ] **Step 6: Commit and push** (`feat: benchmark the trip mail reader against accepted bookings`).
 
-### Task 8: Smoke check, docs and final checks
+### Task 8: Travel blocks for the model
+
+Owner decision after reading the real PDFs (spec → "PR 1 addendum" → "Travel blocks"): the e-ticket's one flight is lost in boilerplate, so the model gets only travel-like blocks.
+
+**Files:**
+- Create: `backend/utils/tripMailPdfFocus.js`
+- Modify: `backend/utils/tripMailExtract.js` (model text uses focused PDFs; code checks keep the full text), `backend/scripts/trip-mail-view.js` (`[kept]` marks, `focus=K/N`), `backend/scripts/trip-mail-bench.js` + `backend/utils/tripMailBench.js` if needed (`--no-focus`)
+- Test: `backend/tests/utils/tripMailPdfFocus.test.js`, additions to `tripMailExtract.test.js`, `tests/scripts/trip-mail-view.test.js`, `tests/scripts/trip-mail-bench.test.js`
+
+**Interfaces:**
+- Consumes: Task 2's ok result (`pages[].lines[] { text, size, heading }`), `pdfText`; `printedDates`/`parseClockTime` (`utils/tripMailDates.js`), `isFlightNumber`, `emailReference` (`utils/tripMailFields.js`), the airport table lookups (`utils/airports.js`: `lookupAirport`, `airportCodeForName`, `airportCodeForCity`).
+- Produces: `pdfBlocks(result) → { page, lines }[]` (a heading line or a page break starts a block); `blockSignals(block) → Set<'time'|'date'|'flight'|'airport'|'route'|'word'|'reference'>`; `focusPdf(result) → { text: string, blocks: number, kept: number }` — kept = blocks with ≥ 2 signal kinds, or with the `reference` signal; `text` = kept blocks joined like `pagesToText` (blank line between blocks); when `kept === 0`, `text = pdfText(result)` (whole).
+- `extractBookings` builds two texts: `modelText` = `readerText({ bodyText, pdfs: pdfs.map(r => ({ text: focus ? focusPdf(r).text : pdfText(r), pages: r.readPages })), budget })` for the model prompt and the leg-dates prompt; `emailText` (full PDFs) for every code check, as today. Option `{ focus = true }` on `extractBookings`' second argument (the benchmark's `--no-focus` passes `false`). Marker gains ` focus=K/N` when PDFs were read.
+
+- [ ] **Step 1: Write the failing tests:** an e-ticket-like made-up PDF (a page of boilerplate paragraphs, one block `Sampleton ✈ Exampleville` / `10:15  11:30` / `ZZ 104  …` / `Wed, 13 Jan 2027 …` / airport names, then two pages of rules) → `focusPdf` keeps exactly the flight block (and a `Booking Ref` block if present), `kept/blocks` right; a PDF of only prose → `kept === 0`, text whole; a tour-like PDF → each `Day N` heading starts a block; `blockSignals` detects each kind on one-line examples and not on near-misses (`10.15%`, `Page 1`); extract: the prompt given to the canned model holds the flight block but not a boilerplate sentence, while printed-date/code checks still see a date that is only in a dropped block (assert a leg date found only in the full text still passes the printed check); marker has `focus=1/4`; `{ focus: false }` gives the whole PDF; viewer shows `[kept]` and `focus=K/N`; bench `--no-focus` passes `focus: false`.
+- [ ] **Step 2: Run** `RUN main tests/utils/tripMailPdfFocus.test.js tests/utils/tripMailExtract.test.js tests/scripts/trip-mail-view.test.js tests/scripts/trip-mail-bench.test.js`. Expected: FAIL.
+- [ ] **Step 3: Implement** per the Interfaces (header comment: what it keeps and why, never logs).
+- [ ] **Step 4: Run** the same command, then `RUN main`. Expected: PASS (11 known ECONNREFUSED failures only).
+- [ ] **Step 5: Commit and push** (`feat: give the trips model the travel blocks of a PDF`).
+
+### Task 9: OCR for scanned PDFs
+
+Owner decision after reading the real PDFs (spec → "PR 1 addendum" → "OCR for scanned PDFs").
+
+**Files:**
+- Modify: `backend/Dockerfile` (apt: `tesseract-ocr`, `tesseract-ocr-eng`), `backend/utils/tripMailPdf.js` (`PDF_LIMITS` gains `ocrMaxPages: 20`, `ocrDpi: 200`, `ocrTimeoutMs: 120000`, `ocrPageTimeoutMs: 30000`; the OCR time cap replaces the parse cap while OCR runs), `backend/utils/tripMailPdfWorker.js` (render + Tesseract on `no-text`), `backend/utils/tripMailJob.js` (`ocr_pages=N` on the `pdf —` line), `backend/scripts/trip-mail-view.js` (`(scanned, OCR)` in the attachment header), `backend/tests/helpers/makePdf.js` (an `imageText` option: a page whose text is drawn as an image, so OCR has something to read)
+- Create: `backend/utils/tripMailOcr.js` (pure: `tsvToItems(tsv: string, pageHeightPx: number) → items for linesFromItems`)
+- Test: `backend/tests/utils/tripMailOcr.test.js`, additions to `tripMailPdf.test.js`, `tripMailJob.test.js`, `tests/scripts/trip-mail-view.test.js`
+- Modify: `docs/DEPENDENCIES.md` (Tesseract; `@napi-rs/canvas` now used for rendering)
+
+**Interfaces:**
+- Consumes: Task 1's `linesFromItems`; Task 2's child process and limits.
+- Produces: an ok result may carry `ocr: true` and `ocrPages: number`; `readPdfs` returns `ocrPages` (sum); the `pdf —` line: `… chars=N ocr_pages=N skipped=…`. `tsvToItems` maps Tesseract TSV word rows (level 5, conf ≥ 0) to `{ str, x, y: pageHeightPx - top - height, height, width, fontName: 'ocr' }`; lines/paragraph rows ignored.
+- Tesseract runs via `execFile('tesseract', [pngPath|'stdin', 'stdout', '--psm', '3', 'tsv'], { timeout: ocrPageTimeoutMs, env: minimal })` — image on stdin (no temp file) if the installed version supports `stdin`, else a file under `os.tmpdir()` removed in `finally` (page images are rendered from the untrusted PDF, so a temp file is acceptable only if removed; prefer stdin). No shell. Language `eng`.
+- Test seam: `readPdf(bytes, limits, { workerUrl, ocrCommand })` so unit tests can point OCR at a stub script when Tesseract isn't installed; tests that need real Tesseract are skipped when `tesseract --version` fails (like the git test in TESTING.md), and run in the backend image.
+
+- [ ] **Step 1: Write the failing tests:** `tsvToItems` on a made-up TSV snippet (two words on one line, a bigger word as a heading) → items that `linesFromItems` turns into the expected lines with the heading marked; a scanned made-up PDF (`makePdf({ imageText: … })`) → with the stub OCR, `ok: true, ocr: true, ocrPages: 1` and the text present; with real Tesseract (skipped if absent) the words `Day 1` and a made-up town come back; an OCR that returns nothing → `no-text`; OCR past `ocrTimeoutMs` (stub sleeping) → `timeout`; 25 scanned pages → only 20 OCR'd; the job line shows `ocr_pages=1`; the viewer header shows `(scanned, OCR)`; no OCR for a PDF that has text.
+- [ ] **Step 2: Run** `RUN main tests/utils/tripMailOcr.test.js tests/utils/tripMailPdf.test.js tests/utils/tripMailJob.test.js tests/scripts/trip-mail-view.test.js`. Expected: FAIL.
+- [ ] **Step 3: Implement.** Add the apt packages to the Dockerfile's first `apt-get install` list. The runner image (`portfolio_dev-backend`) lacks Tesseract until rebuilt: build a local test image from the clone's Dockerfile (`docker build -t sdd-pdf-backend /tmp/claude-1000/s/984927253570/scratchpad/repo/backend`) and run the real-Tesseract tests with `IMG=sdd-pdf-backend` (edit nothing in the runner except via that env var if it supports it; otherwise run `docker run --rm -v …` directly and note the command in the report). Never touch the dev or prod stacks.
+- [ ] **Step 4: Run** the same command (real Tesseract tests included in the test image), then `RUN main`. Expected: PASS.
+- [ ] **Step 5: Commit and push** (`feat: read scanned trip PDFs with Tesseract`), including the Dockerfile and DEPENDENCIES.md.
+
+### Task 10: Smoke check, docs and final checks
 
 **Files:**
 - Modify: `backend/scripts/tests/trip-model-smoke.js`, `backend/tests/scripts/trip-model-smoke.test.js`
@@ -255,4 +297,4 @@ Pure code, no PDF library yet.
 - [ ] **Step 6: Final checks.** `git grep -n "MAX_EMAIL_CHARS"` → nothing. `git grep -niE "<any real provider or place you saw while debugging>"` → nothing (fixtures are made up). `RUN node --check scripts/tests/test-admin-e2e.js` → ok.
 - [ ] **Step 7: Commit and push** (`docs: PDF attachments, the model window and the benchmark`).
 
-After Task 8 the coordinator runs the whole-branch review, opens the PR (template filled, `Test-PR<N>.ps1` smoke script added once the number is known), and switches #760 to `awaiting review`.
+After Task 10 the coordinator runs the whole-branch review, opens the PR (template filled, `Test-PR<N>.ps1` smoke script added once the number is known), and switches #760 to `awaiting review`.
