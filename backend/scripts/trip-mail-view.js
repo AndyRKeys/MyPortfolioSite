@@ -45,6 +45,8 @@ import { emailAirportCodes } from '../utils/tripMailAirports.js';
 import {
   extractBookings, askOllama, emailTextFor, scrubMarkers, ollamaSettings, emailBudget,
 } from '../utils/tripMailExtract.js';
+// Dev only (DEPLOY_ENV=dev, never a prod database or NODE_ENV=production)
+import { isDev, refusedLine, safeCode, errorSummary } from './devOnly.js';
 
 export const CUT_LINE = '--- model reads up to here ---';
 const USAGE = 'usage: node scripts/trip-mail-view.js <trip_mail_log id> [--extract] [--pdf]';
@@ -59,14 +61,7 @@ export function parseArgs(argv = []) {
   return { id: rest[0], extract: flags.includes('--extract'), pdf: flags.includes('--pdf') };
 }
 
-// Dev only: DEPLOY_ENV=dev, and neither the env given nor the process itself
-// points at prod (its database or NODE_ENV), whatever DEPLOY_ENV says
-const PROD_DB = 'portfolio_prod';
-const looksProd = (e) => e.DEPLOY_ENV === 'prod' || e.DB_NAME === PROD_DB || e.NODE_ENV === 'production';
-const isDev = (env) => env.DEPLOY_ENV === 'dev' && !looksProd(env) && !looksProd(process.env);
 const json = (v) => JSON.stringify(v, null, 2);
-// A name or code for the screen: word characters, dots and dashes only
-const safeCode = (v) => String(v).replace(/[^\w.-]/g, '').slice(0, 40);
 
 // ── PDF attachments (#760)
 
@@ -154,9 +149,7 @@ export async function runView(opts) {
   try {
     return await view({ ...opts, printError });
   } catch (err) {
-    const name = String(err?.name ?? 'Error').replace(/[^\w.-]/g, '').slice(0, 40) || 'Error';
-    const code = err?.code != null ? ` code=${String(err.code).replace(/[^\w.-]/g, '').slice(0, 40)}` : '';
-    printError(`[trip-mail-view] failed — err=${name}${code}`);
+    printError(`[trip-mail-view] failed — ${errorSummary(err)}`);
     return 1;
   }
 }
@@ -166,7 +159,7 @@ async function view({
   fetchPdfs = fetchPdfAttachments, readPdfsImpl = readPdfs, print = console.log, printError,
 }) {
   if (!isDev(env)) {
-    printError(`[trip-mail-view] refused — dev only (needs DEPLOY_ENV=dev, and not DB_NAME=${PROD_DB} or NODE_ENV=production; DEPLOY_ENV=${env.DEPLOY_ENV ?? 'unset'})`);
+    printError(refusedLine('trip-mail-view', env));
     return 2;
   }
   const args = parseArgs(argv);

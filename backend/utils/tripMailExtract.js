@@ -87,8 +87,8 @@ const OLLAMA_TIMEOUT_MIN_MS = 10_000;
 const OLLAMA_TIMEOUT_MAX_MS = 600_000;
 // The model's window in tokens (TRIPS_OLLAMA_CTX, sent as num_ctx)
 export const OLLAMA_CTX = 8192;
-const OLLAMA_CTX_MIN = 4096;
-const OLLAMA_CTX_MAX = 32768;
+export const OLLAMA_CTX_MIN = 4096;
+export const OLLAMA_CTX_MAX = 32768;
 const NONE_TITLE = 'Forwarded booking';
 const NONE_ZONE = 'Europe/London';
 // At most this many bookings from one email (markup groups, the model's list): the first, in the order they come

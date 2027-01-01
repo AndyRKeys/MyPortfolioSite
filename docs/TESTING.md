@@ -536,6 +536,13 @@ npx vitest run tests/utils/tripMailGraph.test.js        # expect: 5 passed
 # any unexpected error prints only its name and code (never message or stack) and exits 1
 # #768: a time-only reply prints both model answers, the second as the leg dates question
 npx vitest run tests/scripts/trip-mail-view.test.js     # expect: 23 passed
+# The benchmark (#760): matching (reference, then first date + type; segments by kind + date, then
+# order), per-field right/wrong/missing/extra (HH:MM:SS = HH:MM, absent on both not counted) and the
+# exact output lines; the script with DB, Graph, PDFs, extractor and Ollama injected: refused off dev
+# before any read, counts-only output with no made-up value leaking, --no-pdf, --ctx per window, GPU state
+npx vitest run tests/utils/tripMailBench.test.js tests/scripts/trip-mail-bench.test.js   # expect: 28 passed
+# The answer key on real PostgreSQL: confirmed email bookings with segments; drafts and manual ones never
+npx vitest run --config vitest.db.config.js tests/db/tripMailBench.db.test.js          # expect: 2 passed
 # Airport codes read from the email in code (PR #764): pairs (arrows, dashes, "to", "/", times beside
 # them), brackets, terminals, same-line labels; stoplist words only in brackets, passenger types and
 # currencies never; the first pair of a return or connection, legs_seen; no code from a bare word.

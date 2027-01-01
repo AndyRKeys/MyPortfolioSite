@@ -57,7 +57,7 @@ export async function getTrip(id, db = pool) {
   const trip = await getTripRow(id, db);
   if (!trip) return null;
   const { rows } = await db.query(`${SELECT_BOOKING} WHERE b.trip_id = $1 ${BOOKING_ORDER}`, [id]);
-  return { trip, bookings: await withSegments(rows, db) };
+  return { trip, bookings: await bookingsWithSegments(rows, db) };
 }
 
 // Inserts one trip inside the caller's transaction; returns its id. body is
@@ -123,8 +123,9 @@ const SELECT_SEGMENTS = `
   WHERE s.booking_id = ANY($1::uuid[])
   ORDER BY s.booking_id, s.position`;
 
-// Each booking row gains its segments, in position order (one query for all)
-async function withSegments(bookings, db) {
+// Each booking row (with its id) gains its segments, in position order (one
+// query for all); also the benchmark's answer key (scripts/trip-mail-bench.js)
+export async function bookingsWithSegments(bookings, db) {
   if (!bookings.length) return bookings;
   const { rows } = await db.query(SELECT_SEGMENTS, [bookings.map((b) => b.id)]);
   const byBooking = new Map(bookings.map((b) => [b.id, []]));
@@ -134,13 +135,13 @@ async function withSegments(bookings, db) {
 
 export async function getBooking(id, db = pool) {
   const { rows } = await db.query(`${SELECT_BOOKING} WHERE b.id = $1`, [id]);
-  return rows.length ? (await withSegments(rows, db))[0] : null;
+  return rows.length ? (await bookingsWithSegments(rows, db))[0] : null;
 }
 
 // Every draft, filed or not, in real-time order
 export async function listDrafts(db = pool) {
   const { rows } = await db.query(`${SELECT_BOOKING} WHERE b.status = 'draft' ${BOOKING_ORDER}`);
-  return withSegments(rows, db);
+  return bookingsWithSegments(rows, db);
 }
 
 // ── Request bodies as columns

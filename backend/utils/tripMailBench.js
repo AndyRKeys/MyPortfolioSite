@@ -1,0 +1,208 @@
+// The trip mail benchmark's matching and scoring (#760), pure: the reader's
+// bookings for one email (create bodies, nested places) against the bookings
+// the owner accepted from it (stored rows, flat place columns). The script,
+// backend/scripts/trip-mail-bench.js, prints only what formatEmailLine and
+// formatTotals return: counts, never a value.
+
+// ── The answer key
+
+// Confirmed (accepted) email bookings whose email is in the mail log, one
+// email after another; drafts and hand-entered bookings never. $1 is one log
+// id, or null for every email. Segments come from bookingsWithSegments
+// (utils/trips.js).
+export const KEY_SQL = `
+  SELECT l.id AS log_id, l.message_id, b.id, b.type, b.reference, b.provider
+  FROM trip_bookings b
+  JOIN trip_mail_log l ON l.message_id = b.source_message_id
+  WHERE b.source = 'email' AND b.status = 'confirmed'
+    AND ($1::uuid IS NULL OR l.id = $1::uuid)
+  ORDER BY l.created_at, l.id, b.created_at, b.id`;
+
+/** The key rows grouped by email, in order: [{ logId, messageId, bookings }]. */
+export function groupKey(bookings) {
+  const byLog = new Map();
+  for (const { log_id: logId, message_id: messageId, ...booking } of bookings) {
+    if (!byLog.has(logId)) byLog.set(logId, { logId, messageId, bookings: [] });
+    byLog.get(logId).bookings.push(booking);
+  }
+  return [...byLog.values()];
+}
+
+// ── Fields
+
+export const SCORED = {
+  booking: ['type', 'reference', 'provider'],
+  segment: ['kind', 'start_date', 'start_time', 'end_date', 'end_time', 'start_tz', 'end_tz',
+    'start_city', 'end_city', 'flight_number', 'departure_airport', 'arrival_airport'],
+};
+const FIELDS = [...SCORED.booking, ...SCORED.segment];
+
+// A value as compared: null when absent or blank, else trimmed text
+function clean(v) {
+  if (v == null) return null;
+  const s = (v instanceof Date ? v.toISOString() : String(v)).trim();
+  return s === '' ? null : s;
+}
+const asDate = (v) => clean(v)?.slice(0, 10) ?? null;
+const asTime = (v) => clean(v)?.slice(0, 5) ?? null;   // '09:05:00' and '09:05' alike
+const asCity = (v) => clean(v)?.toLowerCase() ?? null;
+
+// One segment's scored fields; a side's city from a stored row (the flat
+// start_city / end_city column) or a body (the nested start_place / end_place)
+function segmentFields(s) {
+  const city = (side) => s[`${side}_city`] ?? s[`${side}_place`]?.city;
+  const d = s.details ?? {};
+  return {
+    kind: clean(s.kind),
+    start_date: asDate(s.start_date),
+    start_time: asTime(s.start_time),
+    end_date: asDate(s.end_date),
+    end_time: asTime(s.end_time),
+    start_tz: clean(s.start_tz),
+    end_tz: clean(s.end_tz),
+    start_city: asCity(city('start')),
+    end_city: asCity(city('end')),
+    flight_number: clean(d.flight_number),
+    departure_airport: clean(d.departure_airport),
+    arrival_airport: clean(d.arrival_airport),
+  };
+}
+const bookingFields = (b) => ({ type: clean(b.type), reference: clean(b.reference), provider: clean(b.provider) });
+
+// ── Matching
+
+// Pairs predicted with key items: by each of `keys` in turn (a function giving
+// a match key, or null for none), then, with byPosition, what is left in order
+function pairUp(predicted, key, keys, { byPosition = false } = {}) {
+  const leftP = [...predicted];
+  const leftK = [...key];
+  const pairs = [];
+  for (const keyOf of keys) {
+    for (const p of [...leftP]) {
+      const kp = keyOf(p);
+      if (kp == null) continue;
+      const i = leftK.findIndex((k) => keyOf(k) === kp);
+      if (i === -1) continue;
+      pairs.push([p, leftK[i]]);
+      leftK.splice(i, 1);
+      leftP.splice(leftP.indexOf(p), 1);
+    }
+  }
+  if (byPosition) {
+    while (leftP.length && leftK.length) pairs.push([leftP.shift(), leftK.shift()]);
+  }
+  return { pairs, missing: leftK, extra: leftP };
+}
+
+const refKey = (b) => clean(b.reference)?.toUpperCase() ?? null;
+const firstDateAndType = (b) => {
+  const date = asDate(b.segments?.[0]?.start_date);
+  const type = clean(b.type);
+  return date && type ? `${date}|${type}` : null;
+};
+const kindAndDate = (s) => {
+  const kind = clean(s.kind);
+  const date = asDate(s.start_date);
+  return kind && date ? `${kind}|${date}` : null;
+};
+
+/** Predicted bookings to key ones: by equal reference, then by first-segment start date and type. */
+export function matchBookings(predicted, key) {
+  return pairUp(predicted, key, [refKey, firstDateAndType]);
+}
+
+// ── Scoring
+
+const zero = () => ({ right: 0, wrong: 0, missing: 0, extra: 0 });
+const emptyFields = () => Object.fromEntries(FIELDS.map((f) => [f, zero()]));
+
+/** An all-zero score, to add emails into. */
+export function emptyTotal() {
+  return { bookings: { matched: 0, key: 0 }, segments: { matched: 0, key: 0 }, fields: emptyFields() };
+}
+
+// Counts each field of two value sets (either may be null: unmatched)
+function tally(fields, predicted, key) {
+  for (const f of Object.keys(predicted ?? key)) {
+    const p = predicted?.[f] ?? null;
+    const k = key?.[f] ?? null;
+    if (p == null && k == null) continue;
+    if (k == null) fields[f].extra++;
+    else if (p == null) fields[f].missing++;
+    else if (p === k) fields[f].right++;
+    else fields[f].wrong++;
+  }
+}
+
+/**
+ * One email's score: bookings and segments matched out of the key's, and per
+ * field right (equal), wrong (both set, different), missing (only the key has
+ * it) or extra (only the reading has it); a field absent on both isn't
+ * counted. Unmatched bookings and segments count all their fields as missing
+ * or extra.
+ */
+export function scoreEmail(predicted, key) {
+  const score = emptyTotal();
+  score.bookings.key = key.length;
+  score.segments.key = key.reduce((n, b) => n + (b.segments?.length ?? 0), 0);
+  const m = matchBookings(predicted, key);
+  score.bookings.matched = m.pairs.length;
+  // unmatched segments: every field missing (key) or extra (predicted)
+  const segmentsOnly = (list, side) => {
+    for (const s of list) tally(score.fields, side === 'p' ? segmentFields(s) : null, side === 'k' ? segmentFields(s) : null);
+  };
+  for (const [p, k] of m.pairs) {
+    tally(score.fields, bookingFields(p), bookingFields(k));
+    const segs = pairUp(p.segments ?? [], k.segments ?? [], [kindAndDate], { byPosition: true });
+    score.segments.matched += segs.pairs.length;
+    for (const [ps, ks] of segs.pairs) tally(score.fields, segmentFields(ps), segmentFields(ks));
+    segmentsOnly(segs.missing, 'k');
+    segmentsOnly(segs.extra, 'p');
+  }
+  for (const k of m.missing) {
+    tally(score.fields, null, bookingFields(k));
+    segmentsOnly(k.segments ?? [], 'k');
+  }
+  for (const p of m.extra) {
+    tally(score.fields, bookingFields(p), null);
+    segmentsOnly(p.segments ?? [], 'p');
+  }
+  return score;
+}
+
+/** Adds one score into a running total (changed in place, and returned). */
+export function addScores(total, one) {
+  for (const part of ['bookings', 'segments']) {
+    total[part].matched += one[part].matched;
+    total[part].key += one[part].key;
+  }
+  for (const f of FIELDS) {
+    for (const c of ['right', 'wrong', 'missing', 'extra']) total.fields[f][c] += one.fields[f][c];
+  }
+  return total;
+}
+
+// ── Output (counts only)
+
+const counted = (c) => c.right + c.wrong + c.missing + c.extra;
+const sumFields = (fields) => FIELDS.reduce((acc, f) => {
+  acc.right += fields[f].right;
+  acc.counted += counted(fields[f]);
+  return acc;
+}, { right: 0, counted: 0 });
+
+/** `#N method=… pdfs=N bookings a/b segments a/b fields r/t s=1.2` */
+export function formatEmailLine(n, { method, pdfs, score, seconds }) {
+  const f = sumFields(score.fields);
+  const name = String(method ?? '').replace(/[^\w-]/g, '').slice(0, 20) || 'none';
+  return `#${n} method=${name} pdfs=${Number(pdfs) || 0} bookings ${score.bookings.matched}/${score.bookings.key}`
+    + ` segments ${score.segments.matched}/${score.segments.key} fields ${f.right}/${f.counted} s=${(Number(seconds) || 0).toFixed(1)}`;
+}
+
+/** One `field right/counted` line per scored field, then `overall N.N%`. */
+export function formatTotals(total) {
+  const lines = FIELDS.map((f) => `${f} ${total.fields[f].right}/${counted(total.fields[f])}`);
+  const all = sumFields(total.fields);
+  lines.push(`overall ${(all.counted ? (100 * all.right) / all.counted : 0).toFixed(1)}%`);
+  return lines;
+}
