@@ -4041,7 +4041,7 @@ try {
       tourLogId = tourLog?.id ?? null;
       tourDraftId = tourLog?.booking_id ?? null;
       const tourDraft = (await api('GET', '/api/trips')).json?.drafts?.find((d) => d.id === tourDraftId);
-      const tourStays = (tourDraft?.segments ?? []).filter((s) => s.kind === 'stay').map((s) => [s.start_place?.name ?? null, s.start_date, s.end_date]);
+      const tourStays = (tourDraft?.segments ?? []).filter((s) => s.kind === 'stay').map((s) => [s.start_place_name ?? null, s.start_date, s.end_date]); // the API's flat place columns
       interact('Trips mail I20 (p) — a tour itinerary PDF is read a day at a time: one tour draft with its three stays',
         tourRun.imported === 1 && tourLog?.outcome === 'imported' && tourDraft?.type === 'tour'
           && dayWindows.length === 4 && dayWindows.every((c) => c === 4096)
@@ -4088,7 +4088,9 @@ try {
         && new URL(r.url()).pathname === `/api/trips/mail/log/${mailLogId}/reread`, { timeout: 60000 });
       await watchMailStatus();
       await mailPage.click(`${rowSel} .trip-mail-reread`);
+      const rereadStarted = Date.now();
       const rereadRes = await reread;
+      const rereadMs = Date.now() - rereadStarted;
       await mailPage.waitForFunction((sel) => document.querySelector(`${sel} .trip-mail-queued`)?.textContent === 'Queued', { timeout: 15000 }, rowSel);
       const rereadSeen = await mailStatusSeen();
       interact('Trips mail I20 (l) — while Read again waits, the status says PDFs and tours can take a few minutes (#776)',
@@ -4098,12 +4100,23 @@ try {
       interact('Trips mail I20 (l) — Read again asks first, then the row shows Queued; the old booking stays',
         [200, 202].includes(rereadRes.status()) && mailDialogs[dialogsBefore] === 'Read this email again? A new draft is added; the existing one stays.'
           && queuedRow?.outcome === 'requeued' && queuedRow?.booking_id === null && stillHeld === true,
-        JSON.stringify({ status: rereadRes.status(), dialog: mailDialogs[dialogsBefore], row: queuedRow, stillHeld }));
+        JSON.stringify({ status: rereadRes.status(), ms: rereadMs, dialog: mailDialogs[dialogsBefore], row: queuedRow, stillHeld }));
       const checked = mailPage.waitForResponse((r) => r.request().method() === 'POST'
         && new URL(r.url()).pathname === '/api/trips/mail/check-now', { timeout: 60000 });
       await watchMailStatus();
+      // if the answer never comes, say whether the request went out and how the page stood (#776 deploy)
+      const checkSent = [];
+      const onCheckRequest = (r) => { if (new URL(r.url()).pathname === '/api/trips/mail/check-now') checkSent.push(r.method()); };
+      mailPage.on('request', onCheckRequest);
+      const checkState = () => mailPage.evaluate(() => ({
+        disabled: document.getElementById('trip-mail-check')?.disabled ?? null,
+        status: document.getElementById('trip-mail-status')?.textContent ?? null,
+        alert: document.getElementById('trip-mail-alert')?.textContent ?? null,
+      })).catch(() => null);
       await mailPage.click('#trip-mail-check');
-      const checkRes = await checked;
+      const checkRes = await checked.catch(async (e) => {
+        throw new Error(`${e.message} — check-now sent=${JSON.stringify(checkSent)} page=${JSON.stringify(await checkState())}`);
+      }).finally(() => mailPage.off('request', onCheckRequest));
       const checkBody = await checkRes.json().catch(() => ({}));
       await mailPage.waitForFunction((waiting) => {
         const line = document.getElementById('trip-mail-status').textContent;
