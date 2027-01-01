@@ -172,16 +172,21 @@ async function findImported(client, msg) {
   return rows[0]?.id ?? null;
 }
 
+// Whether a booking's first segment starts on a stand-in date (#768: flagged date-missing)
+const startsOnStandIn = (reviewFlags) => Boolean(reviewFlags?.segments?.[0]?.some((f) => f.field === 'start_date' && f.reason === 'date-missing'));
+
 // One booking as a draft from this email, in its own savepoint: { id, tripId,
-// booking }, or null when the database refuses it (the savepoint rolled back)
-async function saveDraft(client, msg, booking, reviewFlags) {
+// booking, dateToSet }, or null when the database refuses it (the savepoint
+// rolled back). unfiled: its first date is only when the email arrived, so
+// it is never filed on a trip by it (#768 review I1).
+async function saveDraft(client, msg, booking, reviewFlags, { unfiled = false } = {}) {
   await client.query('SAVEPOINT booking');
   try {
-    const tripId = await matchTrip(client, booking.segments[0].start_date);
+    const tripId = unfiled ? null : await matchTrip(client, booking.segments[0].start_date);
     const id = await insertBooking(client, tripId, booking,
       { status: 'draft', source: 'email', sourceMessageId: msg.internetMessageId, reviewFlags });
     await client.query('RELEASE SAVEPOINT booking');
-    return { id, tripId, booking };
+    return { id, tripId, booking, dateToSet: startsOnStandIn(reviewFlags) };
   } catch (err) {
     if (!(err instanceof TripRequestError)) throw err;
     await client.query('ROLLBACK TO SAVEPOINT booking');
@@ -218,14 +223,14 @@ async function fileMessage(db, msg, read, rereadLogId) {
       reason = 'already-imported';
       firstDuplicate = heldId;
     } else {
-      for (const { booking, flags } of read.bookings) {
+      for (const { booking, flags, unfiled } of read.bookings) {
         const dupId = rereadLogId ? null : await findDuplicate(client, msg, booking);
         if (dupId) {
           counts.duplicate += 1;
           firstDuplicate ??= dupId;
           continue;
         }
-        const draft = await saveDraft(client, msg, booking, flags);
+        const draft = await saveDraft(client, msg, booking, flags, { unfiled });
         if (draft) saved.push(draft);
         else counts.refused += 1;
       }
@@ -287,7 +292,9 @@ export function filedPush({ outcome, logId, saved }) {
   const title = outcome === 'unreadable' ? NONE_PUSH_TITLE : first.booking.title;
   const heading = saved.length === 1 ? 'Booking to check' : `${saved.length} bookings to check`;
   const url = first.tripId ? `/admin/trip.html?id=${first.tripId}` : '/admin/trips.html';
-  return mailMessage(heading, `${title}, ${localDay(first.booking.segments[0].start_date)}`, url, logId);
+  // a stand-in start is no booked day (#768): "date to set" instead
+  const day = first.dateToSet ? 'date to set' : localDay(first.booking.segments[0].start_date);
+  return mailMessage(heading, `${title}, ${day}`, url, logId);
 }
 
 // rereadLogId: the `requeued` log row when this is a Read again, else null

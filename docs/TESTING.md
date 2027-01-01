@@ -380,7 +380,8 @@ npx vitest run tests/utils/tripReminders.test.js        # expect: 21 passed
 # review flags per booking and per segment: stored only for email drafts (unknown reasons refused),
 # a changed field or clear_flags clears its flags only, a detail flag the kind has no box for dropped;
 # a guessed type's flag (#768) kept until the type changes or Looks right clears it
-npx vitest run --config vitest.db.config.js tests/db/trips.db.test.js            # expect: 45 passed
+# Accept refused (409 "Set the missing dates first") while a start or end date is flagged date-missing (#768 I2)
+npx vitest run --config vitest.db.config.js tests/db/trips.db.test.js            # expect: 46 passed
 # Real PostgreSQL: which zone wins, over segments (started, ended, first segment, default; drafts
 # never count); a date-only stay after a late landing, a date-only stay on an overnight flight's
 # landing day (one change, at landing), a date-only end ended at its 00:00, a tour crossing a zone
@@ -428,8 +429,9 @@ npx vitest run tests/utils/tripMailJob.test.js          # expect: 39 passed
 # non-Outlook link and a requeued row left alone, one UPDATE per run, nothing imported, count-only log.
 # Partly read emails (#768): an unknown type and a bare start still imported (type from the segment,
 # a stand-in start date, type-guessed and date-missing stored); an email no reading can save keeps the
-# model's provider and a notes line on the plain draft, flagged model-unchecked
-npx vitest run --config vitest.db.config.js tests/db/tripMail.db.test.js         # expect: 51 passed
+# model's provider and a notes line on the plain draft, flagged model-unchecked; a received-date stand-in
+# left unfiled even with a trip covering that day, its push "…, date to set"
+npx vitest run --config vitest.db.config.js tests/db/tripMail.db.test.js         # expect: 52 passed
 # Forwarded emails routes (#763 pulled into #764), DB faked: login, Check now (counts, the real
 # source, the latch cleared, 409 while running or busy, 429 on the 7th in a minute even for the
 # admin JWT; round 6: Read again has its own trips-mail-reread limit, the 7th passes and the 61st
@@ -497,8 +499,12 @@ npx vitest run tests/utils/tripMailExtract.test.js      # expect: 332 passed
 # leg overlapping another refused alone; an unknown or missing booking type repaired from the segments'
 # kinds (flagged type-guessed, type_repaired=N), capitals no repair; a plain draft keeping the model's
 # valid type, provider, printed reference and lines of flight numbers and printed codes (flagged
-# model-unchecked, kept=… kept_lines=N), never a value that failed a check; logs counts only
-npx vitest run tests/utils/tripMailExtractPartial.test.js   # expect: 14 passed
+# model-unchecked, kept=… kept_lines=N), never a value that failed a check; logs counts only.
+# Review fixes: a stand-in from the segment's own end (a flight that day, a stay the night before or the
+# landing day), a received-date one leaves the booking unfiled, dropped clocks in the notes; a guessed
+# type of other plus a stand-in is the plain draft (a newsletter); HOTEL, FLIGHT… and references inside a
+# longer number or only in small letters never merge; salvaged references checked, provider whitespace
+npx vitest run tests/utils/tripMailExtractPartial.test.js   # expect: 30 passed
 # The second question and its checks (utils/tripMailLegDates.js): every kind with a bare time is a leg,
 # named by kind, index, table-known codes or cities and times (no other text); exact printed dates (a
 # guessed year refused); end-only fills dropped; order with the first answer's dates; connections; a
@@ -572,8 +578,8 @@ npx vitest run tests/utils/tripMailExtractRound7.test.js   # expect: 70 passed
 # the innermost forwarded From; senderAsProvider (brands yes, a person's two-word name no). #768: a
 # Proton-style "On <day>, dd/mm/yy at hh:mm <name>" loses its date and time (none when digits or nothing
 # remain, or a date has no time); real names kept (3 Marriott Hotels, 10.30 Travel, 12 Mayfair Tours);
-# routing words however written (Non‑stop, Nonstop flight, 7h 05m Non-stop, via AUH) never a fare
-npx vitest run tests/utils/tripMailFields.test.js         # expect: 160 passed
+# routing words however written (Non‑stop, Nonstop flight, 7h 05m Non-stop, via AUH, via LHR and AUH) never a fare
+npx vitest run tests/utils/tripMailFields.test.js         # expect: 162 passed
 # The layout readers' edge cases: an Aurigny leg without a fare line, the same place twice, hour 24;
 # a part-hour printed offset; six tour date-range styles (also across a year end); hostile input fast.
 # Batch review: a leg-like line that isn't a leg, or a header without route and times, is a miss

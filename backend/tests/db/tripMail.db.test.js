@@ -186,6 +186,17 @@ describe('importing a forwarded booking', () => {
     expect(flags.segments[0]).toContainEqual({ field: 'start_date', reason: 'date-missing' });
   });
 
+  it('a first segment on a received-date stand-in is left unfiled, and its push says "date to set" (#768 I1)', async () => {
+    await addTrip('Covers the received day', '2027-02-20', '2027-03-05');
+    ollama = vi.fn(async (prompt) => (prompt.startsWith('You find the dates of travel legs') ? '{}' : JSON.stringify({ bookings: [{
+      type: 'activity', title: 'Museum tour', segments: [{ kind: 'activity', start_local: '10:00', start_place: { name: 'Sample Museum', city: 'Madrid', country: 'ES' } }] }] })));
+    await run([message({ html: '<p>Your museum tour at 10:00 is booked.</p>' })]);
+    const [b] = await bookings();
+    expect(b).toMatchObject({ trip_id: null, start_local: '2027-02-28' });
+    expect(send.mock.calls[0][0].body).toMatch(/, date to set$/);
+    expect(send.mock.calls[0][0].url).toBe('/admin/trips.html');
+  });
+
   it('an email no reading can save keeps what the model read on the plain draft, flagged (#768)', async () => {
     ollama = vi.fn(async () => JSON.stringify({ bookings: [{ type: 'journey', provider: 'Example Air',
       segments: [{ start_local: '10:05', details: { flight_number: 'EX 31', departure_airport: 'LGW', arrival_airport: 'BCN' } }] }] }));

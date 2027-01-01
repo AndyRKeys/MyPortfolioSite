@@ -201,8 +201,8 @@ const ROUTING_RE = /^(?:non[\s-]?stop|direct|(?:non[\s-]?)?refundable|free[\s-]?
 const DASHES_RE = /[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g;
 // Routing words and durations inside a fare ("Economy · Non-stop", "7h 05m Non-stop")
 const ROUTING_WORDS_RE = /\b(?:non[\s-]?stop|direct|\d+[\s-]*stops?)(?:[\s-]+flights?)?\b|\b\d{1,2}\s*h(?:\s*\d{1,2}\s*m)?\b/gi;
-// "via AUH": a connection's airport code, never a fare
-const VIA_CODE_RE = /\b[Vv][Ii][Aa]\s+[A-Z]{3}\b/g;
+// "via AUH" (and any "and DOH", "& SIN" or ", BKK" after it): connections' airport codes, never a fare
+const VIA_CODE_RE = /\b[Vv][Ii][Aa]\s+[A-Z]{3}(?:\s*(?:,|&|\band\b)\s*[A-Z]{3})*\b/g;
 const EDGE_PUNCT_RE = /^[\s,·|/;:+&-]+|[\s,·|/;:+&-]+$/g;
 
 /**

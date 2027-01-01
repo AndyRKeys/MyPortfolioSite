@@ -1154,10 +1154,11 @@ function tablePlaces(b, codes) {
 // A segment whose start date can't be read is kept when it has something
 // real: a kind plus a flight number, a place name, an airport code the table
 // knows or a time. Its start is a stand-in date with no time (so it never
-// pushes), flagged date-missing: the nearest date its booking knows (the
-// previous segment's end, else the next segment's start; fromModelOutput),
-// else the date the email arrived in London, never after the segment's own
-// readable end. An end that can't be read either is the start's date.
+// pushes), flagged date-missing (standInStart): from its own readable end,
+// else the nearest date its booking knows (the previous segment's end, else
+// the next segment's start; readFlats), else the date the email arrived in
+// London (the booking then stays unfiled). An end that can't be read either
+// is the start's date. The clock times it drops go in the notes.
 
 const TIME_IN_RE = /(?<!\d)\d{1,2}:\d{2}(?!\d)/;
 const LOCAL_DATE_RE = /^(\d{4}-\d{2}-\d{2})(?:T\d{2}:\d{2})?$/;
@@ -1181,11 +1182,41 @@ function hasSomethingReal(flat) {
   return [flat.start_local, flat.end_local].some((v) => typeof v === 'string' && (parseClockTime(v) || TIME_IN_RE.test(v)));
 }
 
+const addDays = (date, n) => new Date(Date.parse(`${date}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+
+// The stand-in start date and where it came from (#768 review I1): from the
+// segment's own readable end when it has one (a flight or transport: that
+// day; a stay: the neighbour's date when it is no later than the last night,
+// else the last night, end − 1; any other kind: the neighbour's date when it
+// is no later than the end, else the end), else the neighbour's, else the
+// day the email arrived. { date, from: end | neighbour | received }
+function standInStart(kind, end, neighbour, received) {
+  if (end) {
+    if (kind === 'flight' || kind === 'transport') return { date: end, from: 'end' };
+    const last = kind === 'stay' ? addDays(end, -1) : end;
+    return neighbour && neighbour <= last ? { date: neighbour, from: 'neighbour' } : { date: last, from: 'end' };
+  }
+  return neighbour ? { date: neighbour, from: 'neighbour' } : { date: received, from: 'received' };
+}
+
+// A clock time a value carries ('08:40', '8.40pm', '2027-03-10T14:00'), else null
+function clockOf(value, receivedAt) {
+  if (typeof value !== 'string') return null;
+  const clock = parseClockTime(value);
+  if (clock) return clock;
+  const local = modelTime(value, receivedAt).local;
+  return typeof local === 'string' && realDate(local) && local.length > 10 ? local.slice(11, 16) : null;
+}
+
 // The stand-in start (and end, when it can't be read) on b, date-only;
-// dates.standIn names the fields set (flagged date-missing). Changes b in place.
-function applyStandIn(b, standIn, receivedAt, dates) {
+// dates.standIn names the fields set (flagged date-missing), standInFrom
+// where the start came from, clocks the times dropped (kept in the notes).
+// standIn: { neighbour, received }. Changes b in place.
+function applyStandIn(b, { neighbour, received }, receivedAt, dates) {
   const end = b.end_local == null ? null : realDate(modelTime(b.end_local, receivedAt).local);
-  const start = end && end < standIn ? end : standIn;
+  const { date: start, from } = standInStart(b.type, end, neighbour, received);
+  dates.clocks = { start: clockOf(b.start_local, receivedAt), end: clockOf(b.end_local, receivedAt) };
+  dates.standInFrom = from;
   b.start_local = start;
   dates.standIn.push('start_local');
   if (b.end_local == null) return;
@@ -1380,20 +1411,26 @@ function modelBookings(value) {
 }
 
 // Words a model puts in the reference field that are no reference
-const NOT_A_REFERENCE = new Set(['NA', 'NONE', 'TBC', 'TBA', 'PENDING', 'CONFIRMED', 'BOOKED', 'PAID', 'REFERENCE']);
+const NOT_A_REFERENCE = new Set(['NA', 'NONE', 'TBC', 'TBA', 'PENDING', 'CONFIRMED', 'BOOKED', 'PAID', 'REFERENCE',
+  'HOTEL', 'FLIGHT', 'TICKET', 'ROOM', 'BOOKING', 'RESERVATION', 'ORDER']);
+const REFERENCE_KEY_MAX = 40;
 
 // A reference as a merge key, compared without case or spaces ('qzx 4tp' is
-// 'QZX4TP'), only when it looks like one: 5 or more letters and digits, with
-// a digit or printed all capitals, not a placeholder word, and printed in the
-// email (printed: the email with spaces removed, upper-cased). '' otherwise.
-function referenceKey(ref, printed) {
+// 'QZX4TP'), only when it looks like one: 5 to 40 letters and digits, not a
+// placeholder word, and printed in text (the subject and the email as the
+// model reads it) as a whole token (no letter or digit either side, spaces
+// inside allowed), with a digit or printed there all in capitals. '' otherwise.
+function referenceKey(ref, text) {
   const raw = asText(ref);
   if (typeof raw !== 'string') return '';
-  const trimmed = raw.trim();
-  const key = trimmed.replace(/\s+/g, '').toUpperCase();
-  if (key.length < 5 || !/^[A-Z0-9]+$/.test(key) || NOT_A_REFERENCE.has(key)) return '';
-  if (!/\d/.test(key) && !/^[A-Z]+$/.test(trimmed)) return '';
-  return printed.includes(key) ? key : '';
+  const key = raw.replace(/\s+/g, '').toUpperCase();
+  if (key.length < 5 || key.length > REFERENCE_KEY_MAX || !/^[A-Z0-9]+$/.test(key) || NOT_A_REFERENCE.has(key)) return '';
+  const token = new RegExp(`(?<![\\p{L}\\p{N}])${[...key].join('\\s*')}(?![\\p{L}\\p{N}])`, 'giu');
+  for (const m of String(text ?? '').matchAll(token)) {
+    const printed = m[0].replace(/\s+/g, '');
+    if (/\d/.test(key) || printed === printed.toUpperCase()) return key;
+  }
+  return '';
 }
 
 // The model's bookings with the same non-empty reference as one (#768: a
@@ -1405,15 +1442,16 @@ function referenceKey(ref, printed) {
 // and type other when their known types differ, as markup grouping does (an
 // unknown type gives way to a known one). Only
 // references that look real and are printed merge (referenceKey). Before the
-// bookings cap and the one-booking reference rule. { reads (each with
+// bookings cap and the one-booking reference rule (text: the subject and
+// the email as the model reads it). { reads (each with
 // sources: the model's bookings it holds, as listed), merged (how many were
 // folded into another, a count for the log) }.
-function mergeByReference(reads, printed) {
+function mergeByReference(reads, text) {
   const out = [];
   const byRef = new Map();
   let merged = 0;
   for (const read of reads) {
-    const key = referenceKey(read.reference, printed);
+    const key = referenceKey(read.reference, text);
     const into = key ? byRef.get(key) : null;
     if (!into) {
       const copy = { ...read, flats: [...read.flats], all: [...read.all], sources: [read] };
@@ -1435,6 +1473,22 @@ function mergeByReference(reads, printed) {
     into.capped += read.capped;
   }
   return { reads: out, merged };
+}
+
+// The clock times stand-in segments dropped, as notes lines after the
+// model's own notes ("Time read: 21:05, ends 07:10 (XQ 301)"), cut to
+// TRIP_NOTES_MAX on a line boundary. results: the readings in segment order.
+// Changes body in place.
+function withTimesRead(body, results) {
+  const lines = results.flatMap((r, i) => {
+    const { start, end } = r.dates?.clocks ?? {};
+    if (!r.standInFrom || (!start && !end)) return [];
+    const number = body.segments[i]?.details?.flight_number;
+    const times = [start, end && `ends ${end}`].filter(Boolean).join(', ');
+    return [`Time read: ${times}${number ? ` (${number})` : ''}`];
+  });
+  if (!lines.length) return;
+  body.notes = notesOf([...(body.notes ? [body.notes] : []), ...lines]).notes;
 }
 
 // One booking's valid readings (fromValue results) as one booking entry:
@@ -1464,7 +1518,11 @@ function joinReadings(results, { type, title, typeRepaired }, subject) {
     }
   }
   const segments = sorted.slice(0, SEGMENTS_MAX).map((r) => r.flags.segments[0]);
-  return { entry: { booking: body, flags: { booking: bookingFlags, segments } }, head, capped };
+  withTimesRead(body, sorted.slice(0, SEGMENTS_MAX));
+  const entry = { booking: body, flags: { booking: bookingFlags, segments } };
+  // a first segment dated only by when the email arrived: never filed on a trip by it
+  if (head.standInFrom === 'received') entry.unfiled = true;
+  return { entry, head, capped };
 }
 
 // One booking's flat readings read (fromValue), as { flat, result } in the
@@ -1488,11 +1546,14 @@ function readFlats(flats, subject, emailText, receivedAt, legDates) {
     if (result.booking || result.fatalFields?.join() !== 'start_local' || !hasSomethingReal(t.flat)) return;
     const before = tries.slice(0, i).reverse().map(own).find(Boolean);
     const after = tries.slice(i + 1).map(own).find(Boolean);
-    const standIn = before ? before.end_date ?? before.start_date : after?.start_date ?? londonLocal(receivedAt).slice(0, 10);
-    const again = fromValue(t.flat, subject, emailText, receivedAt, { legFill: t.legFill, standIn });
+    const neighbour = before ? before.end_date ?? before.start_date : after?.start_date ?? null;
+    const received = londonLocal(receivedAt).slice(0, 10);
+    const again = fromValue(t.flat, subject, emailText, receivedAt, { legFill: t.legFill, standIn: { neighbour, received } });
     if (!again.booking) return;
-    const sortAt = before || after ? startInstant(before ?? after) : Date.parse(`${standIn}T00:00:00Z`);
-    t.result = { ...again, shapes: { ...result.shapes, ...again.shapes }, sortAt };
+    const from = again.dates.standInFrom;
+    const sortAt = from === 'neighbour' ? startInstant(before ?? after)
+      : from === 'received' ? Date.parse(`${received}T00:00:00Z`) : undefined;
+    t.result = { ...again, shapes: { ...result.shapes, ...again.shapes }, sortAt, standInFrom: from };
     t.standIn = true;
     standIns += 1;
   });
@@ -1526,8 +1587,8 @@ async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama } =
   let standIns = 0;
   let typeRepaired = 0;
   const heads = [];
-  const printedRefs = `${subject ?? ''}\n${String(emailText ?? '').slice(0, MAX_EMAIL_CHARS)}`.replace(/\s+/g, '').toUpperCase();
-  const { reads: listed, merged: bookingsMerged } = mergeByReference(modelBookings(value), printedRefs);
+  const seenText = `${subject ?? ''}\n${String(emailText ?? '').slice(0, MAX_EMAIL_CHARS)}`;
+  const { reads: listed, merged: bookingsMerged } = mergeByReference(modelBookings(value), seenText);
   if (bookingsMerged) logger.debug(`${LOG} merged — source=model bookings_merged=${bookingsMerged}`);
   const bookingsCapped = Math.max(0, listed.length - BOOKINGS_MAX);
   if (bookingsCapped) logger.debug(`${LOG} capped — source=model bookings_capped=${bookingsCapped}`);
@@ -1551,6 +1612,14 @@ async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama } =
       logger.debug(`${LOG} skipped — reason=no-valid-segment source=model segment_dropped=${dropped}`);
       continue;
     }
+    // a type guessed as other and a stand-in date both: too little was read to call it a booking
+    // (a newsletter, a receipt); the plain draft keeps what passes the checks instead
+    if (read.typeRepaired && joined.entry.booking.type === 'other' && flats.standIns) {
+      segmentDropped += results.length;
+      failed ??= { reason: 'model-guessed' };
+      logger.debug(`${LOG} skipped — reason=guessed-type-and-date source=model segment_dropped=${results.length}`);
+      continue;
+    }
     standIns += flats.standIns;
     if (read.typeRepaired) typeRepaired += 1;
     bookings.push(joined.entry);
@@ -1559,7 +1628,7 @@ async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama } =
     capped += joined.capped + read.capped;
   }
   if (!bookings.length) {
-    const salvage = salvageOf(kept, subject, emailText, printedRefs);
+    const salvage = salvageOf(kept, subject, emailText, seenText);
     return { ...(failed ?? { reason: 'model-no-booking' }), legDates, bookingsMerged, segmentDropped, bookingsCapped, salvage };
   }
   if (bookings.length > 1) {
@@ -1604,7 +1673,7 @@ function salvageLine(segment, words) {
   return [flightNo, dep || arr ? `${dep ?? '?'}→${arr ?? '?'}` : null, date, time].filter(Boolean).join(' ');
 }
 
-// Lines joined, cut to TRIP_NOTES_MAX on a line boundary
+// Lines joined, cut to TRIP_NOTES_MAX on a line boundary: { notes, count (lines kept) }
 function notesOf(lines) {
   const out = [];
   let length = 0;
@@ -1613,24 +1682,26 @@ function notesOf(lines) {
     length += line.length + (out.length ? 1 : 0);
     out.push(line);
   }
-  return out.join('\n');
+  return { notes: out.join('\n'), count: out.length };
 }
 
 // What the plain draft may keep from the model's bookings: { type, provider,
-// reference, notes, lines (how many) }, each only when it passes its check
-function salvageOf(reads, subject, emailText, printedRefs) {
+// reference, notes, lines (how many kept) }, each only when it passes its
+// check: a reference only when referenceKey takes it (text: what the model
+// reads), a provider with its whitespace collapsed
+function salvageOf(reads, subject, emailText, text) {
   const sources = reads.flatMap((read) => read.sources ?? [read]);
-  const text = (v) => {
+  const clean = (v) => {
     const t = asText(v);
-    return typeof t === 'string' && t.replace(/\0/g, '').trim() ? t.replace(/\0/g, '').trim() : null;
+    return typeof t === 'string' ? t.replace(/\0/g, '').replace(/\s+/g, ' ').trim() || null : null;
   };
   const type = sources.map((r) => r.type).find(Boolean);
-  const provider = sources.map((r) => text(r.provider)).find(Boolean);
-  const reference = sources.map((r) => text(r.reference))
-    .find((ref) => ref && printedRefs.includes(ref.replace(/\s+/g, '').toUpperCase()));
+  const provider = sources.map((r) => clean(r.provider)).find(Boolean);
+  const reference = sources.map((r) => clean(r.reference)).find((ref) => ref && referenceKey(ref, text));
   const words = codeWords(subject, emailText);
   const lines = reads.flatMap((read) => read.all ?? []).slice(0, SEGMENTS_MAX).map((s) => salvageLine(s, words)).filter(Boolean);
-  return { type, provider: provider && clip(provider, 200), reference, notes: lines.length ? notesOf(lines) : undefined, lines: lines.length };
+  const notes = lines.length ? notesOf(lines) : null;
+  return { type, provider: provider && clip(provider, 200), reference, notes: notes?.notes || undefined, lines: notes?.count ?? 0 };
 }
 
 // The salvage put on the plain draft, one field at a time, each kept only

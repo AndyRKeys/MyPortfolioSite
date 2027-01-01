@@ -235,7 +235,8 @@ router.delete('/bookings/:bookingId', tripsRateLimit, resolveUser, authenticate,
   }
 });
 
-// A draft becomes confirmed, once, and only on a trip; its review flags and
+// A draft becomes confirmed, once, only on a trip and only with no date
+// flagged date-missing (#768: 409 "Set the missing dates first"); its review flags and
 // every segment's go
 router.post('/bookings/:bookingId/accept', tripsRateLimit, resolveUser, authenticate, requireUuid('bookingId'), async (req, res, next) => {
   const { bookingId } = req.params;
@@ -246,6 +247,12 @@ router.post('/bookings/:bookingId/accept', tripsRateLimit, resolveUser, authenti
       if (!rows.length) return null;
       if (rows[0].status === 'confirmed') throw new TripRequestError(409, 'Already confirmed');
       if (rows[0].trip_id === null) throw new TripRequestError(409, 'Add it to a trip first');
+      // a stand-in date from the mail check (#768) must be set, or its flag
+      // cleared with Looks right, before the booking is confirmed
+      const { rows: unset } = await client.query(
+        `SELECT 1 FROM trip_segments s, jsonb_array_elements(CASE WHEN jsonb_typeof(s.review_flags) = 'array' THEN s.review_flags END) f
+         WHERE s.booking_id = $1 AND f->>'reason' = 'date-missing' AND f->>'field' IN ('start_date', 'end_date') LIMIT 1`, [bookingId]);
+      if (unset.length) throw new TripRequestError(409, 'Set the missing dates first');
       await client.query(
         "UPDATE trip_bookings SET status = 'confirmed', review_flags = NULL, updated_at = now() WHERE id = $1", [bookingId]);
       await client.query(

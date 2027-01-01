@@ -395,6 +395,19 @@ describe('/trips API', () => {
       .toEqual([{ action: 'trips.booking.accept', entity_type: 'trip_booking', entity_id: draftId, detail: { actor: 'db-test', type: 'stay' } }]);
   });
 
+  it('accept is refused while a segment\'s date is flagged date-missing, and allowed once it is set (#768 I2)', async () => {
+    const trip = await createTrip(NYC);
+    const id = await addBooking({ tripId: trip.id, type: 'activity', status: 'draft', source: 'email', messageId: '<dm@mail.test>', startTime: null });
+    await pool.query(`UPDATE trip_segments SET review_flags = '[{"field":"start_date","reason":"date-missing"}]' WHERE booking_id = $1`, [id]);
+    expect((await api('post', `/trips/bookings/${id}/accept`).expect(409)).body).toEqual({ error: 'Set the missing dates first' });
+    expect((await pool.query('SELECT status FROM trip_bookings WHERE id = $1', [id])).rows[0].status).toBe('draft');
+    expect((await pool.query('SELECT review_flags FROM trip_segments WHERE booking_id = $1', [id])).rows[0].review_flags).toEqual([{ field: 'start_date', reason: 'date-missing' }]);
+    await pool.query(`UPDATE trip_segments SET review_flags = '[{"field":"end_date","reason":"date-missing"}]' WHERE booking_id = $1`, [id]);
+    await api('post', `/trips/bookings/${id}/accept`).expect(409);
+    await pool.query(`UPDATE trip_segments SET review_flags = '[{"field":"start_tz","reason":"zone-model"}]' WHERE booking_id = $1`, [id]);
+    expect((await api('post', `/trips/bookings/${id}/accept`).expect(200)).body).toMatchObject({ status: 'confirmed' });
+  });
+
   it('PATCH trip refuses an end date before the stored start date', async () => {
     const trip = await createTrip(NYC);
     expect((await api('patch', `/trips/${trip.id}`).send({ end_date: '2027-05-01' })).status).toBe(400);

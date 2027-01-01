@@ -167,7 +167,8 @@ describe('cleanFare', () => {
     '%s is dropped', (v) => expect(cleanFare(v)).toBeNull(),
   );
   it.each(['via AUH', 'Non-stop via DOH', '1 stop via AUH'])('%s is dropped (M5)', (v) => expect(cleanFare(v)).toBeNull());
-  it.each([['Economy · Non-stop', 'Economy'], ['Non-stop, Economy Saver', 'Economy Saver'], ['Economy Saver via AUH', 'Economy Saver']])('%s keeps only the fare: %s', (v, out) => {
+  it.each([['Economy · Non-stop', 'Economy'], ['Non-stop, Economy Saver', 'Economy Saver'], ['Economy Saver via AUH', 'Economy Saver'],
+    ['Saver via LHR and AUH', 'Saver'], ['Economy via DOH, SIN and BKK', 'Economy']])('%s keeps only the fare: %s', (v, out) => {
     expect(cleanFare(v)).toBe(out);
   });
 });

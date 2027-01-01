@@ -126,14 +126,58 @@ describe('a segment whose start date can\'t be read is kept with a stand-in date
     expect(allLogs()).not.toMatch(/March|10:30/);
   });
 
-  it('a stand-in never falls after the segment\'s own readable end: the end\'s date, without its time', async () => {
+  it('a stay with a readable end and no neighbour: the night before its end, the end kept without its time (I1)', async () => {
     const stay = { kind: 'stay', start_local: 'on arrival', end_local: '2026-12-18T11:00', start_place: { name: 'Sample Inn', city: 'Lisbon', country: 'PT' } };
     const result = await run(models({ bookings: [{ type: 'stay', title: 'Sample Inn', segments: [stay] }] }));
-    const [{ booking, flags }] = result.bookings;
+    const [{ booking, flags, unfiled }] = result.bookings;
     valid(booking);
-    expect(booking.segments.map(when)).toEqual([['stay', '2026-12-18', null, '2026-12-18', null]]);
+    expect(booking.segments.map(when)).toEqual([['stay', '2026-12-17', null, '2026-12-18', null]]);
     expect(flags.segments[0]).toContainEqual(MISSING('start_date'));
     expect(flags.segments[0]).not.toContainEqual(MISSING('end_date'));
+    expect(unfiled).toBeUndefined();   // not the received date: filed as usual
+    expect(booking.notes).toBe('Time read: ends 11:00');   // M2: the clock the stand-in dropped
+  });
+
+  const RETURN_TEXT = 'Reference QZX4TP. EY 62 LHR AUH 1 March 2027 08:40 - 19:40. Return EY 61 AUH LHR arrives 10 March 2027 14:00.';
+  const out = { kind: 'flight', start_local: '2027-03-01T08:40', end_local: '2027-03-01T19:40', details: { flight_number: 'EY 62', departure_airport: 'LHR', arrival_airport: 'AUH' } };
+  const back = (start, end) => ({ kind: 'flight', start_local: start, end_local: end, details: { flight_number: 'EY 61', departure_airport: 'AUH', arrival_airport: 'LHR' } });
+
+  it('a flight with a readable end: its start is that end\'s day, never the previous leg\'s or the received date (I1)', async () => {
+    const result = await run(models({ bookings: [{ type: 'flight', title: 'x', reference: 'QZX4TP', segments: [out, back('soon', '2027-03-10T14:00')] }] }), { text: RETURN_TEXT });
+    const [{ booking, unfiled }] = result.bookings;
+    valid(booking);
+    expect(booking.segments.map(when)).toEqual([
+      ['EY 62', '2027-03-01', '08:40', '2027-03-01', '19:40'],
+      ['EY 61', '2027-03-10', null, '2027-03-10', null],
+    ]);
+    expect(unfiled).toBeUndefined();
+    const lone = await run(models({ bookings: [{ type: 'flight', title: 'x', segments: [back('TBC', '2027-03-10T14:00')] }] }), { text: RETURN_TEXT });
+    expect(lone.bookings[0].booking.segments.map(when)).toEqual([['EY 61', '2027-03-10', null, '2027-03-10', null]]);
+    expect(lone.bookings[0].unfiled).toBeUndefined();
+  });
+
+  it('a stay after a flight takes the flight\'s landing day when that is before its last night; else the night before its end (I1)', async () => {
+    const stay = (end) => ({ kind: 'stay', start_local: 'on arrival', end_local: end, start_place: { name: 'Sample Inn', city: 'Abu Dhabi', country: 'AE' } });
+    const reply = (end) => ({ bookings: [{ type: 'other', title: 'Trip', reference: 'QZX4TP', segments: [out, stay(end)] }] });
+    const r1 = await run(models(reply('2027-03-05')), { text: RETURN_TEXT });
+    expect(r1.bookings[0].booking.segments.map(when)[1]).toEqual(['stay', '2027-03-01', null, '2027-03-05', null]);
+    const r2 = await run(models(reply('2027-03-01')), { text: RETURN_TEXT });
+    // the landing day is after the last night (end − 1): the last night, which sorts before the flight
+    expect(r2.bookings[0].booking.segments.map(when)[0]).toEqual(['stay', '2027-02-28', null, '2027-03-01', null]);
+  });
+
+  it('a first segment on a received-date stand-in leaves the booking unfiled (I1)', async () => {
+    const result = await run(models(reply(TIME_ONLY), timeout()));
+    expect(result.bookings[0].unfiled).toBe(true);
+  });
+
+  it('the clocks a stand-in drops are kept in the notes, one line per segment (M2)', async () => {
+    const result = await run(models(reply(TIME_ONLY), timeout()));
+    expect(result.bookings[0].booking.notes.split('\n')).toEqual([
+      'Time read: 21:05, ends 07:10 (XQ 301)', 'Time read: 09:20, ends 21:40 (XQ 845)',
+      'Time read: 23:15, ends 02:35 (XQ 846)', 'Time read: 08:00, ends 12:45 (XQ 302)',
+    ]);
+    for (const s of result.bookings[0].booking.segments) expect(s.start_time).toBeNull();
   });
 });
 
@@ -175,6 +219,18 @@ describe('a bad booking type is repaired, not dropped', () => {
     expect(flags.booking).toContainEqual({ field: 'type', reason: 'type-guessed' });
   });
 
+  it('a guessed type of other and a stand-in date together is no booking: the plain draft instead (I4)', async () => {
+    const newsletter = await extractBookings({ subject: 'Summer sale!', text: 'Big summer sale on hotels in London. 20% off.', receivedAt: RECEIVED },
+      { ollama: models({ type: 'promotion', title: 'Summer sale', start_place: { name: 'London' } }) });
+    expect(newsletter.method).toBe('none');
+    const listed = await run(models({ bookings: [{ title: 'Offer', segments: [{ kind: 'other', start_local: 'soon', start_place: { name: 'Sample Hall' } }] }] }));
+    expect(listed.method).toBe('none');
+    // a type its segments give (activity) is no guess of other: kept
+    const kept = await run(models({ bookings: [{ type: 'promo', title: 'Tour', segments: [{ kind: 'activity', start_local: 'TBC', start_place: { name: 'Harbour tour' } }] }] }));
+    expect(kept.method).toBe('model');
+    expect(kept.bookings[0].booking.type).toBe('activity');
+  });
+
   it('a flat reply with an unknown type: other, flagged, the rest kept', async () => {
     const flat = { type: 'spaceship', title: 'Harbour tour', start_local: '2027-01-14T10:00', start_place: { name: 'Harbour', city: 'Lisbon', country: 'PT' } };
     const result = await run(models(flat));
@@ -196,6 +252,28 @@ describe('a bad booking type is repaired, not dropped', () => {
   });
 });
 
+describe('which references merge (I3)', () => {
+  const two = (ref, text) => run(models({ bookings: [
+    { type: 'activity', title: 'Alpha', reference: ref, start_local: '2027-03-03T10:00', start_place: { name: 'Alpha' } },
+    { type: 'activity', title: 'Beta', reference: ref, start_local: '2027-04-09T10:00', start_place: { name: 'Beta' } },
+  ] }), { text });
+
+  it.each(['HOTEL', 'FLIGHT', 'TICKET', 'ROOM', 'BOOKING', 'RESERVATION', 'ORDER'])('a word like %s never merges', async (word) => {
+    const result = await two(word, `${word} Alpha 3 March 2027. ${word} Beta 9 April 2027.`);
+    expect(result.bookings).toHaveLength(2);
+  });
+
+  it('a reference printed only inside a longer number, or only in small letters, never merges', async () => {
+    expect((await two('34567', 'Call 0123456789. Alpha 3 March 2027. Beta 9 April 2027.')).bookings).toHaveLength(2);
+    expect((await two('ABCDEF', 'Your code abcdef. Alpha 3 March 2027.')).bookings).toHaveLength(2);
+  });
+
+  it('a whole printed token merges, spaced or not, and an all-capitals one printed so', async () => {
+    expect((await two('QZX4TP', 'Ref: QZX 4TP. Alpha and Beta.')).bookings).toHaveLength(1);
+    expect((await two('abcdef', 'Reference ABCDEF. Alpha and Beta.')).bookings).toHaveLength(1);
+  });
+});
+
 describe('a plain draft keeps what the model read that passes the checks', () => {
   const kindless = TIME_ONLY.map(({ kind, ...s }) => s);
 
@@ -213,6 +291,22 @@ describe('a plain draft keeps what the model read that passes the checks', () =>
     expect(flags.booking).not.toContainEqual({ field: 'type', reason: 'model-unchecked' });
     expect(result.marker).toMatch(/method=none reason=model-no-booking .*kept=provider,reference,notes kept_lines=4 bookings=1 segments=1 segment_dropped=4$/);
     expect(allLogs()).not.toMatch(/XQ ?\d|QZX4TP|MAN|Example Airways/);
+  });
+
+  it('a salvaged reference must look like one and be printed as a token; a provider\'s whitespace is collapsed (M1)', async () => {
+    const result = await extractBookings({ subject: 'Thank you', text: 'Thank you for booking with us.', receivedAt: RECEIVED },
+      { ollama: models({ bookings: [{ type: 'flight', provider: 'Example\n  Air', reference: 'Thank you', segments: [{ kind: 'jet' }] }] }) });
+    expect(result.method).toBe('none');
+    const [{ booking }] = result.bookings;
+    expect(booking.provider).toBe('Example Air');
+    expect(booking).not.toHaveProperty('reference');
+  });
+
+  it('kept_lines counts the lines kept after the notes cut (M3)', async () => {
+    const many = Array.from({ length: 60 }, (_, i) => ({ start_local: '21:05', details: { flight_number: `XQ ${100 + i}`, departure_airport: 'MAN', arrival_airport: 'DOH' } }));
+    const result = await run(models({ bookings: [{ type: 'journey', segments: many }] }));
+    const lines = result.bookings[0].booking.notes.split('\n').length;
+    expect(result.marker).toMatch(new RegExp(` kept_lines=${lines} `));
   });
 
   it('a valid booking type the model gave is kept on the plain draft, flagged', async () => {
