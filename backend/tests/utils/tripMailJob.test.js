@@ -225,12 +225,12 @@ describe('runTripMailCheck — PDF attachments (#760)', () => {
 
   it('the fetch\'s skip counts and the reader\'s failures are on the line, sorted', async () => {
     const source = fakeMailSource([mail()]);
-    source.pdfAttachments = vi.fn(async () => ({ pdfs: [{ bytes: new Uint8Array(1), index: 0 }, { bytes: new Uint8Array(1), index: 2 }], skipped: { 'not-pdf': 2, inline: 1 } }));
-    const readPdfsImpl = vi.fn(async () => ({ results: [{ ok: true, pages: [], readPages: 2, chars: 40, cut: 0 }], failed: { encrypted: 1 }, pages: 2, chars: 40 }));
+    source.pdfAttachments = vi.fn(async () => ({ pdfs: [{ bytes: new Uint8Array(1), index: 0 }, { bytes: new Uint8Array(1), index: 2 }, { bytes: new Uint8Array(1), index: 4 }], skipped: { 'not-pdf': 2, inline: 1 } }));
+    const readPdfsImpl = vi.fn(async () => ({ results: [{ ok: true, pages: [], readPages: 2, chars: 40, cut: 0 }], failed: { 'ocr-missing': 1, encrypted: 1 }, pages: 2, chars: 40 }));
     const ollama = vi.fn(async () => '{"bookings":[]}');
     await run({ db: filingDb(), source, readPdfsImpl, ollama, graph: { fetchImpl: 'f' } });
     expect(source.pdfAttachments).toHaveBeenCalledWith(expect.objectContaining({ internetMessageId: '<pdf-1@example.com>' }), { fetchImpl: 'f' });
-    expect(pdfLines()[0]).toMatch(/ found=2 read=1 pages=2 chars=40 ocr_pages=0 skipped=inline:1,not-pdf:2 failed=encrypted:1 /);
+    expect(pdfLines()[0]).toMatch(/ found=3 read=1 pages=2 chars=40 ocr_pages=0 skipped=inline:1,not-pdf:2 failed=encrypted:1,ocr-missing:1 /);
   });
 
   it('pdfLine never carries a name or text', () => {

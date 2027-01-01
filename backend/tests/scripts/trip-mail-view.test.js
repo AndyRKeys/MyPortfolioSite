@@ -367,15 +367,16 @@ describe('--pdf', () => {
   it('skipped and failed attachments print the reason only', async () => {
     const h = harness({
       message: PDF_MESSAGE,
-      attachments: { pdfs: [{ bytes: new Uint8Array([1]), index: 2 }], skipped: { 'not-pdf': 2, 'too-big': 1 } },
-      read: pdfRead([], { encrypted: 1 }),
+      attachments: { pdfs: [{ bytes: new Uint8Array([1]), index: 2 }, { bytes: new Uint8Array([1]), index: 3 }], skipped: { 'not-pdf': 2, 'too-big': 1 } },
+      read: pdfRead([], { encrypted: 1, 'ocr-missing': 1 }),
     });
     expect(await h.run([LOG_ID, '--pdf'])).toBe(0);
     const out = h.out();
     expect(out).toContain('Attachment skipped — reason=not-pdf count=2');
     expect(out).toContain('Attachment skipped — reason=too-big count=1');
     expect(out).toContain('Attachment skipped — reason=encrypted count=1');
-    expect(out).toContain('PDFs: found=1 read=0 pages=0 chars=0');
+    expect(out).toContain('Attachment skipped — reason=ocr-missing count=1');
+    expect(out).toContain('PDFs: found=2 read=0 pages=0 chars=0');
     expect(out).not.toMatch(/\.pdf|name/i);
     expect(out).not.toContain('=== Attachment');
   });

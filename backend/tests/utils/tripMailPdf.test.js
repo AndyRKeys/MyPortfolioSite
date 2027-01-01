@@ -17,6 +17,7 @@ import { logger } from '../../utils/logger.js';
 import { loggedText } from '../helpers/loggedText.js';
 import { makePdf } from '../helpers/makePdf.js';
 import { PDF_LIMITS, PDF_OPTIONS, readPdf, readPdfs, pdfText } from '../../utils/tripMailPdf.js';
+import { focusPdf } from '../../utils/tripMailPdfFocus.js';
 
 const stub = (name) => ({ workerUrl: new URL(`../fixtures/pdfWorkers/${name}.js`, import.meta.url) });
 const texts = (page) => page.lines.map((line) => line.text);
@@ -117,6 +118,28 @@ describe('readPdf', () => {
     expect(result.cut).toBeGreaterThan(0);
   });
 
+  it('cuts in the child: a flight block past the character cap reaches neither the text nor the focus', async () => {
+    // 30 pages of made-up small print (about 2,300 characters each), then the flight
+    const filler = Array.from({ length: 30 }, (_, p) => Array.from({ length: 25 }, (_, i) => ({
+      text: `Condition ${p + 1}.${i + 1}: made-up small print about baggage, fares and refunds for the sample.`,
+      x: 40, y: 800 - i * 30, size: 9,
+    })));
+    const flight = ticketPage('XX 909', 'AAA', 'BBB', '9 March 2031');
+    const result = await readPdf(makePdf({ pages: [...filler, flight] }));
+    expect(result).toMatchObject({ ok: true, readPages: 31, pageCount: 31 });
+    expect(result.cut).toBeGreaterThan(0);
+    expect(result.chars).toBeGreaterThanOrEqual(PDF_LIMITS.maxChars - 2);
+    expect(result.chars).toBeLessThanOrEqual(PDF_LIMITS.maxChars);
+    expect(pdfText(result)).not.toContain('XX 909');
+    expect(focusPdf(result).text).not.toContain('XX 909');
+    // the pages past the cap are listed, with no lines
+    expect(result.pages.at(-1)).toEqual({ number: 31, lines: [] });
+  }, 30000);
+
+  it('refuses a child reply with more text than the cap', async () => {
+    expect(await readPdf(goodPdf(), PDF_LIMITS, stub('overCap'))).toEqual({ ok: false, error: 'broken' });
+  });
+
   it('refuses an encrypted PDF', async () => {
     const bytes = makePdf({ pages: [ticketPage('XX 101', 'AAA', 'BBB', '3 March 2031')], encrypted: true });
     expect(await readPdf(bytes)).toEqual({ ok: false, error: 'encrypted' });
@@ -130,7 +153,7 @@ describe('readPdf', () => {
 
   it('a scan with no text', async () => {
     const bytes = makePdf({ pages: [[{ text: 'ignored', x: 50, y: 700 }], []], image: true });
-    expect(await readPdf(bytes)).toEqual({ ok: false, error: 'no-text' });
+    expect(await readPdf(bytes, PDF_LIMITS, ocrStub('empty'))).toEqual({ ok: false, error: 'no-text' });
   });
 
   it('a PDF with a JavaScript action is read as text only', async () => {
@@ -191,8 +214,10 @@ describe('readPdf', () => {
     expect(loggedText(warn)).toContain('[trips/mail] pdf worker — reason=memory');
   });
 
-  it('a child that aborts without saying why is broken', async () => {
+  it('a child that aborts without saying why is broken, and its exit is logged without stderr', async () => {
+    const warn = vi.spyOn(logger, 'warn');
     expect(await readPdf(goodPdf(), PDF_LIMITS, stub('abort'))).toEqual({ ok: false, error: 'broken' });
+    expect(loggedText(warn)).toContain('[trips/mail] pdf child — exit code=none signal=SIGABRT');
   });
 
   it('a child over its V8 heap dies as memory', async () => {
@@ -263,8 +288,19 @@ describe('OCR for scanned PDFs', () => {
     expect(await readPdf(scanPdf(), PDF_LIMITS, ocrStub('empty'))).toEqual({ ok: false, error: 'no-text' });
   }, 20000);
 
-  it('a missing OCR command leaves a scan no-text', async () => {
-    expect(await readPdf(scanPdf(), PDF_LIMITS, { ocrCommand: ['no-such-ocr-command-760'] })).toEqual({ ok: false, error: 'no-text' });
+  it('a missing OCR command is ocr-missing, not no-text', async () => {
+    expect(await readPdf(scanPdf(), PDF_LIMITS, { ocrCommand: ['no-such-ocr-command-760'] })).toEqual({ ok: false, error: 'ocr-missing' });
+  }, 20000);
+
+  it('OCR text is cut at the character cap in the child', async () => {
+    const result = await readPdf(scanPdf(), PDF_LIMITS, ocrStub('many'));
+    expect(result).toMatchObject({ ok: true, ocr: true, ocrPages: 1 });
+    // the cap can fall on a line break, which isn't kept: up to 2 short
+    expect(result.chars).toBeGreaterThanOrEqual(PDF_LIMITS.maxChars - 2);
+    expect(result.chars).toBeLessThanOrEqual(PDF_LIMITS.maxChars);
+    expect(result.cut).toBeGreaterThan(50000);
+    const sent = result.pages.reduce((sum, p) => sum + p.lines.reduce((s, l) => s + l.text.length + 1, 0), 0);
+    expect(sent).toBeLessThanOrEqual(PDF_LIMITS.maxChars + 1);
   }, 20000);
 
   it('OCR past its time cap is a timeout, and Tesseract is killed with the child', async () => {

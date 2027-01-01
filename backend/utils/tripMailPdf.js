@@ -13,7 +13,10 @@
  *   the bytes on stdin and one result back over IPC; its stdout is ignored
  *   and its stderr only scanned for out-of-memory, never logged.
  * PDFs are read from memory only: never written to disk, the database or a
- * log.
+ * log. The child cuts the text at maxChars itself (a reply with more is
+ * refused as broken), so nothing past the cap reaches the reader, the focus
+ * or the IPC channel. A child that ends with no result, not out of memory
+ * and not at the time cap, is logged by exit code and signal only.
  *
  * Scanned PDFs (no text layer) are read by OCR in the same child: pdfjs
  * renders each page (up to ocrMaxPages, at ocrDpi) and Tesseract, a child of
@@ -25,7 +28,8 @@
  *   → { ok: true, pages, pageCount, readPages, chars, cut[, ocr: true, ocrPages] }
  *   | { ok: false, error } — never throws.
  * Failure reasons: encrypted, broken, timeout, memory, no-text (under 20
- * characters over all the pages read, OCR included).
+ * characters over all the pages read, OCR included), ocr-missing (a scan,
+ * but the canvas or Tesseract can't run).
  * readPdfs(pdfs, limits) reads several one at a time, in order; ocrPages is
  * the sum over them.
  * pdfText(result, maxChars) is a result's text for the booking reader.
@@ -33,7 +37,7 @@
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { logger } from './logger.js';
-import { pagesToText } from './tripMailPdfLines.js';
+import { pagesToText, MIN_TEXT_CHARS } from './tripMailPdfLines.js';
 
 // ── Limits and options
 // dataMb is the child's whole data limit (ulimit -d): node reserves most of
@@ -66,7 +70,6 @@ export const PDF_OPTIONS = Object.freeze({
   verbosity: 0,
 });
 
-const MIN_TEXT_CHARS = 20;
 const WORKER_URL = new URL('./tripMailPdfWorker.js', import.meta.url);
 // [file, ...leading args]: tests point it at a stub script
 const OCR_COMMAND = Object.freeze(['tesseract']);
@@ -86,6 +89,7 @@ const OUT_OF_MEMORY = /out of memory|allocation failed|failed to allocate|ERR_ME
 function spawnChild(workerUrl, limits, ocrCommand) {
   const args = JSON.stringify({
     maxPages: limits.maxPages,
+    maxChars: limits.maxChars,
     options: PDF_OPTIONS,
     ocr: { command: ocrCommand, maxPages: limits.ocrMaxPages, dpi: limits.ocrDpi, pageTimeoutMs: limits.ocrPageTimeoutMs },
   });
@@ -101,11 +105,13 @@ function spawnChild(workerUrl, limits, ocrCommand) {
   });
 }
 
+// Always the whole group: a Tesseract can outlive a node child that died.
 function killGroup(child) {
   try {
     process.kill(-child.pid, 'SIGKILL');
   } catch {
-    child.kill('SIGKILL');
+    // ESRCH: the group has gone already
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
   }
 }
 
@@ -119,7 +125,7 @@ function runChild(bytes, limits, workerUrl, ocrCommand) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (child && child.exitCode === null && child.signalCode === null) killGroup(child);
+      if (child?.pid) killGroup(child);
       resolve(result);
     };
     const fail = (reason) => {
@@ -158,7 +164,13 @@ function runChild(bytes, limits, workerUrl, ocrCommand) {
     // (our own kill only comes after settling); else broken.
     // 'close' comes after stderr has ended, so all of it has been seen.
     child.once('close', (code, signal) => {
-      fail(OUT_OF_MEMORY.test(stderr) || signal === 'SIGKILL' ? 'memory' : 'broken');
+      if (settled) return;
+      if (OUT_OF_MEMORY.test(stderr) || signal === 'SIGKILL') {
+        fail('memory');
+        return;
+      }
+      logger.warn(`[trips/mail] pdf child — exit code=${code ?? 'none'} signal=${signal ?? 'none'}`);
+      fail('broken');
     });
     child.stdin.on('error', () => {});   // EPIPE if the child died first: its exit decides
     child.stdin.end(bytes);
@@ -179,8 +191,12 @@ export async function readPdf(bytes, limits = PDF_LIMITS, { workerUrl = WORKER_U
     reply = { ok: false, error: 'broken' };
   }
   if (!reply?.ok) return { ok: false, error: reply?.error ?? 'broken' };
-  const { text, cut } = pagesToText(reply.pages, limits.maxChars);
-  if (text.length + cut < MIN_TEXT_CHARS) return { ok: false, error: 'no-text' };
+  // The child cut the text already: a reply past the cap breaks that contract
+  if (!Array.isArray(reply.pages) || !Number.isFinite(reply.total)) return { ok: false, error: 'broken' };
+  const { text, cut: over } = pagesToText(reply.pages, limits.maxChars);
+  if (over > 0 || reply.total < text.length) return { ok: false, error: 'broken' };
+  const cut = reply.total - text.length;
+  if (reply.total < MIN_TEXT_CHARS) return { ok: false, error: 'no-text' };
   return {
     ok: true,
     pages: reply.pages,

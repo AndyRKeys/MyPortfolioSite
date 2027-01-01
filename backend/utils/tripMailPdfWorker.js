@@ -3,7 +3,8 @@
  * OS data limit and a V8 heap cap, and killed if it runs past the time cap.
  * Reads one PDF given as bytes (never a URL) with pdfjs-dist, page by page up
  * to `maxPages`, and sends back its pages as lines (Task 1's linesFromItems)
- * or a failure reason. No network: pdfjs gets `data` only, fetch is removed
+ * or a failure reason. Text is cut here at `maxChars` (createPageCap), so no
+ * text past the cap leaves this process; `total` counts all of it. No network: pdfjs gets `data` only, fetch is removed
  * before pdfjs loads, and its font, CMap and image-decoder (wasm) files are
  * read from the package on disk. Nothing here logs: PDF text never reaches a
  * log.
@@ -16,23 +17,25 @@
  * runs under the same data limit, and the parent kills the whole process
  * group at its time cap. Its TSV words become text items (tripMailOcr.js),
  * so lines and headings are built the same way. Tesseract only ever sees
- * page images this renderer made, never the PDF.
+ * page images this renderer made, never the PDF. A page whose render or
+ * Tesseract run fails is left empty and OCR goes on (out of memory excepted).
+ * When OCR is needed but can't run (the canvas doesn't load, or Tesseract
+ * isn't installed) the result is ocr-missing, not no-text.
  *
- * argv[2]: JSON { maxPages, options, ocr: { command, maxPages, dpi, pageTimeoutMs } }
+ * argv[2]: JSON { maxPages, maxChars, options, ocr: { command, maxPages, dpi, pageTimeoutMs } }
  * (options: PDF_OPTIONS from tripMailPdf.js; command: [file, ...leading args]).
  * stdin: the PDF bytes. IPC messages back: { phase: 'ocr' } when OCR starts
  * (the parent swaps its time cap), then one result:
- *   { ok: true, pages: { number, lines }[], pageCount[, ocr: true, ocrPages] }
- *   | { ok: false, error: 'encrypted' | 'broken' | 'memory' }
+ *   { ok: true, pages: { number, lines }[], pageCount, total[, ocr: true, ocrPages] }
+ *   | { ok: false, error: 'encrypted' | 'broken' | 'memory' | 'ocr-missing' }
  */
 import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { linesFromItems, pagesToText } from './tripMailPdfLines.js';
-import { tsvToItems } from './tripMailOcr.js';
+import { linesFromItems, createPageCap, MIN_TEXT_CHARS } from './tripMailPdfLines.js';
+import { tsvToItems, ocrPages, isOutOfMemory } from './tripMailOcr.js';
 
 const BOLD_FONT = /Bold|Black|Heavy/i;
-const MIN_TEXT_CHARS = 20;
 // A page image is scaled down past this many pixels (a huge MediaBox at
 // 200 dpi would otherwise be gigabytes): A4 at 200 dpi is about 3.9 million.
 const OCR_MAX_PIXELS = 25_000_000;
@@ -42,8 +45,6 @@ const OCR_ENV = Object.freeze({
   PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
   OMP_THREAD_LIMIT: '1',
 });
-// A failed allocation caught as an error rather than died of.
-const OUT_OF_MEMORY = /allocation failed|failed to allocate|out of memory|invalid array (buffer )?length/i;
 
 // ── No network
 // pdfjs only ever gets bytes, but take fetch away too so nothing in this
@@ -63,7 +64,7 @@ const DATA_PATHS = Object.freeze({
 const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
 
 // pdfjs's own canvas package in Node (its optional dependency), loaded for
-// OCR only: null if it can't load, and then a scan stays no-text.
+// OCR only: null if it can't load, and then a scan is ocr-missing.
 let canvasModule;
 function loadCanvas() {
   if (canvasModule === undefined) {
@@ -109,7 +110,8 @@ function toLineItem(page, item) {
 // ── OCR
 // One page image through Tesseract: its TSV, or null if it failed or ran
 // past the page cap (killed), or 'missing' if the command isn't installed
-// (ocrPage: or the canvas can't load), which ends the OCR.
+// (ocrPage: or the canvas can't load), which ends the OCR. A render or
+// encode that throws is caught by ocrPages (tripMailOcr.js).
 function tesseract(command, png, dpi, timeoutMs) {
   const [file, ...leading] = command;
   return new Promise((resolve) => {
@@ -146,45 +148,32 @@ async function ocrPage(page, { command, dpi, pageTimeoutMs }) {
   return linesFromItems(tsvToItems(tsv, canvas.height));
 }
 
-async function ocrPages(doc, ocr) {
-  const pages = [];
-  let done = 0;
-  const last = Math.min(doc.numPages, ocr.maxPages);
-  for (let number = 1; number <= last; number++) {
-    const page = await doc.getPage(number);
-    const lines = await ocrPage(page, ocr);
-    page.cleanup();
-    if (lines === 'missing') break;
-    if (lines) done += 1;
-    pages.push({ number, lines: lines ?? [] });
-  }
-  return { pages, done };
-}
-
 // ── Read
-async function read(bytes, { maxPages, options, ocr }) {
+async function read(bytes, { maxPages, maxChars, options, ocr }) {
   const task = pdfjs.getDocument({ ...options, ...DATA_PATHS, data: bytes });
   try {
     const doc = await task.promise;
-    const pages = [];
+    const text = createPageCap(maxChars);
     const last = Math.min(doc.numPages, maxPages);
     for (let number = 1; number <= last; number++) {
       const page = await doc.getPage(number);
       const content = await page.getTextContent();
-      pages.push({ number, lines: linesFromItems(content.items.filter((it) => 'str' in it).map((it) => toLineItem(page, it))) });
+      text.add(number, linesFromItems(content.items.filter((it) => 'str' in it).map((it) => toLineItem(page, it))));
       page.cleanup();
     }
-    if (ocr && pagesToText(pages, Infinity).text.length < MIN_TEXT_CHARS) {
+    if (ocr && text.total < MIN_TEXT_CHARS) {
       process.send({ phase: 'ocr' });
-      const scanned = await ocrPages(doc, ocr);
-      return { ok: true, pages: scanned.pages, pageCount: doc.numPages, ocr: true, ocrPages: scanned.done };
+      const scanned = createPageCap(maxChars);
+      const { done, missing } = await ocrPages(doc, ocr.maxPages, (page) => ocrPage(page, ocr), scanned);
+      if (missing && done === 0) return { ok: false, error: 'ocr-missing' };
+      return { ok: true, pages: scanned.pages, pageCount: doc.numPages, total: scanned.total, ocr: true, ocrPages: done };
     }
-    return { ok: true, pages, pageCount: doc.numPages };
+    return { ok: true, pages: text.pages, pageCount: doc.numPages, total: text.total };
   } catch (err) {
     if (err?.name === 'PasswordException') return { ok: false, error: 'encrypted' };
     // pdfjs rewraps errors (a RangeError comes back as UnknownErrorException):
     // go by the message.
-    if (OUT_OF_MEMORY.test(String(err?.message))) return { ok: false, error: 'memory' };
+    if (isOutOfMemory(err)) return { ok: false, error: 'memory' };
     return { ok: false, error: 'broken' };
   } finally {
     await task.destroy().catch(() => {});

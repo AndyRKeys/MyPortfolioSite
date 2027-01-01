@@ -4,8 +4,8 @@
  * word marked as a heading, exactly as for a text PDF.
  */
 import { describe, it, expect } from 'vitest';
-import { tsvToItems } from '../../utils/tripMailOcr.js';
-import { linesFromItems } from '../../utils/tripMailPdfLines.js';
+import { tsvToItems, ocrPages, isOutOfMemory } from '../../utils/tripMailOcr.js';
+import { linesFromItems, createPageCap } from '../../utils/tripMailPdfLines.js';
 
 const HEADER = 'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext';
 const row = (level, left, top, width, height, conf, text = '') =>
@@ -57,5 +57,52 @@ describe('tsvToItems', () => {
     expect(tsvToItems(HEADER, 100)).toEqual([]);
     expect(tsvToItems('not\ta\ttsv\n5\t1\t2', 100)).toEqual([]);
     expect(tsvToItems([HEADER, row(5, 'x', 10, 50, 20, 90, 'bad')].join('\n'), 100)).toEqual([]);
+  });
+});
+
+describe('ocrPages', () => {
+  const line = (text) => ({ text, size: 1, heading: false });
+  const fakeDoc = (numPages) => {
+    const cleaned = [];
+    return { numPages, cleaned, getPage: async (number) => ({ number, cleanup: () => cleaned.push(number) }) };
+  };
+
+  it('a page whose render fails is left empty and OCR goes on', async () => {
+    const doc = fakeDoc(3);
+    const cap = createPageCap(1000);
+    const readPage = async (page) => {
+      if (page.number === 2) throw new Error('render failed');
+      return [line(`Sample page ${page.number}`)];
+    };
+    expect(await ocrPages(doc, 20, readPage, cap)).toEqual({ done: 2, missing: false });
+    expect(cap.pages).toEqual([
+      { number: 1, lines: [line('Sample page 1')] },
+      { number: 2, lines: [] },
+      { number: 3, lines: [line('Sample page 3')] },
+    ]);
+    expect(doc.cleaned).toEqual([1, 2, 3]);
+  });
+
+  it('an out-of-memory error is thrown on, so the PDF stays memory', async () => {
+    const doc = fakeDoc(2);
+    const readPage = async () => { throw new RangeError('Array buffer allocation failed'); };
+    await expect(ocrPages(doc, 20, readPage, createPageCap(1000))).rejects.toThrow('allocation failed');
+    expect(doc.cleaned).toEqual([1]);
+  });
+
+  it('stops at a missing OCR tool, and at the page cap', async () => {
+    const cap = createPageCap(1000);
+    expect(await ocrPages(fakeDoc(3), 20, async () => 'missing', cap)).toEqual({ done: 0, missing: true });
+    expect(cap.pages).toEqual([]);
+    const capped = createPageCap(1000);
+    expect(await ocrPages(fakeDoc(5), 2, async () => [line('x')], capped)).toEqual({ done: 2, missing: false });
+    expect(capped.pages.map((p) => p.number)).toEqual([1, 2]);
+  });
+
+  it('isOutOfMemory knows the failed-allocation messages', () => {
+    expect(isOutOfMemory(new RangeError('Invalid array length'))).toBe(true);
+    expect(isOutOfMemory(new Error('Failed to allocate memory'))).toBe(true);
+    expect(isOutOfMemory(new Error('render failed'))).toBe(false);
+    expect(isOutOfMemory(undefined)).toBe(false);
   });
 });

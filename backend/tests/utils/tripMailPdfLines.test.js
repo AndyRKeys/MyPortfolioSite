@@ -3,7 +3,7 @@
  * order, with each line's relative size and a heading mark. Made-up text only.
  */
 import { describe, it, expect } from 'vitest';
-import { linesFromItems, pagesToText } from '../../utils/tripMailPdfLines.js';
+import { linesFromItems, pagesToText, createPageCap, MIN_TEXT_CHARS } from '../../utils/tripMailPdfLines.js';
 
 // A text item; width defaults to 5 per character, height to 10.
 const item = (str, x, y, extra = {}) => ({
@@ -122,5 +122,41 @@ describe('pagesToText', () => {
   it('pagesToText leaves out pages with no lines', () => {
     const withBlank = [pages[0], { number: 2, lines: [] }, { number: 3, lines: [{ text: 'l3' }] }];
     expect(pagesToText(withBlank, 1000)).toEqual({ text: 'l1\nl2\n\nl3', cut: 0 });
+  });
+});
+
+describe('createPageCap', () => {
+  const lines = (...texts) => texts.map((text) => ({ text, size: 1, heading: false }));
+  const fill = (cap, pages) => pages.forEach((p, i) => cap.add(i + 1, p));
+
+  it('keeps everything under the cap and counts it as pagesToText joins it', () => {
+    const cap = createPageCap(1000);
+    fill(cap, [lines('l1', 'l2'), [], lines('l3')]);
+    expect(cap.pages.map((p) => p.number)).toEqual([1, 2, 3]);
+    expect(pagesToText(cap.pages, 1000)).toEqual({ text: 'l1\nl2\n\nl3', cut: 0 });
+    expect(cap.total).toBe(9);
+  });
+
+  it('stops adding lines at the cap, cuts the last line and still counts the rest', () => {
+    const pages = [lines('alpha', 'bravo'), lines('charlie'), lines('delta')];
+    const full = pagesToText(pages.map((l, i) => ({ number: i + 1, lines: l })), Infinity).text;
+    for (const max of [0, 3, 5, 6, 8, 11, 12, 13, 15, 20, full.length]) {
+      const cap = createPageCap(max);
+      fill(cap, pages);
+      const { text } = pagesToText(cap.pages, Infinity);
+      expect(text.length).toBeLessThanOrEqual(max);
+      expect(full.startsWith(text)).toBe(true);
+      expect(cap.total).toBe(full.length);
+      // every page read is still listed, the ones past the cap empty
+      expect(cap.pages).toHaveLength(3);
+    }
+    const cap = createPageCap(9);
+    fill(cap, pages);
+    expect(cap.pages.map((p) => p.lines.map((l) => l.text))).toEqual([['alpha', 'bra'], [], []]);
+    expect(cap.pages[0].lines[1]).toMatchObject({ size: 1, heading: false });
+  });
+
+  it('MIN_TEXT_CHARS is 20', () => {
+    expect(MIN_TEXT_CHARS).toBe(20);
   });
 });

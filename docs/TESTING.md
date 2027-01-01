@@ -506,8 +506,10 @@ npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js       
 npx vitest run tests/utils/tripMailExtract.test.js      # expect: 351 passed
 # PDF lines (#760): pdfjs text items grouped into lines (one baseline, left to right, top to bottom),
 # table columns kept apart by a gap, spaces trimmed from an item kept; headings by size (1.25× the page's
-# body) or a short all-bold line; empty items ignored; pagesToText joins pages, cuts, skips empty pages
-npx vitest run tests/utils/tripMailPdfLines.test.js     # expect: 12 passed
+# body) or a short all-bold line; empty items ignored; pagesToText joins pages, cuts, skips empty pages;
+# createPageCap (the cut in the reader child) keeps a prefix of the text within the cap, cuts the last
+# line, lists every page read and counts all the text; MIN_TEXT_CHARS is 20
+npx vitest run tests/utils/tripMailPdfLines.test.js     # expect: 15 passed
 # The reader's text (#760): the budget from TRIPS_OLLAMA_CTX (window less the instructions, rounded up,
 # and the reply reserve, never below 0); the body up to the budget with no PDFs; each PDF under its
 # === Attachment N (PDF, P pages) === header; over budget the body capped at a quarter, room a small PDF
@@ -522,21 +524,25 @@ npx vitest run tests/utils/tripMailText.test.js         # expect: 14 passed
 npx vitest run tests/utils/tripMailPdfFocus.test.js     # expect: 15 passed
 # OCR for scanned PDFs (#760 addendum): Tesseract TSV word rows (level 5, conf ≥ 0) become text items
 # that linesFromItems rebuilds into lines, the bigger word a heading; other rows and bad output dropped
-npx vitest run tests/utils/tripMailOcr.test.js          # expect: 4 passed
+# ocrPages: a page whose render fails left empty and OCR going on, out of memory thrown on (memory),
+# a missing tool stopping it, the page cap; isOutOfMemory on the failed-allocation messages
+npx vitest run tests/utils/tripMailOcr.test.js          # expect: 8 passed
 # The sandboxed PDF reader (#760), made-up PDFs from tests/helpers/makePdf.js through the real child
-# process: a two-page e-ticket table into pages and lines, a Day heading, the page and character caps,
+# process: a two-page e-ticket table into pages and lines, a Day heading, the page and character caps
+# (cut in the child: a flight block after 30 pages of small print is in neither pdfText nor focusPdf,
+# cut > 0; a child reply over the cap refused as broken),
 # encrypted, not a PDF and truncated refused, a scan with no text, a JavaScript action read as text only,
 # the caller's bytes intact, the pdfjs options exactly the safe set; stub children for a hang (killed at
 # the time cap), unbounded native memory, a bare std::bad_alloc and a V8 heap overrun (memory), a silent
-# abort (broken); a flate bomb stopped at the data limit outside this process; non-bytes refused without a
+# abort (broken, its exit code and signal logged, never its stderr); a flate bomb stopped at the data limit outside this process; non-bytes refused without a
 # child; PDF text never logged, no worker warning after a good read; readPdfs counting failures.
 # OCR part (made-up scans from makePdf({ imageText })): a scan read through a
-# stub Tesseract (ocr: true, ocrPages), never OCR for a PDF with text, nothing found or no command →
-# no-text, OCR past ocrTimeoutMs → timeout with the stub Tesseract killed too, a page past its own cap
+# stub Tesseract (ocr: true, ocrPages), never OCR for a PDF with text, nothing found → no-text, no
+# command → ocr-missing, a huge OCR output cut at the character cap in the child, OCR past ocrTimeoutMs → timeout with the stub Tesseract killed too, a page past its own cap
 # left empty, the OCR cap replacing the parse cap, 20 of 25 pages, readPdfs summing ocrPages. The real
 # Tesseract tests (Day 1 and a made-up town read back) run only where `tesseract --version` works (the
 # backend image after the rebuild) and are skipped elsewhere: 2 skipped then
-npx vitest run tests/utils/tripMailPdf.test.js          # expect: 32 passed (30 passed, 2 skipped without Tesseract)
+npx vitest run tests/utils/tripMailPdf.test.js          # expect: 35 passed (or 33 passed, 2 skipped where Tesseract is absent)
 # Partly read bookings (#768, owner: one wrong thing never sinks the email): a segment whose start date
 # can't be read kept when it has something real, its start the previous segment's end, else the next
 # one's start, else the received date (London), never after its own end, date-only on both sides,

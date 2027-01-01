@@ -11,9 +11,14 @@
  * one space. Body size: the character-weighted median item height of the
  * page. Heading: the line's median height at least 1.25× body size, or every
  * item bold (the caller decides bold from the font's real name) and the line
- * at most 80 characters.
+ * at most 80 characters. In practice headings are by size only in PR 1:
+ * getTextContent gives pdfjs's own font ids, not the fonts' real names, so
+ * bold can't be read through it.
  *
  * pagesToText joins pages for the booking reader and cuts at a character cap.
+ * createPageCap does the same cut while the pages are read (in the reader
+ * child, so no text past the cap ever leaves it) and counts every character.
+ * MIN_TEXT_CHARS: under this many characters over all pages, a PDF has no text.
  * Pure functions: no logging here (PDF text is never logged).
  */
 
@@ -22,6 +27,7 @@ const COLUMN_GAP = 3;            // × average character width: two spaces
 const TOUCHING_GAP = 0.15;       // × average character width: no space
 const HEADING_SIZE = 1.25;       // × body size
 const BOLD_HEADING_MAX_CHARS = 80;
+export const MIN_TEXT_CHARS = 20;
 
 // ── Helpers
 function median(values) {
@@ -105,4 +111,42 @@ export function pagesToText(pages, maxChars) {
     .join('\n\n');
   if (full.length <= maxChars) return { text: full, cut: 0 };
   return { text: full.slice(0, maxChars), cut: full.length - maxChars };
+}
+
+// ── Cut while reading
+// add(number, lines) for each page read, in order. Lines are kept while the
+// text, joined the way pagesToText joins it (\n between lines, \n\n between
+// pages with text), fits in maxChars; the line that doesn't fit is cut to
+// the room left, and later lines are dropped (a cap that falls on a line or
+// page break keeps the text before it: up to 2 characters short). Every page read stays listed
+// (past the cap with no lines). total counts all the text, kept or not.
+export function createPageCap(maxChars) {
+  const pages = [];
+  let total = 0;
+  let kept = 0;
+  let full = false;
+  return {
+    add(number, lines) {
+      const out = [];
+      lines.forEach((line, i) => {
+        const gap = i > 0 ? 1 : (total > 0 ? 2 : 0);
+        total += gap + line.text.length;
+        if (full) return;
+        const room = maxChars - kept - gap;
+        if (line.text.length <= room) {
+          out.push(line);
+          kept += gap + line.text.length;
+          return;
+        }
+        if (room > 0) {
+          out.push({ ...line, text: line.text.slice(0, room) });
+          kept += gap + room;
+        }
+        full = true;
+      });
+      pages.push({ number, lines: out });
+    },
+    get pages() { return pages; },
+    get total() { return total; },
+  };
 }

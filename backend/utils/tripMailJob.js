@@ -76,7 +76,8 @@
  *       OCR (scanned PDFs, no text layer); skipped: attachments not downloaded or not
  *       handed over, by reason (not-pdf, inline, item, too-big, over-count);
  *       failed: PDFs the reader couldn't read, by reason (encrypted, broken,
- *       timeout, memory, no-text), plus fetch:1 when fetching them threw;
+ *       timeout, memory, no-text, ocr-missing), plus fetch:1 when fetching
+ *       them threw;
  *       ms: fetch and read time. Reasons sorted, `none` when there are none.
  *   [trips/mail] pdf fetch failed — status=… code=…   (warn; read without PDFs)
  *   [trips/mail] graph failed — status=… code=…
