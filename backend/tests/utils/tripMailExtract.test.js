@@ -3248,6 +3248,36 @@ describe('focused passes', () => {
     expect(result.marker).toContain(' passes=tour days=4 ');
   });
 
+  it('pass bookings with no tour on a tour-style email: today\'s tour fallback added beside them, no shared reference', async () => {
+    const email = { ...TOUR_EMAIL, receivedAt: '2030-12-20T09:00:00Z', pdfs: [TOUR_PDF, COLUMN_TICKET] };
+    const ollama = canned({ single: NONE, day: {}, flights: { legs: [] } });
+    const result = await extractBookings(email, { ollama });
+    expect(result.method).toBe('passes');
+    expect(result.bookings.map((b) => b.booking.type)).toEqual(['flight', 'tour']);
+    for (const { booking } of result.bookings) {
+      valid(booking);
+      expect(booking.reference).toBeUndefined();
+    }
+    expect(result.bookings[0].booking.segments[0].details.flight_number).toBe('ZZ 123');
+    expect(result.bookings[1].booking.segments[0].start_date).toBe('2031-03-03');
+    expect(result.marker).toMatch(/method=passes type=flight .* passes=tour,flights flight_blocks=1 days=4 days_read=0 tour_fallback=1 bookings=2 /);
+  });
+
+  it('a tour the reader does read: no tour fallback added', async () => {
+    const email = { ...TOUR_EMAIL, receivedAt: '2030-12-20T09:00:00Z', pdfs: [TOUR_PDF, COLUMN_TICKET] };
+    const ollama = canned({ single: NONE, day: (prompt) => DAYS[dayOf(prompt) - 1], flights: { legs: [] } });
+    const result = await extractBookings(email, { ollama });
+    expect(result.bookings.map((b) => b.booking.type)).toEqual(['tour', 'flight']);
+    expect(result.marker).not.toContain('tour_fallback');
+  });
+
+  it('pass bookings on an email with no tour: nothing added', async () => {
+    const result = await extractBookings(COLUMN_EMAIL, { ollama: canned({ single: NONE, flights: { legs: [] } }) });
+    expect(result.bookings).toHaveLength(1);
+    expect(result.bookings[0].booking.reference).toBe('ZQ7PLM');
+    expect(result.marker).not.toContain('tour_fallback');
+  });
+
   it('a read flight on a stand-in date whose flights answer lacks the leg: the blocks fill it', async () => {
     const reply = { bookings: [{ type: 'flight', title: 'Flight', segments: [{ kind: 'flight', start_local: '08:05', end_local: '09:20',
       start_place: { name: 'Sampleton' }, end_place: { name: 'Exampleville' }, details: { flight_number: 'ZZ123' } }] }] };

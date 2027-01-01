@@ -513,8 +513,9 @@ npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js       
 # model error keeps the plain draft; passes: false is PR 1's reader; no log line holds a made-up value; a
 # flights answer with no legs on a column e-ticket read from its flight blocks (flight_blocks=1, source=blocks,
 # no extra model call), also for a leg to fill, after a flights model error and with the passes stopped
-# (outcome=stopped, no question); a model leg: no block reader
-npx vitest run tests/utils/tripMailExtract.test.js      # expect: 388 passed
+# (outcome=stopped, no question); a model leg: no block reader; pass bookings with no tour on a tour-style
+# body get today's tour fallback beside them (tour_fallback=1, no shared reference), a read tour none
+npx vitest run tests/utils/tripMailExtract.test.js      # expect: 391 passed
 # PDF lines (#760): pdfjs text items grouped into lines (one baseline, left to right, top to bottom),
 # table columns kept apart by a gap, spaces trimmed from an item kept; headings by size (1.25× the page's
 # body) or a short all-bold line; empty items ignored; pagesToText joins pages, cuts, skips empty pages;

@@ -2156,14 +2156,29 @@ export async function extractBookings({ subject, html, text, receivedAt, pdfs = 
   // No booking read, or the single question failed (a timeout on a long
   // email, which small questions can survive): the focused passes. The first
   // pass call that throws stops the rest. None found: the tour fallback or
-  // plain draft as before.
+  // plain draft as before. Found, but no tour among them: today's tour
+  // fallback, when the email gives one, is added beside them (tour_fallback=1).
   let passNote = '';
   if (passes) {
     const found = await safely(() => runPasses(passContext), { bookings: [], note: '' });
     passNote = found.note;
     if (found.bookings.length) {
-      const bookings = found.bookings.slice(0, BOOKINGS_MAX);
-      marker = `${LOG} method=passes type=${bookings[0].booking.type} model=${none.reason.split(' ')[0]}${passNote}${countNote(bookings, { bookingsCapped: found.bookings.length - bookings.length })}${pdfNote}`;
+      // no tour among them, but the email reads as a tour today: its tour draft beside them
+      // (several bookings keep no shared reference, as in runPasses)
+      let all = found.bookings;
+      let tourNote = '';
+      const fallbackTour = all.some((e) => e.booking.type === 'tour') ? null : fromTour(subject, emailText, senderProvider);
+      if (fallbackTour) {
+        all = [...all, { booking: fallbackTour.booking, flags: fallbackTour.flags }].map((entry) => {
+          if (entry.booking.reference === undefined) return entry;
+          const booking = { ...entry.booking };
+          delete booking.reference;
+          return { ...entry, booking };
+        });
+        tourNote = ' tour_fallback=1';
+      }
+      const bookings = all.slice(0, BOOKINGS_MAX);
+      marker = `${LOG} method=passes type=${bookings[0].booking.type} model=${none.reason.split(' ')[0]}${passNote}${tourNote}${countNote(bookings, { bookingsCapped: all.length - bookings.length })}${pdfNote}`;
       logger.info(marker);
       return { method: 'passes', bookings, marker };
     }
