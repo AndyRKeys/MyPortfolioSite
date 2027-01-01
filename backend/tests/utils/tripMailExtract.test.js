@@ -2661,7 +2661,8 @@ describe('PDF attachments: travel blocks for the model (#760)', () => {
     const result = await extractBookings({ ...EMAIL, pdfs: [TICKET] }, { ollama });
     // the booking, its leg dates, and the flights pass (#776: the leg has no code and a fallback zone)
     expect(ollama).toHaveBeenCalledTimes(3);
-    expect(result.marker).toContain(' passes=flights filled=0 ');
+    // the flights answer gives no legs, so the flight block read in code is offered: it has no code to fill either
+    expect(result.marker).toContain(' passes=flights flight_blocks=1 filled=0 ');
     for (const [prompt] of ollama.mock.calls) {
       expect(prompt).toContain('=== Attachment 1 (PDF, 4 pages) ===');
       expect(prompt).toContain('Sampleton ✈ Exampleville\n10:15  11:30\nZZ 104  Airbus A320  Economy');
@@ -3151,6 +3152,74 @@ describe('focused passes', () => {
     expect(result.bookings.length).toBeGreaterThan(0);
     for (const { booking } of result.bookings) valid(booking);
     expect(result.marker).toContain(' passes=flights');
+  });
+
+  // an e-ticket in a column layout (made up): route heading, table header, times heading, flight row, dates row
+  const COLUMN_TICKET = pdfResult([
+    [line('E-TICKET RECEIPT', true), 'Passenger: SAMPLE/ALEX', 'Booking reference: ZQ7PLM'],
+    [line('Sampleton ✈ Exampleville', true), 'Flight  Aircraft  Class', line('08:05  09:20', true), 'ZZ 123  Sample 100  Economy',
+      'Mon, 13 Jan 2031  1 hr 15 min  Mon, 13 Jan 2031', 'Sampleton  Exampleville', 'Sampleton Field  Exampleville Airport', 'Booking Status  CONFIRMED'],
+    [line('Baggage rules', true), 'Cabin bags must fit the sizer at the gate.'],
+  ]);
+  const COLUMN_EMAIL = { subject: 'Fwd: Your e-ticket', text: 'Your e-ticket is attached.', receivedAt: '2030-12-20T09:00:00Z', pdfs: [COLUMN_TICKET] };
+  const COLUMN_LEG = { flight_number: 'ZZ 123', from: 'Sampleton', to: 'Exampleville', date: 'Mon, 13 Jan 2031', departs: '08:05', arrives: '09:20' };
+
+  it('a column e-ticket the model answers no legs for, twice: the flight blocks read in code', async () => {
+    const ollama = canned({ single: NONE, flights: { legs: [] } });
+    const result = await extractBookings(COLUMN_EMAIL, { ollama });
+    expect(result.method).toBe('passes');
+    const [{ booking }] = result.bookings;
+    valid(booking);
+    expect(booking.type).toBe('flight');
+    expect(booking.segments.map((s) => [s.start_date, s.start_time, s.end_date, s.end_time, s.details.flight_number])).toEqual([
+      ['2031-01-13', '08:05', '2031-01-13', '09:20', 'ZZ 123'],
+    ]);
+    expect(result.marker).toMatch(/method=passes type=flight .* passes=flights flight_blocks=1 bookings=1 segments=1 /);
+    expect(allLogs()).toMatch(/pass=flights outcome=empty legs=1 ms=\d+ source=blocks/);
+    // the single question and the flights question only: the block reader asks nothing
+    expect(ollama).toHaveBeenCalledTimes(2);
+    expect(allLogs()).not.toMatch(/Sampleton|Exampleville|ZZ ?123|ZQ7PLM|2031-01-13/);
+  });
+
+  it('a flights answer of prose on a column e-ticket: the blocks still read it', async () => {
+    const result = await extractBookings(COLUMN_EMAIL, { ollama: canned({ single: NONE, flights: 'No flights found.' }) });
+    expect(result.method).toBe('passes');
+    expect(result.marker).toContain(' flight_blocks=1');
+    expect(allLogs()).toMatch(/pass=flights outcome=not-json legs=1 ms=\d+ source=blocks/);
+  });
+
+  it('a model that answers the leg: the block reader is not used', async () => {
+    const ollama = canned({ single: NONE, flights: { legs: [COLUMN_LEG] } });
+    const result = await extractBookings(COLUMN_EMAIL, { ollama });
+    expect(result.method).toBe('passes');
+    expect(result.marker).not.toContain('flight_blocks');
+    expect(result.marker).toMatch(/ passes=flights bookings=1 /);
+    expect(allLogs()).toMatch(/pass=flights outcome=ok legs=1 ms=\d+ source=model/);
+    expect(ollama).toHaveBeenCalledTimes(2);
+  });
+
+  it('a pass model error on a column e-ticket: no block fallback, the plain draft kept', async () => {
+    const ollama = vi.fn(async (prompt) => {
+      if (questionOf(prompt) === 'flights') throw new Error('timeout');
+      return JSON.stringify(NONE);
+    });
+    const result = await extractBookings(COLUMN_EMAIL, { ollama });
+    expect(result.method).toBe('none');
+    expect(result.marker).not.toContain('flight_blocks');
+  });
+
+  it('a read flight on a stand-in date whose flights answer lacks the leg: the blocks fill it', async () => {
+    const reply = { bookings: [{ type: 'flight', title: 'Flight', segments: [{ kind: 'flight', start_local: '08:05', end_local: '09:20',
+      start_place: { name: 'Sampleton' }, end_place: { name: 'Exampleville' }, details: { flight_number: 'ZZ123' } }] }] };
+    const ollama = canned({ single: reply, dates: {}, flights: { legs: [] } });
+    const result = await extractBookings(COLUMN_EMAIL, { ollama });
+    expect(result.method).toBe('model');
+    const [{ booking, flags }] = result.bookings;
+    valid(booking);
+    expect(booking.segments[0].start_date).toBe('2031-01-13');
+    expect(flags.segments[0].some((f) => f.reason === 'date-missing')).toBe(false);
+    expect(result.marker).toMatch(/ passes=flights flight_blocks=1 filled=\d+ /);
+    expect(allLogs()).toMatch(/pass=flights outcome=empty legs=1 ms=\d+ source=blocks/);
   });
 
   it('a pass model error: logged as model-error, the plain draft kept', async () => {

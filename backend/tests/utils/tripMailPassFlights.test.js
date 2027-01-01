@@ -88,6 +88,20 @@ describe('flightsValue', () => {
     expect(segmentsOf(r)[0]).toMatchObject({ start_local: '2031-01-13T23:40', end_local: '2031-01-14T01:05' });
   });
 
+  it('a printed arrival_date after the date is the arrival\'s, whatever the times', () => {
+    const text = `${TEXT}\nTue, 14 Jan 2031`;
+    const r = read(answer([{ ...GOOD_LEG, arrival_date: '2031-01-14' }]), text);
+    expect(segmentsOf(r)[0]).toMatchObject({ start_local: '2031-01-13T10:15', end_local: '2031-01-14T11:30' });
+  });
+
+  it('an arrival_date the text does not print, or not after the date, is ignored', () => {
+    const unprinted = read(answer([{ ...GOOD_LEG, departs: '23:40', arrives: '01:05', arrival_date: '2031-01-16' }]));
+    expect(segmentsOf(unprinted)[0].end_local).toBe('2031-01-14T01:05');
+    const text = `${TEXT}\nSun, 12 Jan 2031`;
+    const before = read(answer([{ ...GOOD_LEG, arrival_date: '2031-01-12' }]), text);
+    expect(segmentsOf(before)[0].end_local).toBe('2031-01-13T11:30');
+  });
+
   it('an arrival after midnight moves across a month end', () => {
     const text = `${TEXT}\nFri, 31 Jan 2031`;
     const r = read(answer([{ ...GOOD_LEG, date: '31 Jan 2031', departs: '22:00', arrives: '00:30' }]), text);

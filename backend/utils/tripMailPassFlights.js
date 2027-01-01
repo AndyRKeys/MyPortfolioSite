@@ -18,7 +18,9 @@
  *   - the times are read by parseClockTime;
  *   - the date is used only when parseHumanDate reads it as a date the text
  *     prints (printedDates). An arrival earlier than the departure is the
- *     next day. With no printed date, the times stay bare ('10:15'), so the
+ *     next day, unless the leg gives an arrival_date (not asked of the
+ *     model; utils/tripMailFlightBlocks.js reads it) that the text prints
+ *     and that is after the date: the arrival is then on that date. With no printed date, the times stay bare ('10:15'), so the
  *     leg-dates question dates them (utils/tripMailLegDates.js).
  * A leg with no usable date and no time is dropped.
  *
@@ -107,7 +109,10 @@ function segmentOf(leg, text, printed, receivedAt) {
   const segment = { kind: 'flight' };
   if (date) {
     segment.start_local = departs ? `${date}T${departs}` : date;
-    if (arrives) segment.end_local = `${departs && arrives < departs ? nextDay(date) : date}T${arrives}`;
+    // a printed later arrival date is the arrival's (the block reader gives one); else an earlier time is the next day
+    const arrival = parseHumanDate(textOf(leg.arrival_date), receivedAt);
+    const arrivalDate = arrival && printed.has(arrival.date) && arrival.date > date ? arrival.date : null;
+    if (arrives) segment.end_local = `${arrivalDate ?? (departs && arrives < departs ? nextDay(date) : date)}T${arrives}`;
   } else {
     if (departs) segment.start_local = departs;
     if (arrives) segment.end_local = arrives;

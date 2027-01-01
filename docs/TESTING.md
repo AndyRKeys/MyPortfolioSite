@@ -510,8 +510,10 @@ npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js       
 # stand-in-dated tour re-read, a flight leg with a stand-in date, no departure time or no code and a fallback
 # zone filled (filled=N) and nothing read replaced; the first pass call that throws stops the rest; several
 # bookings keep no shared reference; day questions at num_ctx 4096, at most 20, none after 600 s; a pass
-# model error keeps the plain draft; passes: false is PR 1's reader; no log line holds a made-up value
-npx vitest run tests/utils/tripMailExtract.test.js      # expect: 378 passed
+# model error keeps the plain draft; passes: false is PR 1's reader; no log line holds a made-up value; a
+# flights answer with no legs on a column e-ticket read from its flight blocks (flight_blocks=1, source=blocks,
+# no extra model call), also for a leg to fill; a model leg or a model error: no block reader
+npx vitest run tests/utils/tripMailExtract.test.js      # expect: 385 passed
 # PDF lines (#760): pdfjs text items grouped into lines (one baseline, left to right, top to bottom),
 # table columns kept apart by a gap, spaces trimmed from an item kept; headings by size (1.25× the page's
 # body) or a short all-bold line; empty items ignored; pagesToText joins pages, cuts, skips empty pages;
@@ -534,8 +536,14 @@ npx vitest run tests/utils/tripMailPdfFocus.test.js     # expect: 17 passed
 # The flights pass (#776): the question (the email text within the budget, six fields per leg); each value
 # checked alone: a flight number of the right shape and printed, times by parseClockTime, a date the text
 # prints (the year from the text, else the received date), three capitals as codes; an arrival before the
-# departure the next day; a leg with no usable date or time dropped; junk and non-JSON answers
-npx vitest run tests/utils/tripMailPassFlights.test.js  # expect: 27 passed
+# departure the next day, unless a later arrival_date the text prints is given; a leg with no usable date or
+# time dropped; junk and non-JSON answers
+npx vitest run tests/utils/tripMailPassFlights.test.js  # expect: 29 passed
+# Flight blocks read in code (#776): a made-up column e-ticket gives its leg (number, places, date, times),
+# through flightsValue; a printed arrival date honoured; two blocks (or two routes in one block) two legs in
+# order; no flight number, not exactly two times, no printed date, a dash or two routes per number: no leg;
+# codes only printed next to the place; a number not printed whole dropped by flightsValue; the same leg once
+npx vitest run tests/utils/tripMailFlightBlocks.test.js # expect: 20 passed
 # The items pass (#776): stay, car and activity only; a printed start date needed, an unprinted end left
 # out; name and town kept only when printed; a stay's end not after its start dropped, never swapped;
 # an activity's end time on its start date; one booking per item in the single question's shape

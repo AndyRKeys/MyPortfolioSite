@@ -15,6 +15,10 @@
  *   2. the flights pass, when the body or a kept non-day PDF block holds a
  *      flight number or a route heading (blockSignals): every flight leg
  *      (utils/tripMailPassFlights.js), read by the model path's own checks;
+ *      when the model's answer gives no usable leg (empty or not JSON, not
+ *      a model error), the PDFs' flight blocks read in code
+ *      (utils/tripMailFlightBlocks.js) take its place, through the same
+ *      checks (source=blocks, flight_blocks=N on the marker);
  *   3. the items pass, unless the tour gave a booking, when the body or a
  *      kept non-day PDF block holds a stay, car or activity word with a date:
  *      every stay, car hire and activity (utils/tripMailPassItems.js), read
@@ -30,7 +34,9 @@
  *   - a flight booking with a leg on a stand-in date (date-missing), with no
  *     departure time, or with no airport code and a fallback zone: the
  *     flights pass runs once, and fills only those empty fields on the legs
- *     its flight numbers match (fillFlights). Nothing read is replaced.
+ *     its flight numbers match (fillFlights). Nothing read is replaced. A
+ *     leg to fill that the answer lacks may be filled from the flight
+ *     blocks read in code (not after a model error).
  *
  * The first pass model call that throws (a timeout, Ollama down) stops every
  * later pass and day question for that email (withStop): no long waits on a
@@ -39,7 +45,8 @@
  *
  * The model's answers are data, checked in code by the modules above. Logs
  * carry counts and outcomes only: a debug line per model call
- * (`pass=flights|items|tour-day outcome=… legs=N|items=N|day=N ms=N`), the
+ * (`pass=flights|items|tour-day outcome=… legs=N|items=N|day=N ms=N`, the
+ * flights line ending ` source=model|blocks`), the
  * tour's unread and misnumbered days as counts, and the marker note
  * (passesNote). Never a town, name, flight number, reference or date.
  */
@@ -48,6 +55,7 @@ import { localInstant } from './tripTime.js';
 import { lookupAirport } from './airports.js';
 import { blockSignals, isKeptBlock, isDayBlock, pdfBlocks } from './tripMailPdfFocus.js';
 import { buildFlightsPrompt, flightsValue, isPrinted } from './tripMailPassFlights.js';
+import { pdfFlightLegs } from './tripMailFlightBlocks.js';
 import { buildItemsPrompt, itemsValue } from './tripMailPassItems.js';
 import { dayChunks, buildDayPrompt, readDay, assembleTour, DAY_CTX } from './tripMailTour.js';
 import { ZONE_REASONS } from './tripMailText.js';
@@ -102,8 +110,11 @@ function withStop(ctx) {
   return { ...ctx, ollama, isDown: () => state.down };
 }
 
-// One flights or items question: its checked value (null when none), one debug line
-async function askPass(name, prompt, read, { ollama, now }) {
+// One flights or items question: its checked value (null when none), one
+// debug line. fallback(result), when given, may put legs read in code in
+// place of the model's (result.source 'blocks'); the line keeps the model's
+// outcome and counts what is used, with its source
+async function askPass(name, prompt, read, { ollama, now }, fallback = null) {
   const started = now();
   let result;
   try {
@@ -111,13 +122,37 @@ async function askPass(name, prompt, read, { ollama, now }) {
   } catch {
     result = { outcome: 'model-error', value: null };
   }
+  if (fallback) result = fallback(result);
   const count = name === 'flights' ? `legs=${result.legs ?? 0}` : `items=${result.items ?? 0}`;
-  logger.debug(`${LOG} pass=${name} outcome=${result.outcome} ${count} ms=${now() - started}`);
+  const source = name === 'flights' ? ` source=${result.source ?? 'model'}` : '';
+  logger.debug(`${LOG} pass=${name} outcome=${result.outcome} ${count} ms=${now() - started}${source}`);
   return result;
 }
 
-const askFlights = (ctx) => askPass('flights', buildFlightsPrompt({ subject: ctx.subject, text: ctx.modelText, budget: ctx.budget }),
-  (raw) => flightsValue(raw, { text: ctx.emailText, receivedAt: ctx.receivedAt }), ctx);
+// ── The flight blocks (utils/tripMailFlightBlocks.js)
+
+// An answer with no usable legs that the model did give (not a model error)
+const answeredNothing = (result) => result.outcome === 'empty' || result.outcome === 'not-json';
+
+// The PDFs' flight blocks read in code, checked by flightsValue as a model answer: its segments ([] when none)
+function blockSegments(ctx) {
+  const legs = pdfFlightLegs(ctx.pdfs, { text: ctx.emailText, receivedAt: ctx.receivedAt });
+  if (!legs.length) return [];
+  return flightsValue(JSON.stringify({ legs }), { text: ctx.emailText, receivedAt: ctx.receivedAt }).value?.bookings[0].segments ?? [];
+}
+
+// The model's answer, else (none usable) the blocks' legs in its place: { ...answer, source, blocks }
+function withBlockLegs(ctx) {
+  return (result) => {
+    if (!answeredNothing(result)) return result;
+    const segments = blockSegments(ctx);
+    if (!segments.length) return result;
+    return { outcome: result.outcome, legs: segments.length, value: { bookings: [{ type: 'flight', segments }] }, source: 'blocks', blocks: segments.length };
+  };
+}
+
+const askFlights = (ctx, fallback = null) => askPass('flights', buildFlightsPrompt({ subject: ctx.subject, text: ctx.modelText, budget: ctx.budget }),
+  (raw) => flightsValue(raw, { text: ctx.emailText, receivedAt: ctx.receivedAt }), ctx, fallback);
 const askItems = (ctx) => askPass('items', buildItemsPrompt({ subject: ctx.subject, text: ctx.modelText, budget: ctx.budget }),
   (raw) => itemsValue(raw, { text: ctx.emailText, receivedAt: ctx.receivedAt }), ctx);
 
@@ -177,10 +212,14 @@ async function tourEntry(chunks, ctx) {
 
 // ── The note
 
-/** The marker's note: ' passes=… filled=N days=N days_read=N', each part only when it applies. */
-export function passesNote({ ran = [], filled = null, days = null, daysRead = null } = {}) {
+/**
+ * The marker's note: ' passes=… flight_blocks=N filled=N days=N days_read=N',
+ * each part only when it applies (flight_blocks: legs the flight blocks
+ * supplied, read in code).
+ */
+export function passesNote({ ran = [], flightBlocks = 0, filled = null, days = null, daysRead = null } = {}) {
   if (!ran.length) return '';
-  return ` passes=${ran.join(',')}${filled != null ? ` filled=${filled}` : ''}${daysRead != null ? ` days=${days} days_read=${daysRead}` : ''}`;
+  return ` passes=${ran.join(',')}${flightBlocks ? ` flight_blocks=${flightBlocks}` : ''}${filled != null ? ` filled=${filled}` : ''}${daysRead != null ? ` days=${days} days_read=${daysRead}` : ''}`;
 }
 
 // ── No booking: the passes
@@ -200,6 +239,7 @@ export async function runPasses(given) {
   const chunks = dayChunks({ pdfs: ctx.pdfs, bodyText: ctx.bodyText });
   let daysRead = null;
   let tourFound = false;
+  let flightBlocks = 0;
   if (chunks.length >= MIN_DAY_CHUNKS) {
     ran.push('tour');
     const tour = await tourEntry(chunks, ctx);
@@ -212,7 +252,8 @@ export async function runPasses(given) {
   const signals = passSignals(ctx);
   if (signals.flight && !ctx.isDown()) {
     ran.push('flights');
-    const answer = await askFlights(ctx);
+    const answer = await askFlights(ctx, withBlockLegs(ctx));
+    flightBlocks = answer.blocks ?? 0;
     if (answer.value) bookings.push(...await ctx.readBookings(answer.value, ctx.ollama));
   }
   if (signals.items && !tourFound && !ctx.isDown()) {
@@ -229,7 +270,7 @@ export async function runPasses(given) {
       delete entry.booking.reference;
     }
   }
-  return { bookings, note: passesNote({ ran, days: chunks.length, daysRead }) };
+  return { bookings, note: passesNote({ ran, flightBlocks, days: chunks.length, daysRead }) };
 }
 
 // ── Bookings read: fill what's missing
@@ -263,6 +304,28 @@ function legGaps(segment, flags) {
 
 const needsFill = (entry) => entry.booking.type === 'flight'
   && entry.booking.segments.some((s, i) => legGaps(s, entry.flags.segments[i] ?? []));
+
+// The flight numbers of the legs fillFlights could fill
+const gapNumbers = (entries) => entries.filter(needsFill).flatMap((entry) => entry.booking.segments
+  .filter((s, i) => legGaps(s, entry.flags.segments[i] ?? []))
+  .map((s) => normNumber(s.details?.flight_number))
+  .filter(Boolean));
+
+// The model's legs plus the flight blocks' legs for gaps it gave no leg for
+// (a model error excepted): { ...answer, source, blocks }
+function withBlockGaps(ctx, entries) {
+  return (result) => {
+    if (result.outcome === 'model-error') return result;
+    const modelLegs = result.value?.bookings[0].segments ?? [];
+    const given = new Set(modelLegs.map((l) => normNumber(l.details?.flight_number)).filter(Boolean));
+    const missing = new Set(gapNumbers(entries).filter((n) => !given.has(n)));
+    if (!missing.size) return result;
+    const added = blockSegments(ctx).filter((l) => missing.has(normNumber(l.details?.flight_number)));
+    if (!added.length) return result;
+    const segments = [...modelLegs, ...added];
+    return { outcome: result.outcome, legs: segments.length, value: { bookings: [{ type: 'flight', segments }] }, source: 'blocks', blocks: added.length };
+  };
+}
 
 // One segment with its empty fields filled from the pass's leg: { segment,
 // flags, filled } (filled 0 when nothing could be)
@@ -420,6 +483,7 @@ export async function improveBookings(entries, given) {
   let bookings = entries;
   let filled = null;
   let daysRead = null;
+  let flightBlocks = 0;
   const chunks = dayChunks({ pdfs: ctx.pdfs, bodyText: ctx.bodyText });
   const shortTour = (e) => e.booking.type === 'tour'
     && (e.booking.segments.length <= 1 || e.flags.segments.flat().some((f) => f.reason === 'date-missing'));
@@ -435,9 +499,10 @@ export async function improveBookings(entries, given) {
   }
   if (bookings.some(needsFill) && !ctx.isDown()) {
     ran.push('flights');
-    const answer = await askFlights(ctx);
+    const answer = await askFlights(ctx, withBlockGaps(ctx, bookings));
+    flightBlocks = answer.blocks ?? 0;
     const legs = answer.value?.bookings[0].segments ?? [];
     ({ bookings, filled } = fillFlights(bookings, legs, ctx.emailText));
   }
-  return { bookings, note: passesNote({ ran, filled, days: chunks.length, daysRead }) };
+  return { bookings, note: passesNote({ ran, flightBlocks, filled, days: chunks.length, daysRead }) };
 }
