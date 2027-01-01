@@ -25,7 +25,16 @@
  * reference from its earliest segment's reading. An invalid segment is
  * dropped (counted), and a booking with no valid segment.
  *
- * The email is untrusted. It goes to the model only as delimited data inside a
+ * The text read (#760): the email's body (its HTML as plain text, else its
+ * plain text) and the text of its PDF attachments, each PDF under an
+ * `=== Attachment N (PDF, P pages) ===` header, joined and cut to a budget
+ * that fits the model's window, TRIPS_OLLAMA_CTX tokens (sent as num_ctx),
+ * less the fixed instructions and room for the reply (utils/tripMailText.js:
+ * over budget, the body keeps at most a quarter, the PDFs share the rest in
+ * order). The model and every check on its answer read that joined text; the
+ * fixed layouts (Aurigny, Booking.com) and the forwarded sender read the
+ * body only, cut at the same budget.
+ * The email and its PDFs are untrusted. They go to the model only as delimited data inside a
  * fixed prompt; the model's answer is only parsed as JSON, tidied (time format,
  * title) and validated, never followed: an optional field that fails is
  * dropped, and a segment without a valid kind and start time is dropped.
@@ -46,10 +55,11 @@
  * segment whose start date can't be read is kept on a stand-in date
  * (date-missing), a bad booking type is repaired (type-guessed), and a plain
  * draft keeps what the model read that passes the checks (model-unchecked).
- * No Anthropic call: callOllama talks to Ollama directly, never through generateWithAI.
+ * No Anthropic call: askOllama talks to the local Ollama directly, never through generateWithAI.
  * Logs carry the method, type, reason, dropped field names, masked time shapes,
- * which flight legs matched an airport, where each code and zone came from
- * and how many bookings and segments were read, dropped or cut only: never the subject, body, references, names,
+ * which flight legs matched an airport, where each code and zone came from,
+ * how many bookings and segments were read, dropped or cut and how many PDFs
+ * and characters were read or cut (and the window) only: never the subject, body, references, names,
  * addresses, cities, countries, zones or airport codes.
  */
 import { logger } from './logger.js';
@@ -65,6 +75,8 @@ import { titleFromFields, flightLegsTitle, TITLE_MAX, isBookingSite } from './tr
 import { TRIP_NOTES_MAX } from './constants.js';
 import { forwardedSender, emailReference, emailFlightNumber, isFlightNumber, cleanFare, airlineCodeFor, senderAsProvider } from './tripMailFields.js';
 import { isAurigny, aurignyLegs, isBookingCom, bookingComStay, tourActivity } from './tripMailTemplates.js';
+import { scrubMarkers, textBudget, readerText, readerBody } from './tripMailText.js';
+import { pdfText } from './tripMailPdf.js';
 import {
   CreateBookingSchema, REVIEW_FLAGS_MAX, SEGMENTS_MAX, BOOKING_REVIEW_FIELDS, BOOKING_TYPES, SEGMENT_KINDS, flagFitsKind,
 } from '../middleware/validate.js';
@@ -73,7 +85,10 @@ const LOG = '[trips/mail] extract —';
 export const OLLAMA_TIMEOUT_MS = 60_000;
 const OLLAMA_TIMEOUT_MIN_MS = 10_000;
 const OLLAMA_TIMEOUT_MAX_MS = 600_000;
-export const MAX_EMAIL_CHARS = 12_000;
+// The model's window in tokens (TRIPS_OLLAMA_CTX, sent as num_ctx)
+export const OLLAMA_CTX = 8192;
+const OLLAMA_CTX_MIN = 2048;
+const OLLAMA_CTX_MAX = 32768;
 const NONE_TITLE = 'Forwarded booking';
 const NONE_ZONE = 'Europe/London';
 // At most this many bookings from one email (markup groups, the model's list): the first, in the order they come
@@ -620,36 +635,42 @@ Parts under one booking reference are segments of one booking; reservations unde
 Give each place's city and country whenever the email shows them: the country as a two-letter ISO code, such as "PT", if you know it, else its English name. Write times exactly as the email shows them, in local time; do not convert them.
 If the email is not a booking, reply {"bookings": []}.`;
 
-// Marker look-alikes in the email are removed so it can't close the data block early
-export const scrubMarkers = (s) => String(s ?? '').replace(/<<<\s*EMAIL_(START|END)\s*>>>/gi, '[removed]');
+// Marker look-alikes are removed (utils/tripMailText.js); re-exported for the dev viewer
+export { scrubMarkers };
 
-// The email's text as the model is given it (before scrubbing and the
-// MAX_EMAIL_CHARS cut): the HTML as plain text, else the plain text.
-// Shared with the dev viewer (scripts/trip-mail-view.js).
+// The email body's text (before scrubbing and the budget cut): the HTML as
+// plain text, else the plain text. Shared with the dev viewer
+// (scripts/trip-mail-view.js).
 export function emailTextFor({ html, text } = {}) {
   return (html ? htmlToText(html) : '') || String(text ?? '');
 }
 
-// The email as delimited data: markers scrubbed, cut at MAX_EMAIL_CHARS
-function emailBlock({ subject, text }) {
-  const email = `Subject: ${scrubMarkers(subject)}\n\n${scrubMarkers(text).slice(0, MAX_EMAIL_CHARS)}`;
+/** Characters of email and PDF text the model reads: TRIPS_OLLAMA_CTX less the instructions and the reply (utils/tripMailText.js). */
+export function emailBudget(env = process.env) {
+  return textBudget(ollamaSettings(env).ctx, INSTRUCTIONS.length);
+}
+
+// The email as delimited data: markers scrubbed, cut at the budget
+function emailBlock({ subject, text, budget }) {
+  const email = `Subject: ${scrubMarkers(subject)}\n\n${scrubMarkers(text).slice(0, budget)}`;
   return `${EMAIL_START}\n${email}\n${EMAIL_END}\n`;
 }
 
 // The fixed instructions, then the email as delimited data
-export function buildPrompt({ subject, text }) {
-  return `${INSTRUCTIONS}\n\n${emailBlock({ subject, text })}`;
+export function buildPrompt({ subject, text, budget = emailBudget() }) {
+  return `${INSTRUCTIONS}\n\n${emailBlock({ subject, text, budget })}`;
 }
 
 // The second question for time-only legs (utils/tripMailLegDates.js): its
 // fixed instructions and legs list, then the same email block
-function buildLegDatesPrompt({ subject, text }, legs) {
-  return `${legDatesQuestion(legs)}\n\n${emailBlock({ subject, text })}`;
+function buildLegDatesPrompt({ subject, text, budget }, legs) {
+  return `${legDatesQuestion(legs)}\n\n${emailBlock({ subject, text, budget })}`;
 }
 
 // ── The local model
 
 const timeoutWarned = new Set();   // each bad TRIPS_OLLAMA_TIMEOUT_MS value is warned about once
+const ctxWarned = new Set();       // each bad TRIPS_OLLAMA_CTX value is warned about once
 
 /**
  * The trips model settings. model: TRIPS_OLLAMA_MODEL (trips only), else
@@ -657,6 +678,8 @@ const timeoutWarned = new Set();   // each bad TRIPS_OLLAMA_TIMEOUT_MS value is 
  * think: TRIPS_OLLAMA_THINK=on (anything else is off). timeoutMs:
  * TRIPS_OLLAMA_TIMEOUT_MS, 10000 to 600000, else 60000 (a value outside that,
  * or not a whole number, is warned about once; empty is the default, quietly).
+ * ctx: TRIPS_OLLAMA_CTX, the tokens the model reads at once, 2048 to 32768,
+ * else 8192 (warned about once per bad value, the same way).
  */
 export function ollamaSettings(env = process.env) {
   const raw = String(env.TRIPS_OLLAMA_TIMEOUT_MS ?? '').trim();
@@ -669,11 +692,22 @@ export function ollamaSettings(env = process.env) {
       logger.warn(`${LOG} TRIPS_OLLAMA_TIMEOUT_MS out of range (allowed ${OLLAMA_TIMEOUT_MIN_MS}-${OLLAMA_TIMEOUT_MAX_MS}) — using ${OLLAMA_TIMEOUT_MS}`);
     }
   }
+  const rawCtx = String(env.TRIPS_OLLAMA_CTX ?? '').trim();
+  let ctx = OLLAMA_CTX;
+  if (rawCtx !== '') {
+    const n = /^\d+$/.test(rawCtx) ? Number(rawCtx) : NaN;
+    if (n >= OLLAMA_CTX_MIN && n <= OLLAMA_CTX_MAX) ctx = n;
+    else if (!ctxWarned.has(rawCtx)) {
+      ctxWarned.add(rawCtx);
+      logger.warn(`${LOG} TRIPS_OLLAMA_CTX out of range (allowed ${OLLAMA_CTX_MIN}-${OLLAMA_CTX_MAX}) — using ${OLLAMA_CTX}`);
+    }
+  }
   return {
     host: env.OLLAMA_HOST || 'http://host.docker.internal:11434',
     model: env.TRIPS_OLLAMA_MODEL || env.OLLAMA_MODEL || 'llama3.1:8b',
     think: String(env.TRIPS_OLLAMA_THINK ?? '').trim().toLowerCase() === 'on',
     timeoutMs,
+    ctx,
   };
 }
 
@@ -710,21 +744,21 @@ async function refusedThinking(res) {
 }
 
 // One prompt to Ollama's /api/generate, JSON mode, temperature 0 (the same
-// email reads the same). { response, thinking }: with think on, Ollama hands
+// email reads the same), num_ctx the trips window (TRIPS_OLLAMA_CTX). { response, thinking }: with think on, Ollama hands
 // the reasoning back separately; only the dev viewer (scripts/trip-mail-view.js)
 // ever shows it, redacted. It is never logged or stored. Throws on failure.
 // With think on, a model that says it "does not support thinking" is asked
 // the same request once more with think: false, and remembered (per model,
 // until a restart) so later emails skip straight to think: false; any other
 // error is thrown as before, never retried.
-// Logged at debug: the model's name, think and the timeout only.
+// Logged at debug: the model's name, think, the timeout and the window only.
 export async function askOllama(prompt, { env = process.env } = {}) {
-  const { host, model, think: wanted, timeoutMs } = ollamaSettings(env);
+  const { host, model, think: wanted, timeoutMs, ctx } = ollamaSettings(env);
   const think = wanted && !cannotThink.has(model);
-  logger.debug(`${LOG} asking the local model — model=${model} think=${think ? 'on' : 'off'} timeout_ms=${timeoutMs}`);
+  logger.debug(`${LOG} asking the local model — model=${model} think=${think ? 'on' : 'off'} timeout_ms=${timeoutMs} ctx=${ctx}`);
   // think off by default: a thinking model (granite4.2) can reason for
   // minutes; TRIPS_OLLAMA_THINK=on trades that time for accuracy
-  const body = { model, prompt, format: 'json', stream: false, think, options: { temperature: 0 } };
+  const body = { model, prompt, format: 'json', stream: false, think, options: { temperature: 0, num_ctx: ctx } };
   let res = await postGenerate(host, body, timeoutMs);
   if (!res.ok && think && await refusedThinking(res)) {
     if (!cannotThink.has(model)) {
@@ -826,8 +860,8 @@ const MAX_REPAIRS = 5;
 // The model's code also passes step 1 when the email prints it in a strong
 // pattern (brackets, a terminal, a label or any pair), whatever the email's
 // first pair says: the email's code replaces the model's only when the
-// model's isn't printed so. The email is read as far as the model reads it
-// (MAX_EMAIL_CHARS), the same text the "printed" check uses.
+// model's isn't printed so. The email is read as the model reads it (the
+// body and PDF text within the budget), the same text the "printed" check uses.
 // A value in a code field that isn't three letters ("Smart") is removed
 // quietly, never counted as dropped; a fare or cabin word moves to
 // details.fare (unless the model gave one). The model's own valid code that
@@ -873,7 +907,7 @@ function reconcileCodes(b, subject, emailText) {
   const result = { sources: [], legsSeen: 0, ignored: [], mismatched: [], fromCity: [] };
   if (b.type !== 'flight' || (b.details !== undefined && !isObject(b.details))) return result;
   const details = { ...(b.details ?? {}) };
-  const seen = String(emailText ?? '').slice(0, MAX_EMAIL_CHARS);
+  const seen = String(emailText ?? '');
   const words = codeWords(subject, seen);
   const email = emailAirportCodes(subject, seen);
   const strong = new Set(email.strong);
@@ -922,7 +956,7 @@ function reconcileCodes(b, subject, emailText) {
 
 // Every whole upper-case three-letter word in the subject and the email text the model saw
 function codeWords(subject, text) {
-  return new Set(`${subject ?? ''}\n${String(text ?? '').slice(0, MAX_EMAIL_CHARS)}`.match(/(?<![\p{L}\p{N}])[A-Z]{3}(?![\p{L}\p{N}])/gu) ?? []);
+  return new Set(`${subject ?? ''}\n${String(text ?? '')}`.match(/(?<![\p{L}\p{N}])[A-Z]{3}(?![\p{L}\p{N}])/gu) ?? []);
 }
 
 // ── Empty and number values
@@ -1017,8 +1051,9 @@ function fixReference(b, text) {
 }
 
 function emailFields(b, subject, emailText) {
-  const text = `${subject ?? ''}\n${String(emailText ?? '').slice(0, MAX_EMAIL_CHARS)}`;
-  fixProvider(b, forwardedSender(String(emailText ?? '').slice(0, MAX_EMAIL_CHARS)));
+  const text = `${subject ?? ''}\n${String(emailText ?? '')}`;
+  // the forwarded sender from the body only, never a PDF's text
+  fixProvider(b, forwardedSender(readerBody(emailText)));
   return { flightno: fixFlightNumber(b, text), ref: fixReference(b, text) };
 }
 
@@ -1576,7 +1611,7 @@ function readFlats(flats, subject, emailText, receivedAt, legDates) {
 // standIns, typeRepaired, segmentDropped, capped, bookingsCapped }, or with
 // no valid booking the first failed reading's { reason, … } (else
 // model-no-booking), the counts and salvage (what the plain draft may keep: salvageOf).
-async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama } = {}) {
+async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama, budget } = {}) {
   let value;
   try {
     value = JSON.parse(raw);
@@ -1592,14 +1627,14 @@ async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama } =
   let standIns = 0;
   let typeRepaired = 0;
   const heads = [];
-  const seenText = `${subject ?? ''}\n${String(emailText ?? '').slice(0, MAX_EMAIL_CHARS)}`;
+  const seenText = `${subject ?? ''}\n${String(emailText ?? '')}`;
   const { reads: listed, merged: bookingsMerged } = mergeByReference(modelBookings(value), seenText);
   if (bookingsMerged) logger.debug(`${LOG} merged — source=model bookings_merged=${bookingsMerged}`);
   const bookingsCapped = Math.max(0, listed.length - BOOKINGS_MAX);
   if (bookingsCapped) logger.debug(`${LOG} capped — source=model bookings_capped=${bookingsCapped}`);
   const kept = listed.slice(0, BOOKINGS_MAX);
   // time-only legs are dated per booking as the model listed them, before the merge joins them
-  const legDates = await askLegDates(kept.flatMap((read) => read.sources.map((source) => source.flats)), subject, emailText, receivedAt, ollama);
+  const legDates = await askLegDates(kept.flatMap((read) => read.sources.map((source) => source.flats)), subject, emailText, receivedAt, ollama, budget);
   for (const read of kept) {
     const results = [];
     let dropped = read.dropped;
@@ -1733,13 +1768,13 @@ function keepSalvage(booking, salvage) {
 // On any failure (a timeout, junk, a refused date or a leg in a breach) the
 // legs stay as they are, and readFlats keeps them with a stand-in date. Logged at debug: the outcome and counts only.
 // The result (fills and counts), or null when nothing was asked.
-async function askLegDates(groups, subject, emailText, receivedAt, ollama) {
+async function askLegDates(groups, subject, emailText, receivedAt, ollama, budget) {
   const legs = timeOnlyLegs(groups);
   if (!legs.length) return null;
   let legDates;
   try {
-    const answer = await ollama(buildLegDatesPrompt({ subject, text: emailText }, legs));
-    const printed = printedDates(`${subject ?? ''}\n${String(emailText ?? '').slice(0, MAX_EMAIL_CHARS)}`, receivedAt);
+    const answer = await ollama(buildLegDatesPrompt({ subject, text: emailText, budget }, legs));
+    const printed = printedDates(`${subject ?? ''}\n${String(emailText ?? '')}`, receivedAt);
     legDates = readLegDates(answer, legs, printed, groups);
   } catch (err) {
     legDates = noLegDates(legs, `model-error err=${err?.name ?? 'Error'}`);
@@ -1920,7 +1955,7 @@ function fromTour(subject, emailText, sender) {
     ['fallback', () => NONE_ZONE],
   ].map(([from, get]) => [from, get()]).find(([, zone]) => zone);
   const b = { type: 'tour', ...(sender && { provider: clip(sender, 200) }) };
-  const ref = fixReference(b, `${subject ?? ''}\n${emailText.slice(0, MAX_EMAIL_CHARS)}`);
+  const ref = fixReference(b, `${subject ?? ''}\n${emailText}`);
   // the trip's name (a tour type builds no title from fields)
   b.title = titleFromFields(b, { modelTitle: tour.name }).title ?? clip(tour.name, TITLE_MAX);
   const place = { ...(city && { city: clip(city, 100) }), ...(country && { country: clip(country, 100) }) };
@@ -1956,24 +1991,43 @@ export function noneBooking(subject, receivedAt) {
  * model one per booking it lists; every other path one booking. marker: the
  * extract log line, exactly as logged (markers only, never content), ending
  * ' bookings=N segments=N', then the counts countNote names when not 0
- * (dates_standin, type_repaired, segment_dropped, segments_capped, bookings_capped…).
+ * (dates_standin, type_repaired, segment_dropped, segments_capped, bookings_capped…),
+ * then, when PDFs were read, ' pdfs=N pdf_chars=N cut_chars=N ctx=N'.
+ * pdfs: the email's PDF attachments as read (utils/tripMailPdf.js, ok
+ * results only). The model, the leg dates, airport codes, printed dates,
+ * references, salvage and the tour fallback read the body and the PDFs'
+ * text joined within the budget (readerText, utils/tripMailText.js); the
+ * fixed layouts (Aurigny, Booking.com) and the forwarded sender read the
+ * body only, cut at the same budget. env sets the window (TRIPS_OLLAMA_CTX)
+ * for the budget and, when no ollama is given, for the model call.
  * A plain draft (method none) keeps what the model read that passes the
  * checks (keepSalvage), flagged model-unchecked. At most BOOKINGS_MAX bookings, the first.
  * @returns {Promise<{ method: 'schema'|'template:aurigny'|'template:booking'|'template:tour'|'model'|'none', bookings: { booking: object, flags: { booking: object[], segments: object[][] } }[], marker: string }>}
  */
-export async function extractBookings({ subject, html, text, receivedAt } = {}, { ollama = callOllama } = {}) {
+export async function extractBookings({ subject, html, text, receivedAt, pdfs = [] } = {}, { ollama, env = process.env } = {}) {
+  // the model call uses the same env as the budget
+  ollama ??= async (prompt) => (await askOllama(prompt, { env })).response;
+  const budget = emailBudget(env);
+  const bodyText = emailTextFor({ html, text });
+  const reader = readerText({ bodyText, pdfs: pdfs.map((r) => ({ text: pdfText(r), pages: r.readPages })), budget });
+  // counts only, on every method's marker when PDFs were read
+  const pdfNote = pdfs.length
+    ? ` pdfs=${pdfs.length} pdf_chars=${reader.pdfChars} cut_chars=${reader.cutChars} ctx=${ollamaSettings(env).ctx}`
+    : '';
+
   const markup = html ? fromMarkup(String(html)) : null;
   if (markup) {
     const bookings = markup.bodies.map((booking) => ({ booking, flags: noFlags(booking) }));
     const [head] = markup.bodies;
-    const marker = `${LOG} method=schema source=${markup.source} type=${head.type} found=${markup.count}${airportNote(flatView(head))}${countNote(bookings, markup)}`;
+    const marker = `${LOG} method=schema source=${markup.source} type=${head.type} found=${markup.count}${airportNote(flatView(head))}${countNote(bookings, markup)}${pdfNote}`;
     logger.info(marker);
     return { method: 'schema', bookings, marker };
   }
 
-  const emailText = emailTextFor({ html, text });
-  // the templates read what the model would (the first MAX_EMAIL_CHARS)
-  const seen = emailText.slice(0, MAX_EMAIL_CHARS);
+  // the model and the checks read the body and PDFs joined; the fixed
+  // layouts and the forwarded sender the body only, within the same budget
+  const emailText = reader.text;
+  const seen = bodyText.slice(0, budget);
   const sender = forwardedSender(seen);
   const senderProvider = senderAsProvider(sender);
   let marker;
@@ -1985,7 +2039,7 @@ export async function extractBookings({ subject, html, text, receivedAt } = {}, 
     if (aurigny.booking) {
       const { booking } = aurigny;
       const bookings = one(booking, noFlags(booking));
-      marker = `${LOG} method=template:aurigny type=flight legs=${booking.segments.length}${airportNote(flatView(booking))} ref=${booking.reference ? 'email' : 'none'}${countNote(bookings)}`;
+      marker = `${LOG} method=template:aurigny type=flight legs=${booking.segments.length}${airportNote(flatView(booking))} ref=${booking.reference ? 'email' : 'none'}${countNote(bookings)}${pdfNote}`;
       logger.info(marker);
       return { method: 'template:aurigny', bookings, marker };
     }
@@ -2002,7 +2056,7 @@ export async function extractBookings({ subject, html, text, receivedAt } = {}, 
   let raw = null;
   let modelError = null;
   try {
-    raw = await ollama(buildPrompt({ subject, text: emailText }));
+    raw = await ollama(buildPrompt({ subject, text: emailText, budget }));
   } catch (err) {
     modelError = err;
   }
@@ -2016,7 +2070,7 @@ export async function extractBookings({ subject, html, text, receivedAt } = {}, 
     const { result, model } = read;
     if (result.booking) {
       const bookings = one(result.booking, result.flags);
-      marker = `${LOG} method=template:booking type=${result.booking.type} model=${model}${readNote(result)}${repairNote(result)}${countNote(bookings)}`;
+      marker = `${LOG} method=template:booking type=${result.booking.type} model=${model}${readNote(result)}${repairNote(result)}${countNote(bookings)}${pdfNote}`;
       logger.info(marker);
       return { method: 'template:booking', bookings, marker };
     }
@@ -2028,7 +2082,7 @@ export async function extractBookings({ subject, html, text, receivedAt } = {}, 
   } else {
     let result;
     try {
-      result = await fromModelOutput(raw, subject, emailText, receivedAt, { ollama });
+      result = await fromModelOutput(raw, subject, emailText, receivedAt, { ollama, budget });
     } catch (err) {
       // never thrown for bad output; a bug here still leaves a plain draft
       result = { reason: `model-error err=${err?.name ?? 'Error'}` };
@@ -2038,17 +2092,17 @@ export async function extractBookings({ subject, html, text, receivedAt } = {}, 
       // the first booking's type, then its earliest segment's reading;
       // airports_ignored: legs whose model code wasn't used (never the codes)
       const ignored = head.airportsIgnored?.length ? ` airports_ignored=${head.airportsIgnored.join(',')}` : '';
-      marker = `${LOG} method=model type=${bookings[0].booking.type}${airportNote(head.flat)}${ignored}${codesNote(head)}${readNote(head)}${repairNote(head)}${countNote(bookings, result)}`;
+      marker = `${LOG} method=model type=${bookings[0].booking.type}${airportNote(head.flat)}${ignored}${codesNote(head)}${readNote(head)}${repairNote(head)}${countNote(bookings, result)}${pdfNote}`;
       logger.info(marker);
       return { method: 'model', bookings, marker };
     }
     const reason = result.fields ? `${result.reason} fields=${result.fields}` : result.reason;
     none = { reason, tail: repairNote(result), level: 'info', counts: result };
   }
-  const tour = fromTour(subject, seen, senderProvider);
+  const tour = fromTour(subject, emailText, senderProvider);
   if (tour) {
     const bookings = one(tour.booking, tour.flags);
-    marker = `${LOG} method=template:tour type=tour ref=${tour.ref} zones=${tour.zone},${tour.zone} model=${none.reason.split(' ')[0]}${countNote(bookings, none.counts)}`;
+    marker = `${LOG} method=template:tour type=tour ref=${tour.ref} zones=${tour.zone},${tour.zone} model=${none.reason.split(' ')[0]}${countNote(bookings, none.counts)}${pdfNote}`;
     logger.info(marker);
     return { method: 'template:tour', bookings, marker };
   }
@@ -2056,13 +2110,13 @@ export async function extractBookings({ subject, html, text, receivedAt } = {}, 
   // else the reference and the sender the email prints (round 7)
   const booking = noneBooking(subject, receivedAt);
   const kept = keepSalvage(booking, none.counts?.salvage);
-  const ref = kept.includes('reference') ? 'model' : fixReference(booking, `${subject ?? ''}\n${emailText.slice(0, MAX_EMAIL_CHARS)}`);
+  const ref = kept.includes('reference') ? 'model' : fixReference(booking, `${subject ?? ''}\n${emailText}`);
   if (senderProvider && !kept.includes('provider')) booking.provider = clip(senderProvider, 200);
   const flags = noneFlags(booking);
   flags.booking.push(...kept.map((field) => ({ field, reason: 'model-unchecked' })));
   const bookings = one(booking, flags);
   const keptNote = kept.length ? ` kept=${kept.join(',')}${kept.includes('notes') ? ` kept_lines=${none.counts.salvage.lines}` : ''}` : '';
-  marker = `${LOG} method=none reason=${none.reason} ref=${ref}${none.tail}${keptNote}${countNote(bookings, none.counts)}`;
+  marker = `${LOG} method=none reason=${none.reason} ref=${ref}${none.tail}${keptNote}${countNote(bookings, none.counts)}${pdfNote}`;
   logger[none.level](marker);
   return { method: 'none', bookings, marker };
 }

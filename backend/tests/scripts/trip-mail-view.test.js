@@ -7,7 +7,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { runView, parseArgs, CUT_LINE } from '../../scripts/trip-mail-view.js';
 import { logger } from '../../utils/logger.js';
-import { MAX_EMAIL_CHARS, extractBookings } from '../../utils/tripMailExtract.js';
+import { emailBudget, extractBookings } from '../../utils/tripMailExtract.js';
 
 const LOG_ID = '11111111-2222-4333-8444-555555555555';
 const MESSAGE_ID = '<sample-1@mail.example.test>';
@@ -132,14 +132,15 @@ describe('viewing one email', () => {
     expect(loggerCalls()).toBe(0);
   });
 
-  it('shows where the 12,000-character cut falls in a long email, and the text past it', async () => {
-    const text = `${'a'.repeat(MAX_EMAIL_CHARS)}PAST-THE-CUT`;
+  it('shows where the budget cut falls in a long email, and the text past it', async () => {
+    const budget = emailBudget();
+    const text = `${'a'.repeat(budget)}PAST-THE-CUT`;
     const h = harness({ message: { ...MESSAGE, html: null, text } });
     await h.run([LOG_ID]);
     const out = h.out();
     const cut = out.indexOf(CUT_LINE);
     expect(cut).toBeGreaterThan(-1);
-    expect(out.indexOf('a'.repeat(MAX_EMAIL_CHARS))).toBeLessThan(cut);
+    expect(out.indexOf('a'.repeat(budget))).toBeLessThan(cut);
     expect(out.indexOf('PAST-THE-CUT')).toBeGreaterThan(cut);
   });
 

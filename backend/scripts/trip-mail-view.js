@@ -10,7 +10,7 @@
 // never the folder listing, never a change to the mail). It prints, to stdout:
 // the subject, the received time, the masked sender, then the body text
 // exactly as the extractor gives it to the model, with a
-// `--- model reads up to here ---` line at the 12,000-character cut.
+// `--- model reads up to here ---` line at the budget cut (emailBudget: TRIPS_OLLAMA_CTX less the instructions).
 // --extract also runs the real extractBookings (the local model, never
 // Anthropic) and prints the model's reasoning (TRIPS_OLLAMA_THINK=on only),
 // its raw reply (and the time-only leg dates question's, #768), the email's
@@ -31,7 +31,7 @@ import { UUID_RE } from '../utils/uuid.js';
 import { fetchMessage as graphFetchMessage } from '../utils/tripMailGraph.js';
 import { emailAirportCodes } from '../utils/tripMailAirports.js';
 import {
-  extractBookings, askOllama, emailTextFor, scrubMarkers, ollamaSettings, MAX_EMAIL_CHARS,
+  extractBookings, askOllama, emailTextFor, scrubMarkers, ollamaSettings, emailBudget,
 } from '../utils/tripMailExtract.js';
 
 export const CUT_LINE = '--- model reads up to here ---';
@@ -108,11 +108,12 @@ async function view({
   out(`Body: ${msg.html != null ? 'HTML, as plain text' : 'plain text'}`);
 
   const text = scrubMarkers(emailTextFor({ html: msg.html, text: msg.text }));
-  out(`Characters: ${text.length} (the model reads the first ${MAX_EMAIL_CHARS})`);
+  const budget = emailBudget(env);
+  out(`Characters: ${text.length} (the model reads the first ${budget})`);
   out('');
-  out(text.slice(0, MAX_EMAIL_CHARS));
+  out(text.slice(0, budget));
   out(CUT_LINE);
-  if (text.length > MAX_EMAIL_CHARS) out(text.slice(MAX_EMAIL_CHARS));
+  if (text.length > budget) out(text.slice(budget));
 
   if (!args.extract) return 0;
 
@@ -132,7 +133,7 @@ async function view({
       throw err;
     }
   };
-  const result = await extract({ subject: msg.subject, html: msg.html, text: msg.text, receivedAt: msg.receivedDateTime }, { ollama });
+  const result = await extract({ subject: msg.subject, html: msg.html, text: msg.text, receivedAt: msg.receivedDateTime }, { ollama, env });
 
   const tagFor = (i) => (i ? ' (leg dates question)' : '');
   for (const [i, reply] of replies.entries()) {
@@ -151,7 +152,7 @@ async function view({
     out(`(not asked: method=${result.method})`);
   }
   out('== Airport-code candidates in the email');
-  out(json(emailAirportCodes(msg.subject, emailTextFor({ html: msg.html, text: msg.text }).slice(0, MAX_EMAIL_CHARS))));
+  out(json(emailAirportCodes(msg.subject, emailTextFor({ html: msg.html, text: msg.text }).slice(0, budget))));
   const bookings = result.bookings ?? [];
   out(`== Bookings (method=${result.method}, ${bookings.length})`);
   for (const [i, { booking, flags }] of bookings.entries()) {
