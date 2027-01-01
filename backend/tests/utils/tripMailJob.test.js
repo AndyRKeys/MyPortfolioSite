@@ -57,6 +57,7 @@ const graphMessage = (over = {}) => ({
   body: { contentType: 'html', content: '<p>hi</p>' },
   internetMessageHeaders: [{ name: 'Authentication-Results', value: 'mx.microsoft.com 1; dmarc=pass header.from=example.com' }, { name: 'X-Other', value: 'y' }],
   webLink: 'https://outlook.live.com/owa/?ItemID=AAMk%2Bsample&exvsurl=1&viewmodel=ReadMessageItem',
+  id: 'AAMk-m1', hasAttachments: false,
   ...over,
 });
 
@@ -82,6 +83,34 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); });
 const logged = () => loggedText(spies);
 
+describe('fakeMailSource().pdfAttachments (#760)', () => {
+  const pdf = (n = 100) => { const b = new Uint8Array(n).fill(0x20); b.set([0x25, 0x50, 0x44, 0x46, 0x2d]); return b; };
+  const pdfAtt = (over = {}) => ({ name: 'ticket.pdf', contentType: 'application/pdf', isInline: false, bytes: pdf(), ...over });
+
+  it('applies the same filter and caps as the Graph source', async () => {
+    const source = fakeMailSource([]);
+    const out = await source.pdfAttachments({
+      attachments: [
+        pdfAtt({ isInline: true }),
+        pdfAtt({ '@odata.type': '#microsoft.graph.itemAttachment' }),
+        pdfAtt({ contentType: 'image/png', name: 'logo.png' }),
+        pdfAtt({ bytes: new TextEncoder().encode('not a pdf at all') }),
+        pdfAtt({ bytes: pdf(10485761) }),
+        pdfAtt({ contentType: 'application/octet-stream', name: 'E-TICKET.PDF', bytes: pdf(200) }),
+        pdfAtt({ bytes: pdf(300) }),
+        pdfAtt({ bytes: pdf(400) }),
+        pdfAtt(),
+      ],
+    });
+    expect(out.pdfs.map((p) => [p.index, p.bytes.length])).toEqual([[5, 200], [6, 300]]);
+    expect(out.skipped).toEqual({ inline: 1, item: 1, 'not-pdf': 2, 'too-big': 1, 'over-count': 2 });
+  });
+
+  it('no attachments → nothing', async () => {
+    expect(await fakeMailSource([]).pdfAttachments({})).toEqual({ pdfs: [], skipped: {} });
+  });
+});
+
 describe('constants', () => {
   it('every 5 minutes, reading 30 days back', () => {
     expect(TRIPS_MAIL_CRON).toBe('*/5 * * * *');
@@ -106,7 +135,8 @@ describe('graphMailSource', () => {
     const mu = new URL(fetchImpl.mock.calls[1][0]);
     expect(mu.pathname).toBe(`/v1.0/me/mailFolders/${FOLDER_ID}/messages`);
     expect(mu.searchParams.get('$filter')).toBe('receivedDateTime ge 2027-01-30T10:00:00Z');
-    expect(mu.searchParams.get('$select')).toBe('internetMessageId,receivedDateTime,from,subject,body,internetMessageHeaders,webLink');
+    expect(mu.searchParams.get('$select')).toBe('id,internetMessageId,receivedDateTime,from,subject,body,internetMessageHeaders,webLink,hasAttachments');
+    expect(mu.searchParams.get('$select').split(',')).toEqual(expect.arrayContaining(['id', 'hasAttachments']));
     expect(mu.searchParams.get('$top')).toBe('50');
 
     expect(list[0]).toEqual({
@@ -114,6 +144,7 @@ describe('graphMailSource', () => {
       subject: 'Your booking', html: '<p>hi</p>', text: null,
       headers: [{ name: 'Authentication-Results', value: 'mx.microsoft.com 1; dmarc=pass header.from=example.com' }, { name: 'X-Other', value: 'y' }],
       webLink: 'https://outlook.live.com/owa/?ItemID=AAMk%2Bsample&exvsurl=1&viewmodel=ReadMessageItem',
+      graphId: 'AAMk-m1', hasAttachments: false,
     });
     expect(list[1]).toMatchObject({ html: null, text: 'plain' });
   });

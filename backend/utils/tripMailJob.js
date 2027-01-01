@@ -75,7 +75,7 @@ import cron from 'node-cron';
 import { pool } from '../db/pool.js';
 import { logger } from './logger.js';
 import { isOAuth2Configured, redactEmail } from './email.js';
-import { graphMailSource, MAIL_READ_SCOPE, MailCheckError } from './tripMailGraph.js';
+import { graphMailSource, fetchPdfAttachments, MAIL_READ_SCOPE, MailCheckError } from './tripMailGraph.js';
 import { checkSender } from './tripMailSender.js';
 import { outlookWebLink } from './tripMailLink.js';
 import { extractBookings, noneBooking, noneFlags } from './tripMailExtract.js';
@@ -115,9 +115,36 @@ export function resetTripMailJobForTests() {
 
 // ── Mail sources
 
-/** A source handing back fixed messages (tests and the admin E2E, dev only). */
+// A fetch serving a fake message's attachments as Graph would (the listing,
+// then each one's bytes as a stream), so fakeMailSource runs the real filter,
+// byte cap and %PDF- check in fetchPdfAttachments
+function fakeAttachmentFetch(attachments) {
+  const list = attachments.map((a, i) => ({
+    '@odata.type': a['@odata.type'] ?? '#microsoft.graph.fileAttachment',
+    id: `fake-${i}`, name: a.name ?? '', contentType: a.contentType ?? '', size: a.bytes?.length ?? 0, isInline: a.isInline === true,
+  }));
+  return async (url) => {
+    const at = /\/attachments\/fake-(\d+)\/\$value$/.exec(new URL(url).pathname);
+    if (!at) return new Response(JSON.stringify({ value: list }), { status: 200 });
+    return new Response(attachments[Number(at[1])]?.bytes ?? new Uint8Array(0), { status: 200 });
+  };
+}
+
+/**
+ * A source handing back fixed messages (tests and the admin E2E, dev only). A
+ * message may carry attachments: [{ '@odata.type'?, name, contentType,
+ * isInline, bytes }], read by pdfAttachments through the real code path.
+ */
 export function fakeMailSource(messages) {
-  return { list: async () => messages.map((m) => ({ ...m })) };
+  return {
+    list: async () => messages.map((m) => ({ ...m })),
+    pdfAttachments: async (message) => {
+      const attachments = Array.isArray(message?.attachments) ? message.attachments : [];
+      if (!attachments.length) return { pdfs: [], skipped: {} };
+      return fetchPdfAttachments({ graphId: 'fake-message', hasAttachments: true },
+        { fetchImpl: fakeAttachmentFetch(attachments), getToken: async () => 'fake-token' });
+    },
+  };
 }
 
 // ── One message
