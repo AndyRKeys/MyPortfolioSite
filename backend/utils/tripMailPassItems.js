@@ -13,8 +13,9 @@
  *   - the kind must be stay, car or activity, else the item is dropped;
  *   - a date is used only when it reads as a date the text prints; an item
  *     with no printed start date is dropped, an unprinted end date is left out;
- *   - the times are read by parseClockTime; an end time with no end date is
- *     on the start date, except for a stay (it spans nights);
+ *   - the times are read by parseClockTime; an activity's end time with no
+ *     end date is on the start date (a stay or a car hire can span days, so
+ *     theirs is dropped);
  *   - the name and the town are kept only when the text prints them as a
  *     whole run (isPrinted);
  *   - a stay whose end date is not after its start loses its end (never
@@ -62,7 +63,7 @@ function bookingOf(item, text, receivedAt) {
   const segment = { kind, start_local: at(startDate, parseClockTime(textOf(item.start_time))) };
   const endTime = parseClockTime(textOf(item.end_time));
   let endDate = printedDateOf(textOf(item.end_date), text, receivedAt);
-  if (!endDate && endTime && kind !== 'stay') endDate = startDate;
+  if (!endDate && endTime && kind === 'activity') endDate = startDate;
   if (kind === 'stay' && endDate && endDate <= startDate) endDate = null;
   if (endDate) segment.end_local = at(endDate, endTime);
 

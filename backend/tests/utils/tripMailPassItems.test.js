@@ -77,6 +77,18 @@ describe('itemsValue', () => {
     }]);
   });
 
+  it('a car hire with a drop-off time but no printed end date has no end', () => {
+    const r = read(answer([{ kind: 'car', name: 'Zedcar Rentals', start_date: '12 April 2031', start_time: '09:30', end_time: '17:45' }]), CAR_TEXT);
+    const [segment] = r.value.bookings[0].segments;
+    expect(segment.start_local).toBe('2031-04-12T09:30');
+    expect(segment).not.toHaveProperty('end_local');
+  });
+
+  it('a stay with a check-out time but no printed end date has no end', () => {
+    const r = read(answer([{ ...STAY, end_date: undefined, end_time: '11:00' }]), STAY_TEXT);
+    expect(r.value.bookings[0].segments[0]).not.toHaveProperty('end_local');
+  });
+
   it('several items are one booking each, in order', () => {
     const text = `${STAY_TEXT}\n${CAR_TEXT}`;
     const r = read(answer([STAY, { kind: 'car', name: 'Zedcar Rentals', start_date: '12 April 2031' }]), text);
