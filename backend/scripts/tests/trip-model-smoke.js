@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // Trips model smoke check (#731): does the local model still read a booking
 // email? Runs the real extractBookings (real Ollama, TRIPS_OLLAMA_MODEL else
-// OLLAMA_MODEL) on three made-up emails, inside the backend container, and
-// judges the first booking's first segment (#768). The third is an e-ticket
-// whose flight is only in its PDF, read first by the real readPdfs (the
-// sandboxed reader, #760), so its travel blocks are what the model sees:
+// OLLAMA_MODEL, with its focused passes, #776) on five made-up emails, inside
+// the backend container, and judges the first booking. The third is an
+// e-ticket whose flight is only in its PDF, and the fourth a 4-day tour
+// whose days are only in its PDF, in an OCR-style plain DAY N layout; each
+// PDF is read first by the real readPdfs (the sandboxed reader, #760), as the
+// mail check does. The fifth is a guesthouse stay in prose:
 //
 //   docker compose exec backend node scripts/tests/trip-model-smoke.js
 //
@@ -12,19 +14,22 @@
 // in scripts/deploy/deploy-lib-tests.sh). One line per email, field names only,
 // never a value from the email or the answer:
 //
-//   [trip-model-smoke] model=granite4.2:3b think=off limit_ms=90000
+//   [trip-model-smoke] model=granite4.2:3b think=off timeout_ms=60000
 //   [trip-model-smoke] flight ok ms=4210
 //   [trip-model-smoke] hotel miss ms=3900 missing=end
 //   [trip-model-smoke] e-ticket-pdf ok ms=6120          (missing=pdf: the PDF didn't read)
+//   [trip-model-smoke] tour-pdf miss ms=30110 missing=stays
+//   [trip-model-smoke] guesthouse ok ms=5020
 //   [trip-model-smoke] note — model can't think, retried without — model=…   (think=on only; still a pass)
-//   [trip-model-smoke] status=miss passed=2 total=3
+//   [trip-model-smoke] status=miss passed=3 total=5
 //
-// Exit 0: all read right. 1: a miss (a wrong field, a plain draft, a PDF that
-// didn't read, an error or over the time limit: twice the model timeout,
-// TRIPS_OLLAMA_TIMEOUT_MS (a second question for time-only legs, #768), plus
-// 45 s (30 s slack and the 15 s PDF read, #760), so 165 s by default).
-// 2: Ollama unreachable, or the model isn't pulled there. The deploy wrapper
-// allows 3 × that + 30 s, at least 300 s.
+// Exit 0: all read right. 1: a miss (a wrong field, a plain draft or the tour
+// fallback, a PDF that didn't read, an error or over the email's time limit:
+// its worst-case model calls (the case's calls) × the model timeout,
+// TRIPS_OLLAMA_TIMEOUT_MS, plus 45 s (30 s slack and the 15 s PDF read,
+// #760)). 2: Ollama unreachable, or the model isn't pulled there. The deploy
+// wrapper allows the sum of all five (23 calls × the timeout + 5 × 45 s) plus
+// 30 s, at least 300 s (_trip_smoke_budget_s).
 import { pathToFileURL } from 'node:url';
 import { extractBookings, ollamaSettings, modelCannotThink } from '../../utils/tripMailExtract.js';
 import { readPdfs as readPdfsReal } from '../../utils/tripMailPdf.js';
@@ -61,6 +66,32 @@ const RULE_PAGES = [
   ...body.map((text, i) => ({ text, x: 60, y: 760 - i * 16 })),
 ]);
 
+// The tour's itinerary: a title, then 4 days as an OCR'd scan prints them
+// (DAY N as plain lines, not headings), one boat, 3 towns for the nights
+const TOUR_PAGES = [
+  [
+    { text: 'Sample Isles Walking Tour', x: 60, y: 790, size: 18, bold: true },
+    { text: 'Your itinerary', x: 60, y: 760 },
+    { text: 'DAY 1', x: 60, y: 730 },
+    { text: 'Arrive in Portwick and meet your guide. Night at the Quay House, Portwick.', x: 60, y: 714 },
+    { text: 'DAY 2', x: 60, y: 690 },
+    { text: 'Coastal walk around the Portwick headland. Night at the Quay House, Portwick.', x: 60, y: 674 },
+  ],
+  [
+    { text: 'DAY 3', x: 60, y: 790 },
+    { text: 'Morning boat from Portwick to Elmsey. Night at the Elmsey Inn, Elmsey.', x: 60, y: 774 },
+    { text: 'DAY 4', x: 60, y: 750 },
+    { text: 'Walk across Elmsey to Northby. Night at Northby Farm, Northby.', x: 60, y: 734 },
+  ],
+];
+
+// Each case's calls: its worst case of model calls (#776). The single
+// question and its leg-dates question (2), then either the tour reader's day
+// questions (one per Day block, at most 20) for a short tour and the flights
+// pass once to fill a leg (1), or, with no booking read, the day questions,
+// the flights pass on a flight signal and the items pass on a stay, car or
+// activity signal (2 each, with their own leg-dates question). The test
+// works them out from the emails' signals.
 export const CASES = [
   {
     name: 'flight',
@@ -77,6 +108,7 @@ export const CASES = [
         'Passenger: A Traveller, Seat 14C',
       ].join('\n'),
     },
+    calls: 4,
     expect: {
       type: 'flight', reference: 'QZ7K4M', start: { date: '2027-03-14' },
       details: { departure_airport: 'LHR', arrival_airport: 'LIS' },
@@ -95,6 +127,7 @@ export const CASES = [
         '1 double room, 3 nights',
       ].join('\n'),
     },
+    calls: 4,
     // Dates only: date-only check-in and check-out, no time assumed (#768)
     expect: {
       type: 'stay', reference: 'HV-58213',
@@ -109,7 +142,33 @@ export const CASES = [
     name: 'e-ticket-pdf',
     email: { subject: 'Fwd: Your e-ticket', text: 'Your e-ticket is attached.' },
     pdf: () => makePdf({ pages: [ETICKET_PAGE, ...RULE_PAGES] }),
+    calls: 4,
     expect: { start: { date: '2031-03-18' }, details: { flight_number: 'ZZ 4821' } },
+  },
+  {
+    // A tour (#776): its body prints only the dates; its 4 days, one boat
+    // and 3 towns are in its PDF. Read by the tour reader's day questions.
+    name: 'tour-pdf',
+    email: { subject: 'Fwd: Your walking tour', text: 'Your tour itinerary is attached.\nDates: 12 May 2031 - 15 May 2031' },
+    pdf: () => makePdf({ pages: TOUR_PAGES }),
+    calls: 7,
+    expect: { type: 'tour', stays: 3, town: 'Portwick' },
+  },
+  {
+    // A stay in prose, no fixed layout, no times (#776)
+    name: 'guesthouse',
+    email: {
+      subject: 'Fwd: See you soon',
+      text: [
+        'Dear A Traveller,',
+        'Thank you for choosing to stay with us at Bramblewood Guest House in Little Exampleton.',
+        'We look forward to welcoming you on Friday 6 June 2031, and we have you with us for four nights, until Tuesday 10 June 2031.',
+        'Breakfast is served in the garden room, and do let us know if you need directions.',
+        'Warm wishes, the Bramblewood team',
+      ].join('\n'),
+    },
+    calls: 4,
+    expect: { type: 'stay', start: { date: '2031-06-06' } },
   },
 ];
 
@@ -121,18 +180,26 @@ const refKey = (v) => String(v ?? '').replace(/[^a-z0-9]/gi, '').toUpperCase();
 const sideIs = (segment, side, want) => segment?.[`${side}_date`] === want.date
   && (!('time' in want) || (segment[`${side}_time`] ?? null) === want.time);
 
-// The names of the fields the first booking's first segment got wrong ([]
-// when right). Names only. type and reference are judged when the case
-// names them; a flight number is compared as a reference is ('ZZ 4821' is
-// 'ZZ4821').
+// The model's readings: the single question's, or the focused passes' (#776)
+const MODEL_METHODS = new Set(['model', 'passes']);
+const cityKey = (v) => String(v ?? '').trim().toLowerCase();
+
+// The names of the fields the first booking got wrong ([] when right), on
+// its first segment, or for a tour on its stays. Names only. type and
+// reference are judged when the case names them; a flight number is
+// compared as a reference is ('ZZ 4821' is 'ZZ4821'); stays is the number
+// of stay segments, town the first stay's city (case ignored).
 export function missingFields({ expect: want }, result) {
-  if (result?.method !== 'model') return ['method'];
+  if (!MODEL_METHODS.has(result?.method)) return ['method'];
   const b = result.bookings?.[0]?.booking ?? {};
   const s = b.segments?.[0] ?? {};
+  const stays = (b.segments ?? []).filter((x) => x.kind === 'stay');
   const missing = [];
   if ('type' in want && b.type !== want.type) missing.push('type');
   if ('reference' in want && refKey(b.reference) !== refKey(want.reference)) missing.push('reference');
-  if (!sideIs(s, 'start', want.start)) missing.push('start');
+  if ('stays' in want && stays.length !== want.stays) missing.push('stays');
+  if ('town' in want && (!stays.length || cityKey(stays[0].start_place?.city) !== cityKey(want.town))) missing.push('town');
+  if (want.start && !sideIs(s, 'start', want.start)) missing.push('start');
   if (want.end && !sideIs(s, 'end', want.end)) missing.push('end');
   for (const [key, value] of Object.entries(want.details ?? {})) {
     const got = s.details?.[key];
@@ -151,12 +218,12 @@ function withTimeout(promise, ms) {
 }
 
 /**
- * The per-email time limit: twice the model timeout (thinking may need a
- * longer one; an email may ask a second question for time-only legs, #768)
- * plus 45 s (30 s slack and the PDF reader's 15 s, #760).
+ * An email's time limit: its worst-case model calls × the model timeout
+ * (thinking may need a longer one) plus 45 s (30 s slack and the PDF
+ * reader's 15 s, #760).
  */
-export function smokeTimeoutMs(env = process.env) {
-  return 2 * ollamaSettings(env).timeoutMs + SLACK_MS;
+export function smokeTimeoutMs(calls, env = process.env) {
+  return calls * ollamaSettings(env).timeoutMs + SLACK_MS;
 }
 
 // A case's email as the mail check hands it to extractBookings: with its PDF
@@ -169,8 +236,9 @@ async function caseEmail(c, readPdfs) {
 
 // Exit code: 0 all read right, 1 a miss, 2 Ollama not there. extract, probe
 // and readPdfs are injected so the unit test needs no model.
-export async function runSmoke({ extract, probe, readPdfs = readPdfsReal, log = console.log, timeoutMs = smokeTimeoutMs(), model, think = false, cannotThink = () => false }) {
-  log(`${PREFIX} model=${model} think=${think ? 'on' : 'off'} limit_ms=${timeoutMs}`);
+// timeoutMs: the model timeout; each email gets calls × it + slackMs.
+export async function runSmoke({ extract, probe, readPdfs = readPdfsReal, log = console.log, timeoutMs = ollamaSettings().timeoutMs, slackMs = SLACK_MS, model, think = false, cannotThink = () => false }) {
+  log(`${PREFIX} model=${model} think=${think ? 'on' : 'off'} timeout_ms=${timeoutMs}`);
   const reach = await probe();
   if (!reach.ok) {
     log(`${PREFIX} status=unavailable reason=${reach.reason}`);
@@ -184,7 +252,7 @@ export async function runSmoke({ extract, probe, readPdfs = readPdfsReal, log = 
       missing = await withTimeout(Promise.resolve().then(async () => {
         const email = await caseEmail(c, readPdfs);
         return email ? missingFields(c, await extract(email)) : ['pdf'];
-      }), timeoutMs);
+      }), c.calls * timeoutMs + slackMs);
     } catch (err) {
       // the error's message may quote the email: only its kind is printed
       missing = [err?.timeout ? 'timeout' : 'error'];

@@ -3,7 +3,7 @@
 // bookings the owner accepted and scores the reader against them as they are
 // now. Dev only, print only, counts only, inside the dev backend container:
 //
-//   docker compose exec backend node scripts/trip-mail-bench.js [--ctx 4096,8192,16384] [--no-pdf] [--no-focus] [--log <id>] [--reader current]
+//   docker compose exec backend node scripts/trip-mail-bench.js [--ctx 4096,8192,16384] [--no-pdf] [--no-focus] [--log <id>] [--reader single|multipass]
 //
 // The answer key (loadKey: KEY_SQL in utils/tripMailBench.js) is every
 // confirmed booking from an email in trip_mail_log, with its segments;
@@ -13,8 +13,11 @@
 // through the real extractBookings with TRIPS_OLLAMA_CTX set to it (the local
 // model, never Anthropic) and scored (utils/tripMailBench.js). The model is
 // given each PDF's travel blocks (utils/tripMailPdfFocus.js) as in the mail
-// check; --no-focus gives it each PDF whole, to compare. Nothing is
-// saved: the filing code is never called.
+// check; --no-focus gives it each PDF whole, to compare. --reader multipass
+// (the default) reads as the mail check does, with the focused passes
+// (#776, utils/tripMailPasses.js; a day question's own window reaches the
+// model for that call); --reader single is PR 1's reader (passes: false),
+// to compare. Nothing is saved: the filing code is never called.
 //
 // It prints counts only, the same whatever is in the mailbox: one line per
 // email, numbered in run order (`#3 method=model pdfs=1 bookings 1/1 segments
@@ -43,13 +46,13 @@ import {
 import { isDev, refusedLine, errorSummary } from './devOnly.js';
 
 const SCRIPT = 'trip-mail-bench';
-const USAGE = `usage: node scripts/${SCRIPT}.js [--ctx N[,N…]] [--no-pdf] [--no-focus] [--log <trip_mail_log id>] [--reader current]`;
-const READERS = ['current'];   // PR 2 adds multipass
+const USAGE = `usage: node scripts/${SCRIPT}.js [--ctx N[,N…]] [--no-pdf] [--no-focus] [--log <trip_mail_log id>] [--reader single|multipass]`;
+const READERS = ['single', 'multipass'];
 const PS_TIMEOUT_MS = 5000;
 
 /** { ctx: number[] | null, pdf, focus, logId, reader } from the arguments, or { error }. */
 export function parseArgs(argv = []) {
-  const out = { ctx: null, pdf: true, focus: true, logId: null, reader: 'current' };
+  const out = { ctx: null, pdf: true, focus: true, logId: null, reader: 'multipass' };
   const bad = { error: USAGE };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -168,7 +171,8 @@ async function bench({
 
   for (const ctx of args.ctx ?? [ollamaSettings(env).ctx]) {
     const ctxEnv = { ...env, TRIPS_OLLAMA_CTX: String(ctx) };
-    const ollama = async (prompt) => (await ask(prompt, { env: ctxEnv })).response;
+    // a pass's own window (the day questions' num_ctx) for that call only, as extractBookings' default
+    const ollama = async (prompt, { ctx: callCtx } = {}) => (await ask(prompt, { env: callCtx ? { ...ctxEnv, TRIPS_OLLAMA_CTX: String(callCtx) } : ctxEnv })).response;
     const total = emptyTotal();
     let seconds = 0;
     let scored = 0;
@@ -178,7 +182,7 @@ async function bench({
         const loaded = await load(entry);
         if (loaded.error) throw loaded.error;
         const started = now();
-        const result = await extract(loaded.email, { ollama, env: ctxEnv, focus: args.focus });
+        const result = await extract(loaded.email, { ollama, env: ctxEnv, focus: args.focus, passes: args.reader === 'multipass' });
         const took = (now() - started) / 1000;
         const predicted = (result.bookings ?? []).map((b) => b.booking);
         const score = scoreEmail(predicted, entry.bookings);

@@ -72,15 +72,53 @@ const TOTAL_LINE = /^(?:[a-z_]+ \d+\/\d+|overall \d+\.\d%)$/;
 const CTX_LINE = /^ctx=\d+ s_per_email=[\d.]+ gpu=(?:full|partial|unknown)$/;
 
 describe('parseArgs', () => {
-  it('takes --ctx, --no-pdf, --no-focus, --log and --reader current', () => {
-    expect(parseArgs([])).toEqual({ ctx: null, pdf: true, focus: true, logId: null, reader: 'current' });
-    expect(parseArgs(['--ctx', '4096,8192', '--no-pdf', '--no-focus', '--log', LOG_A, '--reader', 'current']))
-      .toEqual({ ctx: [4096, 8192], pdf: false, focus: false, logId: LOG_A, reader: 'current' });
+  it('takes --ctx, --no-pdf, --no-focus, --log and --reader single|multipass (default multipass, #776)', () => {
+    expect(parseArgs([])).toEqual({ ctx: null, pdf: true, focus: true, logId: null, reader: 'multipass' });
+    expect(parseArgs(['--ctx', '4096,8192', '--no-pdf', '--no-focus', '--log', LOG_A, '--reader', 'single']))
+      .toEqual({ ctx: [4096, 8192], pdf: false, focus: false, logId: LOG_A, reader: 'single' });
+    expect(parseArgs(['--reader', 'multipass']).reader).toBe('multipass');
   });
   it('refuses a bad window, a bad log id, another reader or an unknown flag', () => {
-    for (const argv of [['--ctx', '100'], ['--ctx', '8192,abc'], ['--ctx'], ['--log', 'nope'], ['--reader', 'multipass'], ['--write'], ['extra']]) {
+    for (const argv of [['--ctx', '100'], ['--ctx', '8192,abc'], ['--ctx'], ['--log', 'nope'], ['--reader', 'current'], ['--reader', 'fast'], ['--reader'], ['--write'], ['extra']]) {
       expect(parseArgs(argv).error).toMatch(/usage/);
     }
+  });
+});
+
+describe('--reader (#776)', () => {
+  it('multipass by default: the reader runs with its focused passes', async () => {
+    const h = harness();
+    expect(await h.run()).toBe(0);
+    for (const call of h.extract.mock.calls) expect(call[1].passes).toBe(true);
+  });
+
+  it('single gives PR 1\'s reader (passes: false), with the same printed lines', async () => {
+    const m = harness();
+    expect(await m.run()).toBe(0);
+    const h = harness();
+    expect(await h.run(['--reader', 'single'])).toBe(0);
+    expect(h.extract).toHaveBeenCalledTimes(2);
+    for (const call of h.extract.mock.calls) expect(call[1].passes).toBe(false);
+    expect(h.lines).toEqual(m.lines);
+  });
+
+  it('an unknown reader is a usage error: exit 1, nothing read', async () => {
+    const h = harness();
+    expect(await h.run(['--reader', 'fast'])).toBe(1);
+    expect(h.errors).toEqual([expect.stringMatching(/^usage: .*--reader single\|multipass/)]);
+    expect(h.db.query).not.toHaveBeenCalled();
+    expect(h.extract).not.toHaveBeenCalled();
+  });
+
+  it('a pass\'s own window (the day questions\' 4096) reaches the model for that call only', async () => {
+    const extract = vi.fn(async (email, { ollama }) => {
+      await ollama('BIG');
+      await ollama('DAY', { ctx: 4096 });
+      return { method: 'passes', bookings: [{ booking: PREDICTED[email.subject], flags: {} }], marker: 'm' };
+    });
+    const h = harness({ extract });
+    expect(await h.run(['--ctx', '8192', '--log', LOG_B])).toBe(0);
+    expect(h.ask.mock.calls.map((c) => [c[0], c[1].env.TRIPS_OLLAMA_CTX])).toEqual([['BIG', '8192'], ['DAY', '4096']]);
   });
 });
 

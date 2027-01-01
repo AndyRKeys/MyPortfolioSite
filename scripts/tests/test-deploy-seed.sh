@@ -198,7 +198,7 @@ SMOKE_OUT='[trip-model-smoke] model=m\n[trip-model-smoke] flight ok ms=9\n[trip-
 assert "a miss on the e-ticket case (a hyphenated name) is named in the warning" '[[ "$OUT" == *"status=warn passed=2 total=3"* ]] && [[ "$OUT" == *"misread a test email (e-ticket-pdf:pdf)"* ]] && [[ "$OUT" == *"RC=0"* ]]'
 
 SMOKE_OUT='' SMOKE_RC=124 DEPLOY_ENV=dev smoke
-assert "a hung exec (timeout) warns as a timeout" '[[ "$OUT" == *"status=warn passed=0 total=3 reason=timeout"* ]] && [[ "$OUT" == *"RC=0"* ]]'
+assert "a hung exec (timeout) warns as a timeout" '[[ "$OUT" == *"status=warn passed=0 total=5 reason=timeout"* ]] && [[ "$OUT" == *"RC=0"* ]]'
 
 SMOKE_OUT='node:internal/modules/esm/resolve:1\nError [ERR_MODULE_NOT_FOUND]: Cannot find module' SMOKE_RC=1 DEPLOY_ENV=dev smoke
 assert "a crash (exit 1 but no status line) warns reason=crash with the exit code, still 0" '[[ "$OUT" == *"STATUS trip-model-smoke engine=ollama status=warn reason=crash exit=1"* ]] && [[ "$OUT" == *"WARN Trips model smoke check crashed (exit 1"* ]] && [[ "$OUT" == *"RC=0"* ]]'
@@ -209,18 +209,19 @@ assert "an unexpected exit code (137) is a crash even with a status line" '[[ "$
 SMOKE_OUT='' SMOKE_RC=0 DEPLOY_ENV=dev smoke
 assert "exit 0 with no status line is a crash, not a pass" '[[ "$OUT" == *"status=warn reason=crash exit=0"* ]] && [[ "$OUT" != *"status=ok"* ]]'
 
-# The wrapper's limit follows the model timeout: 3 emails × (2 × TRIPS_OLLAMA_TIMEOUT_MS + 45 s) + 30 s
-# (each email may ask the model twice: time-only legs, #768; 15 s for the e-ticket's PDF read, #760),
-# at least 300 s (round 6)
+# The wrapper's limit follows the model timeout (#776): the cases' worst-case model calls
+# (flight 4, hotel 4, e-ticket-pdf 4, tour-pdf 7, guesthouse 4: 23) × TRIPS_OLLAMA_TIMEOUT_MS,
+# + 45 s for each of the 5 emails (30 s slack, 15 s PDF read, #760) + 30 s, at least 300 s
+# (never reached now: 10 s, the least timeout, gives 485)
 budget() { OUT=$(bash -c 'source "$1"; _trip_smoke_budget_s' _ "$ROOT/scripts/deploy/deploy-lib-tests.sh" 2>&1); }
-TRIPS_OLLAMA_TIMEOUT_MS= budget;       assert "budget: unset → the 60 s default, 525 s" '[ "$OUT" = 525 ]'
-TRIPS_OLLAMA_TIMEOUT_MS=10000 budget;  assert "budget: 10 s → 300 s (the floor)" '[ "$OUT" = 300 ]'
-TRIPS_OLLAMA_TIMEOUT_MS=60000 budget;  assert "budget: 60 s → 525 s" '[ "$OUT" = 525 ]'
-TRIPS_OLLAMA_TIMEOUT_MS=90000 budget;  assert "budget: 90 s → 705 s" '[ "$OUT" = 705 ]'
-TRIPS_OLLAMA_TIMEOUT_MS=300000 budget; assert "budget: 300 s → 1965 s" '[ "$OUT" = 1965 ]'
-TRIPS_OLLAMA_TIMEOUT_MS=600000 budget; assert "budget: 600 s (the most) → 3765 s" '[ "$OUT" = 3765 ]'
-TRIPS_OLLAMA_TIMEOUT_MS=5 budget;      assert "budget: out of range → the default, 525 s" '[ "$OUT" = 525 ]'
-TRIPS_OLLAMA_TIMEOUT_MS=soon budget;   assert "budget: not a number → 525 s" '[ "$OUT" = 525 ]'
+TRIPS_OLLAMA_TIMEOUT_MS= budget;       assert "budget: unset → the 60 s default, 1635 s" '[ "$OUT" = 1635 ]'
+TRIPS_OLLAMA_TIMEOUT_MS=10000 budget;  assert "budget: 10 s (the least) → 485 s, above the 300 floor" '[ "$OUT" = 485 ]'
+TRIPS_OLLAMA_TIMEOUT_MS=60000 budget;  assert "budget: 60 s → 23 × 60 + 5 × 45 + 30 = 1635 s" '[ "$OUT" = 1635 ]'
+TRIPS_OLLAMA_TIMEOUT_MS=90000 budget;  assert "budget: 90 s → 2325 s" '[ "$OUT" = 2325 ]'
+TRIPS_OLLAMA_TIMEOUT_MS=300000 budget; assert "budget: 300 s → 7155 s" '[ "$OUT" = 7155 ]'
+TRIPS_OLLAMA_TIMEOUT_MS=600000 budget; assert "budget: 600 s (the most) → 14055 s" '[ "$OUT" = 14055 ]'
+TRIPS_OLLAMA_TIMEOUT_MS=5 budget;      assert "budget: out of range → the default, 1635 s" '[ "$OUT" = 1635 ]'
+TRIPS_OLLAMA_TIMEOUT_MS=soon budget;   assert "budget: not a number → 1635 s" '[ "$OUT" = 1635 ]'
 
 # timeout is faked too (recording its limit) so the limit the step passes is seen
 cat > "$WORK/bin/timeout" <<'FAKE'
@@ -231,12 +232,12 @@ exec "$@"
 FAKE
 chmod +x "$WORK/bin/timeout"
 export SMOKE_LIMIT="$WORK/smoke-limit"
-SMOKE_OUT='[trip-model-smoke] model=m think=on limit_ms=645000\n[trip-model-smoke] status=ok passed=3 total=3' SMOKE_RC=0 DEPLOY_ENV=dev TRIPS_OLLAMA_TIMEOUT_MS=300000 smoke
-assert "a 300 s model timeout runs the step under timeout 1965" '[ "$(cat "$SMOKE_LIMIT")" = 1965 ] && [[ "$OUT" == *"status=ok passed=3 total=3"* ]]'
+SMOKE_OUT='[trip-model-smoke] model=m think=on timeout_ms=300000\n[trip-model-smoke] status=ok passed=5 total=5' SMOKE_RC=0 DEPLOY_ENV=dev TRIPS_OLLAMA_TIMEOUT_MS=300000 smoke
+assert "a 300 s model timeout runs the step under timeout 7155" '[ "$(cat "$SMOKE_LIMIT")" = 7155 ] && [[ "$OUT" == *"status=ok passed=5 total=5"* ]]'
 SMOKE_OUT='' SMOKE_RC=124 DEPLOY_ENV=dev TRIPS_OLLAMA_TIMEOUT_MS=300000 smoke
-assert "its timeout warning names the scaled limit, still warning only" '[[ "$OUT" == *"timed out after 1965 s"* ]] && [[ "$OUT" == *"RC=0"* ]]'
+assert "its timeout warning names the scaled limit, still warning only" '[[ "$OUT" == *"timed out after 7155 s"* ]] && [[ "$OUT" == *"RC=0"* ]]'
 SMOKE_OUT='' SMOKE_RC=124 DEPLOY_ENV=dev smoke
-assert "by default the limit is 525 s" '[ "$(cat "$SMOKE_LIMIT")" = 525 ] && [[ "$OUT" == *"timed out after 525 s"* ]]'
+assert "by default the limit is 1635 s" '[ "$(cat "$SMOKE_LIMIT")" = 1635 ] && [[ "$OUT" == *"timed out after 1635 s"* ]]'
 
 SMOKE_OUT='x' SMOKE_RC=0 DEPLOY_ENV=dev SKIP_VITEST=1 smoke
 assert "--skip-vitest leaves it out, said so" '[ ! -e "$SMOKE_ARGS" ] && [[ "$OUT" == *"STATUS trip-model-smoke engine=ollama status=skipped reason=skip-flag"* ]]'
