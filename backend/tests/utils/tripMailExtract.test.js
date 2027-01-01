@@ -3198,14 +3198,54 @@ describe('focused passes', () => {
     expect(ollama).toHaveBeenCalledTimes(2);
   });
 
-  it('a pass model error on a column e-ticket: no block fallback, the plain draft kept', async () => {
+  it('a flights question that throws on a column e-ticket: the block legs are used, no more model calls', async () => {
     const ollama = vi.fn(async (prompt) => {
       if (questionOf(prompt) === 'flights') throw new Error('timeout');
       return JSON.stringify(NONE);
     });
     const result = await extractBookings(COLUMN_EMAIL, { ollama });
-    expect(result.method).toBe('none');
-    expect(result.marker).not.toContain('flight_blocks');
+    expect(result.method).toBe('passes');
+    const [{ booking }] = result.bookings;
+    valid(booking);
+    expect(booking.segments.map((s) => [s.start_date, s.start_time, s.details.flight_number])).toEqual([['2031-01-13', '08:05', 'ZZ 123']]);
+    expect(result.marker).toMatch(/ passes=flights flight_blocks=1 bookings=1 /);
+    expect(allLogs()).toMatch(/pass=flights outcome=model-error legs=1 ms=\d+ source=blocks/);
+    expect(ollama).toHaveBeenCalledTimes(2);
+  });
+
+  it('the single question and the flights question both throw: the block legs are still used', async () => {
+    const ollama = vi.fn(async () => { throw new Error('down'); });
+    const result = await extractBookings(COLUMN_EMAIL, { ollama });
+    expect(ollama).toHaveBeenCalledTimes(2);
+    expect(result.method).toBe('passes');
+    valid(result.bookings[0].booking);
+    expect(result.bookings[0].booking.segments[0].details.flight_number).toBe('ZZ 123');
+    expect(result.marker).toMatch(/method=passes type=flight model=model-error passes=flights flight_blocks=1 /);
+  });
+
+  it('passes stopped by a day question that throws: the flight blocks are read with no question', async () => {
+    const email = { ...TOUR_EMAIL, receivedAt: '2030-12-20T09:00:00Z', pdfs: [TOUR_PDF, COLUMN_TICKET] };
+    const ollama = vi.fn(async (prompt) => {
+      if (questionOf(prompt) === 'day') throw new Error('down');
+      return JSON.stringify(NONE);
+    });
+    const result = await extractBookings(email, { ollama });
+    // the single question and the first day question only
+    expect(ollama).toHaveBeenCalledTimes(2);
+    expect(asked(ollama, 'flights')).toHaveLength(0);
+    expect(result.method).toBe('passes');
+    const flight = result.bookings.find((b) => b.booking.type === 'flight');
+    valid(flight.booking);
+    expect(flight.booking.segments[0]).toMatchObject({ start_date: '2031-01-13', start_time: '08:05' });
+    expect(result.marker).toMatch(/ passes=tour,flights flight_blocks=1 days=4 days_read=0 /);
+    expect(allLogs()).toMatch(/pass=flights outcome=stopped legs=1 ms=0 source=blocks/);
+  });
+
+  it('passes stopped and no flight blocks: no flights entry on the marker, as before', async () => {
+    const email = { ...TOUR_EMAIL, pdfs: [TOUR_PDF, TICKET] };
+    const result = await extractBookings(email, { ollama: vi.fn(async () => { throw new Error('down'); }) });
+    expect(result.method).toBe('template:tour');
+    expect(result.marker).toContain(' passes=tour days=4 ');
   });
 
   it('a read flight on a stand-in date whose flights answer lacks the leg: the blocks fill it', async () => {

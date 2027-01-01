@@ -15,10 +15,12 @@
  *   2. the flights pass, when the body or a kept non-day PDF block holds a
  *      flight number or a route heading (blockSignals): every flight leg
  *      (utils/tripMailPassFlights.js), read by the model path's own checks;
- *      when the model's answer gives no usable leg (empty or not JSON, not
- *      a model error), the PDFs' flight blocks read in code
+ *      when the model's answer gives no usable leg (empty, not JSON or a
+ *      model error), the PDFs' flight blocks read in code
  *      (utils/tripMailFlightBlocks.js) take its place, through the same
- *      checks (source=blocks, flight_blocks=N on the marker);
+ *      checks (source=blocks, flight_blocks=N on the marker); with the
+ *      passes stopped, the blocks are still read, with no question
+ *      (outcome=stopped);
  *   3. the items pass, unless the tour gave a booking, when the body or a
  *      kept non-day PDF block holds a stay, car or activity word with a date:
  *      every stay, car hire and activity (utils/tripMailPassItems.js), read
@@ -36,11 +38,13 @@
  *     flights pass runs once, and fills only those empty fields on the legs
  *     its flight numbers match (fillFlights). Nothing read is replaced. A
  *     leg to fill that the answer lacks may be filled from the flight
- *     blocks read in code (not after a model error).
+ *     blocks read in code (after a model error too, and with the passes
+ *     stopped, with no question).
  *
  * The first pass model call that throws (a timeout, Ollama down) stops every
  * later pass and day question for that email (withStop): no long waits on a
- * model that is down. The single question's own error doesn't stop them (a
+ * model that is down. The flight blocks read in code ask no model, so they
+ * still run. The single question's own error doesn't stop them (a
  * timeout on the big question is what the small ones can survive).
  *
  * The model's answers are data, checked in code by the modules above. Logs
@@ -131,8 +135,8 @@ async function askPass(name, prompt, read, { ollama, now }, fallback = null) {
 
 // ── The flight blocks (utils/tripMailFlightBlocks.js)
 
-// An answer with no usable legs that the model did give (not a model error)
-const answeredNothing = (result) => result.outcome === 'empty' || result.outcome === 'not-json';
+// An answer with no usable legs: empty, not JSON, or a model error (the block reader asks no model)
+const answeredNothing = (result) => !result.value;
 
 // The PDFs' flight blocks read in code, checked by flightsValue as a model answer: its segments ([] when none)
 function blockSegments(ctx) {
@@ -149,6 +153,16 @@ function withBlockLegs(ctx) {
     if (!segments.length) return result;
     return { outcome: result.outcome, legs: segments.length, value: { bookings: [{ type: 'flight', segments }] }, source: 'blocks', blocks: segments.length };
   };
+}
+
+// With the passes stopped (a model call threw), the flight blocks alone,
+// with no question: the fallback's answer, logged as outcome=stopped, or
+// null when the blocks give no leg
+function blocksWhenStopped(fallback) {
+  const result = fallback({ outcome: 'stopped', value: null });
+  if (!result.value) return null;
+  logger.debug(`${LOG} pass=flights outcome=stopped legs=${result.legs} ms=0 source=blocks`);
+  return result;
 }
 
 const askFlights = (ctx, fallback = null) => askPass('flights', buildFlightsPrompt({ subject: ctx.subject, text: ctx.modelText, budget: ctx.budget }),
@@ -250,11 +264,14 @@ export async function runPasses(given) {
     }
   }
   const signals = passSignals(ctx);
-  if (signals.flight && !ctx.isDown()) {
-    ran.push('flights');
-    const answer = await askFlights(ctx, withBlockLegs(ctx));
-    flightBlocks = answer.blocks ?? 0;
-    if (answer.value) bookings.push(...await ctx.readBookings(answer.value, ctx.ollama));
+  if (signals.flight) {
+    // stopped: no question, but the flight blocks are still read in code
+    const answer = ctx.isDown() ? blocksWhenStopped(withBlockLegs(ctx)) : await askFlights(ctx, withBlockLegs(ctx));
+    if (answer) {
+      ran.push('flights');
+      flightBlocks = answer.blocks ?? 0;
+      if (answer.value) bookings.push(...await ctx.readBookings(answer.value, ctx.ollama));
+    }
   }
   if (signals.items && !tourFound && !ctx.isDown()) {
     ran.push('items');
@@ -312,10 +329,9 @@ const gapNumbers = (entries) => entries.filter(needsFill).flatMap((entry) => ent
   .filter(Boolean));
 
 // The model's legs plus the flight blocks' legs for gaps it gave no leg for
-// (a model error excepted): { ...answer, source, blocks }
+// (after a model error too): { ...answer, source, blocks }
 function withBlockGaps(ctx, entries) {
   return (result) => {
-    if (result.outcome === 'model-error') return result;
     const modelLegs = result.value?.bookings[0].segments ?? [];
     const given = new Set(modelLegs.map((l) => normNumber(l.details?.flight_number)).filter(Boolean));
     const missing = new Set(gapNumbers(entries).filter((n) => !given.has(n)));
@@ -497,12 +513,15 @@ export async function improveBookings(entries, given) {
       bookings = bookings.map((e, j) => (j === i ? replacement : e));
     }
   }
-  if (bookings.some(needsFill) && !ctx.isDown()) {
-    ran.push('flights');
-    const answer = await askFlights(ctx, withBlockGaps(ctx, bookings));
-    flightBlocks = answer.blocks ?? 0;
-    const legs = answer.value?.bookings[0].segments ?? [];
-    ({ bookings, filled } = fillFlights(bookings, legs, ctx.emailText));
+  if (bookings.some(needsFill)) {
+    // stopped: no question, but the flight blocks are still read in code
+    const answer = ctx.isDown() ? blocksWhenStopped(withBlockGaps(ctx, bookings)) : await askFlights(ctx, withBlockGaps(ctx, bookings));
+    if (answer) {
+      ran.push('flights');
+      flightBlocks = answer.blocks ?? 0;
+      const legs = answer.value?.bookings[0].segments ?? [];
+      ({ bookings, filled } = fillFlights(bookings, legs, ctx.emailText));
+    }
   }
   return { bookings, note: passesNote({ ran, flightBlocks, filled, days: chunks.length, daysRead }) };
 }
