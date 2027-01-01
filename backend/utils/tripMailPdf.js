@@ -3,7 +3,7 @@
  * pdfjs-dist. Each PDF is read in its own child process
  * (tripMailPdfWorker.js run by `node`), so a hostile or huge PDF costs one
  * failed attachment, never the backend:
- * - an OS data limit (`ulimit -d`, dataMb) caps all of the child's memory,
+ * - an OS data limit (RLIMIT_DATA via `prlimit --data`, dataMb) caps all of the child's memory,
  *   ArrayBuffers and native allocations included (a worker thread's heap cap
  *   only sees the V8 heap: a deflated content stream of spaces grew the
  *   whole backend past 1.4 GB through one), plus `--max-old-space-size`;
@@ -40,7 +40,7 @@ import { logger } from './logger.js';
 import { pagesToText, MIN_TEXT_CHARS } from './tripMailPdfLines.js';
 
 // ── Limits and options
-// dataMb is the child's whole data limit (ulimit -d): node reserves most of
+// dataMb is the child's whole data limit (RLIMIT_DATA): node reserves most of
 // it at start (it starts at 704, not at 640), and 1024 still reads an 80 MB
 // decoded content stream, so it leaves room for the V8 heap (heapMb), pdfjs
 // and normal decoded streams.
@@ -82,10 +82,11 @@ const STDERR_KEEP = 16384;
 const OUT_OF_MEMORY = /out of memory|allocation failed|failed to allocate|ERR_MEMORY_ALLOCATION_FAILED|heap limit|invalid array (buffer )?length|Cannot allocate|std::bad_alloc/i;
 
 // ── Child process
-// `ulimit -d` in sh, then exec node: the limit applies to node itself, and
-// if ulimit fails the child never starts (fail closed). Arguments go through
-// "$@", never into the script text. detached: the child leads its own
-// process group, so a kill reaches Tesseract too.
+// prlimit (util-linux) sets the data limit on itself, then execs node, so the
+// limit applies to node itself, with no shell in between. If prlimit is
+// missing or fails, the child never starts (fail closed: the PDF fails).
+// detached: the child leads its own process group, so a kill reaches
+// Tesseract too.
 function spawnChild(workerUrl, limits, ocrCommand) {
   const args = JSON.stringify({
     maxPages: limits.maxPages,
@@ -93,9 +94,9 @@ function spawnChild(workerUrl, limits, ocrCommand) {
     options: PDF_OPTIONS,
     ocr: { command: ocrCommand, maxPages: limits.ocrMaxPages, dpi: limits.ocrDpi, pageTimeoutMs: limits.ocrPageTimeoutMs },
   });
-  return spawn('sh', [
-    '-c', 'ulimit -d "$1" && shift && exec "$@"', 'sh',
-    String(limits.dataMb * 1024),
+  const bytes = limits.dataMb * 1024 * 1024;
+  return spawn('prlimit', [
+    `--data=${bytes}:${bytes}`, '--',
     process.execPath, `--max-old-space-size=${limits.heapMb}`, fileURLToPath(workerUrl), args,
   ], {
     env: { PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin' },
@@ -159,7 +160,11 @@ function runChild(bytes, limits, workerUrl, ocrCommand) {
       if (reply?.error === 'memory') fail('memory');
       else finish(reply);
     });
-    child.once('error', () => fail('broken'));
+    // the child never started (prlimit missing, spawn refused): the code only
+    child.once('error', (err) => {
+      logger.warn(`[trips/mail] pdf child — start failed err=${err?.code ?? err?.name ?? 'Error'}`);
+      fail('broken');
+    });
     // No result: out of memory if it says so, or was killed by the kernel
     // (our own kill only comes after settling); else broken.
     // 'close' comes after stderr has ended, so all of it has been seen.

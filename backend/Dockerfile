@@ -58,11 +58,14 @@ COPY package*.json ./
 # not the backend's startup, if sharp's native binary is missing (#640).
 # The same for OCR of scanned trip PDFs (#760): @napi-rs/canvas (pdfjs's
 # optional dependency, renders the pages) and the tesseract command; without
-# them a scan would only fail at run time, as ocr-missing.
+# them a scan would only fail at run time, as ocr-missing. prlimit
+# (util-linux) starts each PDF reader under its memory limit; without it
+# every PDF would fail at run time.
 RUN npm ci --no-audit --no-fund \
     && node -e "require('sharp'); console.log('[build] sharp ok — libvips', require('sharp').versions.vips)" \
     && node -e "require('@napi-rs/canvas'); console.log('[build] canvas ok')" \
-    && tesseract --version >/dev/null && echo '[build] tesseract ok'
+    && tesseract --version >/dev/null && echo '[build] tesseract ok' \
+    && prlimit --version >/dev/null && echo '[build] prlimit ok'
 
 # Install Playwright's managed Chromium + Firefox (patched builds) with all
 # required system libraries. --with-deps runs apt to satisfy browser deps.
