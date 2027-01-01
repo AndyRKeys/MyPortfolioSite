@@ -11,7 +11,8 @@
  * The answer is data: it is only parsed as JSON, and each value is checked on
  * its own, in code:
  *   - the flight number must have a flight number's shape and be printed in
- *     the text (spaces ignored, any case), else it is dropped;
+ *     the text (spaces ignored, any case, not inside a longer number), else
+ *     it is dropped;
  *   - from and to are the place names; exactly three capital letters are also
  *     the airport codes;
  *   - the times are read by parseClockTime;
@@ -47,10 +48,22 @@ export function buildFlightsPrompt({ subject, text, budget }) {
 // ── Shared checks (also used by the items pass)
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const collapse = (s) => s.replace(/\s+/g, ' ').trim().toLowerCase();
 
 // A model value as text: a string trimmed, a number as a string, else ''
-const textOf = (v) => (typeof v === 'string' ? v.trim() : typeof v === 'number' && Number.isFinite(v) ? String(v) : '');
+export const textOf = (v) => (typeof v === 'string' ? v.trim() : typeof v === 'number' && Number.isFinite(v) ? String(v) : '');
+
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// Not preceded / followed by a letter or digit (any script)
+const BEFORE = '(?<![\\p{L}\\p{N}])';
+const AFTER = '(?![\\p{L}\\p{N}])';
+
+// Whether the text prints the pieces in order, joined by the given gap, as
+// a whole run: the character before and after the match (if any) is not a
+// letter or digit, so 'Rome' is not printed by 'Romeo', nor 'ZZ 10' by 'ZZ 104'.
+function printedAsWhole(pieces, gap, text) {
+  if (!pieces.length) return false;
+  return new RegExp(`${BEFORE}${pieces.map(escapeRe).join(gap)}${AFTER}`, 'iu').test(text);
+}
 
 /** A date value as 'YYYY-MM-DD' when parseHumanDate reads it and the text prints that date, else null. */
 export function printedDateOf(value, text, receivedAt) {
@@ -59,16 +72,22 @@ export function printedDateOf(value, text, receivedAt) {
   return printedDates(text, receivedAt).has(parsed.date) ? parsed.date : null;
 }
 
-/** Whether a value appears in the text: case-insensitive, runs of whitespace as one space. */
+/**
+ * Whether a value appears in the text as a whole run: case-insensitive, runs
+ * of whitespace as one, and not inside a longer word or number.
+ */
 export function isPrinted(value, text) {
   if (typeof value !== 'string' || typeof text !== 'string') return false;
-  const needle = collapse(value);
-  return needle.length > 0 && collapse(text).includes(needle);
+  return printedAsWhole(value.trim().split(/\s+/).filter(Boolean), '\\s+', text);
+}
+
+// A flight number printed in the text, spaces ignored ('ZZ104' for 'ZZ 104'),
+// not inside a longer one ('ZZ10' is not printed by 'ZZ 104')
+function flightNumberPrinted(number, text) {
+  return printedAsWhole([...number.replace(/\s+/g, '')], '\\s*', text);
 }
 
 // ── The answer
-
-const squash = (s) => s.replace(/\s+/g, '').toUpperCase();
 
 function nextDay(date) {
   const at = new Date(`${date}T00:00:00Z`);
@@ -96,7 +115,7 @@ function segmentOf(leg, text, printed, receivedAt) {
 
   const details = {};
   const number = textOf(leg.flight_number);
-  if (isFlightNumber(number) && squash(text).includes(squash(number))) details.flight_number = number;
+  if (isFlightNumber(number) && flightNumberPrinted(number, text)) details.flight_number = number;
   const from = textOf(leg.from).slice(0, PLACE_MAX);
   const to = textOf(leg.to).slice(0, PLACE_MAX);
   if (from) {

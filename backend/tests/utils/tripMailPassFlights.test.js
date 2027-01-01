@@ -119,6 +119,12 @@ describe('flightsValue', () => {
     expect(segmentsOf(r)[0].details.flight_number).toBe('zz104');
   });
 
+  it('a cut-short flight number is dropped: ZZ10 is not printed by ZZ 104', () => {
+    for (const number of ['ZZ10', 'ZZ 10', 'Z104']) {
+      expect(segmentsOf(read(answer([{ ...GOOD_LEG, flight_number: number }])))[0].details).toEqual({});
+    }
+  });
+
   it('a value without a flight number shape is dropped', () => {
     const r = read(answer([{ ...GOOD_LEG, flight_number: 'Sampleton' }]));
     expect(segmentsOf(r)[0].details).toEqual({});
@@ -198,5 +204,17 @@ describe('the shared helpers', () => {
     expect(isPrinted('   ', TEXT)).toBe(false);
     expect(isPrinted(42, TEXT)).toBe(false);
     expect(isPrinted('x', null)).toBe(false);
+  });
+
+  it('isPrinted: only a whole run counts, never part of a longer word or number', () => {
+    expect(isPrinted('ZZ 10', TEXT)).toBe(false);
+    expect(isPrinted('ZZ 104', TEXT)).toBe(true);
+    expect(isPrinted('Rome', 'Two nights in Romeo Street')).toBe(false);
+    expect(isPrinted('Rome', 'Two nights in Rome.')).toBe(true);
+    expect(isPrinted('rome', 'ROME')).toBe(true);
+    expect(isPrinted('Example', TEXT)).toBe(false);
+    expect(isPrinted('Málaga', 'Arrive Málagaé')).toBe(false);
+    expect(isPrinted('Málaga', 'Arrive (MÁLAGA) 10:15')).toBe(true);
+    expect(isPrinted('Hill (North)', 'Stay at Hill (North) tonight')).toBe(true);
   });
 });
