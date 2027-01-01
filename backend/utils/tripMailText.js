@@ -19,6 +19,14 @@
  */
 
 export const REPLY_RESERVE_TOKENS = 1500;
+
+// Shared by the readers (utils/tripMailExtract.js, utils/tripMailTour.js), kept
+// here so neither imports the other: the default title, the placeholder zone,
+// and a zone source the owner should check with its reason (airport, city and
+// start, an end that takes the start's zone, are trusted: not flagged)
+export const NONE_TITLE = 'Forwarded booking';
+export const NONE_ZONE = 'Europe/London';
+export const ZONE_REASONS = { fallback: 'zone-fallback', country: 'zone-country', model: 'zone-model', offset: 'zone-offset' };
 const CHARS_PER_TOKEN = 3;
 const SEPARATOR = '\n\n';
 

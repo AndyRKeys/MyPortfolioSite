@@ -117,8 +117,8 @@ export function isKeptBlock(block) {
   return kinds.size >= MIN_KINDS || kinds.has('reference');
 }
 
-// A block that starts with a Day N heading (a tour itinerary's day)
-const isDayBlock = (block) => isDayHeading(block.lines[0]);
+/** Whether a block starts with a Day N heading or line (a tour itinerary's day). */
+export const isDayBlock = (block) => isDayHeading(block?.lines?.[0]);
 
 // ── Focus
 

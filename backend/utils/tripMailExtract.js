@@ -75,7 +75,9 @@ import { titleFromFields, flightLegsTitle, TITLE_MAX, isBookingSite } from './tr
 import { TRIP_NOTES_MAX } from './constants.js';
 import { forwardedSender, emailReference, emailFlightNumber, isFlightNumber, cleanFare, airlineCodeFor, senderAsProvider } from './tripMailFields.js';
 import { isAurigny, aurignyLegs, isBookingCom, bookingComStay, tourActivity } from './tripMailTemplates.js';
-import { scrubMarkers, textBudget, readerText, withoutHeaders, emailBlock, EMAIL_START, EMAIL_END } from './tripMailText.js';
+import {
+  scrubMarkers, textBudget, readerText, withoutHeaders, emailBlock, EMAIL_START, EMAIL_END, NONE_TITLE, NONE_ZONE, ZONE_REASONS,
+} from './tripMailText.js';
 import { pdfText } from './tripMailPdf.js';
 import { focusPdf } from './tripMailPdfFocus.js';
 import {
@@ -90,8 +92,6 @@ const OLLAMA_TIMEOUT_MAX_MS = 600_000;
 export const OLLAMA_CTX = 8192;
 export const OLLAMA_CTX_MIN = 4096;
 export const OLLAMA_CTX_MAX = 32768;
-const NONE_TITLE = 'Forwarded booking';
-const NONE_ZONE = 'Europe/London';
 // At most this many bookings from one email (markup groups, the model's list): the first, in the order they come
 export const BOOKINGS_MAX = 20;
 
@@ -1318,9 +1318,6 @@ function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = n
 
 // ── Review flags
 
-// A zone source the owner should check, and its reason. airport, city and
-// start (an end that takes the start's zone) are trusted: not flagged.
-const ZONE_REASONS = { fallback: 'zone-fallback', country: 'zone-country', model: 'zone-model', offset: 'zone-offset' };
 const LEG_KEYS = Object.fromEntries(AIRPORT_LEGS);
 
 const titleFlag = (title) => ({ field: 'title', reason: title === NONE_TITLE ? 'title-default' : 'title-subject' });
