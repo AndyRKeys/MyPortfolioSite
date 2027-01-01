@@ -28,6 +28,7 @@
 import { pathToFileURL } from 'node:url';
 import { extractBookings, ollamaSettings, modelCannotThink } from '../../utils/tripMailExtract.js';
 import { readPdfs as readPdfsReal } from '../../utils/tripMailPdf.js';
+// tests/ is in the image (backend/.dockerignore keeps it): this script needs it
 import { makePdf } from '../../tests/helpers/makePdf.js';
 
 const PREFIX = '[trip-model-smoke]';
