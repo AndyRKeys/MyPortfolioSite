@@ -47,8 +47,14 @@
  *     first line holding one; a later date on that line is the arrival date.
  * A block whose legs can't all be read that way (two routes and one flight
  * number, a times line before the first route) gives none: never a guess.
- * A place's airport code only when the block prints it next to the place
- * ('Sampleton (ZQA)'); the leg then names the code, as a model would.
+ * A place's name is the route's text, or the code the block prints next to
+ * it ('Sampleton (ZQA)'), as a model would name it. Each end's airport
+ * (departure_airport, arrival_airport) is, in order: a code printed at that
+ * end; the end's own text naming an airport; an airport's name (or code) in
+ * that end's column on the lines below (a terminal after it left out); else
+ * the city's only airport. A city with several airports and none named gets
+ * no code (one is never guessed): its zone then comes from the city when its
+ * airports share one. from_city / to_city are the route's city text, trimmed.
  *
  * Pure functions, no model and no logging (PDF text is never logged).
  */
@@ -195,23 +201,53 @@ function isAirportEnd(side, index, texts) {
   });
 }
 
-/**
- * The one airport a route end (index 0 from, 1 to) resolves to, as isAirportEnd finds it: a code
- * printed with it, its own name, that end's column of a two-column line, else its city's only
- * airport; null when it can't be told (a city with several airports and no column).
- */
-function endCode(side, index, texts) {
+// A column cell without a terminal after the airport's name ('Narita International Airport
+// Terminal 2', 'Linate Airport, T1'): the name alone is what the table knows
+const TERMINAL_TAIL_RE = /[\s,]+(?:[Tt]erminal|TERMINAL|[Tt]erm\.?|T)\s*[A-Z0-9]{1,2}\s*$/u;
+const withoutTerminal = (cell) => cell.replace(TERMINAL_TAIL_RE, '').trim();
+
+// An end's city as the route line prints it, a code printed with it left out; null for a bare code
+function cityOf(side) {
   const city = (CODED_RE.exec(side)?.[1] ?? side).trim();
-  const code = placeOf(side, texts.join('\n'));
-  if (/^[A-Z]{3}$/.test(code) && lookupAirport(code)) return code;
-  const own = airportCodeOfText(side, null);
-  if (own) return own;
-  for (const line of texts) {
-    const cells = cellsOf(line);
-    const found = cells.length === 2 ? airportCodeOfText(cells[index], city) : null;
-    if (found) return found;
+  return city && !/^[A-Z]{3}$/.test(city) ? city : null;
+}
+
+// The airports one line's columns name, as [from, to] (null where none): a two-column line
+// cell by cell; a line of more cells (names with their terminals) when exactly two of its cells
+// name an airport, the first the departure's, the second the arrival's
+function columnCodes(line, cities) {
+  const cells = cellsOf(line).map(withoutTerminal);
+  if (cells.length === 2) return cells.map((cell, i) => airportCodeOfText(cell, cities[i]));
+  if (cells.length < 2) return [null, null];
+  const named = cells.filter((cell) => cities.some((city) => airportCodeOfText(cell, city)));
+  if (named.length !== 2) return [null, null];
+  return named.map((cell, i) => airportCodeOfText(cell, cities[i]));
+}
+
+/**
+ * The one airport each route end resolves to, as [from, to] (null where it
+ * can't be told), in order: a code printed at that end ('Sampleton (ZQA)',
+ * or the end a code itself); the end's own text naming an airport
+ * ('London Heathrow'); an airport's name (or a code) in that end's column on
+ * the lines below (with the end's city in front if need be: 'Heathrow' under
+ * London); else the city's only airport. A city with several airports and no
+ * airport named is null: one of them is never guessed.
+ */
+function endCodes(route, texts) {
+  const sides = [route.from, route.to];
+  const cities = sides.map((side) => (CODED_RE.exec(side)?.[1] ?? side).trim());
+  const sectionText = texts.join('\n');
+  const codes = sides.map((side) => {
+    const code = placeOf(side, sectionText);
+    if (/^[A-Z]{3}$/.test(code) && lookupAirport(code)) return code;
+    return airportCodeOfText(side, null);
+  });
+  for (const line of texts.slice(1)) {
+    if (codes.every(Boolean)) break;
+    const found = columnCodes(line, cities);
+    found.forEach((code, i) => { codes[i] ??= code; });
   }
-  return airportCodeForCity(city);
+  return codes.map((code, i) => code ?? airportCodeForCity(cities[i]));
 }
 
 // One section (a route line to the next): its leg, or null when it isn't read whole
@@ -230,8 +266,8 @@ function legOf(texts, { text, receivedAt }) {
   // both ends airports: a transfer to a hotel or resort is never a flight
   if (!isAirportEnd(route.from, 0, texts) || !isAirportEnd(route.to, 1, texts)) return null;
   // and two airports: a route whose ends are the same airport (an inter-terminal transfer) is none
-  const fromCode = endCode(route.from, 0, texts);
-  if (fromCode && fromCode === endCode(route.to, 1, texts)) return null;
+  const [fromCode, toCode] = endCodes(route, texts);
+  if (fromCode && fromCode === toCode) return null;
   // a flight's context, by structure only: a plane route, a table header whose first column is
   // Flight, or a flight number labelled directly; and no transfer, car hire, train or stay word
   const header = texts.some((t) => {
@@ -252,6 +288,11 @@ function legOf(texts, { text, receivedAt }) {
     departs: times[0][0],
     arrives: times[0][1],
   };
+  if (fromCode) leg.departure_airport = fromCode;
+  if (toCode) leg.arrival_airport = toCode;
+  const [fromCity, toCity] = [cityOf(route.from), cityOf(route.to)];
+  if (fromCity) leg.from_city = fromCity;
+  if (toCity) leg.to_city = toCity;
   const arrival = dates[1] ? printedDateOf(dates[1], text, receivedAt) : null;
   if (arrival && arrival > date) leg.arrival_date = arrival;
   return leg;
@@ -273,9 +314,11 @@ function blockLegs(block, opts) {
 /**
  * The flight legs one PDF's blocks (pdfBlocks) print, in order, each in the
  * flights answer's shape ({ flight_number, from, to, date ('YYYY-MM-DD'),
- * departs, arrives, and arrival_date when a later one is printed }). text is
- * the checks' text (a date it doesn't print is never used); receivedAt gives
- * the year of a date printed without one. The same leg printed twice is one.
+ * departs, arrives, and arrival_date when a later one is printed }), with
+ * departure_airport / arrival_airport when resolved and from_city / to_city
+ * (read by flightsValue with fromBlocks). text is the checks' text (a date
+ * it doesn't print is never used); receivedAt gives the year of a date
+ * printed without one. The same leg printed twice is one.
  */
 export function flightBlockLegs(blocks, { text = '', receivedAt } = {}) {
   return uniqueLegs(joinRouteHeadings(blocks ?? []).filter((b) => isKeptBlock(b) && !isDayBlock(b)).flatMap((block) => blockLegs(block, { text, receivedAt })));

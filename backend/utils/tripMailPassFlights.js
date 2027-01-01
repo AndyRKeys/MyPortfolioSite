@@ -33,6 +33,7 @@ import { emailBlock } from './tripMailText.js';
 
 const CODE_RE = /^[A-Z]{3}$/;
 const PLACE_MAX = 200;
+const CITY_MAX = 100;
 
 export const FLIGHTS_QUESTION = `You list the flight legs in a travel confirmation email. Reply with a single JSON object and nothing else.
 
@@ -98,7 +99,7 @@ function nextDay(date) {
 }
 
 // One leg as a segment in the single question's shape, or null when it has no usable date and no time
-function segmentOf(leg, text, printed, receivedAt) {
+function segmentOf(leg, text, printed, receivedAt, fromBlocks) {
   if (!isObject(leg)) return null;
   const parsed = parseHumanDate(textOf(leg.date), receivedAt);
   const date = parsed && printed.has(parsed.date) ? parsed.date : null;
@@ -121,15 +122,14 @@ function segmentOf(leg, text, printed, receivedAt) {
   const details = {};
   const number = textOf(leg.flight_number);
   if (isFlightNumber(number) && flightNumberPrinted(number, text)) details.flight_number = number;
-  const from = textOf(leg.from).slice(0, PLACE_MAX);
-  const to = textOf(leg.to).slice(0, PLACE_MAX);
-  if (from) {
-    segment.start_place = { name: from };
-    if (CODE_RE.test(from)) details.departure_airport = from;
-  }
-  if (to) {
-    segment.end_place = { name: to };
-    if (CODE_RE.test(to)) details.arrival_airport = to;
+  for (const [end, side, key] of [['start', 'from', 'departure_airport'], ['end', 'to', 'arrival_airport']]) {
+    const name = textOf(leg[side]).slice(0, PLACE_MAX);
+    // a block leg's airport (read in that end's column) and city (its route text); never a model's
+    const code = fromBlocks && CODE_RE.test(textOf(leg[key])) ? textOf(leg[key]) : (CODE_RE.test(name) ? name : null);
+    const city = fromBlocks ? textOf(leg[`${side}_city`]).slice(0, CITY_MAX) : '';
+    if (!name && !code) continue;
+    segment[`${end}_place`] = { name: code ?? name, ...(city && { city }) };
+    if (code) details[key] = code;
   }
   segment.details = details;
   return segment;
@@ -139,8 +139,12 @@ function segmentOf(leg, text, printed, receivedAt) {
  * The flights answer as { outcome: ok|empty|not-json, legs (segments kept),
  * value: { bookings: [{ type: 'flight', segments }] } | null }. text is what
  * the model read; receivedAt gives the year of a date printed without one.
+ * fromBlocks: the legs are utils/tripMailFlightBlocks.js's, so each end's
+ * departure_airport / arrival_airport (the airport it resolved, the place
+ * then named by its code) and from_city / to_city (the route's city text,
+ * the place's city) are read too; a model's answer never brings them in.
  */
-export function flightsValue(raw, { text, receivedAt } = {}) {
+export function flightsValue(raw, { text, receivedAt, fromBlocks = false } = {}) {
   let parsed;
   try {
     parsed = JSON.parse(raw);
@@ -150,7 +154,7 @@ export function flightsValue(raw, { text, receivedAt } = {}) {
   if (!isObject(parsed) || !Array.isArray(parsed.legs)) return { outcome: 'not-json', legs: 0, value: null };
   const source = typeof text === 'string' ? text : '';
   const printed = printedDates(source, receivedAt);
-  const segments = parsed.legs.map((leg) => segmentOf(leg, source, printed, receivedAt)).filter(Boolean);
+  const segments = parsed.legs.map((leg) => segmentOf(leg, source, printed, receivedAt, fromBlocks)).filter(Boolean);
   if (!segments.length) return { outcome: 'empty', legs: 0, value: null };
   return { outcome: 'ok', legs: segments.length, value: { bookings: [{ type: 'flight', segments }] } };
 }

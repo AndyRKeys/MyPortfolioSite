@@ -912,10 +912,21 @@ function codeFromName(place, hint, modelCode, emailText, leg) {
 // Returns { sources: [start, end] (model, email, name, city or none),
 // legsSeen, ignored: legs whose model code wasn't used, mismatched: those
 // replaced, fromCity: legs whose code is the city's only airport }
-function reconcileCodes(b, subject, emailText) {
+function reconcileCodes(b, subject, emailText, blockRead = false) {
   const result = { sources: [], legsSeen: 0, ignored: [], mismatched: [], fromCity: [] };
   if (b.type !== 'flight' || (b.details !== undefined && !isObject(b.details))) return result;
   const details = { ...(b.details ?? {}) };
+  // a flight block's leg (utils/tripMailFlightBlocks.js) already chose each end's airport, at that
+  // end or in its column, or none (a city with several): kept as read, never an email code (codes=blocks)
+  if (blockRead) {
+    for (const [, key] of AIRPORT_LEGS) {
+      const code = lookupAirport(details[key]) ? airportCode(details[key]) : null;
+      if (code) details[key] = code; else delete details[key];
+      result.sources.push(code ? 'blocks' : 'none');
+    }
+    if (b.details !== undefined || Object.keys(details).length) b.details = details;
+    return result;
+  }
   const seen = String(emailText ?? '');
   const words = codeWords(subject, seen);
   const email = emailAirportCodes(subject, seen);
@@ -1077,7 +1088,8 @@ const ENDS = ['start', 'end'];
 // place left empty is removed. A city that is a country's name (and no other
 // or the same country is given) is kept as cityCountry, for when the city
 // matches nothing; a two-letter city is never read as a country code.
-function placeFacts(b) {
+// keepCity (a flight block's leg): the city stays on the place as well.
+function placeFacts(b, keepCity = false) {
   const facts = {};
   for (const end of ENDS) {
     const key = `${end}_place`;
@@ -1088,7 +1100,7 @@ function placeFacts(b) {
       city = typeof p.city === 'string' ? p.city.trim() : null;
       country = typeof p.country === 'string' ? p.country.trim() : null;
       const rest = { ...p };
-      delete rest.city;
+      if (!keepCity) delete rest.city;
       delete rest.country;
       // an alpha-3 country (LAO) is shown as its alpha-2 code (LA)
       const shown = country && /^[A-Z]{3}$/.test(country) ? countryCode(country) ?? country : country;
@@ -1274,14 +1286,14 @@ function applyStandIn(b, { neighbour, received }, receivedAt, dates) {
 
 // Picked model keys tidied, places read for zones, times normalised and
 // placed in zones, and the title tidied
-function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = null, legFill = null, standIn = null, sender = null } = {}) {
+function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = null, legFill = null, standIn = null, sender = null, blockRead = false } = {}) {
   const b = Object.fromEntries(BOOKING_KEYS.filter((k) => value[k] != null).map((k) => [k, value[k]]));
   tidyEmpty(b);
   const read = emailFields(b, subject, emailText, sender);
-  const codes = reconcileCodes(b, subject, emailText);
+  const codes = reconcileCodes(b, subject, emailText, blockRead);
   const placesFromTable = tablePlaces(b, codes);
   const airportsIgnored = codes.ignored;
-  const facts = placeFacts(b);
+  const facts = placeFacts(b, blockRead);
   applyAirports(b);
   const raw = { start_local: b.start_local, end_local: b.end_local };
   const offsets = {};
@@ -1582,10 +1594,10 @@ function joinReadings(results, { type, title, typeRepaired }, subject) {
 // keeps it beside that neighbour in time order (the same instant: the sort
 // is stable, so the listed order decides), else with the other stand-ins.
 // { tries, standIns } (how many were saved so).
-function readFlats(flats, subject, emailText, receivedAt, legDates, sender) {
+function readFlats(flats, subject, emailText, receivedAt, legDates, sender, blockRead = false) {
   const tries = flats.map((flat) => {
     const legFill = legDates?.fills.get(flat);
-    return { flat, legFill, result: fromValue(flat, subject, emailText, receivedAt, { legFill, sender }) };
+    return { flat, legFill, result: fromValue(flat, subject, emailText, receivedAt, { legFill, sender, blockRead }) };
   });
   const own = (t) => (t.result.booking && !t.standIn ? t.result.booking.segments[0] : null);
   let standIns = 0;
@@ -1596,7 +1608,7 @@ function readFlats(flats, subject, emailText, receivedAt, legDates, sender) {
     const after = tries.slice(i + 1).map(own).find(Boolean);
     const neighbour = before ? before.end_date ?? before.start_date : after?.start_date ?? null;
     const received = londonLocal(receivedAt).slice(0, 10);
-    const again = fromValue(t.flat, subject, emailText, receivedAt, { legFill: t.legFill, standIn: { neighbour, received }, sender });
+    const again = fromValue(t.flat, subject, emailText, receivedAt, { legFill: t.legFill, standIn: { neighbour, received }, sender, blockRead });
     if (!again.booking) return;
     const from = again.dates.standInFrom;
     const sortAt = from === 'neighbour' ? startInstant(before ?? after)
@@ -1619,7 +1631,7 @@ function readFlats(flats, subject, emailText, receivedAt, legDates, sender) {
 // standIns, typeRepaired, segmentDropped, capped, bookingsCapped }, or with
 // no valid booking the first failed reading's { reason, … } (else
 // model-no-booking), the counts and salvage (what the plain draft may keep: salvageOf).
-async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama, budget, modelText = emailText, sender = null } = {}) {
+async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama, budget, modelText = emailText, sender = null, blockRead = false } = {}) {
   let value;
   try {
     value = JSON.parse(raw);
@@ -1646,7 +1658,7 @@ async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama, bu
   for (const read of kept) {
     const results = [];
     let dropped = read.dropped;
-    const flats = readFlats(read.flats, subject, emailText, receivedAt, legDates, sender);
+    const flats = readFlats(read.flats, subject, emailText, receivedAt, legDates, sender, blockRead);
     for (const { result } of flats.tries) {
       if (result.booking) results.push(result);
       else {
@@ -2074,8 +2086,8 @@ export async function extractBookings({ subject, html, text, receivedAt, pdfs = 
   // the focused passes (#776, utils/tripMailPasses.js): the model path's own checks read their answers
   const passContext = {
     subject, bodyText: seen, emailText, modelText, pdfs, receivedAt, budget, provider: senderProvider, ollama, now,
-    readBookings: async (value, passOllama = ollama) => {
-      const read = await fromModelOutput(JSON.stringify(value), subject, emailText, receivedAt, { ollama: passOllama, budget, modelText, sender });
+    readBookings: async (value, passOllama = ollama, { blockRead = false } = {}) => {
+      const read = await fromModelOutput(JSON.stringify(value), subject, emailText, receivedAt, { ollama: passOllama, budget, modelText, sender, blockRead });
       return read.bookings ?? [];
     },
   };

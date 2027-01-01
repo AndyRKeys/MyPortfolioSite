@@ -92,4 +92,24 @@ describe('fillFlights', () => {
       ['XQ 101', '2027-01-12'], ['XQ 204', '2027-01-16'], ['XQ 203', '2027-01-17'],
     ]);
   });
+  it('an end with no code and a fallback zone, filled from a block leg\'s airport: code, zone and city, the flag dropped', () => {
+    const FALLBACK = { field: 'start_tz', reason: 'zone-fallback' };
+    const model = { ...seg('XQ 481', '2031-01-13', '08:05', undefined, 'NRT'), start_place: { name: 'Milan' } };
+    delete model.details.departure_airport;
+    const e = entry([model], [[FALLBACK]]);
+    // the block reader's leg: the code from the airport name in its column, never printed as a code
+    const blockLeg = { kind: 'flight', start_local: '2031-01-13T08:05', start_place: { name: 'MXP', city: 'Milan' },
+      details: { flight_number: 'XQ 481', departure_airport: 'MXP' } };
+    const printed = 'Milan  Tokyo\nMalpensa International Airport  Narita International Airport\nXQ 481  13 Jan 2031';
+    // not a layout leg: an unprinted code is never filled
+    expect(fillFlights([e], [blockLeg], printed).filled).toBe(0);
+    const { bookings, filled } = fillFlights([e], [blockLeg], printed, new Set([blockLeg]));
+    expect(filled).toBeGreaterThan(0);
+    const [s] = bookings[0].booking.segments;
+    expect(s.details.departure_airport).toBe('MXP');
+    expect(s.start_tz).toBe('Europe/Rome');
+    expect(s.start_place.city).toBe('Milan');
+    expect(bookings[0].flags.segments[0]).not.toContainEqual(FALLBACK);
+    expect(bookings[0].flags.segments[0]).toContainEqual({ field: 'start_date', reason: 'layout-read' });
+  });
 });

@@ -3291,6 +3291,49 @@ describe('focused passes', () => {
     expect(result.marker).not.toContain('tour_fallback');
   });
 
+  // task 9: a column e-ticket between cities with several airports each (made up), the airports'
+  // names under the cities; a strong code elsewhere in the ticket is never taken for an end
+  const hubTicket = (route, cities, airports) => pdfResult([
+    [line('E-TICKET RECEIPT', true), 'Passenger: SAMPLE/ALEX', 'Booking reference: ZQ7PLM', 'Issued by our office at Paris (CDG)'],
+    [line(route, true), 'Flight  Aircraft  Class', line('11:05  07:20', true), 'XQ 481  Sample 300  Economy',
+      'Mon, 13 Jan 2031  12 hr 15 min  Tue, 14 Jan 2031', cities, airports, 'Booking Status  CONFIRMED'],
+  ]);
+  const hubEmail = (pdf) => ({ subject: 'Fwd: Your e-ticket', text: 'Your e-ticket is attached.', receivedAt: '2030-12-20T09:00:00Z', pdfs: [pdf] });
+
+  it('a column e-ticket read from its blocks: each end\'s airport from its printed name, its city and its zone', async () => {
+    const pdf = hubTicket('Milan ✈ Tokyo', 'Milan  Tokyo', 'Malpensa International Airport  Terminal 1  Narita International Airport  Terminal 2');
+    const result = await extractBookings(hubEmail(pdf), { ollama: canned({ single: NONE, flights: { legs: [] } }) });
+    expect(result.marker).toContain(' flight_blocks=1');
+    // how many ends the block reader placed at an airport and gave a city: counts only
+    expect(allLogs()).toMatch(/flight blocks — legs=1 ends=2 codes=2 cities=2/);
+    const [{ booking, flags }] = result.bookings;
+    valid(booking);
+    const [s] = booking.segments;
+    expect([s.details.departure_airport, s.details.arrival_airport]).toEqual(['MXP', 'NRT']);
+    expect([s.start_tz, s.end_tz]).toEqual(['Europe/Rome', 'Asia/Tokyo']);
+    expect([s.start_place.city, s.end_place.city]).toEqual(['Milan', 'Tokyo']);
+    expect(flags.segments[0].some((f) => f.reason === 'zone-fallback')).toBe(false);
+    expect(flags.segments[0]).toContainEqual({ field: 'start_date', reason: 'layout-read' });
+    expect(allLogs()).not.toMatch(/Milan|Tokyo|MXP|NRT|XQ ?481/);
+  });
+
+  it('a column e-ticket naming no airport for a city with several: no code, the city kept, its zone when they share one', async () => {
+    const pdf = hubTicket('Paris ✈ Tokyo', 'Paris  Tokyo', 'Terminal 2  Terminal 1');
+    const result = await extractBookings(hubEmail(pdf), { ollama: canned({ single: NONE, flights: { legs: [] } }) });
+    expect(allLogs()).toMatch(/flight blocks — legs=1 ends=2 codes=0 cities=2/);
+    const [{ booking, flags }] = result.bookings;
+    valid(booking);
+    const [s] = booking.segments;
+    // never the strong (CDG) printed elsewhere, never one of Paris's airports guessed
+    expect(s.details.departure_airport).toBeUndefined();
+    expect(s.details.arrival_airport).toBeUndefined();
+    expect([s.start_place.city, s.end_place.city]).toEqual(['Paris', 'Tokyo']);
+    // Tokyo's airports share a zone; the table's Parises don't: the fallback, flagged
+    expect(s.end_tz).toBe('Asia/Tokyo');
+    expect(flags.segments[0]).toContainEqual({ field: 'start_tz', reason: 'zone-fallback' });
+    expect(flags.segments[0].some((f) => f.field === 'end_tz' && f.reason === 'zone-fallback')).toBe(false);
+  });
+
   it('a read flight on a stand-in date whose flights answer lacks the leg: the blocks fill it', async () => {
     const reply = { bookings: [{ type: 'flight', title: 'Flight', segments: [{ kind: 'flight', start_local: '08:05', end_local: '09:20',
       start_place: { name: 'Sampleton' }, end_place: { name: 'Exampleville' }, details: { flight_number: 'ZZ123' } }] }] };

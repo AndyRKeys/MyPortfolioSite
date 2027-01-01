@@ -142,7 +142,10 @@ const answeredNothing = (result) => !result.value;
 function blockSegments(ctx) {
   const legs = pdfFlightLegs(ctx.pdfs, { text: ctx.emailText, receivedAt: ctx.receivedAt });
   if (!legs.length) return [];
-  return flightsValue(JSON.stringify({ legs }), { text: ctx.emailText, receivedAt: ctx.receivedAt }).value?.bookings[0].segments ?? [];
+  // counts only: ends given an airport code (none for a city with several and no airport named) and a city
+  const ends = legs.flatMap((l) => [[l.departure_airport, l.from_city], [l.arrival_airport, l.to_city]]);
+  logger.debug(`${LOG} flight blocks — legs=${legs.length} ends=${ends.length} codes=${ends.filter(([code]) => code).length} cities=${ends.filter(([, city]) => city).length}`);
+  return flightsValue(JSON.stringify({ legs }), { text: ctx.emailText, receivedAt: ctx.receivedAt, fromBlocks: true }).value?.bookings[0].segments ?? [];
 }
 
 // The model's answer, else (none usable) the blocks' legs in its place: { ...answer, source, blocks }
@@ -248,8 +251,10 @@ export function passesNote({ ran = [], flightBlocks = 0, filled = null, days = n
  * { bookings (tour, flights, items, in that order), note }. ctx: subject,
  * bodyText, emailText (the checks' text), modelText (the model's), pdfs,
  * receivedAt, budget, provider (the sender as provider), ollama, now, and
- * readBookings(value, ollama) (the model path's checks on a pass's value,
- * with the pass's ollama for its leg-dates question: its bookings, or []).
+ * readBookings(value, ollama, { blockRead }) (the model path's checks on a
+ * pass's value, with the pass's ollama for its leg-dates question: its
+ * bookings, or []; blockRead: the value is the flight blocks', so each
+ * leg's airport codes and cities are kept as read, with no email code).
  */
 export async function runPasses(given) {
   const ctx = withStop(given);
@@ -276,8 +281,10 @@ export async function runPasses(given) {
       ran.push('flights');
       flightBlocks = answer.blocks ?? 0;
       if (answer.value) {
-        const read = await ctx.readBookings(answer.value, ctx.ollama);
-        bookings.push(...(answer.source === 'blocks' ? read.map(layoutFlagged) : read));
+        // block legs' airports are the block reader's (blockRead): never an email code printed elsewhere
+        const fromBlocks = answer.source === 'blocks';
+        const read = await ctx.readBookings(answer.value, ctx.ollama, { blockRead: fromBlocks });
+        bookings.push(...(fromBlocks ? read.map(layoutFlagged) : read));
       }
     }
   }
@@ -353,17 +360,24 @@ function withBlockGaps(ctx, entries) {
 
 // One segment with its empty fields filled from the pass's leg: { segment,
 // flags, filled } (filled 0 when nothing could be)
-function fillSegment(original, originalFlags, leg, emailText) {
+function fillSegment(original, originalFlags, leg, emailText, layout = false) {
   const segment = structuredClone(original);
   let flags = [...originalFlags];
   const drop = (test) => { flags = flags.filter((f) => !test(f)); };
   let filled = 0;
 
-  // an empty airport code the pass gives, printed and in the table; that end's zone from the table
+  // an empty airport code the pass gives, printed and in the table (a block leg's is read at that
+  // end, printed there or named in its column: layout); that end's zone from the table, its zone
+  // flag (a fallback's too) dropped; and an empty city a block leg's route prints
   let arrivalTz = lookupAirport(segment.details?.arrival_airport)?.tz ?? null;
   for (const [end, key] of AIRPORT_ENDS) {
+    const city = layout ? leg[`${end}_place`]?.city : null;
+    if (city && !segment[`${end}_place`]?.city) {
+      segment[`${end}_place`] = { ...segment[`${end}_place`], city };
+      filled += 1;
+    }
     const code = leg.details?.[key];
-    if (segment.details?.[key] || !code || !isPrinted(code, emailText)) continue;
+    if (segment.details?.[key] || !code || !(layout || isPrinted(code, emailText))) continue;
     const airport = lookupAirport(code);
     if (!airport) continue;
     segment.details = { ...segment.details, [key]: code };
@@ -447,7 +461,10 @@ function placeMoved(segments, movedList) {
  * pass's legs (matched by flight number, spaces and case ignored): a
  * stand-in date (its date-missing flag cleared), the departure and arrival
  * times, and an empty airport code printed in emailText and in the airport
- * table (that end's zone then from the table, its zone flag cleared). A
+ * table (that end's zone then from the table, its zone flag cleared, a
+ * zone-fallback too). A leg in layoutLegs (the flight blocks') gives its
+ * code unprinted (the block reader may read it from an airport's name in
+ * that end's column) and an empty place city from its route. A
  * segment whose filled form fails the schema, or ends before it starts,
  * is kept as it was. A segment filled from a leg in layoutLegs (read from
  * the flight blocks) is flagged layout-read. The legs keep their order: only
@@ -466,7 +483,7 @@ export function fillFlights(entries, legs, emailText, layoutLegs = new Set()) {
       const number = normNumber(s.details?.flight_number);
       const leg = number && legs.find((l) => normNumber(l.details?.flight_number) === number);
       if (!leg || !legGaps(s, segmentFlags[i] ?? [])) return;
-      const fill = fillSegment(s, segmentFlags[i] ?? [], leg, emailText);
+      const fill = fillSegment(s, segmentFlags[i] ?? [], leg, emailText, layoutLegs.has(leg));
       if (!fill.filled || endBeforeStart(fill.segment)) return;
       const parsed = CreateBookingSchema.safeParse({ ...entry.booking, segments: segments.map((x, j) => (j === i ? fill.segment : x)) });
       if (!parsed.success) return;

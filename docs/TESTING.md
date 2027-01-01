@@ -527,9 +527,12 @@ npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js       
 # flights answer with no legs on a column e-ticket read from its flight blocks (flight_blocks=1, source=blocks,
 # no extra model call), also for a leg to fill, after a flights model error and with the passes stopped
 # (outcome=stopped, no question); a model leg: no block reader; pass bookings with no tour on a tour-style
-# body get today's tour fallback beside them (tour_fallback=1, no shared reference), a read tour none
+# body get today's tour fallback beside them (tour_fallback=1, no shared reference), a read tour none; a
+# column e-ticket between cities with several airports: each end's code from the airport name in its column,
+# its city and zone, no zone-fallback, never a strong code printed elsewhere (flight blocks — … codes=2 cities=2);
+# no name: no code, the city kept
 # #772: the debug line ends ctx=N settings=env|saved; the Settings page's values laid over env reach the call
-npx vitest run tests/utils/tripMailExtract.test.js      # expect: 392 passed
+npx vitest run tests/utils/tripMailExtract.test.js      # expect: 394 passed
 # PDF lines (#760): pdfjs text items grouped into lines (one baseline, left to right, top to bottom),
 # table columns kept apart by a gap, spaces trimmed from an item kept; headings by size (1.25× the page's
 # body) or a short all-bold line; empty items ignored; pagesToText joins pages, cuts, skips empty pages;
@@ -563,15 +566,19 @@ npx vitest run tests/utils/tripMailPassFlights.test.js  # expect: 29 passed
 # flight only in prose, times with words on their line, a connection, transfers and car hire under a Flight
 # column or label, an airport-to-hotel route, an 'Airport transfer' title, ends with no airport, a bag-drop,
 # lounge or check-in table, times far from the number; still legs: a bag drop-off line, a boarding pass, a
-# three-flight summary, a city with several airports with its airport's name below, a Return flight heading
-npx vitest run tests/utils/tripMailFlightBlocks.test.js # expect: 42 passed
+# three-flight summary, a city with several airports with its airport's name below, a Return flight heading;
+# each end's airport: a printed code, else a name in its column (terminals left out), else the city's only
+# airport, else none (a city with several and no name keeps only its city); from_city / to_city; flightsValue
+# reads those fields for block legs only
+npx vitest run tests/utils/tripMailFlightBlocks.test.js # expect: 46 passed
 # The items pass (#776): stay, car and activity only; a printed start date needed, an unprinted end left
 # out; name and town kept only when printed; a stay's end not after its start dropped, never swapped;
 # an activity's end time on its start date; one booking per item in the single question's shape
 npx vitest run tests/utils/tripMailPassItems.test.js    # expect: 25 passed
 # Filling a read flight booking (#776): the legs keep the order read (a made-up same-day itinerary with
-# stand-in legs scores the same single and multipass); only a leg whose date was filled moves into place
-npx vitest run tests/utils/tripMailPasses.test.js       # expect: 4 passed
+# stand-in legs scores the same single and multipass); only a leg whose date was filled moves into place;
+# a block leg fills an empty code (named, not printed as a code), its zone and city, the zone-fallback dropped
+npx vitest run tests/utils/tripMailPasses.test.js       # expect: 5 passed
 # The tour reader (#776): Day chunks from PDFs (headings or OCR'd DAY N lines), else the body, in reading
 # order; each day's answer checked against its chunk (town and lodging printed, 4 lines of 300 characters,
 # travel with both places printed); assembly: a stay per run of nights in one town, date-only travel
