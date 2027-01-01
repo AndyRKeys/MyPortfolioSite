@@ -498,8 +498,9 @@ npx vitest run tests/utils/tripMailExtract.test.js      # expect: 351 passed
 # PDF travel blocks (#760): blocks cut at page breaks and headings (a heading right after a heading
 # stays in its block; a tour's Day N headings each start one), each signal kind on one line and its near
 # misses (Page 1, 10.15%, A320), an e-ticket keeps only its flight block (and a reference block), prose whole;
-# a tour's Day N blocks (2 or more, heading-marked) all kept, plain days too; a lone Day 1 heading not
-npx vitest run tests/utils/tripMailPdfFocus.test.js     # expect: 13 passed
+# a tour's Day N blocks (2 or more, heading-marked) all kept, plain days too; a lone Day 1 heading not;
+# a Day N heading always starts a block, even under a title heading; a heading under Day N stays in it
+npx vitest run tests/utils/tripMailPdfFocus.test.js     # expect: 15 passed
 # Partly read bookings (#768, owner: one wrong thing never sinks the email): a segment whose start date
 # can't be read kept when it has something real, its start the previous segment's end, else the next
 # one's start, else the received date (London), never after its own end, date-only on both sides,

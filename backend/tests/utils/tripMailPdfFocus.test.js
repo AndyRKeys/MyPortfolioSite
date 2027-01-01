@@ -147,6 +147,25 @@ describe('focusPdf', () => {
     expect(focusPdf(one)).toMatchObject({ blocks: 3, kept: 0, text: pdfText(one) });
   });
 
+  it('a title heading right above Day 1: Day 1 is its own block, kept with the others', () => {
+    const tour = pdfResult([
+      [line('Example Valley Explorer', true), line('Day 1  Arrival', true), line('Meet your guide in the lobby.')],
+      [line('Day 2  Old Town walk', true), line('A morning stroll through the market.')],
+      [line('Day 3  Lakeside', true), line('Free afternoon by the water.')],
+    ]);
+    const focus = focusPdf(tour);
+    expect(focus.blocks).toBe(4);
+    expect(focus.kept).toBe(3);
+    expect(focus.keptBlocks.map((b) => b.lines[0].text)).toEqual(['Day 1  Arrival', 'Day 2  Old Town walk', 'Day 3  Lakeside']);
+    expect(focus.text).not.toContain('Example Valley Explorer');
+  });
+
+  it('a place-name heading right under Day 3 stays in the Day block', () => {
+    const blocks = pdfBlocks(pdfResult([[line('Day 3', true), line('Lakeside Village', true), line('Free afternoon.')]]));
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].lines.map((l) => l.text)).toEqual(['Day 3', 'Lakeside Village', 'Free afternoon.']);
+  });
+
   it('a Day N line that is not a heading does not count', () => {
     const plain = pdfResult([[line('Day 1  walk'), line('Day 2  rest')], [line('Day 3  walk')]]);
     expect(focusPdf(plain).kept).toBe(0);

@@ -6,7 +6,9 @@
  * Blocks: a read PDF's lines (utils/tripMailPdfLines.js) are cut at every
  * page break and at every heading line; a heading right after another
  * heading (a route heading, then the times line also marked by size) stays
- * in the same block, so one flight is never split from its own times.
+ * in the same block, so one flight is never split from its own times. A
+ * `Day N` heading always starts a block, even right after a title heading
+ * (a heading under it, such as the day's town, stays in its block).
  *
  * Signals, all read in code: a clock time ('time'), a date ('date',
  * printedDates), a flight number ('flight', isFlightNumber), an airport code
@@ -33,6 +35,9 @@ const MIN_KINDS = 2;
 const MIN_DAY_BLOCKS = 2;
 const DAY_HEADING_RE = /^day\s*\d{1,2}\b/i;
 
+// A Day N heading line (a tour itinerary's day)
+const isDayHeading = (l) => Boolean(l?.heading) && DAY_HEADING_RE.test(String(l?.text ?? '').trim());
+
 // ── Blocks
 
 /** The PDF's blocks in reading order: [{ page (1-based), lines }]. */
@@ -42,7 +47,7 @@ export function pdfBlocks(result) {
     let current = null;
     let prevHeading = false;
     for (const l of page.lines ?? []) {
-      if (!current || (l.heading && !prevHeading)) {
+      if (!current || (l.heading && !prevHeading) || isDayHeading(l)) {
         current = { page: page.number ?? i + 1, lines: [] };
         blocks.push(current);
       }
@@ -103,7 +108,7 @@ export function isKeptBlock(block) {
 }
 
 // A block that starts with a Day N heading (a tour itinerary's day)
-const isDayBlock = (block) => Boolean(block.lines[0]?.heading) && DAY_HEADING_RE.test(String(block.lines[0]?.text ?? '').trim());
+const isDayBlock = (block) => isDayHeading(block.lines[0]);
 
 // ── Focus
 
