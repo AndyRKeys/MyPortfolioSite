@@ -132,23 +132,24 @@ run_post_deploy_tests() {
 }
 
 # _trip_smoke_budget_s: the seconds check_trip_model_smoke allows the whole
-# exec: 2 emails × (2 × the model timeout + 30 s) + 30 s (container start-up),
-# at least 240. The model timeout is
+# exec: 3 emails × (2 × the model timeout + 45 s) + 30 s (container start-up),
+# at least 300. The model timeout is
 # TRIPS_OLLAMA_TIMEOUT_MS (exported from .env by load_env), 10000 to 600000,
 # else 60000, the same rule as ollamaSettings in utils/tripMailExtract.js
-# (the script itself allows each email 2 × the timeout + 30 s: a second
-# question for time-only legs, #768).
+# (the script itself allows each email 2 × the timeout + 45 s: a second
+# question for time-only legs, #768, and the 15 s PDF read of the e-ticket
+# case, #760).
 _trip_smoke_budget_s() {
   local ms="${TRIPS_OLLAMA_TIMEOUT_MS:-}" s
   if ! [[ "$ms" =~ ^[0-9]+$ ]] || [ "${#ms}" -gt 7 ] || [ "$ms" -lt 10000 ] || [ "$ms" -gt 600000 ]; then ms=60000; fi
-  s=$(( 2 * (2 * (ms / 1000) + 30) + 30 ))
-  [ "$s" -lt 240 ] && s=240
+  s=$(( 3 * (2 * (ms / 1000) + 45) + 30 ))
+  [ "$s" -lt 300 ] && s=300
   printf '%s\n' "$s"
 }
 
 # check_trip_model_smoke <backend_service>
-# Dev only, warning only (#731): the local model reads two made-up booking
-# emails through the real extractBookings (backend/scripts/tests/trip-model-smoke.js).
+# Dev only, warning only (#731): the local model reads three made-up booking
+# emails (one with its flight only in a PDF, #760) through the real extractBookings (backend/scripts/tests/trip-model-smoke.js).
 # Its lines go to the deploy log; one [deploy:trip-model-smoke] line goes to the
 # report, and a miss or an unreachable Ollama adds a warning. Never rolls back,
 # never fails the deploy. Left out with --skip-vitest. Always returns 0.
@@ -158,11 +159,11 @@ check_trip_model_smoke() {
     dstatus trip-model-smoke engine=ollama status=skipped reason=skip-flag
     return 0
   fi
-  dsection "Trips model smoke check — the local model reads two test emails (warning only)"
+  dsection "Trips model smoke check — the local model reads three test emails (warning only)"
 
   local out rc sline passed total reason misses limit
-  # The model timeout + 30 s an email inside the script; twice that plus 30 s
-  # here (at least 240 s) in case the exec itself hangs
+  # 2 × the model timeout + 45 s an email inside the script; three times that
+  # plus 30 s here (at least 300 s) in case the exec itself hangs
   limit=$(_trip_smoke_budget_s)
   if out=$(timeout "$limit" docker compose -f "$COMPOSE_FILE" exec -T "$1" node scripts/tests/trip-model-smoke.js 2>&1); then rc=0; else rc=$?; fi
   printf '%s\n' "$out" | _log_cmd
@@ -182,15 +183,15 @@ check_trip_model_smoke() {
       dstatus trip-model-smoke engine=ollama status=skipped reason="${reason:-unavailable}"
       dwarn "Trips model smoke check not run: Ollama ${reason:-unavailable} (see RUNBOOK §16). Emailed bookings become plain drafts until it is back" ;;
     timeout)
-      dstatus trip-model-smoke engine=ollama status=warn passed="${passed:-0}" total="${total:-2}" reason=timeout
+      dstatus trip-model-smoke engine=ollama status=warn passed="${passed:-0}" total="${total:-3}" reason=timeout
       dwarn "Trips model smoke check timed out after ${limit} s. The deploy stands; see RUNBOOK §16" ;;
     crash)
       dstatus trip-model-smoke engine=ollama status=warn reason=crash exit="$rc"
       dwarn "Trips model smoke check crashed (exit $rc, no result; its output is in the deploy log). The deploy stands; see RUNBOOK §16" ;;
     *)
       # field names only: the script never prints a value
-      misses=$(printf '%s\n' "$out" | sed -n 's/^\[trip-model-smoke\] \([a-z]*\) miss .*missing=\([^ ]*\).*/\1:\2/p' | paste -sd ' ' -)
-      dstatus trip-model-smoke engine=ollama status=warn passed="${passed:-0}" total="${total:-2}"
+      misses=$(printf '%s\n' "$out" | sed -n 's/^\[trip-model-smoke\] \([a-z-]*\) miss .*missing=\([^ ]*\).*/\1:\2/p' | paste -sd ' ' -)
+      dstatus trip-model-smoke engine=ollama status=warn passed="${passed:-0}" total="${total:-3}"
       dwarn "Trips model smoke check: the local model misread a test email (${misses:-no field named}). The deploy stands; see RUNBOOK §16" ;;
   esac
   return 0

@@ -6,9 +6,12 @@
  */
 import { describe, it, expect } from 'vitest';
 import { CASES, missingFields, runSmoke, smokeTimeoutMs } from '../../scripts/tests/trip-model-smoke.js';
+import { readPdfs } from '../../utils/tripMailPdf.js';
+import { focusPdf } from '../../utils/tripMailPdfFocus.js';
 
 const flightCase = CASES.find((c) => c.name === 'flight');
 const hotelCase = CASES.find((c) => c.name === 'hotel');
+const ticketCase = CASES.find((c) => c.name === 'e-ticket-pdf');
 
 // extractBookings' shape (#768): the first booking's first segment is judged
 const read = (booking, segment) => ({ method: 'model', bookings: [{ booking: { ...booking, segments: [segment] }, flags: { booking: [], segments: [[]] } }] });
@@ -22,23 +25,32 @@ const GOOD = {
     { type: 'stay', reference: 'HV 58213' },
     { kind: 'stay', start_date: '2027-03-15', start_time: null, end_date: '2027-03-18', end_time: null },
   ),
+  'e-ticket-pdf': read(
+    { type: 'flight', reference: null },
+    { kind: 'flight', start_date: '2031-03-18', start_time: '07:15', details: { flight_number: 'ZZ4821' } },
+  ),
 };
 
-function harness({ answers = GOOD, probe = async () => ({ ok: true }), timeoutMs } = {}) {
+// readPdfs' shape: one read PDF per case PDF, unless a case says otherwise
+const READ_OK = async (pdfs) => ({ results: pdfs.map(() => ({ ok: true, pages: [], readPages: 3, chars: 900 })), failed: {}, pages: 3 * pdfs.length, chars: 900 * pdfs.length });
+
+function harness({ answers = GOOD, probe = async () => ({ ok: true }), timeoutMs, readPdfs = READ_OK } = {}) {
   const lines = [];
   const seen = [];
+  const given = {};
   const extract = async (email) => {
-    const c = CASES.find((x) => x.email === email);
+    const c = CASES.find((x) => x.email.subject === email.subject);
     seen.push(c.name);
+    given[c.name] = email;
     const a = answers[c.name];
     return typeof a === 'function' ? a() : a;
   };
-  return { lines, seen, run: () => runSmoke({ extract, probe, log: (l) => lines.push(l), timeoutMs, model: 'test-model' }) };
+  return { lines, seen, given, run: () => runSmoke({ extract, probe, readPdfs, log: (l) => lines.push(l), timeoutMs, model: 'test-model' }) };
 }
 
 describe('trip-model-smoke: judging an answer', () => {
-  it('two made-up emails: a flight with codes, terminal and seat, and a hotel with dates only', () => {
-    expect(CASES.map((c) => c.name)).toEqual(['flight', 'hotel']);
+  it('three made-up emails: a flight with codes, terminal and seat, a hotel with dates only, and an e-ticket PDF', () => {
+    expect(CASES.map((c) => c.name)).toEqual(['flight', 'hotel', 'e-ticket-pdf']);
     expect(flightCase.email.text).toMatch(/\(LHR\)/);
     expect(flightCase.email.text).toMatch(/Terminal 5/);
     expect(flightCase.email.text).toMatch(/Seat/);
@@ -70,6 +82,29 @@ describe('trip-model-smoke: judging an answer', () => {
     expect(missingFields(hotelCase, { method: 'model', bookings: [] })).toEqual(['type', 'reference', 'start', 'end']);
   });
 
+  it('the e-ticket: its body says only that the ticket is attached; the flight number and date are judged', () => {
+    expect(ticketCase.email.text).toBe('Your e-ticket is attached.');
+    expect(missingFields(ticketCase, GOOD['e-ticket-pdf'])).toEqual([]);
+    // the flight number compared without spaces, as the PDF prints 'ZZ 4821'
+    const spaced = read({ type: 'flight' }, { kind: 'flight', start_date: '2031-03-18', details: { flight_number: 'ZZ 4821' } });
+    expect(missingFields(ticketCase, spaced)).toEqual([]);
+    const wrong = read({ type: 'flight' }, { kind: 'flight', start_date: '2031-03-19', details: { flight_number: 'ZZ 4822' } });
+    expect(missingFields(ticketCase, wrong)).toEqual(['start', 'flight_number']);
+  });
+
+  it('the e-ticket PDF reads (the real reader) as a travel block, then pages of rules the travel blocks leave out', async () => {
+    const read = await readPdfs([{ bytes: ticketCase.pdf() }]);
+    expect(read.failed).toEqual({});
+    expect(read.results).toHaveLength(1);
+    expect(read.results[0].readPages).toBe(3);
+    const focused = focusPdf(read.results[0]);
+    expect(focused.text).toMatch(/Sampleton → Exampleville/);
+    expect(focused.text).toMatch(/ZZ 4821/);
+    expect(focused.text).toMatch(/18 Mar 2031/);
+    expect(focused.text).not.toMatch(/Cabin baggage/);
+    expect(focused.kept).toBeLessThan(focused.blocks);
+  }, 30_000);
+
   it('a plain draft (the model gave nothing usable) is a miss on method', () => {
     expect(missingFields(flightCase, { method: 'none', bookings: [] })).toEqual(['method']);
   });
@@ -82,20 +117,36 @@ describe('trip-model-smoke: lines and exit code', () => {
     expect(h.lines[0]).toMatch(/^\[trip-model-smoke\] model=test-model think=off limit_ms=\d+$/);
     expect(h.lines[1]).toMatch(/^\[trip-model-smoke\] flight ok ms=\d+$/);
     expect(h.lines[2]).toMatch(/^\[trip-model-smoke\] hotel ok ms=\d+$/);
-    expect(h.lines.at(-1)).toBe('[trip-model-smoke] status=ok passed=2 total=2');
+    expect(h.lines[3]).toMatch(/^\[trip-model-smoke\] e-ticket-pdf ok ms=\d+$/);
+    expect(h.lines.at(-1)).toBe('[trip-model-smoke] status=ok passed=3 total=3');
+  });
+
+  it('the e-ticket goes through readPdfs: its read PDFs reach the extractor, the other emails get none', async () => {
+    const h = harness();
+    expect(await h.run()).toBe(0);
+    expect(h.given['e-ticket-pdf'].pdfs).toHaveLength(1);
+    expect(h.given['e-ticket-pdf'].text).toBe('Your e-ticket is attached.');
+    expect(h.given.flight.pdfs).toBeUndefined();
+  });
+
+  it('a PDF that can\'t be read is a miss on pdf, and the model is not asked', async () => {
+    const h = harness({ readPdfs: async () => ({ results: [], failed: { broken: 1 }, pages: 0, chars: 0 }) });
+    expect(await h.run()).toBe(1);
+    expect(h.seen).toEqual(['flight', 'hotel']);
+    expect(h.lines[3]).toMatch(/^\[trip-model-smoke\] e-ticket-pdf miss ms=\d+ missing=pdf$/);
   });
 
   it('a miss → its field names, the other email still runs, exit 1', async () => {
     const h = harness({ answers: { ...GOOD, flight: { ...GOOD.flight, bookings: [{ ...GOOD.flight.bookings[0], booking: { ...GOOD.flight.bookings[0].booking, reference: 'X9' } }] } } });
     expect(await h.run()).toBe(1);
-    expect(h.seen).toEqual(['flight', 'hotel']);
+    expect(h.seen).toEqual(['flight', 'hotel', 'e-ticket-pdf']);
     expect(h.lines[1]).toMatch(/^\[trip-model-smoke\] flight miss ms=\d+ missing=reference$/);
-    expect(h.lines.at(-1)).toBe('[trip-model-smoke] status=miss passed=1 total=2');
+    expect(h.lines.at(-1)).toBe('[trip-model-smoke] status=miss passed=2 total=3');
     expect(h.lines.join('\n')).not.toMatch(/X9|QZ7K4M/i);
   });
 
   it('an extractor that throws or runs past the timeout is a miss, not a crash', async () => {
-    const h = harness({ timeoutMs: 20, answers: { flight: () => { throw new Error('boom QZ7K4M'); }, hotel: () => new Promise(() => {}) } });
+    const h = harness({ timeoutMs: 20, answers: { ...GOOD, flight: () => { throw new Error('boom QZ7K4M'); }, hotel: () => new Promise(() => {}) } });
     expect(await h.run()).toBe(1);
     expect(h.lines[1]).toMatch(/flight miss ms=\d+ missing=error$/);
     expect(h.lines[2]).toMatch(/hotel miss ms=\d+ missing=timeout$/);
@@ -113,23 +164,23 @@ describe('trip-model-smoke: lines and exit code', () => {
 });
 
 describe('trip-model-smoke: the per-email time limit follows the model timeout (round 6)', () => {
-  it('is twice the model timeout (a second question for time-only legs, #768) plus 30 s: 150 s by default', () => {
-    expect(smokeTimeoutMs({})).toBe(150_000);
-    expect(smokeTimeoutMs({ TRIPS_OLLAMA_THINK: 'off', TRIPS_OLLAMA_TIMEOUT_MS: '60000' })).toBe(150_000);
+  it('is twice the model timeout (a second question for time-only legs, #768) plus 45 s (30 s slack and the 15 s PDF read, #760): 165 s by default', () => {
+    expect(smokeTimeoutMs({})).toBe(165_000);
+    expect(smokeTimeoutMs({ TRIPS_OLLAMA_THINK: 'off', TRIPS_OLLAMA_TIMEOUT_MS: '60000' })).toBe(165_000);
   });
 
   it('scales with a longer timeout for thinking', () => {
-    expect(smokeTimeoutMs({ TRIPS_OLLAMA_THINK: 'on', TRIPS_OLLAMA_TIMEOUT_MS: '300000' })).toBe(630_000);
+    expect(smokeTimeoutMs({ TRIPS_OLLAMA_THINK: 'on', TRIPS_OLLAMA_TIMEOUT_MS: '300000' })).toBe(645_000);
   });
 
   it('the first line says the model, think and the per-email limit', async () => {
     const lines = [];
-    await runSmoke({ extract: async () => ({}), probe: async () => ({ ok: true }), log: (l) => lines.push(l), timeoutMs: 330_000, model: 'm', think: true });
+    await runSmoke({ extract: async () => ({}), readPdfs: READ_OK, probe: async () => ({ ok: true }), log: (l) => lines.push(l), timeoutMs: 330_000, model: 'm', think: true });
     expect(lines[0]).toBe('[trip-model-smoke] model=m think=on limit_ms=330000');
   });
 
-  it('an out-of-range timeout falls back to 60 s, so 150 s', () => {
-    expect(smokeTimeoutMs({ TRIPS_OLLAMA_TIMEOUT_MS: '5' })).toBe(150_000);
+  it('an out-of-range timeout falls back to 60 s, so 165 s', () => {
+    expect(smokeTimeoutMs({ TRIPS_OLLAMA_TIMEOUT_MS: '5' })).toBe(165_000);
   });
 });
 
@@ -137,18 +188,19 @@ describe('trip-model-smoke: a model that can\'t think (round 6 fallback)', () =>
   it('still reports ok, with the same note', async () => {
     const lines = [];
     const code = await runSmoke({
-      extract: async (email) => (email === CASES[0].email ? GOOD.flight : GOOD.hotel),
+      extract: async (email) => GOOD[CASES.find((c) => c.email.subject === email.subject).name],
+      readPdfs: READ_OK,
       probe: async () => ({ ok: true }), log: (l) => lines.push(l), timeoutMs: 1000, model: 'plain-model', think: true,
       cannotThink: () => true,
     });
     expect(code).toBe(0);
     expect(lines).toContain("[trip-model-smoke] note — model can't think, retried without — model=plain-model");
-    expect(lines.at(-1)).toBe('[trip-model-smoke] status=ok passed=2 total=2');
+    expect(lines.at(-1)).toBe('[trip-model-smoke] status=ok passed=3 total=3');
   });
 
   it('no note when the model thought, or think is off', async () => {
     const lines = [];
-    await runSmoke({ extract: async () => GOOD.flight, probe: async () => ({ ok: true }), log: (l) => lines.push(l), timeoutMs: 1000, model: 'm', think: true, cannotThink: () => false });
+    await runSmoke({ extract: async () => GOOD.flight, readPdfs: READ_OK, probe: async () => ({ ok: true }), log: (l) => lines.push(l), timeoutMs: 1000, model: 'm', think: true, cannotThink: () => false });
     expect(lines.join('\n')).not.toMatch(/can't think/);
   });
 });
