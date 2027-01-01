@@ -191,11 +191,12 @@ const sumFields = (fields) => FIELDS.reduce((acc, f) => {
   return acc;
 }, { right: 0, counted: 0 });
 
-/** `#N method=… pdfs=N bookings a/b segments a/b fields r/t s=1.2` */
-export function formatEmailLine(n, { method, pdfs, score, seconds }) {
+/** `#N method=… pdfs=N[ pdf_fail=N] bookings a/b segments a/b fields r/t s=1.2` (pdf_fail only when over 0) */
+export function formatEmailLine(n, { method, pdfs, pdfFail = 0, score, seconds }) {
   const f = sumFields(score.fields);
   const name = String(method ?? '').replace(/[^\w-]/g, '').slice(0, 20) || 'none';
-  return `#${n} method=${name} pdfs=${Number(pdfs) || 0} bookings ${score.bookings.matched}/${score.bookings.key}`
+  const fail = Number(pdfFail) > 0 ? ` pdf_fail=${Number(pdfFail)}` : '';
+  return `#${n} method=${name} pdfs=${Number(pdfs) || 0}${fail} bookings ${score.bookings.matched}/${score.bookings.key}`
     + ` segments ${score.segments.matched}/${score.segments.key} fields ${f.right}/${f.counted} s=${(Number(seconds) || 0).toFixed(1)}`;
 }
 

@@ -16,13 +16,15 @@
 //
 // It prints counts only, the same whatever is in the mailbox: one line per
 // email, numbered in run order (`#3 method=model pdfs=1 bookings 1/1 segments
-// 2/2 fields 21/24 s=14.2`), the totals per field and overall, then
+// 2/2 fields 21/24 s=14.2`; ` pdf_fail=1` after pdfs=N when its attachments
+// couldn't be fetched or read, and it was scored on the body alone), the totals per field and overall, then
 // `ctx=N s_per_email=X gpu=full|partial|unknown` (Ollama's /api/ps: whether
 // the model in use is all in VRAM). Never a subject, body, value, reference,
 // place, date, title or log id; an error prints its name and code only. The
 // logger is silenced for the run so the extractor's own lines don't show.
 // Refused (exit 2) off dev, like the viewer (scripts/devOnly.js). Exit 0
-// scored, 1 usage, an empty key or any email that failed.
+// scored, 1 usage, an empty key or any email that failed (its message couldn't
+// be read, or the reader threw).
 import { pathToFileURL } from 'node:url';
 import { UUID_RE } from '../utils/uuid.js';
 import { fetchMessage as graphFetchMessage, fetchPdfAttachments } from '../utils/tripMailGraph.js';
@@ -137,11 +139,19 @@ async function bench({
     try {
       const msg = await fetchMessage(entry.messageId);
       let pdfs = [];
+      let pdfFail = 0;
       if (args.pdf) {
-        const fetched = await fetchPdfs(msg);
-        if (fetched.pdfs.length) pdfs = (await readPdfsImpl(fetched.pdfs)).results;
+        // Attachments that can't be fetched or read: scored on the body
+        // alone, as the mail check does, and counted (pdf_fail=1)
+        try {
+          const fetched = await fetchPdfs(msg);
+          if (fetched.pdfs.length) pdfs = (await readPdfsImpl(fetched.pdfs)).results;
+        } catch {
+          pdfs = [];
+          pdfFail = 1;
+        }
       }
-      loaded = { email: { subject: msg.subject, html: msg.html, text: msg.text, receivedAt: msg.receivedDateTime, pdfs } };
+      loaded = { pdfFail, email: { subject: msg.subject, html: msg.html, text: msg.text, receivedAt: msg.receivedDateTime, pdfs } };
     } catch (err) {
       loaded = { error: err };
     }
@@ -168,7 +178,9 @@ async function bench({
         addScores(total, score);
         seconds += took;
         scored++;
-        print(formatEmailLine(n, { method: result.method, pdfs: loaded.email.pdfs.length, score, seconds: took }));
+        print(formatEmailLine(n, {
+          method: result.method, pdfs: loaded.email.pdfs.length, pdfFail: loaded.pdfFail, score, seconds: took,
+        }));
       } catch (err) {
         failed = true;
         printError(`#${n} failed — ${errorSummary(err)}`);

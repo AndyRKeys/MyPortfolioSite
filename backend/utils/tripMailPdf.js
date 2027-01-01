@@ -58,8 +58,10 @@ const WORKER_URL = new URL('./tripMailPdfWorker.js', import.meta.url);
 // The first bytes of the child's stderr, kept (never logged) to spot OOM: V8
 // prints its out-of-memory line first, then GC traces and a stack.
 const STDERR_KEEP = 16384;
-// What V8, node and pdfjs print when an allocation fails.
-const OUT_OF_MEMORY = /out of memory|allocation failed|failed to allocate|ERR_MEMORY_ALLOCATION_FAILED|heap limit|invalid array (buffer )?length|Cannot allocate/i;
+// What V8, node and pdfjs print when an allocation fails. std::bad_alloc is
+// the C++ runtime's own line: on a busy machine a native allocation can fail
+// under the data limit before V8 prints anything (seen with the flate bomb).
+const OUT_OF_MEMORY = /out of memory|allocation failed|failed to allocate|ERR_MEMORY_ALLOCATION_FAILED|heap limit|invalid array (buffer )?length|Cannot allocate|std::bad_alloc/i;
 
 // ── Child process
 // `ulimit -d` in sh, then exec node: the limit applies to node itself, and

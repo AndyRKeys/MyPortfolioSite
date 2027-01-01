@@ -141,6 +141,8 @@ describe('totals and lines', () => {
     };
     expect(formatEmailLine(3, { method: 'model', pdfs: 1, score: s, seconds: 14.24 }))
       .toBe('#3 method=model pdfs=1 bookings 1/1 segments 2/2 fields 21/24 s=14.2');
+    expect(formatEmailLine(4, { method: 'model', pdfs: 0, pdfFail: 1, score: s, seconds: 2 }))
+      .toBe('#4 method=model pdfs=0 pdf_fail=1 bookings 1/1 segments 2/2 fields 21/24 s=2.0');
   });
 
   it('formats the totals: one line per field, then overall', () => {

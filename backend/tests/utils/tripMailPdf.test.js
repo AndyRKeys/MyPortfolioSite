@@ -145,6 +145,18 @@ describe('readPdf', () => {
     expect(loggedText(warn)).toContain('[trips/mail] pdf worker — reason=memory');
   }, 20000);
 
+  it("a child that dies with only the C++ runtime's bad_alloc line is memory, not broken", async () => {
+    // What the flate bomb sometimes does on a busy machine (seen in the full suite)
+    const warn = vi.spyOn(logger, 'warn');
+    const result = await readPdf(goodPdf(), PDF_LIMITS, stub('badAlloc'));
+    expect(result).toEqual({ ok: false, error: 'memory' });
+    expect(loggedText(warn)).toContain('[trips/mail] pdf worker — reason=memory');
+  });
+
+  it('a child that aborts without saying why is broken', async () => {
+    expect(await readPdf(goodPdf(), PDF_LIMITS, stub('abort'))).toEqual({ ok: false, error: 'broken' });
+  });
+
   it('a child over its V8 heap dies as memory', async () => {
     const result = await readPdf(goodPdf(), { ...PDF_LIMITS, heapMb: 32 }, stub('heapHog'));
     expect(result).toEqual({ ok: false, error: 'memory' });

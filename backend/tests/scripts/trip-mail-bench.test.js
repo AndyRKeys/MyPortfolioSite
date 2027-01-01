@@ -33,7 +33,7 @@ const PREDICTED = {
   'Fwd: Brackwater ferry': { type: 'transport', title: 'Ferry', reference: 'FRY889', segments: [{ kind: 'transport', start_date: '2027-09-03', start_tz: 'Europe/London', start_place: { city: 'Brackwater Bay' } }] },
 };
 
-function harness({ env = { DEPLOY_ENV: 'dev' }, keyRows = KEY_ROWS, extract, ps } = {}) {
+function harness({ env = { DEPLOY_ENV: 'dev' }, keyRows = KEY_ROWS, extract, ps, pdfError } = {}) {
   const lines = [];
   const errors = [];
   const db = {
@@ -45,7 +45,10 @@ function harness({ env = { DEPLOY_ENV: 'dev' }, keyRows = KEY_ROWS, extract, ps 
   };
   const fetchMessage = vi.fn(async (id) => MESSAGES[id]);
   // like the real one: nothing for a message without attachments
-  const fetchPdfs = vi.fn(async (msg) => ({ pdfs: msg.hasAttachments ? [{ bytes: new Uint8Array([1]), index: 0 }] : [], skipped: {} }));
+  const fetchPdfs = vi.fn(async (msg) => {
+    if (pdfError && msg.hasAttachments) throw pdfError;
+    return { pdfs: msg.hasAttachments ? [{ bytes: new Uint8Array([1]), index: 0 }] : [], skipped: {} };
+  });
   const readPdfsImpl = vi.fn(async () => ({ results: [{ ok: true, pageCount: 1, readPages: 1, chars: 30, pages: [] }], failed: {}, pages: 1, chars: 30 }));
   const ask = vi.fn(async () => ({ response: '{}' }));
   const extractFn = extract ?? vi.fn(async (email, { ollama }) => {
@@ -64,7 +67,7 @@ function harness({ env = { DEPLOY_ENV: 'dev' }, keyRows = KEY_ROWS, extract, ps 
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-const EMAIL_LINE = /^#\d+ method=\S+ pdfs=\d+ bookings \d+\/\d+ segments \d+\/\d+ fields \d+\/\d+ s=[\d.]+$/;
+const EMAIL_LINE = /^#\d+ method=\S+ pdfs=\d+(?: pdf_fail=[1-9]\d*)? bookings \d+\/\d+ segments \d+\/\d+ fields \d+\/\d+ s=[\d.]+$/;
 const TOTAL_LINE = /^(?:[a-z_]+ \d+\/\d+|overall \d+\.\d%)$/;
 const CTX_LINE = /^ctx=\d+ s_per_email=[\d.]+ gpu=(?:full|partial|unknown)$/;
 
@@ -159,6 +162,20 @@ describe('a run', () => {
     const h = harness({ keyRows: [] });
     expect(await h.run()).toBe(1);
     expect(h.fetchMessage).not.toHaveBeenCalled();
+  });
+
+  it('scores an email on its body alone when its attachments cannot be fetched, and counts it', async () => {
+    const pdfError = Object.assign(new Error('Quillonford QX7ZPL attachment refused'), { name: 'MailCheckError', code: 'graph-500' });
+    const h = harness({ pdfError });
+    expect(await h.run()).toBe(0);
+    expect(h.lines.filter((l) => l.startsWith('#'))).toEqual([
+      '#1 method=model pdfs=0 pdf_fail=1 bookings 1/1 segments 1/1 fields 9/13 s=1.5',
+      '#2 method=model pdfs=0 bookings 1/1 segments 1/1 fields 5/7 s=1.5',
+    ]);
+    expect(h.extract.mock.calls[0][0].pdfs).toEqual([]);
+    for (const l of h.lines) expect(EMAIL_LINE.test(l) || TOTAL_LINE.test(l) || CTX_LINE.test(l)).toBe(true);
+    const out = h.all();
+    for (const secret of [...SECRETS, 'attachment refused', 'graph-500']) expect(out).not.toContain(secret);
   });
 
   it('prints name and code only when an email fails, and exits 1', async () => {
