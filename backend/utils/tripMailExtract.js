@@ -56,7 +56,7 @@ import {
   airportCodeForAlias, aliasCodesPrinted,
 } from './airports.js';
 import { emailAirportCodes } from './tripMailAirports.js';
-import { parseHumanDate, printedMonthDays } from './tripMailDates.js';
+import { parseHumanDate, printedDates } from './tripMailDates.js';
 import { timeOnlyLegs, legDatesQuestion, readLegDates, noLegDates } from './tripMailLegDates.js';
 import { titleFromFields, TITLE_MAX, isBookingSite } from './tripMailTitle.js';
 import { forwardedSender, emailReference, emailFlightNumber, isFlightNumber, cleanFare, airlineCodeFor, senderAsProvider } from './tripMailFields.js';
@@ -1344,20 +1344,21 @@ async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama } =
   return { bookings, head, legDates, segmentDropped, capped, bookingsCapped };
 }
 
-// Time-only legs (utils/tripMailLegDates.js): when any kept flight or
-// transport segment has a bare clock time, the same model is asked ONCE more,
+// Time-only legs (utils/tripMailLegDates.js): when any kept segment has a
+// bare clock time, the same model is asked ONCE more,
 // for the whole email, for those legs' dates; its answer is checked there.
 // On any failure (a timeout, junk, a refused date) the legs stay as they
 // are, refused as before. Logged at debug: the outcome and counts only.
 // The result (fills and counts), or null when nothing was asked.
 async function askLegDates(kept, subject, emailText, receivedAt, ollama) {
-  const legs = timeOnlyLegs(kept.map((read) => read.flats));
+  const groups = kept.map((read) => read.flats);
+  const legs = timeOnlyLegs(groups);
   if (!legs.length) return null;
   let legDates;
   try {
     const answer = await ollama(buildLegDatesPrompt({ subject, text: emailText }, legs));
-    const printed = printedMonthDays(`${subject ?? ''}\n${String(emailText ?? '').slice(0, MAX_EMAIL_CHARS)}`, receivedAt);
-    legDates = readLegDates(answer, legs, printed);
+    const printed = printedDates(`${subject ?? ''}\n${String(emailText ?? '').slice(0, MAX_EMAIL_CHARS)}`, receivedAt);
+    legDates = readLegDates(answer, legs, printed, groups);
   } catch (err) {
     legDates = noLegDates(legs, `model-error err=${err?.name ?? 'Error'}`);
   }

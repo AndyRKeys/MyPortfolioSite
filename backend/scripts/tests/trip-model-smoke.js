@@ -17,9 +17,10 @@
 //   [trip-model-smoke] status=miss passed=1 total=2
 //
 // Exit 0: both read right. 1: a miss (a wrong field, a plain draft, an error
-// or over the time limit: the model timeout, TRIPS_OLLAMA_TIMEOUT_MS, plus 30 s,
-// so 90 s by default). 2: Ollama unreachable, or the model isn't pulled there.
-// The deploy wrapper allows 2 × that + 30 s, at least 240 s.
+// or over the time limit: twice the model timeout, TRIPS_OLLAMA_TIMEOUT_MS (a
+// second question for time-only legs, #768), plus 30 s, so 150 s by default).
+// 2: Ollama unreachable, or the model isn't pulled there. The deploy wrapper
+// allows 2 × that + 30 s, at least 240 s.
 import { pathToFileURL } from 'node:url';
 import { extractBookings, ollamaSettings, modelCannotThink } from '../../utils/tripMailExtract.js';
 
@@ -104,9 +105,13 @@ function withTimeout(promise, ms) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-/** The per-email time limit: the model timeout (thinking may need a longer one) plus 30 s. */
+/**
+ * The per-email time limit: twice the model timeout (thinking may need a
+ * longer one; an email may ask a second question for time-only legs, #768)
+ * plus 30 s.
+ */
 export function smokeTimeoutMs(env = process.env) {
-  return ollamaSettings(env).timeoutMs + SLACK_MS;
+  return 2 * ollamaSettings(env).timeoutMs + SLACK_MS;
 }
 
 // Exit code: 0 all read right, 1 a miss, 2 Ollama not there. extract and probe

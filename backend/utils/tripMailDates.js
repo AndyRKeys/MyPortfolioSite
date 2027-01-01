@@ -20,8 +20,8 @@
  * more after receipt, or when a printed date is more than 2 days before it.
  * No logging here: the caller logs markers only, never values.
  *
- * Also (#768): printedMonthDays, the day and month of every date a text
- * prints (to check a date the model gives for a time-only leg), and
+ * Also (#768): printedDates, every full date a text prints (to check a
+ * date the model gives for a time-only leg), and
  * parseClockTime, a bare clock time with no date.
  */
 
@@ -149,25 +149,27 @@ export function parseHumanDate(value, receivedAt) {
 }
 
 // A date anywhere in running text: worded ("Tue 12 Jan", "12 January 2027",
-// "Jan 12, 2027") or numeric ("2027-01-12", "12/01/2027", "12.01.27",
-// "12/01"), not inside a word or number and not followed by a time's digits.
+// "Jan 12, 2027") or numeric with a year ("2027-01-12", "12/01/2027",
+// "12.01.27"; a bare "12/01" may be a fraction or a score, so never), not
+// inside a word or number and not followed by a time's digits.
 // Each match is read by parseHumanDate, so numeric dates are day-first as there.
 const SCAN_RE = new RegExp([
   String.raw`(?<![\p{L}\p{N}])(?:${WEEKDAY})?(?:${DAY}[\s-]+${MONTH}(?:[\s-]+${YEAR})?|${MONTH}\s+${DAY}(?:,?\s+${YEAR})?)(?![\p{L}\p{N}]|[:.]\d)`,
-  String.raw`(?<![\p{L}\p{N}/.\-])(?:20\d{2}(?<isoSep>[/.-])\d{1,2}\k<isoSep>\d{1,2}|\d{1,2}(?<sep>[/.-])\d{1,2}\k<sep>(?:20\d{2}|\d{2})|\d{1,2}\/\d{1,2})(?![\p{L}\p{N}/]|[.:\-]\d)`,
+  String.raw`(?<![\p{L}\p{N}/.\-])(?:20\d{2}(?<isoSep>[/.-])\d{1,2}\k<isoSep>\d{1,2}|\d{1,2}(?<sep>[/.-])\d{1,2}\k<sep>(?:20\d{2}|\d{2}))(?![\p{L}\p{N}/]|[.:\-]\d)`,
 ].join('|'), 'giu');
 
 /**
- * The day and month ('MM-DD') of every date the text prints, as a Set. Used
- * to check a date the model gives for a time-only leg (#768): one the email
- * never prints is refused.
+ * Every date the text prints, as a Set of full 'YYYY-MM-DD' values: the
+ * printed year, else the year parseHumanDate infers from receivedAt. Used to
+ * check a date the model gives for a time-only leg (#768): one that isn't
+ * exactly one of these is refused, so a guessed year never passes.
  */
-export function printedMonthDays(text, receivedAt) {
+export function printedDates(text, receivedAt) {
   const found = new Set();
   if (typeof text !== 'string') return found;
   for (const m of text.matchAll(SCAN_RE)) {
     const h = parseHumanDate(m[0], receivedAt);
-    if (h) found.add(h.date.slice(5));
+    if (h) found.add(h.date);
   }
   return found;
 }

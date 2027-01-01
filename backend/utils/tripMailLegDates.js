@@ -1,35 +1,40 @@
 /**
- * Time-only legs (#768). A small local model sometimes copies a flight's or
- * train's times but not the dates printed on another line, giving
- * start_local or end_local as a bare clock time ('08:40'). Such a segment
- * would be refused. utils/tripMailExtract.js then asks the same model once
- * more, for the whole email, for the dates of those legs only; this file
- * builds that question and checks the answer.
+ * Time-only legs (#768). A small local model sometimes copies a segment's
+ * times but not the dates printed on another line, giving start_local or
+ * end_local as a bare clock time ('08:40'). Such a segment would be refused.
+ * utils/tripMailExtract.js then asks the same model once more, for the whole
+ * email, for the dates of those legs (any kind) only; this file builds that
+ * question and checks the answer.
  *
  * The answer is data: it is only parsed as JSON, and only each listed leg's
- * start_date and end_date are read. A date is used only when it is a real
- * YYYY-MM-DD whose day and month the email prints (printedMonthDays), joined
- * to the leg's bare time. Across the legs, in each booking's listed order,
- * filled starts must not go backwards and an end must fall within 2 days of
- * its start (a day earlier allowed, for an eastbound date line): any breach
- * refuses every fill from that answer. Anything refused stays as the model
- * gave it, so the segment is refused as before. Never a guess.
+ * start_date and end_date are read. A date is used only when it equals a
+ * full date the email prints (printedDates: the printed year, else the year
+ * inferred from the received date), joined to the leg's bare time; an end
+ * is used only when the leg's start is dated too. The fills must then hold
+ * together with every dated segment of their booking, in listed order:
+ * starts never go backwards; a flight's or transport's end falls within 2
+ * days of its start (a day earlier allowed, for the date line) and no later
+ * than the next flight or transport leaves; any other kind ends on or after
+ * its start. Any breach refuses every fill from that answer. Anything
+ * refused stays as the model gave it, so the segment is refused as before.
+ * Never a guess.
  *
  * No logging here: the caller logs outcomes and counts only, never dates,
  * numbers or places.
  */
 import { parseClockTime } from './tripMailDates.js';
 import { isFlightNumber } from './tripMailFields.js';
+import { lookupAirport, zoneForCity } from './airports.js';
 
-// Only legs of a journey are asked about: a stay or car hire spans days
-export const LEG_DATE_KINDS = new Set(['flight', 'transport']);
+// Journeys: their end is checked against their start and the next journey's start
+const JOURNEY_KINDS = new Set(['flight', 'transport']);
 
 const SPAN_AFTER_DAYS = 2;
 const SPAN_BEFORE_DAYS = 1;
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const DATED_RE = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}))?/;
 const CODE_RE = /^[A-Z]{3}$/;
-const PLACE_RE = /^\p{L}[\p{L} .'-]{0,39}$/u;   // a city as the question names it: letters only, short
+const PLACE_RE = /^\p{L}[\p{L} .'-]{0,39}$/u;   // a city as the question may name it: letters only, short, and in the table
 
 export const LEG_DATES_INSTRUCTIONS = `You find the dates of travel legs in a confirmation email. Reply with a single JSON object and nothing else.
 
@@ -39,6 +44,7 @@ Each leg below was read from the email with its local times but without its date
 {"legs": [{"leg": 1, "start_date": "YYYY-MM-DD", "end_date": "YYYY-MM-DD"}]}`;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const localOf = (date, time) => (time ? `${date}T${time}` : date);
 
 // A real calendar date 'YYYY-MM-DD', else null
 function realIsoDate(value) {
@@ -58,17 +64,20 @@ function partsOf(value) {
   return m ? { date: m[1], time: m[2] ?? null } : {};
 }
 
-// How the question names one end of a leg: a printed-style airport code, else a short city
+// How the question names one end of a leg: an airport code the table knows,
+// else a city the table knows; else nothing (no free text from the first answer)
 function endName(flat, end) {
-  const code = flat.details?.[end === 'start' ? 'departure_airport' : 'arrival_airport'];
-  if (typeof code === 'string' && CODE_RE.test(code.trim())) return code.trim();
-  const city = flat[`${end}_place`]?.city;
-  return typeof city === 'string' && PLACE_RE.test(city.trim()) ? city.trim() : null;
+  const code = isObject(flat.details) ? flat.details[end === 'start' ? 'departure_airport' : 'arrival_airport'] : null;
+  if (typeof code === 'string' && CODE_RE.test(code.trim()) && lookupAirport(code.trim())) return code.trim();
+  const place = isObject(flat[`${end}_place`]) ? flat[`${end}_place`] : {};
+  const city = typeof place.city === 'string' ? place.city.trim() : '';
+  const country = typeof place.country === 'string' ? place.country : null;
+  return PLACE_RE.test(city) && zoneForCity(city, country) ? city : null;
 }
 
 /**
  * The legs to ask about, from each booking's flats in their listed order:
- * a flight or transport flat with a bare clock start or end. Each is
+ * any flat with a bare clock start or end. Each is
  * { flat, group (its booking), n (1-based), start, end (bare 'HH:MM' or
  * null), startDate, endDate, line (how the question names it) }.
  */
@@ -76,7 +85,6 @@ export function timeOnlyLegs(groups) {
   const legs = [];
   groups.forEach((flats, group) => {
     for (const flat of flats) {
-      if (!LEG_DATE_KINDS.has(flat.type)) continue;
       const start = partsOf(flat.start_local);
       const end = partsOf(flat.end_local);
       if (!start.clock && !end.clock) continue;
@@ -85,7 +93,10 @@ export function timeOnlyLegs(groups) {
       const [from, to] = [endName(flat, 'start'), endName(flat, 'end')];
       const startTime = start.clock ?? start.time;
       const endTime = end.clock ?? end.time;
-      const line = `${n}. ${flat.type}${number}${from ? ` from ${from}` : ''}${to ? ` to ${to}` : ''}`
+      const where = JOURNEY_KINDS.has(flat.type)
+        ? `${from ? ` from ${from}` : ''}${to ? ` to ${to}` : ''}`
+        : `${from ? ` at ${from}` : ''}`;
+      const line = `${n}. ${flat.type}${number}${where}`
         + `${startTime ? `, starts ${startTime}` : ''}${endTime ? `, ends ${endTime}` : ''}`;
       legs.push({ flat, group, n, start: start.clock ?? null, end: end.clock ?? null, startDate: start.date ?? null, endDate: end.date ?? null, line });
     }
@@ -107,22 +118,44 @@ export function noLegDates(legs, outcome) {
   return { fills: new Map(), asked, filled: 0, refused: asked, outcome };
 }
 
-// The fills must hold together, per booking in listed order: starts never
-// going backwards, each end within its span of its start. The breach, or null.
-function breach(legs, fills) {
-  const last = new Map();
-  for (const leg of legs) {
-    const fill = fills.get(leg.flat);
-    if (!fill) continue;
-    const start = fill.start_local?.slice(0, 10) ?? leg.startDate;
-    if (fill.start_local) {
-      if (last.has(leg.group) && start < last.get(leg.group)) return 'order';
-      last.set(leg.group, start);
-    }
-    const end = fill.end_local?.slice(0, 10) ?? leg.endDate;
-    if (start && end) {
-      const days = dayNumber(end) - dayNumber(start);
-      if (days > SPAN_AFTER_DAYS || days < -SPAN_BEFORE_DAYS) return 'span';
+// A flat's start and end as { kind, start, end } local values ('YYYY-MM-DD'
+// or 'YYYY-MM-DDTHH:MM'), from its fill or its own dated value, each with
+// filled: whether a fill gave it. null for a side with no date.
+function sides(flat, fill) {
+  const side = (key) => {
+    if (fill?.[key]) return { at: fill[key], filled: true };
+    const p = partsOf(flat[key]);
+    return p.date ? { at: localOf(p.date, p.time), filled: false } : null;
+  };
+  return { kind: flat.type, start: side('start_local'), end: side('end_local') };
+}
+
+const dayOf = (at) => dayNumber(at.slice(0, 10));
+
+// Whether local value a is before b: by date and time when both have a time, else by date
+const isBefore = (a, b) => (a.length > 10 && b.length > 10 ? a < b : a.slice(0, 10) < b.slice(0, 10));
+
+// The fills must hold together with every dated segment of their booking, in
+// listed order (a pair is checked only when a fill is in it). The breach, or null.
+function breach(groups, fills) {
+  for (const flats of groups) {
+    let lastStart = null;
+    let lastJourneyEnd = null;
+    for (const flat of flats) {
+      const { kind, start, end } = sides(flat, fills.get(flat));
+      if (start) {
+        if (lastStart && (start.filled || lastStart.filled) && start.at.slice(0, 10) < lastStart.at.slice(0, 10)) return 'order';
+        lastStart = start;
+      }
+      if (start && end && (start.filled || end.filled)) {
+        const days = dayOf(end.at) - dayOf(start.at);
+        if (JOURNEY_KINDS.has(kind) ? days > SPAN_AFTER_DAYS || days < -SPAN_BEFORE_DAYS : days < 0) return 'span';
+      }
+      if (!JOURNEY_KINDS.has(kind)) continue;
+      // a journey leaves no earlier than the previous journey arrived
+      if (start && lastJourneyEnd && (start.filled || lastJourneyEnd.filled) && isBefore(start.at, lastJourneyEnd.at)) return 'connection';
+      if (end) lastJourneyEnd = end;
+      else if (start) lastJourneyEnd = null;
     }
   }
   return null;
@@ -131,10 +164,11 @@ function breach(legs, fills) {
 /**
  * The model's second answer read for the legs: { fills: Map(flat → {
  * start_local?, end_local? } as 'YYYY-MM-DDTHH:MM'), asked, filled, refused,
- * outcome (filled, partial, none, not-json, no-legs, order, span) }.
- * printed: the 'MM-DD' days the email prints.
+ * outcome (filled, partial, none, not-json, no-legs, order, span,
+ * connection) }. printed: the full 'YYYY-MM-DD' dates the email prints
+ * (printedDates); groups: each booking's flats in listed order.
  */
-export function readLegDates(raw, legs, printed) {
+export function readLegDates(raw, legs, printed, groups) {
   let value;
   try {
     value = JSON.parse(raw);
@@ -147,7 +181,7 @@ export function readLegDates(raw, legs, printed) {
     if (!isObject(item) || !Number.isInteger(item.leg) || item.leg < 1 || item.leg > legs.length || answers.has(item.leg)) continue;
     answers.set(item.leg, item);
   }
-  const usable = (date) => (realIsoDate(date) && printed.has(date.slice(5)) ? date : null);
+  const usable = (date) => (realIsoDate(date) && printed.has(date) ? date : null);
   const fills = new Map();
   let filled = 0;
   for (const leg of legs) {
@@ -156,14 +190,15 @@ export function readLegDates(raw, legs, printed) {
     const fill = {};
     const startDate = leg.start && usable(answer.start_date);
     if (startDate) fill.start_local = `${startDate}T${leg.start}`;
-    const endDate = leg.end && usable(answer.end_date);
+    // an end only for a leg whose start is dated (filled now, or by the first answer)
+    const endDate = leg.end && (startDate || leg.startDate) && usable(answer.end_date);
     if (endDate) fill.end_local = `${endDate}T${leg.end}`;
     const count = Object.keys(fill).length;
     if (!count) continue;
     fills.set(leg.flat, fill);
     filled += count;
   }
-  const broken = breach(legs, fills);
+  const broken = breach(groups, fills);
   if (broken) return noLegDates(legs, broken);
   const asked = askedCount(legs);
   return { fills, asked, filled, refused: asked - filled, outcome: filled === asked ? 'filled' : filled ? 'partial' : 'none' };

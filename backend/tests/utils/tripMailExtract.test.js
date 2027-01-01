@@ -2204,12 +2204,12 @@ describe('time-only legs: the model is asked once more for their dates (#768)', 
     expect(prompt).toContain('[removed]');
   });
 
-  it('a date the email never prints is refused: that leg stays refused as before, the rest are used', async () => {
+  it('a date the email never prints is refused: that leg (its end too) stays refused as before, the rest are used', async () => {
     const legs = GOOD.map((l) => (l.leg === 2 ? { ...l, start_date: '2027-01-14' } : l));
     const result = await run(models(reply(TIME_ONLY), { legs }));
     expect(result.method).toBe('model');
     expect(result.bookings[0].booking.segments.map(dated)).toEqual([EXPECTED[0], EXPECTED[2], EXPECTED[3]]);
-    expect(result.marker).toMatch(/ segments=3 dates_asked=8 dates_filled=7 dates_refused=1 segment_dropped=1$/);
+    expect(result.marker).toMatch(/ segments=3 dates_asked=8 dates_filled=6 dates_refused=2 segment_dropped=1$/);
   });
 
   it('legs going backwards in the listed order, or an arrival over 2 days after departure: every fill refused', async () => {
@@ -2249,6 +2249,49 @@ describe('time-only legs: the model is asked once more for their dates (#768)', 
     const [segment] = result.bookings[0].booking.segments;
     expect(dated(segment)).toEqual(EXPECTED[0]);
     expect(result.bookings[0].booking.title).not.toMatch(/Injected/);
+  });
+
+  it('a guessed year (2026 for a January 2027 trip) is refused: the email prints no such date', async () => {
+    const legs = GOOD.map((l) => ({ ...l, start_date: l.start_date.replace('2027', '2026'), end_date: l.end_date.replace('2027', '2026') }));
+    const result = await run(models(reply(TIME_ONLY), { legs }));
+    expect(result.method).toBe('none');
+    expect(result.marker).toMatch(/ dates_asked=8 dates_filled=0 dates_refused=8/);
+  });
+
+  it('a filled start earlier than a leg the first answer dated before it: every fill refused', async () => {
+    const first = [{ ...TIME_ONLY[2], start_local: '2027-01-23T23:15', end_local: '2027-01-24T02:35' }, TIME_ONLY[3]];
+    const result = await run(models(reply(first), { legs: [{ leg: 1, start_date: '2027-01-13', end_date: '2027-01-13' }] }));
+    expect(result.bookings[0].booking.segments).toHaveLength(1);
+    expect(result.marker).toMatch(/ dates_asked=2 dates_filled=0 dates_refused=2 segment_dropped=1$/);
+  });
+
+  it('an end-only answer for a bare start: not used, not counted', async () => {
+    const result = await run(models(reply([TIME_ONLY[0]]), { legs: [{ leg: 1, end_date: '2027-01-13' }] }));
+    expect(result.method).toBe('none');
+    expect(result.marker).toMatch(/ dates_asked=2 dates_filled=0 dates_refused=2/);
+  });
+
+  it('a train, a stay and a car hire with bare times are asked about too (every kind)', async () => {
+    const trip = 'Your trip QZX4TP\nTrain Porto to Lisbon, Tue 12 Jan, 09:00 to 11:30\nSample Inn, Lisbon: Tue 12 Jan to Fri 15 Jan, check-in 15:00, check-out 11:00\nCar hire, Lisbon: Fri 15 Jan 10:00 to Sun 17 Jan 09:00';
+    const bookings = { bookings: [
+      { type: 'transport', title: 'Train', reference: 'QZX4TP', segments: [{ kind: 'transport', start_local: '09:00', end_local: '11:30', start_place: { city: 'Porto', country: 'PT' }, end_place: { city: 'Lisbon', country: 'PT' } }] },
+      { type: 'stay', title: 'Sample Inn', segments: [{ kind: 'stay', start_local: '15:00', end_local: '11:00', start_place: { name: 'Sample Inn', city: 'Lisbon', country: 'PT' } }] },
+      { type: 'car', title: 'Car', provider: 'Example Cars', segments: [{ kind: 'car', start_local: '10:00', end_local: '09:00', start_place: { city: 'Lisbon', country: 'PT' } }] },
+    ] };
+    const legs = [{ leg: 1, start_date: '2027-01-12', end_date: '2027-01-12' }, { leg: 2, start_date: '2027-01-12', end_date: '2027-01-15' }, { leg: 3, start_date: '2027-01-15', end_date: '2027-01-17' }];
+    const ollama = models(bookings, { legs });
+    const result = await run(ollama, { text: trip });
+    const prompt = ollama.mock.calls.map(([p]) => p).find(isSecond);
+    expect(prompt).toContain('1. transport from Porto to Lisbon, starts 09:00, ends 11:30');
+    expect(prompt).toContain('2. stay at Lisbon, starts 15:00, ends 11:00');
+    expect(prompt).toContain('3. car at Lisbon, starts 10:00, ends 09:00');
+    expect(result.method).toBe('model');
+    expect(result.bookings.map(({ booking }) => [booking.type, booking.segments[0].start_date, booking.segments[0].start_time, booking.segments[0].end_date, booking.segments[0].end_time])).toEqual([
+      ['transport', '2027-01-12', '09:00', '2027-01-12', '11:30'],
+      ['stay', '2027-01-12', '15:00', '2027-01-15', '11:00'],
+      ['car', '2027-01-15', '10:00', '2027-01-17', '09:00'],
+    ]);
+    expect(result.marker).toMatch(/ dates_asked=6 dates_filled=6 dates_refused=0$/);
   });
 
   it('full dates in the first answer: no second call, read as before', async () => {

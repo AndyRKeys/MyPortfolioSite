@@ -113,13 +113,13 @@ describe('trip-model-smoke: lines and exit code', () => {
 });
 
 describe('trip-model-smoke: the per-email time limit follows the model timeout (round 6)', () => {
-  it('is the model timeout plus 30 s: 90 s by default', () => {
-    expect(smokeTimeoutMs({})).toBe(90_000);
-    expect(smokeTimeoutMs({ TRIPS_OLLAMA_THINK: 'off', TRIPS_OLLAMA_TIMEOUT_MS: '60000' })).toBe(90_000);
+  it('is twice the model timeout (a second question for time-only legs, #768) plus 30 s: 150 s by default', () => {
+    expect(smokeTimeoutMs({})).toBe(150_000);
+    expect(smokeTimeoutMs({ TRIPS_OLLAMA_THINK: 'off', TRIPS_OLLAMA_TIMEOUT_MS: '60000' })).toBe(150_000);
   });
 
   it('scales with a longer timeout for thinking', () => {
-    expect(smokeTimeoutMs({ TRIPS_OLLAMA_THINK: 'on', TRIPS_OLLAMA_TIMEOUT_MS: '300000' })).toBe(330_000);
+    expect(smokeTimeoutMs({ TRIPS_OLLAMA_THINK: 'on', TRIPS_OLLAMA_TIMEOUT_MS: '300000' })).toBe(630_000);
   });
 
   it('the first line says the model, think and the per-email limit', async () => {
@@ -128,8 +128,8 @@ describe('trip-model-smoke: the per-email time limit follows the model timeout (
     expect(lines[0]).toBe('[trip-model-smoke] model=m think=on limit_ms=330000');
   });
 
-  it('an out-of-range timeout falls back to 60 s, so 90 s', () => {
-    expect(smokeTimeoutMs({ TRIPS_OLLAMA_TIMEOUT_MS: '5' })).toBe(90_000);
+  it('an out-of-range timeout falls back to 60 s, so 150 s', () => {
+    expect(smokeTimeoutMs({ TRIPS_OLLAMA_TIMEOUT_MS: '5' })).toBe(150_000);
   });
 });
 

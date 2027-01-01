@@ -132,15 +132,16 @@ run_post_deploy_tests() {
 }
 
 # _trip_smoke_budget_s: the seconds check_trip_model_smoke allows the whole
-# exec: 2 × (the model timeout + 30 s) + 30 s (container start-up), at least
-# 240. The model timeout is
+# exec: 2 emails × (2 × the model timeout + 30 s) + 30 s (container start-up),
+# at least 240. The model timeout is
 # TRIPS_OLLAMA_TIMEOUT_MS (exported from .env by load_env), 10000 to 600000,
 # else 60000, the same rule as ollamaSettings in utils/tripMailExtract.js
-# (the script itself allows each email the timeout + 30 s).
+# (the script itself allows each email 2 × the timeout + 30 s: a second
+# question for time-only legs, #768).
 _trip_smoke_budget_s() {
   local ms="${TRIPS_OLLAMA_TIMEOUT_MS:-}" s
   if ! [[ "$ms" =~ ^[0-9]+$ ]] || [ "${#ms}" -gt 7 ] || [ "$ms" -lt 10000 ] || [ "$ms" -gt 600000 ]; then ms=60000; fi
-  s=$(( 2 * (ms / 1000 + 30) + 30 ))
+  s=$(( 2 * (2 * (ms / 1000) + 30) + 30 ))
   [ "$s" -lt 240 ] && s=240
   printf '%s\n' "$s"
 }
