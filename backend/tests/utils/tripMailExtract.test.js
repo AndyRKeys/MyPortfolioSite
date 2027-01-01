@@ -3021,6 +3021,47 @@ describe('focused passes', () => {
     expect(result.marker).toMatch(/ passes=tour days=4 days_read=4 bookings=1 segments=4 /);
   });
 
+  it('a read tour with 3 dated stays on a 4-day PDF: no day questions', async () => {
+    const stay = (city, from, to) => ({ kind: 'stay', start_local: from, end_local: to, start_place: { city } });
+    const reply = { bookings: [{ type: 'tour', title: 'Sample Coast Explorer', segments: [
+      stay('Sampleton', '2031-03-03', '2031-03-05'), stay('Exampleville', '2031-03-05', '2031-03-06'), stay('Testford', '2031-03-06', '2031-03-07'),
+    ] }] };
+    const ollama = canned({ single: reply, day: (prompt) => DAYS[dayOf(prompt) - 1] });
+    const result = await extractBookings(TOUR_EMAIL, { ollama });
+    expect(asked(ollama, 'day')).toHaveLength(0);
+    expect(result.method).toBe('model');
+    expect(result.bookings[0].booking.segments).toHaveLength(3);
+    expect(result.marker).not.toContain(' passes=');
+  });
+
+  it('a read tour with 2 stays, one on a stand-in date: the tour reader runs and its longer tour wins', async () => {
+    const reply = { bookings: [{ type: 'tour', title: 'Sample Coast Explorer', segments: [
+      { kind: 'stay', start_local: '2031-03-03', end_local: '2031-03-05', start_place: { city: 'Sampleton' } },
+      { kind: 'stay', start_local: 'soon', start_place: { city: 'Exampleville' } },
+    ] }] };
+    const ollama = canned({ single: reply, dates: {}, day: (prompt) => DAYS[dayOf(prompt) - 1] });
+    const result = await extractBookings(TOUR_EMAIL, { ollama });
+    expect(asked(ollama, 'day')).toHaveLength(4);
+    expect(result.bookings[0].booking.segments).toHaveLength(4);
+    expect(result.marker).toMatch(/ passes=tour days=4 days_read=4 /);
+  });
+
+  it('several pass bookings: none keeps the email\'s printed reference', async () => {
+    const guesthouseTicket = { ...GUESTHOUSE, pdfs: [TICKET] };
+    const one = await extractBookings(GUESTHOUSE, { ollama: canned({ single: NONE, items: { items: [STAY] } }) });
+    expect(one.bookings[0].booking.reference).toBe('GH48213');
+    const two = await extractBookings(guesthouseTicket, { ollama: canned({ single: NONE, flights: { legs: [LEG] }, items: { items: [STAY] } }) });
+    expect(two.method).toBe('passes');
+    expect(two.bookings.map((b) => b.booking.type)).toEqual(['flight', 'stay']);
+    for (const { booking } of two.bookings) {
+      valid(booking);
+      expect(booking.reference).toBeUndefined();
+    }
+    const tourTicket = await extractBookings({ ...TOUR_EMAIL, pdfs: [TOUR_PDF, TICKET] },
+      { ollama: canned({ single: NONE, day: (prompt) => DAYS[dayOf(prompt) - 1], flights: { legs: [LEG] } }) });
+    expect(tourTicket.bookings.map((b) => [b.booking.type, b.booking.reference])).toEqual([['tour', undefined], ['flight', undefined]]);
+  });
+
   it('a tour reader that reads no town: the read tour is kept', async () => {
     const reply = { bookings: [{ type: 'tour', title: 'Sample Coast Explorer', segments: [{ kind: 'stay', start_local: '2031-03-03', end_local: '2031-03-07', start_place: { city: 'Sampleton' } }] }] };
     const result = await extractBookings(TOUR_EMAIL, { ollama: canned({ single: reply, day: 'no idea' }) });

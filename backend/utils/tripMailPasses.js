@@ -19,12 +19,14 @@
  *      kept non-day PDF block holds a stay, car or activity word with a date:
  *      every stay, car hire and activity (utils/tripMailPassItems.js), read
  *      the same way.
- *   All bookings found, in that order.
+ *   All bookings found, in that order; with several, none keeps the
+ *   email's printed reference (whose it is can't be known).
  *
  * When the single question gives bookings (improveBookings):
- *   - a tour booking with fewer segments than the itinerary has Day chunks:
- *     the tour reader runs, and its booking replaces that one when it has
- *     more segments;
+ *   - a tour booking (with 2 or more Day chunks) that has at most one
+ *     segment, or a segment on a stand-in date (date-missing): the tour
+ *     reader runs, and its booking replaces that one when it has more
+ *     segments (a tour read with its dated stays costs no day questions);
  *   - a flight booking with a leg on a stand-in date (date-missing), with no
  *     departure time, or with no airport code and a fallback zone: the
  *     flights pass runs once, and fills only those empty fields on the legs
@@ -218,6 +220,15 @@ export async function runPasses(given) {
     const answer = await askItems(ctx);
     if (answer.value) bookings.push(...await ctx.readBookings(answer.value, ctx.ollama));
   }
+  // the passes' values carry no reference of their own: each booking's is the
+  // email's printed one, whose it is can't be known with several (as fromModelOutput)
+  if (bookings.length > 1) {
+    for (const entry of bookings) {
+      if (entry.booking.reference === undefined) continue;
+      entry.booking = { ...entry.booking };
+      delete entry.booking.reference;
+    }
+  }
   return { bookings, note: passesNote({ ran, days: chunks.length, daysRead }) };
 }
 
@@ -366,8 +377,8 @@ export function fillFlights(entries, legs, emailText) {
 }
 
 /**
- * The passes for an email the single question read: a short tour replaced
- * by the tour reader's longer one, flight legs' empty fields filled by the
+ * The passes for an email the single question read: a one-segment or
+ * stand-in-dated tour replaced by the tour reader's longer one, flight legs' empty fields filled by the
  * flights pass. { bookings, note } (the note '' when nothing ran). ctx as
  * runPasses'.
  */
@@ -378,7 +389,8 @@ export async function improveBookings(entries, given) {
   let filled = null;
   let daysRead = null;
   const chunks = dayChunks({ pdfs: ctx.pdfs, bodyText: ctx.bodyText });
-  const shortTour = (e) => e.booking.type === 'tour' && e.booking.segments.length < chunks.length;
+  const shortTour = (e) => e.booking.type === 'tour'
+    && (e.booking.segments.length <= 1 || e.flags.segments.flat().some((f) => f.reason === 'date-missing'));
   if (chunks.length >= MIN_DAY_CHUNKS && bookings.some(shortTour)) {
     ran.push('tour');
     const tour = await tourEntry(chunks, ctx);
