@@ -418,6 +418,29 @@ function endBeforeStart(s) {
   return from != null && to != null && to < from;
 }
 
+// Whether segment a starts before b: by instant when both are timed, else by
+// local date (an untimed leg's midnight is no real time to order by)
+function startsBefore(a, b) {
+  if (a.start_time != null && b.start_time != null) {
+    const from = instant(a.start_date, a.start_time, a.start_tz);
+    const to = instant(b.start_date, b.start_time, b.start_tz);
+    if (from != null && to != null) return from < to;
+  }
+  return a.start_date < b.start_date;
+}
+
+// The segments' new order (indexes): the legs not moved in their order, each
+// moved leg (a stand-in given its date) put back before the first of them it
+// starts before, else last
+function placeMoved(segments, moved) {
+  const order = segments.map((s, i) => i).filter((i) => !moved.includes(i));
+  for (const i of moved) {
+    const at = order.findIndex((j) => !moved.includes(j) && startsBefore(segments[i], segments[j]));
+    order.splice(at === -1 ? order.length : at, 0, i);
+  }
+  return order;
+}
+
 /**
  * Fills the empty fields of the flight bookings' legs from the flights
  * pass's legs (matched by flight number, spaces and case ignored): a
@@ -426,8 +449,10 @@ function endBeforeStart(s) {
  * table (that end's zone then from the table, its zone flag cleared). A
  * segment whose filled form fails the schema, or ends before it starts,
  * is kept as it was. A segment filled from a leg in layoutLegs (read from
- * the flight blocks) is flagged layout-read. { bookings (new entries),
- * filled (fields filled) }.
+ * the flight blocks) is flagged layout-read. The legs keep their order: only
+ * a leg whose date was filled moves, into time order among the rest (never a
+ * re-sort, which would put an untimed stand-in at local midnight, before the
+ * leg it stands beside). { bookings (new entries), filled (fields filled) }.
  */
 export function fillFlights(entries, legs, emailText, layoutLegs = new Set()) {
   let filled = 0;
@@ -450,10 +475,11 @@ export function fillFlights(entries, legs, emailText, layoutLegs = new Set()) {
     });
     if (!changed) return entry;
     filled += changed;
-    // a date filled may move a leg: segments back in time order, each with its flags
-    const order = segments.map((s, i) => i)
-      .sort((a, b) => (instant(segments[a].start_date, segments[a].start_time, segments[a].start_tz) ?? 0)
-        - (instant(segments[b].start_date, segments[b].start_time, segments[b].start_tz) ?? 0));
+    // only a leg whose date moved changes place; every other leg keeps the
+    // single question's order (a stand-in sits beside the leg it came from,
+    // which a re-sort at local midnight would break)
+    const moved = segments.map((s, i) => i).filter((i) => segments[i].start_date !== entry.booking.segments[i].start_date);
+    const order = placeMoved(segments, moved);
     const next = {
       ...entry,
       booking: { ...entry.booking, segments: order.map((i) => segments[i]) },

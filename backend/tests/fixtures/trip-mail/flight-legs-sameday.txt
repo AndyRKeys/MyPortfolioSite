@@ -1,0 +1,15 @@
+---------- Forwarded message ---------
+From: Example Airways <noreply@example.com>
+Subject: Your Example Airways itinerary
+
+Your itinerary
+Booking reference: QZX9AB
+All times are local
+
+Outbound  Tue 12 Jan
+XQ 101  Manchester (MAN) to Amsterdam (AMS)  departs 07:00  arrives 09:20
+XQ 203  Amsterdam (AMS) to Copenhagen (CPH)  departs 11:00  arrives 12:30
+
+Return  Sat 16 Jan
+XQ 204  Copenhagen (CPH) to Amsterdam (AMS)  departs 14:00  arrives 15:30
+XQ 102  Amsterdam (AMS) to Manchester (MAN)  departs 17:10  arrives 17:30
