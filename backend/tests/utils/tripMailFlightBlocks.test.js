@@ -166,6 +166,37 @@ describe('flightBlockLegs', () => {
     expect(read([flightBlock({ route: 'Sampleton ✈ Exampleville ✈ Testford' })])).toEqual([]);
   });
 
+  it('a car-hire voucher with an arrow between airports and the guest\'s flight gives no leg', () => {
+    expect(read([[line('Sampleton Airport → Exampleville Airport', true), 'Collect 10:00  Return 17:00', 'Arriving flight ZZ 123',
+      'Mon, 13 Jan 2031']])).toEqual([]);
+    expect(read([[line('Car hire', true), 'Sampleton Airport → Exampleville Airport', '10:00  17:00', 'Your flight: ZZ 123',
+      'Mon, 13 Jan 2031']])).toEqual([]);
+  });
+
+  it('a tour day with flight in its prose gives no leg (day blocks are never read)', () => {
+    expect(read([[line('Day 3  Sampleton → Exampleville', true), '09:00 to 13:00 drive', 'Guests on flight ZZ 123 meet in the lobby.',
+      'Mon, 13 Jan 2031']])).toEqual([]);
+    // the same day with a clean times line and a labelled number: still a day, never read
+    expect(read([[line('Day 3  Sampleton ✈ Exampleville', true), '09:00  13:00', 'Flight ZZ 123', 'Mon, 13 Jan 2031']])).toEqual([]);
+  });
+
+  it('times with words on their line are never the times line', () => {
+    expect(read([flightBlock({ times: 'Departs 08:05  Arrives 09:20' })])).toEqual([]);
+    expect(read([flightBlock({ times: '08:05 – 09:20' })])).toHaveLength(1);
+    expect(read([flightBlock({ times: '08:05 → 09:20' })])).toHaveLength(1);
+  });
+
+  it('flight in prose is no flight context under an arrow; a header or a label is', () => {
+    const arrow = (row) => flightBlock({ route: 'Sampleton → Exampleville', row }).filter((l) => l !== 'Flight  Aircraft  Class');
+    expect(read([arrow('ZZ 123  Sample 100  Economy').concat('Your flight departs on time.')])).toEqual([]);
+    expect(read([arrow('Flight: ZZ 123  Sample 100')])).toHaveLength(1);
+    expect(read([arrow('Flight No. ZZ 123')])).toHaveLength(1);
+  });
+
+  it('a plane ticket printing bag drop-off still gives its leg', () => {
+    expect(read([[...flightBlock(), 'Bag drop-off closes 45 min before departure']])).toHaveLength(1);
+  });
+
   it('a flight number after "Flight" is read', () => {
     expect(read([flightBlock({ row: 'Flight ZZ 123  Sample 100' })])[0].flight_number).toBe('ZZ 123');
   });

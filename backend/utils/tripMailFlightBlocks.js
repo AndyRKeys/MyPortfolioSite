@@ -16,14 +16,19 @@
  * between one route line and the next (or the block's end), all of:
  *   - the route line: two place names around ✈ or → (a dash is never one;
  *     a second arrow, a connection under one number, is not read);
- *   - a flight's context: ✈, or → with the word 'flight' in the section
- *     (a table header or a label), and no word of a transfer, train, ferry
- *     or stay (pick-up, drop-off, train, platform, station, hotel,
- *     check-out, room, night…): a voucher or rail ticket with two times and
- *     a number of a flight number's shape is never a flight;
- *   - exactly one line with exactly two clock times: departure, arrival;
+ *   - a flight's context, by structure only: ✈ in the route, a table header
+ *     whose first column is Flight ('Flight  Aircraft  Class'), or the
+ *     flight number labelled directly ('Flight: ZZ 123' starting a line or
+ *     a column); 'flight' in prose ('Arriving flight', 'your flight') never;
+ *   - exactly one line holding two clock times and nothing else (spacing, a
+ *     dash or an arrow): departure, arrival ('Collect 10:00  Return 17:00'
+ *     is never one);
  *   - exactly one flight number (isFlightNumber), at the start of a line or
- *     after 'Flight';
+ *     labelled as above;
+ *   - as a second guard, no word of a transfer, car hire, train, ferry or
+ *     stay in the section (pick-up, car, hire, train, platform, hotel,
+ *     check-out, room, night…; not drop-off, which tickets print for bags).
+ * Day blocks (a tour itinerary's days, isDayBlock) are never read.
  *   - a date the checks' text prints (printedDateOf): the first date of the
  *     first line holding one; a later date on that line is the arrival date.
  * A block whose legs can't all be read that way (two routes and one flight
@@ -35,21 +40,23 @@
  */
 import { printedDates, parseClockTime } from './tripMailDates.js';
 import { isFlightNumber } from './tripMailFields.js';
-import { pdfBlocks, isKeptBlock } from './tripMailPdfFocus.js';
+import { pdfBlocks, isKeptBlock, isDayBlock } from './tripMailPdfFocus.js';
 import { printedDateOf } from './tripMailPassFlights.js';
 
 const ARROW_RE = /✈\uFE0F?|→/u;
 const ROUTE_RE = /^(.*?\p{L}.*?)\s*(✈\uFE0F?|→)\s*(.*?\p{L}.*?)$/u;
-// The word flight (a table header 'Flight  Aircraft', a label 'Flight ZZ 123')
-const FLIGHT_WORD_RE = /(?<!\p{L})flights?(?!\p{L})/iu;
-// Words of a transfer, a train, a ferry or a stay: a section holding one is never a flight
-// (a voucher 'Pick-up 08:30  Drop-off 09:15' beside the guest's flight number, a train's 'ES 9014')
-const NOT_FLIGHT_RE = /(?<!\p{L})(?:transfers?|pick[- ]?ups?|drop[- ]?offs?|shuttles?|taxis?|drivers?|chauffeurs?|minibus(?:es)?|buses|bus|trains?|rail(?:way)?s?|platforms?|carriages?|stations?|ferr(?:y|ies)|sailings?|hotels?|check[- ]?outs?|rooms?|nights?|guest ?houses?|hostels?|lodges?|apartments?|accommodation)(?!\p{L})/iu;
+// A table header whose first column is Flight ('Flight  Aircraft  Class')
+const FLIGHT_HEADER_RE = /^flights?$/i;
+// Words of a transfer, car hire, train, ferry or stay: a section holding one is never a flight, a
+// second guard behind the structure rules ('drop-off' left out: a ticket's 'Bag drop-off closes …')
+const NOT_FLIGHT_RE = /(?<!\p{L})(?:transfers?|pick[- ]?ups?|shuttles?|cars?|hire|rentals?|vehicles?|taxis?|drivers?|chauffeurs?|minibus(?:es)?|buses|bus|trains?|rail(?:way)?s?|platforms?|carriages?|stations?|ferr(?:y|ies)|sailings?|hotels?|check[- ]?outs?|rooms?|nights?|guest ?houses?|hostels?|lodges?|apartments?|accommodation)(?!\p{L})/iu;
 // A clock time (a dotted one only with am/pm, so a price or 10.15% never is)
 const TIME_RE = /(?<![\d.:])\d{1,2}([:.])\d{2}(?:\s*([ap]\.?m\.?)(?![\p{L}]))?(?![\d%]|[.:]\d)/giu;
 const NUMBER = String.raw`((?:[A-Z]{2}|[A-Z]\d|\d[A-Z]) ?\d{1,4})(?![A-Za-z0-9])`;
 const NUMBER_START_RE = new RegExp(`^\\s*${NUMBER}`);
-const NUMBER_AFTER_RE = new RegExp(`(?<!\\p{L})(?:[Ff]light|FLIGHT)(?:\\s*(?:[Nn]o\\.?|NO\\.?|[Nn]umber|NUMBER))?\\s*[:#]?\\s*${NUMBER}`, 'u');
+// A flight number labelled directly, the label starting the line or a column ('Flight ZZ 123',
+// 'Flight: ZZ 123', 'Flight No. ZZ 123'); never 'flight' in prose ('Arriving flight ZZ 123')
+const NUMBER_LABEL_RE = new RegExp(`(?:^|\\s{2,})(?:[Ff]light|FLIGHT)(?:\\s*(?:[Nn]o\\.?|NO\\.?|[Nn]umber|NUMBER))?\\s*[:#]?\\s*${NUMBER}`, 'u');
 const CODED_RE = /^(.*?)\s*[([]\s*([A-Z]{3})\s*[)\]]$/;
 
 const textOfLine = (l) => String(l?.text ?? '');
@@ -65,19 +72,28 @@ const routeOf = (text) => {
   return { from: m[1].trim(), to: m[3].trim(), plane: m[2] !== '→' };
 };
 
-// The line's two clock times as [departs, arrives], else null (none, one, or three or more)
+// A line of two clock times and nothing else (spacing, a dash or an arrow between) as
+// [departs, arrives], else null: 'Collect 10:00  Return 17:00' or '09:00 to 13:00 drive' never
 function timesOf(text) {
   const times = [];
   for (const m of text.matchAll(TIME_RE)) {
     const time = (m[1] === ':' || m[2]) ? parseClockTime(m[0]) : null;
     if (time) times.push(time);
   }
-  return times.length === 2 ? times : null;
+  if (times.length !== 2) return null;
+  return /^[\s\-–—→>]*$/u.test(text.replace(TIME_RE, '')) ? times : null;
+}
+
+// The line's flight number: { number, labelled }, else null
+function numberEntry(text) {
+  const start = NUMBER_START_RE.exec(text);
+  if (start && isFlightNumber(start[1])) return { number: start[1], labelled: false };
+  const label = NUMBER_LABEL_RE.exec(text);
+  return label && isFlightNumber(label[1]) ? { number: label[1], labelled: true } : null;
 }
 
 function numberOf(text) {
-  const m = NUMBER_START_RE.exec(text) ?? NUMBER_AFTER_RE.exec(text);
-  return m && isFlightNumber(m[1]) ? m[1] : null;
+  return numberEntry(text)?.number ?? null;
 }
 
 // The same leg (flight number, date and departure) once, first kept
@@ -127,10 +143,15 @@ function legOf(texts, { text, receivedAt }) {
   const times = texts.map(timesOf).filter(Boolean);
   const numbers = [...new Map(texts.map(numberOf).filter(Boolean).map((n) => [normNumber(n), n])).values()];
   if (!route || times.length !== 1 || numbers.length !== 1) return null;
-  // a flight's context: a plane route, or an arrow with the word flight; never a transfer, train or stay
-  const sectionWords = texts.join('\n');
-  if (!route.plane && !FLIGHT_WORD_RE.test(sectionWords)) return null;
-  if (NOT_FLIGHT_RE.test(sectionWords)) return null;
+  // a flight's context, by structure only: a plane route, a table header whose first column is
+  // Flight, or a flight number labelled directly; and no transfer, car hire, train or stay word
+  const header = texts.some((t) => {
+    const cells = t.trim().split(/\s{2,}/);
+    return cells.length >= 2 && FLIGHT_HEADER_RE.test(cells[0]);
+  });
+  const labelled = texts.some((t) => numberEntry(t)?.labelled);
+  if (!route.plane && !header && !labelled) return null;
+  if (NOT_FLIGHT_RE.test(texts.join('\n'))) return null;
   const dates = texts.map((t) => [...printedDates(t, receivedAt)]).find((list) => list.length) ?? [];
   const date = dates.length ? printedDateOf(dates[0], text, receivedAt) : null;
   if (!date) return null;
@@ -167,7 +188,7 @@ function blockLegs(block, opts) {
  * the year of a date printed without one. The same leg printed twice is one.
  */
 export function flightBlockLegs(blocks, { text = '', receivedAt } = {}) {
-  return uniqueLegs(joinRouteHeadings(blocks ?? []).filter(isKeptBlock).flatMap((block) => blockLegs(block, { text, receivedAt })));
+  return uniqueLegs(joinRouteHeadings(blocks ?? []).filter((b) => isKeptBlock(b) && !isDayBlock(b)).flatMap((block) => blockLegs(block, { text, receivedAt })));
 }
 
 /** The flight legs every read PDF prints, each PDF on its own blocks, in PDF order, the same leg once. */
