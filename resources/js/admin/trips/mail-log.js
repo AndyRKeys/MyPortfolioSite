@@ -5,7 +5,7 @@
 // goes in through el()/textContent.
 import { el } from '../../utils/dom.js';
 import { tripsApi, showError } from './api.js';
-import { mailCheckText, mailOutcome, mailReasonText, mailReceivedText, outlookLink } from './format.js';
+import { mailBookingsText, mailCheckText, mailOutcome, mailReasonText, mailReceivedText, outlookLink } from './format.js';
 import { tripUrl } from './list.js';
 
 const byId = id => document.getElementById(id);
@@ -49,6 +49,9 @@ export function initMailLog({ onChecked } = {}) {
                 : el('span', { textContent: row.booking.title });
             what.append(title);
             if (!row.booking.trip_id) what.append(el('span', { className: 'trip-mail-note', textContent: ' · Unfiled draft' }));
+            // One email, several bookings (#768): booking is the first saved, booking_count how many
+            const count = mailBookingsText(row.booking_count);
+            if (count) what.append(el('span', { className: 'trip-mail-note trip-mail-count', textContent: ` · ${count}` }));
         } else if (row.outcome === 'rejected') {
             const reason = mailReasonText(row.reason);
             what.textContent = `From ${row.sender_masked || 'an unknown sender'}${reason ? `: ${reason}` : ''}`;

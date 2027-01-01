@@ -4,7 +4,8 @@ import { el } from '../../utils/dom.js';
 import { todayIso } from '../auth.js';
 import { tripsApi, showError } from './api.js';
 import { buildBookingEditor } from './booking-editor.js';
-import { bookingCountText, dateRangeText, isUpcoming, localDate, tripCountText } from './format.js';
+import { bookingLastDate } from './days.js';
+import { bookingCountText, dateRangeText, isUpcoming, shiftedText, tripCountText } from './format.js';
 import { buildDraftSummary } from './timeline.js';
 
 const byId = id => document.getElementById(id);
@@ -125,9 +126,8 @@ export function initTripsList() {
         if (dirty) { editor = null; render(); }   // the discarded edits go with their form
         clearMessages();
         forDraft = draft;
-        const date = localDate(draft.start_local);
-        const endDate = draft.end_local && localDate(draft.end_local) > date ? localDate(draft.end_local) : date;
-        fields.fill({ name: draft.title, start_date: date, end_date: endDate });
+        // The new trip spans the draft's segments (#768)
+        fields.fill({ name: draft.title, start_date: draft.start_date, end_date: bookingLastDate(draft) });
         newNote.textContent = `"${draft.title}" will be added to the new trip.`;
         newMore.open = true;
         newForm.scrollIntoView({ block: 'start' });
@@ -162,13 +162,22 @@ export function initTripsList() {
         status.textContent = text;
     }
 
+    // After Shift dates the Check form opens again on the fresh draft
+    async function reopenShifted(saved, days) {
+        editor = null;
+        const fresh = (await load()) ? drafts.find(d => d.id === saved.id && !d.trip_id) : null;
+        if (fresh) await openCheck(fresh);
+        status.textContent = shiftedText(saved.title, days);
+    }
+
     async function openCheck(draft) {
         await editor?.settled();
         if (!mayCloseEditor()) return;
         clearMessages();
         editor = buildBookingEditor(draft, {
             mode: 'check',
-            onSaved: saved => finishCheck(`Saved "${saved.title}". Add it to a trip to accept it.`),
+            onSaved: (saved, { shifted } = {}) => (shifted ? reopenShifted(saved, shifted)
+                : finishCheck(`Saved "${saved.title}". Add it to a trip to accept it.`)),
             onDeleted: () => finishCheck(`Deleted "${draft.title}".`),
             onCancel: () => { editor = null; render(); },
         });
@@ -236,6 +245,7 @@ export function initTripsList() {
             trips = data.trips;
             drafts = data.drafts;
             render();
+            return true;
         } catch (err) {
             const box = el('div', { className: 'form-error', role: 'alert' });
             const reason = el('span');
@@ -244,6 +254,7 @@ export function initTripsList() {
             box.append("Couldn't load your trips. ", reason, again);
             list.replaceChildren(box);
             showError(reason, err, 'trip');
+            return false;
         }
     }
 

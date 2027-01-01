@@ -7,7 +7,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { runView, parseArgs, CUT_LINE } from '../../scripts/trip-mail-view.js';
 import { logger } from '../../utils/logger.js';
-import { MAX_EMAIL_CHARS, extractBooking } from '../../utils/tripMailExtract.js';
+import { MAX_EMAIL_CHARS, extractBookings } from '../../utils/tripMailExtract.js';
 
 const LOG_ID = '11111111-2222-4333-8444-555555555555';
 const MESSAGE_ID = '<sample-1@mail.example.test>';
@@ -22,7 +22,11 @@ const MESSAGE = {
   subject: 'Fwd: Your trip, ask sam.sample@example.org', html: HTML, text: null, headers: [], webLink: null,
 };
 const REPLY = JSON.stringify({ type: 'flight', title: 'Flight EY 12', reference: 'ZQ7KXP', notes: 'call +44 20 7946 0000', details: { departure_airport: 'LHR', arrival_airport: 'AUH' } });
-const BOOKING = { type: 'flight', title: 'Flight EY 12', reference: 'ZQ7KXP', start_local: '2027-01-30T18:40', start_tz: 'Europe/London', notes: 'email help@example-air.test' };
+const BOOKING = {
+  type: 'flight', title: 'Flight EY 12', reference: 'ZQ7KXP', notes: 'email help@example-air.test',
+  segments: [{ kind: 'flight', start_date: '2027-01-30', start_time: '18:40', start_tz: 'Europe/London' }],
+};
+const FLAGS = { booking: [], segments: [[{ field: 'start_tz', reason: 'zone-fallback' }]] };
 
 function harness({ env = { DEPLOY_ENV: 'dev' }, row = { message_id: MESSAGE_ID, outcome: 'imported' }, message = MESSAGE, ask, extract } = {}) {
   const lines = [];
@@ -32,7 +36,7 @@ function harness({ env = { DEPLOY_ENV: 'dev' }, row = { message_id: MESSAGE_ID, 
   const askFn = ask ?? vi.fn(async () => ({ response: REPLY, thinking: 'Sample reasoning: the guest sam@example.org flies EY 12' }));
   const extractFn = extract ?? vi.fn(async (email, { ollama }) => {
     await ollama('PROMPT');
-    return { method: 'model', booking: BOOKING, count: 1, flags: [{ field: 'start_tz', reason: 'zone-fallback' }], marker: '[trips/mail] extract — method=model type=flight codes=email,email' };
+    return { method: 'model', bookings: [{ booking: BOOKING, flags: FLAGS }], marker: '[trips/mail] extract — method=model type=flight codes=email,email' };
   });
   const run = (argv) => runView({ argv, env, db, fetchMessage, extract: extractFn, ask: askFn, print: (l) => lines.push(l), printError: (l) => errors.push(l) });
   return { lines, errors, db, fetchMessage, ask: askFn, extract: extractFn, run, out: () => lines.join('\n') };
@@ -169,28 +173,43 @@ describe('--extract', () => {
     expect(out).toMatch(/"start": "LHR"[\s\S]*"end": "AUH"/);
     expect(out).toContain('"reference": "ZQ7KXP"');
     expect(out).not.toContain('help@example-air.test');
+    expect(out).toContain('== Bookings (method=model, 1)');
+    expect(out).toContain('"start_date": "2027-01-30"');
     expect(out).toContain('zone-fallback');
     expect(out).toContain('[trips/mail] extract — method=model type=flight codes=email,email');
     expect(loggerCalls()).toBe(0);
   });
 
-  it('with the real extractBooking: the prompt it sends holds the same cut text, and the marker matches its log line', async () => {
+  it('with the real extractBookings: the prompt it sends holds the same cut text, and the marker matches its log line', async () => {
     const reply = JSON.stringify({ type: 'flight', title: 'Flight EY 12', reference: 'ZQ7KXP', start_local: '2027-01-30T18:40', details: { departure_airport: 'LHR', arrival_airport: 'AUH' } });
     const ask = vi.fn(async () => ({ response: reply, thinking: null }));
-    const h = harness({ ask, extract: extractBooking });
+    const h = harness({ ask, extract: extractBookings });
     expect(await h.run([LOG_ID, '--extract'])).toBe(0);
     expect(ask.mock.calls[0][0]).toContain('Dear Sam Sample, booking ZQ7KXP.');
     const out = h.out();
     expect(out).toContain('"departure_airport": "LHR"');
+    expect(out).toContain('"start_time": "18:40"');
     expect(out).toMatch(/== Log marker\n\[trips\/mail\] extract — method=model type=flight/);
     expect(out).not.toContain('== Model reasoning');
-    // extractBooking's own marker line is the only thing logged: no email text
+    // extractBookings' own marker line is the only thing logged: no email text
     const logged = spies.flatMap((sp) => sp.mock.calls).flat().map(String).join('\n');
     expect(logged).not.toMatch(/Sam Sample|ZQ7KXP|example-air|Heathrow/);
   });
 
+  it('a time-only reply: both model answers are printed, the second labelled (#768)', async () => {
+    const first = JSON.stringify({ type: 'flight', title: 'Flight EY 12', start_local: '18:40', details: { flight_number: 'EY 12', departure_airport: 'LHR', arrival_airport: 'AUH' } });
+    const second = JSON.stringify({ legs: [{ leg: 1, start_date: '2027-01-30' }] });
+    const ask = vi.fn(async (prompt) => ({ response: prompt.startsWith('You find the dates') ? second : first, thinking: null }));
+    const h = harness({ ask, extract: extractBookings });
+    expect(await h.run([LOG_ID, '--extract'])).toBe(0);
+    expect(ask).toHaveBeenCalledTimes(2);
+    const out = h.out();
+    expect(out).toMatch(/== Model raw reply\n\{"type":"flight"[\s\S]*== Model raw reply \(leg dates question\)\n\{"legs"/);
+    expect(out).toMatch(/dates_asked=1 dates_filled=1 dates_refused=0/);
+  });
+
   it('when markup was read the model was not asked: says so', async () => {
-    const h = harness({ extract: vi.fn(async () => ({ method: 'schema', booking: BOOKING, count: 1, flags: [], marker: 'm' })) });
+    const h = harness({ extract: vi.fn(async () => ({ method: 'schema', bookings: [{ booking: BOOKING, flags: { booking: [], segments: [[]] } }], marker: 'm' })) });
     await h.run([LOG_ID, '--extract']);
     expect(h.out()).toMatch(/not asked/);
   });
@@ -199,7 +218,7 @@ describe('--extract', () => {
     const ask = vi.fn(async () => { throw new Error('Ollama said sam@example.org'); });
     const extract = vi.fn(async (email, { ollama }) => {
       await ollama('P').catch(() => {});
-      return { method: 'none', booking: BOOKING, count: 1, flags: [], marker: 'm' };
+      return { method: 'none', bookings: [{ booking: BOOKING, flags: { booking: [], segments: [[]] } }], marker: 'm' };
     });
     const h = harness({ ask, extract });
     expect(await h.run([LOG_ID, '--extract'])).toBe(0);

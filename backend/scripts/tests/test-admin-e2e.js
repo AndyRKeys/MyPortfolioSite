@@ -13,13 +13,17 @@
  *                 open, search and delete a Workspace bookmark; add a
  *                 Workspace routine, run it now, tick its task (the routine
  *                 moves on), pause, resume and delete it; add a trip with a
- *                 flight across zones and a stay, edit a booking, check the
- *                 timeline and map, and delete the trip; Settings shows
- *                 the trip push settings and saves a lead time (I20); on
- *                 dev, one Trips mail check with the test mail source files
- *                 an emailed draft, which is then accepted (I20 j), and an
+ *                 two-segment flight across zones and a stay, edit the
+ *                 flight's segments (add, move, delete), shift its dates,
+ *                 add a tour with day lines, check the timeline and map,
+ *                 and delete the trip; Settings shows the trip push
+ *                 settings and saves a lead time (I20); on dev, one Trips
+ *                 mail check with the test mail source files a two-segment
+ *                 emailed draft, which is shifted and accepted (I20 j), and an
  *                 unfiled one, opened with Check, its review flag shown and
- *                 cleared with Looks right (the badge goes on Cancel), and fixed (I20 k); the
+ *                 cleared with Looks right (the badge goes on Cancel), and fixed (I20 k); a
+ *                 partly read email still saved, its guessed type and stand-in
+ *                 date labelled in the form (I20 k2, #768); the
  *                 Forwarded emails log, Read again and Check now (I20 l).
  *
  * Auth: mints a short-lived admin JWT from JWT_SECRET and injects it into
@@ -3116,6 +3120,11 @@ try {
   // or sends anything to OpenStreetMap. The trip is in 2099 and the site's trip
   // reminders only ever go to confirmed bookings near now, so nothing is pushed.
   // Its trip is named "E2E trip I20"; `finally` and the suite's cleanup delete it.
+  // Since #768 a booking is a list of segments: (b) adds a flight with two, (d)
+  // edits them in the form (a 400 shown on its card; add, move up, delete),
+  // (m) shifts it by +2 days and (n) adds a tour with day lines. The steps run
+  // a, b, c, d, m, n, e, f, g, h, i (m and n came later; their letters stay
+  // clear of the mail block's j, k and l).
   // (h) saves one real setting, the flight lead time, on dev only, and puts it
   // back in `finally`; on prod that save is answered here, as I18 (e) does.
   console.log('\n🧳 I20 — Trips');
@@ -3140,6 +3149,12 @@ try {
     const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' };
     const STAY = 'Stay before the flight';
     const FLIGHT = 'Flight to New York';
+    // A booking with several segments names each row "<title> · <segment>" (#768)
+    const OUT = `${FLIGHT} · LHR → JFK`;
+    const BACK = `${FLIGHT} · JFK → LHR`;
+    const STATION = `${FLIGHT} · E2E Station`;
+    const TOUR = 'E2E tour';
+    let saw400 = false;   // (d): Chrome logs the refused request as a console error, which (i) expects once
     const api = (method, path, body) => tripPage.evaluate(async ({ method, path, body, token }) => {
       const res = await fetch(path, {
         method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
@@ -3149,37 +3164,69 @@ try {
       try { json = await res.json(); } catch {}
       return { status: res.status, json };
     }, { method, path, body, token: testToken });
+    const readBooking = async id => (await api('GET', `/api/trips/${tripId}`)).json?.bookings?.find(b => b.id === id);
     // Sets a form control the way typing would, so the form's listeners run
     const setField = (scope, name, value) => tripPage.$eval(`${scope} [name="${name}"]`, (input, v) => {
       input.value = v;
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.dispatchEvent(new Event('change', { bubbles: true }));
     }, value);
+    // The n-th segment card of a booking form (1-based), in its order now
+    const card = (scope, n) => `${scope} .trip-segment:nth-child(${n})`;
     // Looks the place up through the (answered) Nominatim search and picks the first match
     const findPlace = async (scope, which, address) => {
       await setField(scope, `${which}_address`, address);
-      await tripPage.click(`${scope} [data-place="${which}"] .trip-place-find`);
+      await clickCentred(tripPage, `${scope} [data-place="${which}"] .trip-place-find`);
       await tripPage.waitForSelector(`${scope} [data-place="${which}"] .trip-place-result`, { timeout: 8000 });
-      await tripPage.click(`${scope} [data-place="${which}"] .trip-place-result`);
+      await clickCentred(tripPage, `${scope} [data-place="${which}"] .trip-place-result`);
       await tripPage.waitForFunction((sel) => document.querySelector(sel)?.textContent.startsWith('On the map at'),
         { timeout: 5000 }, `${scope} [data-place="${which}"] .trip-point`);
     };
+    // A booking is on the timeline when one of its parts has its Edit button:
+    // "Edit <title>", or "Edit <title> · <segment>" with several segments (a
+    // tour's stay nights carry no title line of their own)
     const timelineHas = (title, present = true) => tripPage.waitForFunction(
-      (t, want) => [...document.querySelectorAll('#trip-timeline .trip-booking-title')].some(el => el.textContent === t) === want,
+      (t, want) => [...document.querySelectorAll('#trip-timeline .trip-booking-edit')].some((b) => {
+        const label = b.getAttribute('aria-label') || '';
+        return label === `Edit ${t}` || label.startsWith(`Edit ${t} · `);
+      }) === want,
       { timeout: 10000 }, title, present,
     );
+    // Each day heading of the timeline with what is under it: titles, times,
+    // the segment rows, and the tour-day blocks with their lines
+    const readDays = () => tripPage.$$eval('#trip-timeline .trip-day-heading', hs => hs.map(h => {
+      const list = h.nextElementSibling;
+      const pick = (root, sel) => [...root.querySelectorAll(sel)].map(el => el.textContent);
+      return {
+        heading: h.textContent, titles: pick(list, '.trip-booking-title'), starts: pick(list, '.trip-start-time'),
+        ends: pick(list, '.trip-end-time'), endDays: pick(list, '.trip-end-day'), endZones: pick(list, '.trip-booking-when .trip-zone'),
+        rows: [...list.querySelectorAll(':scope > .trip-booking')].map(r => ({
+          title: r.querySelector('.trip-booking-title')?.textContent ?? null,
+          time: r.querySelector('.trip-booking-time')?.textContent ?? null,
+          zones: r.querySelectorAll('.trip-booking-time .trip-zone').length,
+        })),
+        tour: [...list.querySelectorAll(':scope > .trip-stay')].filter(b => b.querySelector('.trip-stay-tour'))
+          .map(b => ({ day: b.querySelector('.trip-stay-tour').textContent, lines: pick(b, '.trip-day-lines li') })),
+      };
+    }));
     // Opens Add booking, fills it with fill(scope) and saves; returns the saved booking
     const addBooking = async (fill) => {
-      await tripPage.click('#add-booking');
+      await clickCentred(tripPage, '#add-booking');
       await tripPage.waitForSelector('#new-booking-area .trip-editor form', { timeout: 5000 });
       await fill('#new-booking-area');
       const created = tripPage.waitForResponse((r) => r.request().method() === 'POST' && /\/api\/trips\/[^/]+\/bookings$/.test(new URL(r.url()).pathname), { timeout: 10000 });
-      await tripPage.click('#new-booking-area button[type=submit]');
+      await clickCentred(tripPage, '#new-booking-area form > .task-actions button[type=submit]');
       const res = await created;
       if (res.status() !== 201) throw new Error(`add booking failed: HTTP ${res.status()} ${await res.text()}`);
       const booking = await res.json();
       await timelineHas(booking.title);
       return booking;
+    };
+    // The open booking form on the timeline, and its Cancel (nothing changed, so it asks nothing)
+    const ED = '#trip-timeline .trip-editor';
+    const cancelEditor = async () => {
+      await tripPage.$$eval(`${ED} form > .task-actions button.btn-secondary`, (buttons) => buttons.find((b) => b.textContent === 'Cancel').click());
+      await tripPage.waitForFunction((sel) => !document.querySelector(sel), { timeout: 5000 }, ED);
     };
     try {
       await tripPage.setRequestInterception(true);
@@ -3225,85 +3272,232 @@ try {
         new URL(tripPage.url()).pathname === '/admin/trip.html' && Boolean(tripId) && dates === '13–20 Mar 2099',
         `url ${tripPage.url()}, dates "${dates}"`);
 
-      // (b) A flight LHR 22:00 London → JFK 01:10 New York the next day, then a stay the day before
+      // (b) A flight with two segments (#768): LHR 22:00 London → JFK 01:10 New York
+      // the next day, and back JFK 09:00 → LHR 21:00 on the 18th; then a stay the day before
       const flight = await addBooking(async (scope) => {
         await setField(scope, 'type', 'flight');
         await setField(scope, 'title', FLIGHT);
-        await setField(scope, 'start_local', '2099-03-14T22:00');
-        await setField(scope, 'start_tz', 'Europe/London');
-        await setField(scope, 'end_local', '2099-03-15T01:10');
-        await setField(scope, 'end_tz', 'America/New_York');
-        await setField(scope, 'detail_flight_number', 'E2E117');
-        await setField(scope, 'detail_seat', '12A');
-        await setField(scope, 'detail_departure_airport', 'lhr');
-        await setField(scope, 'detail_arrival_airport', 'JFK');
-        await setField(scope, 'detail_fare', 'Economy Smart');
-        await findPlace(scope, 'start', 'Heathrow Airport, London');
-        await findPlace(scope, 'end', 'JFK Airport, New York');
+        const outCard = card(scope, 1);
+        await setField(outCard, 'start_date', '2099-03-14');
+        await setField(outCard, 'start_time', '22:00');
+        await setField(outCard, 'start_tz', 'Europe/London');
+        await setField(outCard, 'end_date', '2099-03-15');
+        await setField(outCard, 'end_time', '01:10');
+        await setField(outCard, 'end_tz', 'America/New_York');
+        await setField(outCard, 'detail_flight_number', 'E2E117');
+        await setField(outCard, 'detail_seat', '12A');
+        await setField(outCard, 'detail_departure_airport', 'lhr');
+        await setField(outCard, 'detail_arrival_airport', 'JFK');
+        await setField(outCard, 'detail_fare', 'Economy Smart');
+        await findPlace(outCard, 'start', 'Heathrow Airport, London');
+        await findPlace(outCard, 'end', 'JFK Airport, New York');
+        await clickCentred(tripPage, `${scope} .trip-segment-add`);
+        await tripPage.waitForSelector(card(scope, 2), { timeout: 5000 });
+        const backCard = card(scope, 2);
+        await setField(backCard, 'start_date', '2099-03-18');
+        await setField(backCard, 'start_time', '09:00');
+        await setField(backCard, 'start_tz', 'America/New_York');
+        await setField(backCard, 'end_date', '2099-03-18');
+        await setField(backCard, 'end_time', '21:00');
+        await setField(backCard, 'end_tz', 'Europe/London');
+        await setField(backCard, 'detail_flight_number', 'E2E118');
+        await setField(backCard, 'detail_departure_airport', 'JFK');
+        await setField(backCard, 'detail_arrival_airport', 'LHR');
       });
       await addBooking(async (scope) => {
         await setField(scope, 'type', 'stay');
         await setField(scope, 'title', STAY);
-        await setField(scope, 'start_local', '2099-03-13T15:00');
-        await setField(scope, 'start_tz', 'Europe/London');
-        await setField(scope, 'end_local', '2099-03-14T11:00');
-        await setField(scope, 'end_tz', 'Europe/London');
-        await findPlace(scope, 'start', 'E2E Hotel, London');
+        const stayCard = card(scope, 1);
+        await setField(stayCard, 'start_date', '2099-03-13');
+        await setField(stayCard, 'start_time', '15:00');
+        await setField(stayCard, 'start_tz', 'Europe/London');
+        await setField(stayCard, 'end_date', '2099-03-14');
+        await setField(stayCard, 'end_time', '11:00');
+        await setField(stayCard, 'end_tz', 'Europe/London');
+        await findPlace(stayCard, 'start', 'E2E Hotel, London');
       });
+      const [out, back] = flight.segments || [];
       interact('Trips I20 (b) — place search went through Nominatim search (answered here)',
         placeQueries.length === 3 && placeQueries.includes('JFK Airport, New York'), JSON.stringify(placeQueries));
-      interact('Trips I20 (b) — the airport codes are saved upper-case in details, with no lookup of their own',
-        flight.details?.departure_airport === 'LHR' && flight.details?.arrival_airport === 'JFK' && placeQueries.length === 3,
-        JSON.stringify({ details: flight.details, placeQueries }));
+      interact('Trips I20 (b) — the airport codes are saved upper-case in each segment\'s details, with no lookup of their own',
+        out?.details?.departure_airport === 'LHR' && out?.details?.arrival_airport === 'JFK'
+          && back?.details?.departure_airport === 'JFK' && back?.details?.arrival_airport === 'LHR' && placeQueries.length === 3,
+        JSON.stringify({ out: out?.details, back: back?.details, placeQueries }));
       interact('Trips I20 (b) — the flight\'s Fare box saves details.fare (PR #764)',
-        flight.details?.fare === 'Economy Smart', JSON.stringify({ fare: flight.details?.fare ?? '(missing)' }));
-      interact('Trips I20 (b) — the flight was saved in two zones, with both map points',
-        flight.start_tz === 'Europe/London' && flight.end_tz === 'America/New_York' && flight.end_local === '2099-03-15T01:10'
-          && Number(flight.start_lat) === 51.47 && Number(flight.end_lng) === -73.7781 && flight.status === 'confirmed',
-        JSON.stringify({ start_tz: flight.start_tz, end_tz: flight.end_tz, end_local: flight.end_local, start_lat: flight.start_lat, end_lng: flight.end_lng, status: flight.status }));
+        out?.details?.fare === 'Economy Smart', JSON.stringify({ fare: out?.details?.fare ?? '(missing)' }));
+      interact('Trips I20 (b) — the flight was saved with two segments in order, the first in two zones with both map points',
+        flight.status === 'confirmed' && flight.segments?.length === 2 && out.position === 0 && back.position === 1
+          && out.start_date === '2099-03-14' && out.start_time === '22:00' && out.start_tz === 'Europe/London'
+          && out.end_date === '2099-03-15' && out.end_time === '01:10' && out.end_tz === 'America/New_York'
+          && Number(out.start_lat) === 51.47 && Number(out.end_lng) === -73.7781
+          && back.start_date === '2099-03-18' && back.start_time === '09:00' && back.end_tz === 'Europe/London' && back.details?.flight_number === 'E2E118',
+        JSON.stringify({ status: flight.status, segments: flight.segments?.map(s => ({ position: s.position, start: [s.start_date, s.start_time, s.start_tz], end: [s.end_date, s.end_time, s.end_tz], start_lat: s.start_lat, end_lng: s.end_lng })) }));
 
-      // (c) The timeline: the stay first, then the flight under its own day heading,
-      // 22:00 and arrival 01:10 with the arrival's zone named
-      const days = await tripPage.$$eval('#trip-timeline .trip-day-heading', hs => hs.map(h => {
-        const list = h.nextElementSibling;
-        const pick = sel => [...list.querySelectorAll(sel)].map(el => el.textContent);
-        return { heading: h.textContent, titles: pick('.trip-booking-title'), starts: pick('.trip-start-time'),
-          ends: pick('.trip-end-time'), endZones: pick('.trip-booking-when .trip-zone') };
-      }));
-      const [first, second] = days;
-      interact('Trips I20 (c) — the stay is first, the flight under its own day heading',
-        days.length === 2 && first.heading === 'Fri 13 Mar 2099' && first.titles.join() === STAY
-          && second.heading === 'Sat 14 Mar 2099' && second.titles.join() === FLIGHT, JSON.stringify(days));
-      interact('Trips I20 (c) — the flight shows 22:00 and arrives 01:10 with a zone label',
-        second?.starts[0] === '22:00' && second?.ends[0] === '01:10' && /New York/.test(second?.endZones[0] || ''),
-        JSON.stringify(second));
+      // (c) The timeline: the stay first, then each flight segment under its own
+      // day heading; the first leg 22:00, arriving 01:10 the next day (shown) with the arrival's zone named
+      const days = await readDays();
+      const byDay = Object.fromEntries(days.map(d => [d.heading, d]));
+      const outDay = byDay['Sat 14 Mar 2099'];
+      interact('Trips I20 (c) — the stay is first, each flight segment under its own day heading',
+        days.map(d => d.heading).join('|') === 'Fri 13 Mar 2099|Sat 14 Mar 2099|Wed 18 Mar 2099'
+          && byDay['Fri 13 Mar 2099'].titles.length > 0 && byDay['Fri 13 Mar 2099'].titles.every(t => t === STAY)
+          && outDay?.titles.join('|') === OUT && byDay['Wed 18 Mar 2099']?.titles.join('|') === BACK, JSON.stringify(days));
+      interact('Trips I20 (c) — the first leg shows 22:00 and arrives 01:10 on the next day, shown, with a zone label',
+        outDay?.starts[0] === '22:00' && outDay?.ends[0] === '01:10' && outDay?.endDays[0] === 'Sun 15 Mar 2099'
+          && /New York/.test(outDay?.endZones[0] || ''), JSON.stringify(outDay));
       const links = await tripPage.$$eval('#trip-timeline .trip-place-links a', as => as.map(a => a.getAttribute('href')));
       interact('Trips I20 (c) — each placed address has geo: and OpenStreetMap directions, never Google',
         links.includes('geo:51.47,-0.4543?q=51.47,-0.4543')
           && links.includes('https://www.openstreetmap.org/directions?route=%3B40.6413%2C-73.7781')
           && !links.some(h => /google/i.test(h)), JSON.stringify(links));
 
-      // (d) Editing the flight's seat sends only what changed
-      await tripPage.click(`#trip-timeline button[aria-label="Edit ${FLIGHT}"]`);
-      await tripPage.waitForSelector('#trip-timeline .trip-editor [name="detail_seat"]', { timeout: 5000 });
-      await setField('#trip-timeline .trip-editor', 'detail_seat', '14C');
+      // (d) Editing the flight's segments. Edit on the first leg's row opens the form at that segment.
+      await clickCentred(tripPage, `#trip-timeline button[aria-label="Edit ${OUT}"]`);
+      await tripPage.waitForSelector(`${ED} .trip-segment`, { timeout: 5000 });
+      const outSel = `${ED} .trip-segment[data-segment-id="${out.id}"]`;
+      const backSel = `${ED} .trip-segment[data-segment-id="${back.id}"]`;
+      const newSel = `${ED} .trip-segment:not([data-segment-id])`;
+      const order = () => tripPage.$$eval(`${ED} .trip-segment`, cards => cards.map(c => c.dataset.segmentId ?? 'new'));
+      const openedAt = await tripPage.evaluate(() => document.activeElement?.closest('.trip-segment')?.dataset.segmentId ?? null);
+      interact('Trips I20 (d) — Edit on a segment\'s row opens the form with both segments, at that segment',
+        JSON.stringify(await order()) === JSON.stringify([out.id, back.id]) && openedAt === out.id, JSON.stringify({ openedAt }));
+      // A zone only the server refuses (the page checks only that one is typed): its 400 names
+      // segments.1, and the form shows it on segment 2's card with that box focused
+      await setField(backSel, 'start_tz', 'Mars/Olympus');
+      const refused = tripPage.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes(`/api/trips/bookings/${flight.id}`), { timeout: 10000 });
+      await clickCentred(tripPage, `${ED} form > .task-actions button[type=submit]`);
+      const refusedRes = await refused;
+      saw400 = refusedRes.status() === 400;
+      await tripPage.waitForFunction((sel) => document.querySelector(`${sel} .trip-segment-error`)?.textContent, { timeout: 5000 }, backSel);
+      const onCard = await tripPage.evaluate((sel, ed) => ({
+        card: document.querySelector(`${sel} .trip-segment-error`).textContent,
+        form: document.querySelector(`${ed} form > .form-error`)?.textContent ?? '',
+        focused: document.activeElement?.name === 'start_tz' && document.activeElement.closest('.trip-segment') === document.querySelector(sel),
+        cardsWithError: [...document.querySelectorAll(`${ed} .trip-segment-error`)].filter(p => p.textContent).length,
+      }), backSel, ED);
+      interact('Trips I20 (d) — a 400 about segment 2 shows on its card ("Segment 2: …") with its zone box focused',
+        refusedRes.status() === 400 && /^Segment 2: .*time zone/.test(onCard.card) && onCard.form.startsWith(onCard.card)
+          && onCard.focused && onCard.cardsWithError === 1, JSON.stringify({ status: refusedRes.status(), ...onCard }));
+      // Then: the zone put right and the seat edited; a third segment (a train, date only,
+      // no time) added and moved up one; the flight back deleted
+      await setField(backSel, 'start_tz', 'America/New_York');
+      await setField(outSel, 'detail_seat', '14C');
+      await clickCentred(tripPage, `${ED} .trip-segment-add`);
+      await tripPage.waitForSelector(newSel, { timeout: 5000 });
+      await setField(newSel, 'kind', 'transport');
+      await setField(newSel, 'start_date', '2099-03-16');
+      await setField(newSel, 'start_time', '');
+      await setField(newSel, 'start_tz', 'America/New_York');
+      await setField(newSel, 'start_place_name', 'E2E Station');
+      const added = await order();
+      await clickCentred(tripPage, `${newSel} .trip-segment-up`);
+      const moved = await order();
+      await clickCentred(tripPage, `${backSel} .trip-segment-remove`);
+      const left = await order();
+      interact('Trips I20 (d) — Add segment puts a card last, Move up moves it before the flight back, Delete segment takes the flight back away',
+        JSON.stringify(added) === JSON.stringify([out.id, back.id, 'new']) && JSON.stringify(moved) === JSON.stringify([out.id, 'new', back.id])
+          && JSON.stringify(left) === JSON.stringify([out.id, 'new']), JSON.stringify({ added, moved, left }));
       const patched = tripPage.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes(`/api/trips/bookings/${flight.id}`), { timeout: 10000 });
-      await tripPage.click('#trip-timeline .trip-editor button[type=submit]');
+      await clickCentred(tripPage, `${ED} form > .task-actions button[type=submit]`);
       const patchRes = await patched;
-      const saved = await patchRes.json();
-      await tripPage.waitForFunction(() => !document.querySelector('#trip-timeline .trip-editor')
-        && [...document.querySelectorAll('#trip-timeline .trip-booking-meta')].some(m => m.textContent.includes('Seat 14C')), { timeout: 10000 });
-      interact('Trips I20 (d) — the seat is edited, and only details are sent',
-        patchRes.ok() && saved.details?.seat === '14C' && saved.details?.flight_number === 'E2E117'
-          && JSON.stringify(Object.keys(JSON.parse(bookingPatches.at(-1) || '{}'))) === '["details"]',
-        JSON.stringify({ status: patchRes.status(), details: saved.details, sent: bookingPatches.at(-1) }));
+      await tripPage.waitForFunction((sel) => !document.querySelector(sel), { timeout: 10000 }, ED);
+      await timelineHas(FLIGHT);
+      const sent = JSON.parse(bookingPatches.at(-1) || '{}');
+      interact('Trips I20 (d) — only the segment list is sent: the first leg by its id, the new one without',
+        patchRes.status() === 200 && JSON.stringify(Object.keys(sent)) === '["segments"]' && sent.segments?.length === 2
+          && sent.segments[0].id === out.id && sent.segments[1].id === undefined,
+        JSON.stringify({ status: patchRes.status(), sent }));
+      const edited = await readBooking(flight.id);
+      const [e1, e2] = edited?.segments || [];
+      interact('Trips I20 (d) — read back: the first leg with seat 14C, then the date-only train; the flight back gone',
+        edited?.segments?.length === 2 && e1.id === out.id && e1.position === 0 && e1.details?.seat === '14C' && e1.details?.flight_number === 'E2E117'
+          && e2.kind === 'transport' && e2.position === 1 && e2.start_date === '2099-03-16' && e2.start_time === null
+          && e2.start_tz === 'America/New_York' && e2.start_place_name === 'E2E Station' && !edited.segments.some(s => s.id === back.id),
+        JSON.stringify(edited?.segments?.map(s => ({ id: s.id, position: s.position, kind: s.kind, start: [s.start_date, s.start_time, s.start_tz], place: s.start_place_name, details: s.details }))));
+      // A date-only segment is "All day" under its date: no time, no zone label
+      const afterEdit = await readDays();
+      const allDay = afterEdit.find(d => d.heading === 'Mon 16 Mar 2099')?.rows.find(r => r.title === STATION);
+      interact('Trips I20 (d) — the date-only segment shows "All day" with no time or zone label; the flight back is off the timeline',
+        allDay?.time === 'All day' && allDay?.zones === 0 && !afterEdit.some(d => d.titles.includes(BACK)),
+        JSON.stringify({ allDay, headings: afterEdit.map(d => d.heading) }));
+
+      // (m) Shift dates by +2 (#768): a preview of the new first and last days, then every
+      // segment moves on the server, times and zones kept; the form opens again on the result
+      await clickCentred(tripPage, `#trip-timeline button[aria-label="Edit ${OUT}"]`);
+      await tripPage.waitForSelector(`${ED} .trip-shift-open`, { timeout: 5000 });
+      await clickCentred(tripPage, `${ED} .trip-shift-open`);
+      await setField(ED, 'shift_days', '2');
+      const preview = await tripPage.$eval(`${ED} .trip-shift-preview`, p => p.textContent);
+      const shiftCall = tripPage.waitForResponse((r) => r.request().method() === 'POST'
+        && new URL(r.url()).pathname === `/api/trips/bookings/${flight.id}/shift`, { timeout: 10000 });
+      await clickCentred(tripPage, `${ED} .trip-shift-go`);
+      const shiftRes = await shiftCall;
+      const shiftSent = shiftRes.request().postData();
+      await tripPage.waitForFunction((t, sel) => document.getElementById('trip-status').textContent === t && document.querySelector(sel),
+        { timeout: 10000 }, `Moved "${FLIGHT}" 2 days later.`, `${outSel} [name="start_date"]`);
+      const reopened = await tripPage.$eval(`${outSel} [name="start_date"]`, i => i.value);
+      const shifted = await readBooking(flight.id);
+      const [s1, s2] = shifted?.segments || [];
+      interact('Trips I20 (m) — Shift dates previews the new days and sends { days: 2 }',
+        preview === 'New dates: 16–18 Mar 2099 (now 14–16 Mar 2099)' && shiftRes.status() === 200 && shiftSent === JSON.stringify({ days: 2 }),
+        JSON.stringify({ preview, status: shiftRes.status(), sent: shiftSent }));
+      interact('Trips I20 (m) — both segments moved 2 days, times and zones kept',
+        s1?.start_date === '2099-03-16' && s1?.start_time === '22:00' && s1?.start_tz === 'Europe/London'
+          && s1?.end_date === '2099-03-17' && s1?.end_time === '01:10' && s1?.end_tz === 'America/New_York'
+          && s2?.start_date === '2099-03-18' && s2?.start_time === null,
+        JSON.stringify(shifted?.segments?.map(s => [s.start_date, s.start_time, s.start_tz, s.end_date, s.end_time, s.end_tz])));
+      interact('Trips I20 (m) — the form opens again on the shifted booking, with the status line',
+        reopened === '2099-03-16', JSON.stringify({ reopened }));
+      await cancelEditor();
+
+      // (n) A tour (#768) of two date-only stays, 13–15 and 15–17 Mar, with day lines on
+      // days 1, 3 and 5: each day's lines show under that date, day 5 (no stay night) on its own
+      const tour = await addBooking(async (scope) => {
+        await setField(scope, 'type', 'tour');
+        await setField(scope, 'title', TOUR);
+        const firstStop = card(scope, 1);
+        await setField(firstStop, 'start_date', '2099-03-13');
+        await setField(firstStop, 'start_tz', 'Europe/London');
+        await setField(firstStop, 'end_date', '2099-03-15');
+        await setField(firstStop, 'end_tz', 'Europe/London');
+        await setField(firstStop, 'start_city', 'E2E Town');
+        await clickCentred(tripPage, `${scope} .trip-segment-add`);
+        await tripPage.waitForSelector(card(scope, 2), { timeout: 5000 });
+        const secondStop = card(scope, 2);
+        await setField(secondStop, 'start_date', '2099-03-15');
+        await setField(secondStop, 'start_tz', 'Europe/London');
+        await setField(secondStop, 'end_date', '2099-03-17');
+        await setField(secondStop, 'end_tz', 'Europe/London');
+        await setField(secondStop, 'start_city', 'E2E Village');
+        await tripPage.waitForSelector(`${scope} [name="day_4"]`, { timeout: 5000 });
+        await setField(scope, 'day_0', 'Arrive and settle in');
+        await setField(scope, 'day_2', 'Walk to the E2E falls\nDinner');
+        await setField(scope, 'day_4', 'Head home');
+      });
+      interact('Trips I20 (n) — the tour is saved with two stay segments and its day lines by offset',
+        tour.type === 'tour' && tour.segments?.map(s => s.kind).join() === 'stay,stay'
+          && JSON.stringify((tour.days || []).map(d => [d.offset, d.lines])) === JSON.stringify([[0, ['Arrive and settle in']],
+            [2, ['Walk to the E2E falls', 'Dinner']], [4, ['Head home']]]),
+        JSON.stringify({ type: tour.type, kinds: tour.segments?.map(s => s.kind), days: tour.days }));
+      const tourDays = (await readDays()).flatMap(d => d.tour.filter(t => t.day.startsWith(`Tour · ${TOUR},`)).map(t => ({ heading: d.heading, ...t })));
+      const tourWant = [
+        { heading: 'Fri 13 Mar 2099', day: `Tour · ${TOUR}, day 1 of 5`, lines: ['Arrive and settle in'] },
+        { heading: 'Sat 14 Mar 2099', day: `Tour · ${TOUR}, day 2 of 5`, lines: [] },
+        { heading: 'Sun 15 Mar 2099', day: `Tour · ${TOUR}, day 3 of 5`, lines: ['Walk to the E2E falls', 'Dinner'] },
+        { heading: 'Mon 16 Mar 2099', day: `Tour · ${TOUR}, day 4 of 5`, lines: [] },
+        { heading: 'Tue 17 Mar 2099', day: `Tour · ${TOUR}, day 5 of 5`, lines: ['Head home'] },
+      ];
+      interact('Trips I20 (n) — the timeline shows "Tour · …, day N of 5" each day, each day\'s lines under its own date',
+        JSON.stringify(tourDays) === JSON.stringify(tourWant), JSON.stringify(tourDays));
 
       // (e) A title that is markup shows as text and never runs
       await addBooking(async (scope) => {
         await setField(scope, 'type', 'other');
         await setField(scope, 'title', TEST_TRIP_HOSTILE);
-        await setField(scope, 'start_local', '2099-03-15T10:00');
-        await setField(scope, 'start_tz', 'America/New_York');
+        const only = card(scope, 1);
+        await setField(only, 'start_date', '2099-03-15');
+        await setField(only, 'start_time', '10:00');
+        await setField(only, 'start_tz', 'America/New_York');
       });
       await new Promise(r => setTimeout(r, 500));   // time for a broken image's onerror to fire, were it markup
       const hostile = await tripPage.evaluate((t) => ({
@@ -3314,14 +3508,19 @@ try {
       interact('Trips I20 (e) — a markup title shows as text and window.__i20 stays undefined',
         hostile.asText && !hostile.img && hostile.ran === undefined, JSON.stringify(hostile));
 
-      // (f) One marker per booking with a place: the stay and the flight, not the third booking
+      // (f) One marker per placed segment end (#768): both ends of the first leg and the
+      // stay; none for the train, the tour or the markup booking (no map points).
+      // A dashed route line only for the segment placed at both ends; segments are never joined
       const markers = await tripPage.evaluate(() => ({
         hidden: document.getElementById('trip-map').hidden,
         count: document.querySelectorAll('#trip-map .leaflet-marker-icon').length,
         titles: [...document.querySelectorAll('#trip-map .leaflet-marker-icon')].map(m => m.title).sort(),
+        routes: [...document.querySelectorAll('#trip-map .leaflet-overlay-pane path')].map(p => p.getAttribute('stroke-dasharray')),
       }));
-      interact('Trips I20 (f) — the map has one marker per placed booking',
-        !markers.hidden && markers.count === 2 && markers.titles.join('|') === [FLIGHT, STAY].sort().join('|'), JSON.stringify(markers));
+      interact('Trips I20 (f) — the map has one marker per placed segment end',
+        !markers.hidden && markers.count === 3 && markers.titles.join('|') === [OUT, OUT, STAY].sort().join('|'), JSON.stringify(markers));
+      interact('Trips I20 (f) — one dashed route line, for the one segment placed at both ends',
+        markers.routes.length === 1 && markers.routes[0] === '6 6', JSON.stringify(markers.routes));
 
       // (g) Deleting the trip asks first, naming how many bookings go with it
       await tripPage.click('#trip-edit');
@@ -3336,8 +3535,8 @@ try {
       const after = await api('GET', '/api/trips');
       const gone = { stillListed: (after.json?.trips || []).some(t => t.id === tripId), status: after.status };
       const listed = await tripPage.$$eval('#trip-list .trip-row-name', as => as.map(a => a.textContent));
-      interact('Trips I20 (g) — the delete question names the trip and its 3 bookings',
-        dialogs.length === 1 && dialogs[0].includes(`"${TEST_TRIP}"`) && dialogs[0].includes('3 bookings'), JSON.stringify(dialogs));
+      interact('Trips I20 (g) — the delete question names the trip and its 4 bookings',
+        dialogs.length === 1 && dialogs[0].includes(`"${TEST_TRIP}"`) && dialogs[0].includes('4 bookings'), JSON.stringify(dialogs));
       interact('Trips I20 (g) — the trip is deleted and gone from the Trips page',
         new URL(tripPage.url()).pathname === '/admin/trips.html' && gone.status === 200 && !gone.stillListed && !listed.includes(TEST_TRIP),
         JSON.stringify({ url: tripPage.url(), status: gone.status, stillListed: gone.stillListed, listed }));
@@ -3394,8 +3593,10 @@ try {
           && (siteEnv === 'prod' || stored === minutes),
         JSON.stringify({ sent: settingsPuts.slice(putsBefore), status: leadRes.status(), answer: leadBody?.tripFlightLeadMin, leadShown, stored, siteEnv }));
 
-      // (i) No console errors on these pages
+      // (i) No console errors on these pages, but for the one refused request (d) made on purpose
       const realTripErrors = tripErrors.filter((e) => !e.includes('zlib'));
+      const expected400 = realTripErrors.findIndex((e) => /status of 400/.test(e));
+      if (saw400 && expected400 >= 0) realTripErrors.splice(expected400, 1);
       interact('Trips I20 (i) — no console errors on these pages', realTripErrors.length === 0, realTripErrors.join('; '));
     } catch (e) {
       interact('Trips (I20)', false, e.message);
@@ -3422,17 +3623,25 @@ try {
   // pushed: `send` is a no-op, and a test-source run records no last run, so
   // dev's Stats "Trips mail" row stays the real check's. Its trip "E2E trip I20 mail" is in 2099, so no
   // other trip matches; `finally` deletes the trip (and the draft with it) and
-  // this run's trip_mail_log row by id.
+  // this run's trip_mail_log row by id. Since #768 the email holds two events
+  // under one reservation number, so the draft is one booking with two
+  // segments (14 and 15 Apr); Check and accept opens it, Shift dates by −1
+  // opens it again still in accept mode, and Save and accept confirms both.
   // (k) The same check files a second booking, dated 2097 where no trip is, as
   // an unfiled draft. It has no markup, so it is read by the model path; the
   // model's reply is fixed here (a real local model is slow and its words
   // vary), and gives no city or zone, so the draft's start zone is the
-  // fallback and carries a review flag (migration 014). The Trips page shows
+  // fallback and carries a review flag on its segment (migration 014, #768). The Trips page shows
   // "⚠ 1 to check" on it; Check opens it in the booking form with the summary
   // and the zone outlined; Looks right clears the flag (clear_flags); a title
   // fix is saved, and it stays an unfiled draft. Nothing may go to Nominatim
   // while it is open (#731 privacy rule). `finally` deletes it and its
   // trip_mail_log row by id.
+  // (k2) A second check with a partly read email (#768): the fixed model reply
+  // has an unknown booking type and a bare start time, and the dates question
+  // gets '{}'. It is still one unfiled draft (received in 2097): type activity
+  // (its segment's kind, flagged type-guessed), start 2097-08-01 with no time
+  // (flagged date-missing), each label shown under its field in the form.
   // (l) Forwarded emails on the Trips page: the log lists (j)'s email, Read
   // again on it shows Queued, and Check now answers with a result line. (j)'s
   // fake message carries an Outlook link, so its row has "Open email ↗" (new
@@ -3449,12 +3658,20 @@ try {
     // The events' own names; the drafts' titles are built from the fields: "Activity · <name>" (round 3)
     const MAIL_NAME = `E2E mail event ${runId}`;
     const MAIL_EVENT = `Activity · ${MAIL_NAME}`;
+    // Its two segments' rows on the timeline: "<title> · <place name>" (#768)
+    const MAIL_ROWS = [`${MAIL_EVENT} · E2E Hall`, `${MAIL_EVENT} · E2E Annex`];
     const MAIL_SENDER = 'e2e-sender@example.com';
     const messageId = `<e2e-${runId}@e2e.invalid>`;
     const UNFILED_NAME = `E2E unfiled event ${runId}`;
     const UNFILED_EVENT = `Activity · ${UNFILED_NAME}`;
     const UNFILED_FIXED = `E2E unfiled fixed ${runId}`;
     const unfiledMessageId = `<e2e-unfiled-${runId}@e2e.invalid>`;
+    // (k2): a partly read email; "E2E unfiled …" so the sweep below finds it too
+    const PARTLY_NAME = `E2E unfiled partly ${runId}`;
+    const PARTLY_EVENT = `Activity · ${PARTLY_NAME}`;
+    const partlyMessageId = `<e2e-partly-${runId}@e2e.invalid>`;
+    let partlyId = null;
+    let partlyLogId = null;
     const MAIL_LINK = `https://outlook.live.com/owa/?ItemID=E2E-${runId}&exvsurl=1&viewmodel=ReadMessageItem`;
     const BAD_LINK = `https://e2e.invalid/owa/?ItemID=E2E-${runId}`;
     let unfiledId = null;
@@ -3496,14 +3713,18 @@ try {
       if (created.status !== 201) throw new Error(`create trip failed: HTTP ${created.status}`);
       mailTripId = created.json.id;
 
-      // One mail check with a schema.org booking that passes the sender check
+      // One mail check with a schema.org booking that passes the sender check:
+      // two events under one reservation number, so one booking with two segments
       const { runTripMailCheck, fakeMailSource } = await import('../../utils/tripMailJob.js');
       ({ pool: db } = await import('../../db/pool.js'));
-      const html = `<html><head><script type="application/ld+json">${JSON.stringify({
+      const event = (startDate, place) => ({
         '@context': 'http://schema.org', '@type': 'EventReservation', reservationNumber: `E2E-${runId}`,
-        reservationFor: { '@type': 'Event', name: MAIL_NAME, startDate: '2099-04-14T10:00:00+01:00',
-          location: { '@type': 'Place', name: 'E2E Hall', timeZone: 'Europe/London' } },
-      })}</script></head><body><p>Booked.</p></body></html>`;
+        reservationFor: { '@type': 'Event', name: MAIL_NAME, startDate,
+          location: { '@type': 'Place', name: place, timeZone: 'Europe/London' } },
+      });
+      const html = `<html><head><script type="application/ld+json">${JSON.stringify([
+        event('2099-04-14T10:00:00+01:00', 'E2E Hall'), event('2099-04-15T11:30:00+01:00', 'E2E Annex'),
+      ])}</script></head><body><p>Booked.</p></body></html>`;
       const authHeaders = [{ name: 'Authentication-Results',
         value: 'mx.microsoft.com 1; spf=fail smtp.mailfrom=forwarder.example; dkim=pass (signature was verified) header.d=example.com;dmarc=pass action=none header.from=example.com' }];
       const message = {
@@ -3513,42 +3734,71 @@ try {
       // (k) No markup, so the model path reads it; dated in 2097, where no trip is, so it stays unfiled
       const unfiledHtml = '<html><body><p>Your E2E event on 14 July 2097 at 10:00, E2E Unfiled Hall.</p></body></html>';
       const unfiledMessage = { ...message, internetMessageId: unfiledMessageId, subject: 'E2E unfiled booking', html: unfiledHtml, webLink: BAD_LINK };
-      const modelReply = JSON.stringify({ type: 'activity', title: UNFILED_NAME, reference: `E2E-U-${runId}`, start_local: '2097-07-14T10:00',
-        start_place: { name: 'E2E Unfiled Hall', address: 'E2E Unfiled Street, London' } });
+      const modelReply = JSON.stringify({ bookings: [{ type: 'activity', title: UNFILED_NAME, reference: `E2E-U-${runId}`, start_local: '2097-07-14T10:00',
+        start_place: { name: 'E2E Unfiled Hall', address: 'E2E Unfiled Street, London' } }] });
       const result = await runTripMailCheck({
         source: fakeMailSource([message, unfiledMessage]),
         env: { DEPLOY_ENV: process.env.DEPLOY_ENV, TRIPS_ALLOWED_SENDERS: MAIL_SENDER },
         send: async () => ({ status: 'skipped' }),
         ollama: async () => modelReply,
       });
-      const logRow = (await db.query('SELECT id, outcome, booking_id FROM trip_mail_log WHERE message_id = $1', [messageId])).rows[0];
+      const logRow = (await db.query('SELECT id, outcome, booking_id, booking_count FROM trip_mail_log WHERE message_id = $1', [messageId])).rows[0];
       mailLogId = logRow?.id ?? null;
       const unfiledLog = (await db.query('SELECT id, outcome, booking_id FROM trip_mail_log WHERE message_id = $1', [unfiledMessageId])).rows[0];
       unfiledLogId = unfiledLog?.id ?? null;
       unfiledId = unfiledLog?.booking_id ?? null;
       const filed = (await api('GET', `/api/trips/${mailTripId}`)).json?.bookings?.find((b) => b.title === MAIL_EVENT);
-      interact('Trips mail I20 (j) — one check files the emailed booking as a draft on its trip',
-        result.result === 'ok' && result.imported === 2 && logRow?.outcome === 'imported'
-          && filed?.status === 'draft' && filed?.source === 'email' && filed?.id === logRow?.booking_id,
-        JSON.stringify({ result, outcome: logRow?.outcome, status: filed?.status, source: filed?.source }));
+      interact('Trips mail I20 (j) — one check files the emailed booking as one draft with two segments on its trip',
+        result.result === 'ok' && result.imported === 2 && logRow?.outcome === 'imported' && logRow?.booking_count === 1
+          && filed?.status === 'draft' && filed?.source === 'email' && filed?.id === logRow?.booking_id
+          && filed?.segments?.map(s => `${s.start_date} ${s.start_time}`).join() === '2099-04-14 10:00,2099-04-15 11:30',
+        JSON.stringify({ result, outcome: logRow?.outcome, count: logRow?.booking_count, status: filed?.status, source: filed?.source,
+          segments: filed?.segments?.map(s => [s.start_date, s.start_time]) }));
 
       // The trip page lists it under To check; Check and accept, then Save and accept
       await mailPage.goto(`${baseUrl}/admin/trip.html?id=${mailTripId}`, { waitUntil: 'networkidle0', timeout: 20000 });
       await mailPage.waitForFunction((t) => [...document.querySelectorAll('#trip-draft-list .trip-booking-title')].some((el) => el.textContent === t),
         { timeout: 10000 }, MAIL_EVENT);
       interact('Trips mail I20 (j) — the draft shows under To check', true);
-      await mailPage.click('#trip-draft-list .trip-draft .trip-draft-actions .btn-primary');
-      await mailPage.waitForSelector('#trip-draft-list .trip-editor form button[type=submit]', { timeout: 5000 });
-      await mailPage.waitForFunction(() => !document.querySelector('#trip-draft-list .trip-editor form button[type=submit]').disabled, { timeout: 8000 });
+      await clickCentred(mailPage, '#trip-draft-list .trip-draft .trip-draft-actions .btn-primary');
+      const draftForm = '#trip-draft-list .trip-editor form';
+      const submitReady = () => mailPage.waitForFunction((sel) => {
+        const button = document.querySelector(`${sel} > .task-actions button[type=submit]`);
+        return button && !button.disabled;
+      }, { timeout: 8000 }, draftForm);
+      await submitReady();
+      // Shift dates −1 in accept mode (#768): the form opens again on the moved draft, still to accept
+      await clickCentred(mailPage, `${draftForm} .trip-shift-open`);
+      await mailPage.$eval(`${draftForm} [name="shift_days"]`, (input) => {
+        input.value = '-1';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const draftPreview = await mailPage.$eval(`${draftForm} .trip-shift-preview`, (p) => p.textContent);
+      const shiftCall = mailPage.waitForResponse((r) => r.request().method() === 'POST'
+        && new URL(r.url()).pathname === `/api/trips/bookings/${filed?.id}/shift`, { timeout: 10000 });
+      await clickCentred(mailPage, `${draftForm} .trip-shift-go`);
+      const shiftRes = await shiftCall;
+      await mailPage.waitForFunction((t) => document.getElementById('trip-status').textContent === t,
+        { timeout: 10000 }, `Moved "${MAIL_EVENT}" 1 day earlier.`);
+      await submitReady();
+      const reopened = await mailPage.$eval(draftForm, (form) => ({
+        save: form.querySelector(':scope > .task-actions button[type=submit]').textContent,
+        starts: [...form.querySelectorAll('.trip-segment [name="start_date"]')].map((i) => i.value),
+      }));
+      interact('Trips mail I20 (j) — Shift dates −1 on the draft moves both segments and reopens it to accept',
+        draftPreview === 'New dates: 13–14 Apr 2099 (now 14–15 Apr 2099)' && shiftRes.status() === 200
+          && reopened.save === 'Save and accept' && reopened.starts.join() === '2099-04-13,2099-04-14',
+        JSON.stringify({ preview: draftPreview, status: shiftRes.status(), ...reopened }));
       const accepted = mailPage.waitForResponse((r) => r.request().method() === 'POST' && /\/api\/trips\/bookings\/[^/]+\/accept$/.test(new URL(r.url()).pathname), { timeout: 10000 });
-      await mailPage.click('#trip-draft-list .trip-editor form button[type=submit]');
+      await clickCentred(mailPage, `${draftForm} > .task-actions button[type=submit]`);
       const acceptRes = await accepted;
-      await mailPage.waitForFunction((t) => [...document.querySelectorAll('#trip-timeline .trip-booking-title')].some((el) => el.textContent === t)
-        && document.getElementById('trip-draft-section').hidden, { timeout: 10000 }, MAIL_EVENT);
+      await mailPage.waitForFunction((rows) => rows.every((t) => [...document.querySelectorAll('#trip-timeline .trip-booking-title')].some((el) => el.textContent === t))
+        && document.getElementById('trip-draft-section').hidden, { timeout: 10000 }, MAIL_ROWS);
       const after = (await api('GET', `/api/trips/${mailTripId}`)).json?.bookings?.find((b) => b.title === MAIL_EVENT);
-      interact('Trips mail I20 (j) — accepted: confirmed on the timeline and gone from To check',
-        acceptRes.status() === 200 && after?.status === 'confirmed' && after?.source === 'email',
-        JSON.stringify({ status: acceptRes.status(), booking: after?.status }));
+      interact('Trips mail I20 (j) — accepted: both segments confirmed on the timeline (on their shifted dates) and gone from To check',
+        acceptRes.status() === 200 && after?.status === 'confirmed' && after?.source === 'email'
+          && after?.segments?.map(s => s.start_date).join() === '2099-04-13,2099-04-14',
+        JSON.stringify({ status: acceptRes.status(), booking: after?.status, starts: after?.segments?.map(s => s.start_date) }));
 
       // (k) The unfiled draft: Check opens it in the booking form, a fix is saved, it stays an unfiled draft
       const unfiledBefore = (await api('GET', '/api/trips')).json?.drafts?.find((d) => d.id === unfiledId);
@@ -3556,10 +3806,14 @@ try {
         unfiledLog?.outcome === 'imported' && unfiledBefore?.status === 'draft' && unfiledBefore?.trip_id === null
           && unfiledBefore?.title === UNFILED_EVENT,
         JSON.stringify({ outcome: unfiledLog?.outcome, status: unfiledBefore?.status, trip: unfiledBefore?.trip_id }));
-      interact('Trips mail I20 (k) — the model-read draft has a review flag on its fallback zone; the markup draft has none',
-        JSON.stringify(unfiledBefore?.review_flags) === JSON.stringify([{ field: 'start_tz', reason: 'zone-fallback' }])
-          && Array.isArray(filed?.review_flags) && filed.review_flags.length === 0,
-        JSON.stringify({ unfiled: unfiledBefore?.review_flags, filed: filed?.review_flags }));
+      // Since #768 a time or zone flag is on the segment; the booking's own flags are its title, notes and so on
+      const unfiledSegment = unfiledBefore?.segments?.[0];
+      const noFlags = (flags) => Array.isArray(flags) && flags.length === 0;
+      interact('Trips mail I20 (k) — the model-read draft has a review flag on its segment\'s fallback zone; the markup draft has none',
+        JSON.stringify(unfiledSegment?.review_flags) === JSON.stringify([{ field: 'start_tz', reason: 'zone-fallback' }])
+          && noFlags(unfiledBefore?.review_flags) && noFlags(filed?.review_flags) && (filed?.segments || []).every((s) => noFlags(s.review_flags)),
+        JSON.stringify({ unfiled: unfiledBefore?.review_flags, unfiledSegment: unfiledSegment?.review_flags,
+          filed: filed?.review_flags, filedSegments: filed?.segments?.map((s) => s.review_flags) }));
       await mailPage.goto(`${baseUrl}/admin/trips.html`, { waitUntil: 'networkidle0', timeout: 20000 });
       await mailPage.waitForFunction((t) => [...document.querySelectorAll('#draft-list .trip-booking-title')].some((el) => el.textContent === t),
         { timeout: 10000 }, UNFILED_EVENT);
@@ -3572,20 +3826,21 @@ try {
       await mailPage.waitForSelector(`${formSel} button[type=submit]`, { timeout: 5000 });
       const shown = await mailPage.$eval(formSel, (form) => ({
         title: form.querySelector('[name="title"]').value,
-        start: form.querySelector('[name="start_local"]').value.slice(0, 16),
-        zone: form.querySelector('[name="start_tz"]').value,
-        address: form.querySelector('[name="start_address"]').value,
-        point: form.querySelector('[data-place="start"] .trip-point').textContent,
-        save: form.querySelector('button[type=submit]').textContent,
+        cards: form.querySelectorAll('.trip-segment').length,
+        start: `${form.querySelector('.trip-segment [name="start_date"]').value}T${form.querySelector('.trip-segment [name="start_time"]').value.slice(0, 5)}`,
+        zone: form.querySelector('.trip-segment [name="start_tz"]').value,
+        address: form.querySelector('.trip-segment [name="start_address"]').value,
+        point: form.querySelector('.trip-segment [data-place="start"] .trip-point').textContent,
+        save: form.querySelector(':scope > .task-actions button[type=submit]').textContent,
         hint: form.querySelector('.trip-editor-hint')?.textContent || '',
       }));
       interact('Trips mail I20 (k) — Check shows the draft in the booking form, with no accept',
-        shown.title === UNFILED_EVENT && shown.start === '2097-07-14T10:00' && shown.zone === 'Europe/London'
+        shown.title === UNFILED_EVENT && shown.cards === 1 && shown.start === '2097-07-14T10:00' && shown.zone === 'Europe/London'
           && shown.address === 'E2E Unfiled Street, London' && shown.point === 'Not on the map' && shown.save === 'Save changes' && shown.hint === 'Add it to a trip to accept it.',
         JSON.stringify(shown));
       // The flag: the summary, the zone's outline and reason (linked by aria-describedby); Looks right clears it
       const flagShown = await mailPage.$eval(formSel, (form) => {
-        const zone = form.querySelector('[name="start_tz"]');
+        const zone = form.querySelector('.trip-segment [name="start_tz"]');
         const box = zone.closest('.field-flag-wrap');
         const note = box?.querySelector('.field-flag');
         return {
@@ -3607,10 +3862,11 @@ try {
       const clearBody = JSON.parse(clearRes.request().postData() || '{}');
       await mailPage.waitForFunction((sel) => !document.querySelector(`${sel} .field-flagged`) && document.querySelector(`${sel} .field-flag-summary`).hidden,
         { timeout: 5000 }, formSel);
-      const flagsAfter = (await api('GET', '/api/trips')).json?.drafts?.find((d) => d.id === unfiledId)?.review_flags;
-      interact('Trips mail I20 (k) — Looks right sends only clear_flags, removes the outline and summary, and the server has no flags left',
-        clearRes.status() === 200 && JSON.stringify(clearBody) === JSON.stringify({ clear_flags: ['start_tz'] })
-          && Array.isArray(flagsAfter) && flagsAfter.length === 0,
+      const draftAfter = (await api('GET', '/api/trips')).json?.drafts?.find((d) => d.id === unfiledId);
+      const flagsAfter = [...(draftAfter?.review_flags ?? ['(no draft)']), ...(draftAfter?.segments ?? []).flatMap((s) => s.review_flags ?? [])];
+      interact('Trips mail I20 (k) — Looks right sends only clear_flags for the segment\'s zone, removes the outline and summary, and the server has no flags left',
+        clearRes.status() === 200 && JSON.stringify(clearBody) === JSON.stringify({ clear_flags: [`${unfiledSegment?.id}:start_tz`] })
+          && flagsAfter.length === 0,
         JSON.stringify({ status: clearRes.status(), body: clearBody, flags: flagsAfter }));
       // Cancel after Looks right: the drafts list redraws with no badge, then Check opens it again
       await mailPage.$$eval(`${formSel} button.btn-secondary`, (buttons) => buttons.find((b) => b.textContent === 'Cancel').click());
@@ -3641,6 +3897,48 @@ try {
         JSON.stringify({ status: patchRes.status(), title: unfiledAfter?.title, draft: unfiledAfter?.status, trip: unfiledAfter?.trip_id }));
       interact('Trips mail I20 (k) — nothing went to Nominatim while the draft was open or saved',
         nominatimRequests.length === lookupsBefore, JSON.stringify(nominatimRequests.slice(lookupsBefore)));
+
+      // (k2) A partly read email (#768): the model's booking type is unknown and its
+      // start is a bare time, and the dates question gets no answer. The draft is
+      // still saved: the type from its segment's kind (flagged), the start a
+      // stand-in date (the day the email arrived, set in 2097 so it stays
+      // unfiled), each flag shown with its plain label in the booking form.
+      const partlyRun = await runTripMailCheck({
+        source: fakeMailSource([{ ...message, internetMessageId: partlyMessageId, subject: 'E2E partly read booking',
+          receivedDateTime: '2097-08-01T09:00:00Z', html: '<html><body><p>Your E2E event at 10:00, E2E Partly Hall.</p></body></html>', webLink: BAD_LINK }]),
+        env: { DEPLOY_ENV: process.env.DEPLOY_ENV, TRIPS_ALLOWED_SENDERS: MAIL_SENDER },
+        send: async () => ({ status: 'skipped' }),
+        ollama: async (prompt) => (prompt.startsWith('You find the dates of travel legs') ? '{}'
+          : JSON.stringify({ bookings: [{ type: 'event', title: PARTLY_NAME, segments: [{ kind: 'activity', start_local: '10:00', start_place: { name: 'E2E Partly Hall' } }] }] })),
+      });
+      const partlyLog = (await db.query('SELECT id, outcome, booking_id FROM trip_mail_log WHERE message_id = $1', [partlyMessageId])).rows[0];
+      partlyLogId = partlyLog?.id ?? null;
+      partlyId = partlyLog?.booking_id ?? null;
+      const partly = (await api('GET', '/api/trips')).json?.drafts?.find((d) => d.id === partlyId);
+      const partlyFlags = { booking: partly?.review_flags, segment: partly?.segments?.[0]?.review_flags };
+      interact('Trips mail I20 (k2) — a partly read email is still a draft: type from its segment, a date-only stand-in start, both flagged',
+        partlyRun.imported === 1 && partlyLog?.outcome === 'imported' && partly?.type === 'activity' && partly?.title === PARTLY_EVENT
+          && partly?.segments?.length === 1 && partly.segments[0].start_date === '2097-08-01' && partly.segments[0].start_time === null
+          && (partlyFlags.booking ?? []).some((f) => f.field === 'type' && f.reason === 'type-guessed')
+          && (partlyFlags.segment ?? []).some((f) => f.field === 'start_date' && f.reason === 'date-missing'),
+        JSON.stringify({ imported: partlyRun.imported, outcome: partlyLog?.outcome, type: partly?.type, start: partly?.segments?.[0]?.start_date,
+          time: partly?.segments?.[0]?.start_time, flags: partlyFlags }));
+      await mailPage.goto(`${baseUrl}/admin/trips.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await mailPage.click(`#draft-list button[aria-label="Check ${PARTLY_EVENT}"]`);
+      await mailPage.waitForSelector(`${formSel} button[type=submit]`, { timeout: 5000 });
+      const partlyShown = await mailPage.$eval(formSel, (form) => {
+        const reason = (input) => input?.closest('.field-flag-wrap')?.querySelector('.field-flag-text')?.textContent || '';
+        return {
+          type: reason(form.querySelector('[name="type"]')),
+          date: reason(form.querySelector('.trip-segment [name="start_date"]')),
+          dateValue: form.querySelector('.trip-segment [name="start_date"]').value,
+        };
+      });
+      interact('Trips mail I20 (k2) — the form marks the type "Type guessed from the segments: check it" and the date "Date missing: set it"',
+        partlyShown.type === 'Type guessed from the segments: check it' && partlyShown.date === 'Date missing: set it' && partlyShown.dateValue === '2097-08-01',
+        JSON.stringify(partlyShown));
+      await mailPage.$$eval(`${formSel} button.btn-secondary`, (buttons) => buttons.find((b) => b.textContent === 'Cancel').click());
+      await mailPage.waitForFunction(() => !document.querySelector('#draft-list .trip-editor'), { timeout: 5000 });
 
       // (l) Forwarded emails: the log lists (j)'s email; Read again queues it (the
       // fake message isn't in the real mailbox, so the server's check leaves it
@@ -3717,7 +4015,10 @@ try {
         if (unfiledId) await api('DELETE', `/api/trips/bookings/${unfiledId}`);
       } catch {}
       try {
-        for (const id of [mailLogId, unfiledLogId].filter(Boolean)) {
+        if (partlyId) await api('DELETE', `/api/trips/bookings/${partlyId}`);
+      } catch {}
+      try {
+        for (const id of [mailLogId, unfiledLogId, partlyLogId].filter(Boolean)) {
           if (!db) break;
           await db.query("DELETE FROM notification_sends WHERE kind = 'trip-mail' AND item_id = $1", [id]);
           await db.query('DELETE FROM trip_mail_log WHERE id = $1', [id]);

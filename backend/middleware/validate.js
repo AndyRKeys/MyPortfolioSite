@@ -267,8 +267,8 @@ export const ListRoutinesSchema = ListNotesSchema;
 
 // ── Trips (#731)
 
-// A local wall-clock time, 'YYYY-MM-DDTHH:MM', on a real calendar date. Its zone
-// is a separate field: the instant is start_local AT TIME ZONE start_tz.
+// A local wall-clock time, 'YYYY-MM-DDTHH:MM', on a real calendar date (a
+// flight's checkin_opens, in its departure zone).
 const localDateTime = z.string()
   .regex(/^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$/, 'Must be a local date and time, as YYYY-MM-DDTHH:MM')
   .refine(v => workspaceDate.safeParse(v.slice(0, 10)).success, 'Must be a real date between 2000 and 2099');
@@ -304,7 +304,7 @@ export const UpdateTripSchema = tripFields.partial()
   .refine(changes => Object.keys(changes).length > 0, 'Nothing to change')
   .superRefine(endNotBeforeStart);
 
-// Type-specific booking fields, kept in the details JSONB. Unknown keys are
+// Kind-specific segment fields, kept in the details JSONB. Unknown keys are
 // stripped. checkin_opens is local time in the departure (start) zone. The
 // airport codes are IATA codes, looked up in the airport table (utils/airports.js).
 const detailText = text.trim().max(200, 'Must be 200 characters or fewer').optional();
@@ -323,9 +323,12 @@ const flightDetails = z.object({
 const stayDetails = z.object({ room_type: detailText });
 const carDetails = z.object({ pickup_instructions: text.trim().max(2000, 'Must be 2,000 characters or fewer').optional() });
 
-export const BOOKING_TYPES = ['flight', 'transport', 'stay', 'car', 'activity', 'other'];
+// The booking type labels and colours the booking (#768); the segment kind
+// drives behaviour. A tour is a booking only: its stops are stay segments.
+export const BOOKING_TYPES = ['flight', 'transport', 'stay', 'car', 'activity', 'tour', 'other'];
+export const SEGMENT_KINDS = ['flight', 'transport', 'stay', 'car', 'activity', 'other'];
 
-export const BookingDetailsSchemas = {
+export const SegmentDetailsSchemas = {
   flight:    flightDetails,
   transport: z.object({}),
   stay:      stayDetails,
@@ -334,63 +337,121 @@ export const BookingDetailsSchemas = {
   other:     z.object({}),
 };
 
-// Every known details key, for an update that doesn't send the type: the route
-// re-parses with BookingDetailsSchemas[stored type] before saving
-const anyBookingDetails = flightDetails.extend(stayDetails.shape).extend(carDetails.shape);
+// Every known details key, for the review fields
+const anySegmentDetails = flightDetails.extend(stayDetails.shape).extend(carDetails.shape);
 
+const placeText = text.trim().max(100, 'Must be 100 characters or fewer').nullable().optional();
 const place = z.object({
   name:    text.trim().max(200, 'Must be 200 characters or fewer').nullable().optional(),
   address: text.trim().max(500, 'Must be 500 characters or fewer').nullable().optional(),
+  city:    placeText,
+  country: placeText,
   lat:     z.number('Must be a number').min(-90, 'Must be between -90 and 90').max(90, 'Must be between -90 and 90').nullable().optional(),
   lng:     z.number('Must be a number').min(-180, 'Must be between -180 and 180').max(180, 'Must be between -180 and 180').nullable().optional(),
 }).nullable().optional();
 
-// No status or source: a hand-entered booking is always confirmed/manual, and
-// email drafts are inserted by server code
-const bookingFields = z.object({
-  type:        z.enum(BOOKING_TYPES, 'Must be flight, transport, stay, car, activity or other'),
-  title:       tripTitle,
-  provider:    shortText,
-  reference:   shortText,
-  start_local: localDateTime,
+// ── Trip segments (#768)
+//
+// A segment is one dated part of a booking: a flight leg, a night's stay, a
+// tour stop. Its start and end are a local date, an optional local time
+// ('HH:MM'; none means "that day, no time known") and a zone.
+const localTime = z.string('Must be a time, as HH:MM').regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Must be a time, as HH:MM');
+
+const segmentFields = z.object({
+  kind:        z.enum(SEGMENT_KINDS, 'Must be flight, transport, stay, car, activity or other'),
+  start_date:  workspaceDate,
+  start_time:  localTime.nullable().optional(),
   start_tz:    tripZone,
-  end_local:   localDateTime.nullable().optional(),
+  end_date:    workspaceDate.nullable().optional(),
+  end_time:    localTime.nullable().optional(),
   end_tz:      tripZone.nullable().optional(),
   start_place: place,
   end_place:   place,
-  notes:       tripNotes,
   details:     z.record(z.string(), z.unknown(), 'Must be an object').optional(),
 });
 
-// The end time and its zone come together or not at all. Whether end is after
-// start depends on the zones, so the route checks that in SQL.
-function endHasZone(booking, ctx) {
-  const hasEnd = booking.end_local != null;
-  const hasZone = booking.end_tz != null;
-  if (hasEnd && !hasZone) ctx.addIssue({ code: 'custom', path: ['end_tz'], message: 'An end time needs its time zone' });
-  if (hasZone && !hasEnd) ctx.addIssue({ code: 'custom', path: ['end_local'], message: 'An end time zone needs an end time' });
+// An end time only with an end date, and the end date and its zone together
+// or not at all. Whether the end is after the start depends on the zones, so
+// the route checks that in SQL.
+function segmentEndRules(segment, ctx) {
+  const hasDate = segment.end_date != null;
+  const hasZone = segment.end_tz != null;
+  if (segment.end_time != null && !hasDate) ctx.addIssue({ code: 'custom', path: ['end_date'], message: 'An end time needs an end date' });
+  if (hasDate && !hasZone) ctx.addIssue({ code: 'custom', path: ['end_tz'], message: 'An end date needs its time zone' });
+  if (hasZone && !hasDate) ctx.addIssue({ code: 'custom', path: ['end_date'], message: 'An end time zone needs an end date' });
 }
 
-// Replaces details with its per-type parse (or the any-type parse), so issues
-// carry the details.<key> path
-function parseDetails(booking, ctx) {
-  if (booking.details === undefined) return booking;
-  const schema = booking.type ? BookingDetailsSchemas[booking.type] : anyBookingDetails;
-  const result = schema.safeParse(booking.details);
+// Replaces details with its per-kind parse, so issues carry the details.<key>
+// path (segments.<i>.details.<key> inside a booking)
+function parseDetails(segment, ctx) {
+  if (segment.details === undefined) return segment;
+  const result = SegmentDetailsSchemas[segment.kind].safeParse(segment.details);
   if (!result.success) {
     for (const issue of result.error.issues) {
       ctx.addIssue({ code: 'custom', path: ['details', ...issue.path], message: issue.message });
     }
     return z.NEVER;
   }
-  return { ...booking, details: result.data };
+  return { ...segment, details: result.data };
 }
 
-export const CreateBookingSchema = bookingFields
-  .superRefine(endHasZone)
+export const SegmentSchema = segmentFields.superRefine(segmentEndRules).transform(parseDetails);
+
+// In an update's list: with the id of one of the booking's segments it
+// updates that segment, without one it is inserted. Ids are lower-cased, as
+// PostgreSQL prints a uuid, so they compare as strings with stored ids.
+export const SegmentUpdateSchema = segmentFields
+  .extend({ id: z.guid('Must be a segment id').transform(id => id.toLowerCase()).optional() })
+  .superRefine(segmentEndRules)
   .transform(parseDetails);
 
-// ── Review flags (#731, migration 014)
+export const SEGMENTS_MAX = 60;
+const segmentList = (schema) => z.array(schema, 'Must be a list of segments')
+  .min(1, 'A booking needs at least one segment').max(SEGMENTS_MAX, `At most ${SEGMENTS_MAX} segments`);
+
+// ── Day lines (#768)
+//
+// [{ offset, lines }]: the itinerary's lines for each day of the booking,
+// offset in days from its first segment's start date (offset 0 is day 1)
+const dayLine = text.trim().min(1, "A line can't be blank").max(300, 'Must be 300 characters or fewer');
+
+export const DaysSchema = z.array(z.object({
+  offset: z.number('Must be a whole number').int('Must be a whole number')
+    .min(0, "Can't be negative").max(400, 'Must be 400 or fewer'),
+  lines:  z.array(dayLine, 'Must be a list of lines').min(1, 'A day needs at least one line').max(20, 'At most 20 lines a day'),
+}), 'Must be a list of days')
+  .max(400, 'At most 400 days')
+  .superRefine((days, ctx) => {
+    const seen = new Set();
+    days.forEach((day, i) => {
+      if (seen.has(day.offset)) ctx.addIssue({ code: 'custom', path: [i, 'offset'], message: 'Each day only once' });
+      seen.add(day.offset);
+    });
+  })
+  .nullable();
+
+// No status or source: a hand-entered booking is always confirmed/manual, and
+// email drafts are inserted by server code
+const bookingFields = z.object({
+  type:      z.enum(BOOKING_TYPES, 'Must be flight, transport, stay, car, activity, tour or other'),
+  title:     tripTitle,
+  provider:  shortText,
+  reference: shortText,
+  notes:     tripNotes,
+  days:      DaysSchema.optional(),
+});
+
+export const CreateBookingSchema = bookingFields.extend({ segments: segmentList(SegmentSchema) });
+
+// Shift dates: every segment's dates (and a flight's checkin_opens) move by
+// this many days, within a year either way
+export const ShiftBookingSchema = z.object({
+  days: z.number('Must be a whole number of days').int('Must be a whole number of days')
+    .min(-366, 'Must be within 366 days').max(366, 'Must be within 366 days')
+    .refine(days => days !== 0, "Can't be 0"),
+});
+
+// ── Review flags (#731, migration 014; split into booking and segment by #768)
 //
 // The values read from a forwarded email that the owner should check, each on
 // its field. Set only by the mail check; a request can only clear them.
@@ -399,7 +460,7 @@ export const REVIEW_REASONS = [
   'zone-country',   // the zone came from the country only
   'zone-model',     // the zone is the model's own guess
   'zone-offset',    // the zone came from a UTC offset printed with the time
-  'time-assumed',   // the email gave a date only
+  'time-assumed',   // old rows only: the reader no longer assumes a time (#768), and migration 016 cleared them
   'time-unknown',   // no time found: the start is when the email arrived
   'date-check',     // a date read in code looks wrong: weekday mismatch, far-off inferred year, or past (PR #764 round 3)
   'title-subject',  // the title came from the email subject
@@ -409,47 +470,80 @@ export const REVIEW_REASONS = [
   'code-from-city', // the airport code is the city's only airport in the table, not printed or named
   'flightno-email', // the flight number was read from the email for an airline not in the known list (round 7)
   'dropped',        // the model's value failed the checks: the field is empty
+  'date-missing',   // no start date could be read: a stand-in date (a nearby segment's, else when the email arrived), no time (#768)
+  'type-guessed',   // the booking type was missing or invalid: taken from the segments' kinds, else other (#768)
+  'model-unchecked', // a plain draft kept what the model read (type, provider, reference, notes lines) though the booking failed (#768)
 ];
 export const REVIEW_FLAGS_MAX = 40;
 const reviewField = z.string('Must be a field name').trim().min(1, 'Must be a field name').max(64, 'Must be 64 characters or fewer');
 
-// The fields the booking form can mark: a flag on anything else (the bare
-// details object, an unknown key) could be counted but never shown or cleared
-const REVIEW_FIELDS = new Set(['title', 'provider', 'reference', 'notes', 'start_local', 'start_tz', 'end_local', 'end_tz',
-  'start_place', 'end_place', ...Object.keys(anyBookingDetails.shape).map(key => `details.${key}`)]);
+// The fields the booking form can mark, on the booking and on each segment: a
+// flag on anything else (the bare details object, an unknown key) could be
+// counted but never shown or cleared
+export const BOOKING_REVIEW_FIELDS = new Set(['type', 'title', 'provider', 'reference', 'notes', 'days']);
+export const SEGMENT_REVIEW_FIELDS = new Set(['start_date', 'start_time', 'start_tz', 'end_date', 'end_time', 'end_tz',
+  'start_place', 'end_place', ...Object.keys(anySegmentDetails.shape).map(key => `details.${key}`)]);
 
-// Whether the form can mark this field on a booking of this type: a details
-// key only on a type that has it (details.seat on a flight, not a stay)
-export function flagFitsType(field, type) {
-  if (!REVIEW_FIELDS.has(field)) return false;
+// Whether the form can mark this field on a segment of this kind: a details
+// key only on a kind that has it (details.seat on a flight, not a stay)
+export function flagFitsKind(field, kind) {
+  if (!SEGMENT_REVIEW_FIELDS.has(field)) return false;
   if (!field.startsWith('details.')) return true;
-  return Object.hasOwn(BookingDetailsSchemas[type]?.shape ?? {}, field.slice('details.'.length));
+  return Object.hasOwn(SegmentDetailsSchemas[kind]?.shape ?? {}, field.slice('details.'.length));
 }
 
-// [{ field, reason }], known fields and reasons only, deduplicated by field and reason
-export const ReviewFlagsSchema = z.array(z.strictObject({
-  field: reviewField.refine(field => REVIEW_FIELDS.has(field), 'Must be a field the booking form shows'),
+// [{ field, reason }] over one field set, known fields and reasons only,
+// deduplicated by field and reason
+const reviewFlagsOver = (fields) => z.array(z.strictObject({
+  field: reviewField.refine(field => fields.has(field), 'Must be a field the booking form shows'),
   reason: z.enum(REVIEW_REASONS),
 }))
   .max(REVIEW_FLAGS_MAX, `At most ${REVIEW_FLAGS_MAX} flags`)
   .transform(flags => flags.filter((f, i) => flags.findIndex(g => g.field === f.field && g.reason === f.reason) === i));
 
-// clear_flags: the fields whose flags go without changing their value ("Looks right"), or ['*'] for all
-const clearFlags = z.array(reviewField, 'Must be a list of field names')
-  .min(1, 'Name at least one field').max(REVIEW_FLAGS_MAX, `At most ${REVIEW_FLAGS_MAX} fields`).optional();
+export const BookingReviewFlagsSchema = reviewFlagsOver(BOOKING_REVIEW_FIELDS);
+export const SegmentReviewFlagsSchema = reviewFlagsOver(SEGMENT_REVIEW_FIELDS);
 
+// One clear_flags item: a booking field, '<segment id>:<segment field>', or '*' for all
+function isClearFlag(item) {
+  if (item === '*' || BOOKING_REVIEW_FIELDS.has(item)) return true;
+  const colon = item.indexOf(':');
+  if (colon < 0) return false;
+  return z.guid().safeParse(item.slice(0, colon)).success && SEGMENT_REVIEW_FIELDS.has(item.slice(colon + 1));
+}
+
+// clear_flags: the fields whose flags go without changing their value ("Looks
+// right"). A segment id is lower-cased, as PostgreSQL prints a uuid.
+const lowerSegmentId = (item) => {
+  const colon = item.indexOf(':');
+  return colon < 0 ? item : `${item.slice(0, colon).toLowerCase()}${item.slice(colon)}`;
+};
+const clearFlags = z.array(
+  z.string('Must be a field name').trim().min(1, 'Must be a field name').max(120, 'Must be 120 characters or fewer')
+    .refine(isClearFlag, 'Must be a booking field, <segment id>:<segment field>, or *')
+    .transform(lowerSegmentId),
+  'Must be a list of field names',
+).min(1, 'Name at least one field').max(REVIEW_FLAGS_MAX, `At most ${REVIEW_FLAGS_MAX} fields`).optional();
+
+// Ids in a segment list name each stored segment once
+function uniqueSegmentIds(changes, ctx) {
+  const seen = new Set();
+  (changes.segments ?? []).forEach((segment, i) => {
+    if (segment.id === undefined) return;
+    if (seen.has(segment.id)) ctx.addIssue({ code: 'custom', path: ['segments', i, 'id'], message: 'Each segment only once' });
+    seen.add(segment.id);
+  });
+}
+
+// segments, when sent, replaces the booking's list (the order sets position)
 export const UpdateBookingSchema = bookingFields.partial()
-  .extend({ trip_id: z.guid('Must be a trip id').nullable().optional(), clear_flags: clearFlags })
-  .refine(changes => Object.keys(changes).length > 0, 'Nothing to change')
-  .superRefine((changes, ctx) => {
-    if (('end_local' in changes) !== ('end_tz' in changes)) {
-      const missing = 'end_local' in changes ? 'end_tz' : 'end_local';
-      ctx.addIssue({ code: 'custom', path: [missing], message: 'Send end_local and end_tz together' });
-      return;
-    }
-    endHasZone(changes, ctx);
+  .extend({
+    trip_id:     z.guid('Must be a trip id').nullable().optional(),
+    segments:    segmentList(SegmentUpdateSchema).optional(),
+    clear_flags: clearFlags,
   })
-  .transform(parseDetails);
+  .refine(changes => Object.keys(changes).length > 0, 'Nothing to change')
+  .superRefine(uniqueSegmentIds);
 
 // ── Dev sample data (#616) ────────────────────────────────────────────────────
 

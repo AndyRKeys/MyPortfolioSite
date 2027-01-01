@@ -22,6 +22,7 @@ import {
 const TOTAL = BLOG_POSTS.length + TRAVEL_MEMORIES.length + WORKSPACE_TASKS.length + WORKSPACE_NOTES.length
   + WORKSPACE_SNIPPETS.length + WORKSPACE_BOOKMARKS.length + WORKSPACE_ROUTINES.length + TRIP_SAMPLES.length;
 const BOOKINGS = TRIP_SAMPLES.reduce((n, t) => n + t.bookings.length, 0);
+const SEGMENTS = TRIP_SAMPLES.reduce((n, t) => n + t.bookings.reduce((m, b) => m + b.segments.length, 0), 0);
 const ROUTINE_SAMPLE = { interval_unit: 'week', interval_count: 1, next_due: '2027-01-01' };
 const one = async (sql, params = []) => (await pool.query(sql, params)).rows[0];
 const count = async (sql, params = []) => (await one(sql, params)).n;
@@ -40,8 +41,10 @@ async function ownTrip(name) {
 }
 
 async function ownBooking(tripId, title = 'My own booking') {
-  return one(`INSERT INTO trip_bookings (trip_id, type, title, start_local, start_tz)
-    VALUES ($1, 'other', $2, '2027-03-01T10:00', 'Europe/London') RETURNING id`, [tripId, title]);
+  const booking = await one(`INSERT INTO trip_bookings (trip_id, type, title) VALUES ($1, 'other', $2) RETURNING id`, [tripId, title]);
+  await pool.query(`INSERT INTO trip_segments (booking_id, position, kind, start_date, start_time, start_tz)
+    VALUES ($1, 0, 'other', '2027-03-01', '10:00', 'Europe/London')`, [booking.id]);
+  return booking;
 }
 
 async function ownPost(type, title) {
@@ -116,22 +119,37 @@ describe('adding', () => {
     await addSampleData();
     const trips = (await pool.query(`SELECT t.name, t.is_sample, count(b.id)::int AS bookings,
         count(*) FILTER (WHERE b.status = 'draft' AND b.source = 'email')::int AS drafts,
-        bool_and(b.status = 'draft' OR (b.status = 'confirmed' AND b.source = 'manual' AND b.review_flags IS NULL)) AS confirmed_manual
+        bool_and(b.status = 'draft' OR (b.status = 'confirmed' AND b.source = 'manual' AND b.review_flags IS NULL)) AS confirmed_manual,
+        (SELECT count(*)::int FROM trip_segments s JOIN trip_bookings sb ON sb.id = s.booking_id WHERE sb.trip_id = t.id) AS segments
       FROM trips t LEFT JOIN trip_bookings b ON b.trip_id = t.id GROUP BY t.id ORDER BY t.start_date`)).rows;
     expect(trips).toEqual(TRIP_SAMPLES.map((t) => ({
       name: t.title, is_sample: true, bookings: t.bookings.length, drafts: t.bookings.filter((b) => b.draft).length, confirmed_manual: true,
+      segments: t.bookings.reduce((n, b) => n + b.segments.length, 0),
     })));
-    // The sample draft carries its review flags (migration 014), so the page's flagged look can be checked on dev
+    // Only the emailed draft's segments carry flags
+    expect(await count(`SELECT count(*)::int AS n FROM trip_segments s JOIN trip_bookings b ON b.id = s.booking_id
+      WHERE s.review_flags IS NOT NULL AND b.status <> 'draft'`)).toBe(0);
+    // The sample draft carries its booking and segment review flags, so the page's flagged look can be checked on dev
     const sampleDraft = TRIP_SAMPLES.flatMap((t) => t.bookings).find((b) => b.draft);
     const { drafts } = (await api('get', '/trips')).body;
     expect(drafts).toHaveLength(1);
-    expect(drafts[0]).toMatchObject({ title: sampleDraft.title, status: 'draft', source: 'email', review_flags: sampleDraft.draft.flags });
-    // Read back through the app: the flight keeps its zones and check-in time as given
+    expect(drafts[0]).toMatchObject({ title: sampleDraft.title, status: 'draft', source: 'email', review_flags: sampleDraft.draft.flags.booking });
+    expect(drafts[0].segments.map((s) => s.review_flags)).toEqual(sampleDraft.draft.flags.segments);
+    // Read back through the app: the return flight's two legs, in order, keep their zones and check-in times
     const future = await one('SELECT id FROM trips ORDER BY start_date DESC LIMIT 1');
     const { body } = await api('get', `/trips/${future.id}`);
-    const flight = body.bookings.find((b) => b.type === 'flight');
-    expect(flight).toMatchObject({ start_tz: 'Europe/London', end_tz: 'Asia/Tokyo', details: { checkin_opens: expect.any(String) } });
     expect(body.bookings.every((b) => b.trip_id === future.id)).toBe(true);
+    const flight = body.bookings.find((b) => b.type === 'flight');
+    expect(flight.segments).toMatchObject([
+      { position: 0, kind: 'flight', start_tz: 'Europe/London', end_tz: 'Asia/Tokyo', details: { checkin_opens: expect.any(String) } },
+      { position: 1, kind: 'flight', start_tz: 'Asia/Tokyo', end_tz: 'Europe/London', details: { checkin_opens: expect.any(String) } },
+    ]);
+    // The tour keeps its day lines, and its stays are date-only
+    const tourSample = TRIP_SAMPLES.flatMap((t) => t.bookings).find((b) => b.type === 'tour');
+    const tour = body.bookings.find((b) => b.type === 'tour');
+    expect(tour.days).toEqual(tourSample.days);
+    expect(tour.segments.map((s) => s.kind)).toEqual(tourSample.segments.map((s) => s.kind));
+    expect(tour.segments.filter((s) => s.kind === 'stay').every((s) => s.start_time === null && s.end_time === null)).toBe(true);
   });
 
   it('skips a sample trip whose name is already there, and adds none of its bookings', async () => {
@@ -157,6 +175,7 @@ describe('adding', () => {
     expect((await countSampleData()).total).toBe(TOTAL);
     expect(await count('SELECT count(*)::int AS n FROM trips')).toBe(TRIP_SAMPLES.length);
     expect(await count('SELECT count(*)::int AS n FROM trip_bookings')).toBe(BOOKINGS);
+    expect(await count('SELECT count(*)::int AS n FROM trip_segments')).toBe(SEGMENTS);
   });
 
   it('skips a title that is already there, flagged or not, and adds only what is missing', async () => {
@@ -227,9 +246,10 @@ describe('removing', () => {
     expect(await countSampleData()).toMatchObject({ blog: 18, travel: 8, tasks: 14, notes: 6, snippets: 6, bookmarks: 6, routines: 4, tags: 3, trips: 2, trip_bookings: BOOKINGS, total: TOTAL });
     const removed = await removeSampleData();
     expect(removed).toEqual({ blog: 18, travel: 8, other_posts: 0, tasks: 14, notes: 6, snippets: 6, bookmarks: 6, routines: 4, tags: 3, trips: 2, trip_bookings: BOOKINGS, total: TOTAL });
-    // The sample trips' bookings went with them; the owner's trip of the same name and its booking stay
+    // The sample trips' bookings and segments went with them; the owner's trip of the same name, its booking and segment stay
     expect((await pool.query('SELECT id FROM trips')).rows).toEqual([{ id: ownTripRow.id }]);
     expect((await pool.query('SELECT id FROM trip_bookings')).rows).toEqual([{ id: ownBookingRow.id }]);
+    expect((await pool.query('SELECT booking_id FROM trip_segments')).rows).toEqual([{ booking_id: ownBookingRow.id }]);
 
     expect((await pool.query('SELECT id FROM posts ORDER BY post_type')).rows.map((r) => r.id)).toEqual([ownBlog.id, ownTravel.id]);
     expect((await pool.query('SELECT id FROM workspace_tasks')).rows).toEqual([{ id: ownTask.id }]);
@@ -303,6 +323,9 @@ describe('older copies (seeded before #616)', () => {
     expect(res).toEqual({ removed: { blog: 2, travel: 1, task: 1, note: 1, snippet: 1, bookmark: 1, routine: 1, trip: 1, total: 9 }, ignored: 5 });
     expect((await pool.query('SELECT name FROM trips WHERE NOT is_sample')).rows).toEqual([{ name: 'My own trip' }]);
     expect(await count('SELECT count(*)::int AS n FROM trip_bookings WHERE trip_id = $1', [oldTrip.id])).toBe(0);
+    // The older copy's booking took its segment with it; only flagged samples' segments are left
+    expect(await count(`SELECT count(*)::int AS n FROM trip_segments s JOIN trip_bookings b ON b.id = s.booking_id
+      JOIN trips t ON t.id = b.trip_id WHERE NOT t.is_sample`)).toBe(0);
     expect(await count('SELECT count(*)::int AS n FROM posts WHERE id = ANY($1)', [[mine.id, myTrip.id, flagged.id]])).toBe(3);
     expect(await count(`SELECT count(*)::int AS n FROM workspace_item_tags WHERE item_id = ANY($1)`, [[task.id, snippet.id, routine.id]])).toBe(0);
     expect((await listOlderCopies()).counts.total).toBe(0);

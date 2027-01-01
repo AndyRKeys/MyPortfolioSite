@@ -11,10 +11,11 @@
 // the subject, the received time, the masked sender, then the body text
 // exactly as the extractor gives it to the model, with a
 // `--- model reads up to here ---` line at the 12,000-character cut.
-// --extract also runs the real extractBooking (the local model, never
+// --extract also runs the real extractBookings (the local model, never
 // Anthropic) and prints the model's reasoning (TRIPS_OLLAMA_THINK=on only),
-// its raw reply, the email's airport-code candidates, the booking, the review
-// flags and the extract log marker.
+// its raw reply (and the time-only leg dates question's, #768), the email's
+// airport-code candidates, each booking (with its segments) and its review
+// flags, and the extract log marker.
 //
 // Everything printed goes through redactText (utils/redactText.js): email
 // addresses, phone, card and account numbers and URL queries are masked;
@@ -30,7 +31,7 @@ import { UUID_RE } from '../utils/uuid.js';
 import { fetchMessage as graphFetchMessage } from '../utils/tripMailGraph.js';
 import { emailAirportCodes } from '../utils/tripMailAirports.js';
 import {
-  extractBooking, askOllama, emailTextFor, scrubMarkers, ollamaSettings, MAX_EMAIL_CHARS,
+  extractBookings, askOllama, emailTextFor, scrubMarkers, ollamaSettings, MAX_EMAIL_CHARS,
 } from '../utils/tripMailExtract.js';
 
 export const CUT_LINE = '--- model reads up to here ---';
@@ -70,7 +71,7 @@ export async function runView(opts) {
 }
 
 async function view({
-  argv, env = process.env, db, fetchMessage = graphFetchMessage, extract = extractBooking, ask = askOllama,
+  argv, env = process.env, db, fetchMessage = graphFetchMessage, extract = extractBookings, ask = askOllama,
   print = console.log, printError,
 }) {
   if (!isDev(env)) {
@@ -118,11 +119,13 @@ async function view({
   const { model, think, timeoutMs } = ollamaSettings(env);
   out('');
   out(`== Extract (model=${model} think=${think ? 'on' : 'off'} timeout_ms=${timeoutMs})`);
-  let reply = null;
+  // the model may be asked twice: the booking, then time-only legs' dates (#768)
+  const replies = [];
   let modelError = null;
   const ollama = async (prompt) => {
     try {
-      reply = await ask(prompt, { env });
+      const reply = await ask(prompt, { env });
+      replies.push(reply);
       return reply.response;
     } catch (err) {
       modelError = err?.name ?? 'Error';
@@ -131,20 +134,32 @@ async function view({
   };
   const result = await extract({ subject: msg.subject, html: msg.html, text: msg.text, receivedAt: msg.receivedDateTime }, { ollama });
 
-  if (reply?.thinking) {
-    out('== Model reasoning');
-    out(reply.thinking);
+  const tagFor = (i) => (i ? ' (leg dates question)' : '');
+  for (const [i, reply] of replies.entries()) {
+    if (reply.thinking) {
+      out(`== Model reasoning${tagFor(i)}`);
+      out(reply.thinking);
+    }
+    out(`== Model raw reply${tagFor(i)}`);
+    out(reply.response);
   }
-  out('== Model raw reply');
-  if (reply) out(reply.response);
-  else if (modelError) out(`(no reply: model error: ${modelError})`);
-  else out(`(not asked: method=${result.method})`);
+  if (modelError) {
+    out(`== Model raw reply${tagFor(replies.length)}`);
+    out(`(no reply: model error: ${modelError})`);
+  } else if (!replies.length) {
+    out('== Model raw reply');
+    out(`(not asked: method=${result.method})`);
+  }
   out('== Airport-code candidates in the email');
   out(json(emailAirportCodes(msg.subject, emailTextFor({ html: msg.html, text: msg.text }).slice(0, MAX_EMAIL_CHARS))));
-  out(`== Booking (method=${result.method}, count=${result.count})`);
-  out(json(result.booking));
-  out('== Review flags');
-  out(json(result.flags ?? []));
+  const bookings = result.bookings ?? [];
+  out(`== Bookings (method=${result.method}, ${bookings.length})`);
+  for (const [i, { booking, flags }] of bookings.entries()) {
+    out(`-- Booking ${i + 1} of ${bookings.length}`);
+    out(json(booking));
+    out('-- Review flags (booking, then each segment)');
+    out(json(flags ?? { booking: [], segments: [] }));
+  }
   out('== Log marker');
   out(result.marker ?? '');
   return 0;

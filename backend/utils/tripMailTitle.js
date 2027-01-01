@@ -136,3 +136,32 @@ export function titleFromFields(b, { modelTitle = null, cities = {}, mode = null
   if (provider) return { title: clipTitle(provider), from: 'provider' };
   return { title: null, from: null };
 }
+
+const legCode = (v) => (typeof v === 'string' && /^[A-Za-z]{3}$/.test(v.trim()) ? v.trim().toUpperCase() : null);
+
+/**
+ * A flight booking's title listing every leg (#768, owner): "Flight LHR →
+ * AUH / AUH → BKK", legs in the order given (time order), each by its
+ * airport codes ({ dep, arr }), else its city names ({ from, to }). null for
+ * fewer than two legs, or when a leg has neither (the usual title stays).
+ * Cut at TITLE_MAX on a leg boundary, ending " / …".
+ */
+export function flightLegsTitle(legs) {
+  if (!Array.isArray(legs) || legs.length < 2) return null;
+  const labels = [];
+  for (const leg of legs) {
+    const [dep, arr] = [legCode(leg?.dep), legCode(leg?.arr)];
+    if (dep && arr) labels.push(`${dep} → ${arr}`);
+    else if (text(leg?.from) && text(leg?.to)) labels.push(`${text(leg.from)} → ${text(leg.to)}`);
+    else return null;
+  }
+  const full = `Flight ${labels.join(' / ')}`;
+  if (full.length <= TITLE_MAX) return full;
+  let out = null;
+  for (const label of labels) {
+    const next = out ? `${out} / ${label}` : `Flight ${label}`;
+    if (`${next} / …`.length > TITLE_MAX) break;
+    out = next;
+  }
+  return out ? `${out} / …` : null;
+}

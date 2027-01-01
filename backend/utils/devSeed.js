@@ -15,7 +15,8 @@
  *
  * Removing deletes only rows WHERE is_sample, so the owner's own items stay,
  * even one with a sample's title. Sample tags go once nothing else uses them.
- * Bookings have no flag: a sample trip's bookings go with it (ON DELETE CASCADE).
+ * Bookings have no flag: a sample trip's bookings go with it, and their
+ * segments with them (ON DELETE CASCADE).
  *
  * Older copies: items seeded before #616 have no flag. listOlderCopies() finds
  * unflagged items whose title is on the sample list; removeOlderCopies()
@@ -61,22 +62,30 @@ export function day(days) {
 }
 
 /**
- * A sample trip's bookings as CreateBookingSchema bodies, dated from the
- * trip's start date (YYYY-MM-DD). Exported for tests/scripts/seed-data.test.js.
+ * A sample trip's bookings as CreateBookingSchema bodies with their segments,
+ * dated from the trip's start date (YYYY-MM-DD). A side with no `time` is
+ * date-only. Exported for tests/scripts/seed-data.test.js.
  */
 export function sampleBookingBodies(sample, tripStart) {
-  const at = ({ day: d, time }) => `${addDays(tripStart, d)}T${time}`;
-  return sample.bookings.map(({ type, title, provider, reference, start, end, notes, details, checkin }) => ({
-    type, title, provider, reference, notes,
-    start_local: at(start), start_tz: start.tz, start_place: start.place,
-    ...(end && { end_local: at(end), end_tz: end.tz, end_place: end.place }),
-    ...((details || checkin) && { details: { ...details, ...(checkin && { checkin_opens: at(checkin) }) } }),
+  const side = (prefix, { day: d, time, tz, place }) => ({
+    [`${prefix}_date`]: addDays(tripStart, d), ...(time && { [`${prefix}_time`]: time }), [`${prefix}_tz`]: tz,
+    ...(place && { [`${prefix}_place`]: place }),
+  });
+  const segment = ({ kind, start, end, details, checkin }) => ({
+    kind, ...side('start', start), ...(end && side('end', end)),
+    ...((details || checkin) && {
+      details: { ...details, ...(checkin && { checkin_opens: `${addDays(tripStart, checkin.day)}T${checkin.time}` }) },
+    }),
+  });
+  return sample.bookings.map(({ type, title, provider, reference, notes, days, segments }) => ({
+    type, title, provider, reference, notes, ...(days && { days }), segments: segments.map(segment),
   }));
 }
 
-// Validates every booking first, then saves the trip and its bookings in one
-// transaction, so a sample trip is never left half added. A sample with
-// `draft` is saved as an emailed draft with its review flags (#731).
+// Validates every booking first, then saves the trip and its bookings (with
+// their segments) in one transaction, so a sample trip is never left half
+// added. A sample with `draft` is saved as an emailed draft with its review
+// flags, { booking, segments } (#731, #768).
 async function saveSampleTrip(body, sample) {
   const bookings = sampleBookingBodies(sample, body.start_date).map((b) => CreateBookingSchema.parse(b));
   const options = sample.bookings.map(({ draft }) => (draft
@@ -208,9 +217,10 @@ const groupOf = (task) => (task.done ? 'done' : task.due_state);
 
 // Read-back after adding: each task, note, snippet, bookmark, routine and trip
 // once; the ones added now in the right group / pinned state / tags (#548,
-// #550, #551, #552), trips with all their bookings (#731). Posts and memories only need
-// to be there: dev may still hold older copies (see listOlderCopies), which
-// are reported, not failed, so a deploy's --seed isn't red because of them.
+// #550, #551, #552), trips with all their bookings and segments (#731, #768).
+// Posts and memories only need to be there: dev may still hold older copies
+// (see listOlderCopies), which are reported, not failed, so a deploy's --seed
+// isn't red because of them.
 async function checkAfterAdd(addedNow) {
   const problems = [];
   const warnings = [];
@@ -225,8 +235,12 @@ async function checkAfterAdd(addedNow) {
   }
   for (const { type, id, sample } of addedNow) {
     if (type === 'trip') {
-      const { rows } = await pool.query('SELECT count(*)::int AS n FROM trip_bookings WHERE trip_id = $1', [id]);
+      const { rows } = await pool.query(`SELECT count(*)::int AS n,
+          (SELECT count(*)::int FROM trip_segments s JOIN trip_bookings b ON b.id = s.booking_id WHERE b.trip_id = $1) AS segments
+        FROM trip_bookings WHERE trip_id = $1`, [id]);
+      const segments = sample.bookings.reduce((n, b) => n + b.segments.length, 0);
       if (rows[0].n !== sample.bookings.length) problems.push(`Trip "${sample.title}" has ${rows[0].n} bookings, expected ${sample.bookings.length}`);
+      else if (rows[0].segments !== segments) problems.push(`Trip "${sample.title}" has ${rows[0].segments} segments, expected ${segments}`);
     } else if (type === 'task') {
       const task = await getTask(id);
       if (task && groupOf(task) !== sample.group) problems.push(`Task "${sample.title}" shows as ${groupOf(task)}, expected ${sample.group}`);
@@ -345,7 +359,8 @@ export async function removeSampleData() {
     await client.query(`DELETE FROM workspace_item_tags WHERE item_type = 'snippet' AND item_id = ANY($1::uuid[])`, [snippetIds]);
     await client.query(`DELETE FROM workspace_item_tags WHERE item_type = 'bookmark' AND item_id = ANY($1::uuid[])`, [bookmarkIds]);
     await client.query(`DELETE FROM workspace_item_tags WHERE item_type = 'routine' AND item_id = ANY($1::uuid[])`, [routineIds]);
-    // Bookings first only to count them; the trip delete would cascade to them anyway
+    // Bookings first only to count them; the trip delete would cascade to them
+    // anyway, and their segments go with them (ON DELETE CASCADE)
     const tripBookings = (await client.query(
       'DELETE FROM trip_bookings WHERE trip_id IN (SELECT id FROM trips WHERE is_sample)')).rowCount;
     const trips = (await client.query('DELETE FROM trips WHERE is_sample')).rowCount;

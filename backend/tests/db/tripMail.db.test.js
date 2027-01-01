@@ -3,16 +3,20 @@
  * (DEPLOY_ENV=dev) and a stub push sender: each forwarded email is read once
  * per database (dev and prod both import it; a reset database re-reading 30
  * days doesn't duplicate), rejected senders are logged and never read again,
- * a booking already held (same reference and start) is a duplicate, an
- * unreadable email is still an `other` draft, an emailed draft never lands on
- * a dev sample trip, and no log line carries the subject, From or reference.
+ * a booking already held (same reference and first-segment start) is a
+ * duplicate, an unreadable email is still an `other` draft, an emailed draft
+ * never lands on a dev sample trip, every booking an email holds is filed on
+ * its own (#768: duplicates skipped, refused ones dropped, one push with the
+ * count, booking_count on the log row), and no log line carries the subject,
+ * From or reference.
  */
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { pool, resetWorkspace } from './helpers.js';
 import { logger } from '../../utils/logger.js';
 import { loggedText } from '../helpers/loggedText.js';
-import { matchTrip } from '../../utils/trips.js';
+import { matchTrip, insertBooking } from '../../utils/trips.js';
+import { withTransaction } from '../../db/transaction.js';
 import { runTripMailCheck, fakeMailSource, resetTripMailJobForTests, TRIPS_MAIL_LAST_RUN_KEY } from '../../utils/tripMailJob.js';
 
 const fixture = (name) => readFileSync(new URL(`../fixtures/trip-mail/${name}`, import.meta.url), 'utf8');
@@ -40,12 +44,42 @@ const run = (msgs, over = {}) => runTripMailCheck({
   now: NOW, db: pool, env: ENV, source: fakeMailSource(msgs), send, ollama, readSettings: settingsOn, ...over,
 });
 
+// Each booking with its first segment's start as 'YYYY-MM-DD' or 'YYYY-MM-DDTHH:MM'. Bookings filed
+// from one email share created_at (one transaction), so they are ordered by that start next
+const FIRST_START = `to_char(s.start_date, 'YYYY-MM-DD') || COALESCE(to_char(s.start_time, '"T"HH24:MI'), '')`;
 const bookings = async () => (await pool.query(
-  `SELECT id, trip_id, type, status, source, source_message_id, title, reference,
-          to_char(start_local, 'YYYY-MM-DD"T"HH24:MI') AS start_local FROM trip_bookings ORDER BY created_at`)).rows;
-const storedFlags = async () => (await pool.query('SELECT review_flags FROM trip_bookings ORDER BY created_at')).rows.map((r) => r.review_flags);
+  `SELECT b.id, b.trip_id, b.type, b.status, b.source, b.source_message_id, b.title, b.reference, ${FIRST_START} AS start_local
+   FROM trip_bookings b JOIN trip_segments s ON s.booking_id = b.id AND s.position = 0
+   ORDER BY b.created_at, s.start_date, s.start_time NULLS FIRST, b.id`)).rows;
+// { booking, segments }: the booking's flags and each segment's, as stored (null when none)
+const storedFlags = async () => (await pool.query(
+  `SELECT b.review_flags AS booking,
+          (SELECT json_agg(s.review_flags ORDER BY s.position) FROM trip_segments s WHERE s.booking_id = b.id) AS segments
+   FROM trip_bookings b ORDER BY b.created_at, b.id`)).rows;
 const mailLog = async () => (await pool.query(
-  'SELECT id, message_id, outcome, reason, sender_masked, booking_id, received_at FROM trip_mail_log ORDER BY created_at')).rows;
+  'SELECT id, message_id, outcome, reason, sender_masked, booking_id, booking_count, received_at FROM trip_mail_log ORDER BY created_at')).rows;
+// A booking already on the site (by hand: no source message), with one segment
+const addBooking = ({ tripId = null, type = 'flight', status = tripId ? 'confirmed' : 'draft', title = 'By hand', reference, start_date, start_time = null, tz = 'Europe/London' }) =>
+  withTransaction((client) => insertBooking(client, tripId,
+    { type, title, reference, segments: [{ kind: type, start_date, start_time, start_tz: tz }] }, { status }));
+const filedLines = () => spies[1].mock.calls.flat().map(String).filter((l) => l.startsWith('[trips/mail] filed'));
+// The plain `other` draft's flags (noneFlags): the subject title, an arrival time that is no booked time, the placeholder zone
+const PLAIN_FLAGS = { booking: [{ field: 'title', reason: 'title-subject' }], segments: [[
+  { field: 'start_date', reason: 'time-unknown' }, { field: 'start_time', reason: 'time-unknown' }, { field: 'start_tz', reason: 'zone-fallback' }]] };
+// Markup the database refuses: a flight landing before it leaves
+const refusedFlight = (ref, day = '2027-06-11') => ({
+  '@type': 'FlightReservation', reservationNumber: ref,
+  reservationFor: {
+    '@type': 'Flight', flightNumber: '31',
+    departureAirport: { name: 'Somewhere', iataCode: 'QQQ' }, departureTime: `${day}T10:00:00Z`,
+    arrivalAirport: { name: 'Elsewhere', iataCode: 'ZZZ' }, arrivalTime: `${day}T09:00:00Z`,
+  },
+});
+const carHire = (ref) => ({
+  '@type': 'RentalCarReservation', reservationNumber: ref, provider: { name: 'Example Car Hire' },
+  pickupLocation: { name: 'Station desk', timeZone: 'Europe/Lisbon' }, pickupTime: '2027-06-10T12:00:00+01:00',
+});
+const jsonLd = (...items) => `<script type="application/ld+json">${JSON.stringify(items)}</script>`;
 const mailSends = async () => (await pool.query(
   "SELECT item_id, state, for_date::text FROM notification_sends WHERE kind = 'trip-mail'")).rows;
 const addTrip = async (name, start, end, { sample = false } = {}) => (await pool.query(
@@ -71,7 +105,7 @@ describe('importing a forwarded booking', () => {
     expect(b).toMatchObject({ trip_id: tripId, type: 'flight', status: 'draft', source: 'email',
       source_message_id: '<flight-1@example.com>', reference: 'TEST01', start_local: '2027-03-12T14:05' });
     const [log] = await mailLog();
-    expect(log).toMatchObject({ message_id: '<flight-1@example.com>', outcome: 'imported', booking_id: b.id, reason: null });
+    expect(log).toMatchObject({ message_id: '<flight-1@example.com>', outcome: 'imported', booking_id: b.id, booking_count: 1, reason: null });
     expect(log.received_at.toISOString()).toBe('2027-02-28T09:00:00.000Z');
 
     expect(send).toHaveBeenCalledTimes(1);
@@ -123,11 +157,11 @@ describe('importing a forwarded booking', () => {
 
   it('never files an emailed draft onto a dev sample trip (Ruling 16)', async () => {
     const sampleId = await addTrip('Sample trip', '2027-03-10', '2027-03-20', { sample: true });
-    expect(await matchTrip(pool, '2027-03-12T14:05', 'Europe/London')).toBeNull();
+    expect(await matchTrip(pool, '2027-03-12')).toBeNull();
     await run([message()]);
     expect((await bookings())[0].trip_id).toBeNull();
     const realId = await addTrip('Real trip', '2027-03-11', '2027-03-13');
-    expect(await matchTrip(pool, '2027-03-12T14:05', 'Europe/London')).toBe(realId);
+    expect(await matchTrip(pool, '2027-03-12')).toBe(realId);
     expect(realId).not.toBe(sampleId);
   });
 
@@ -136,13 +170,47 @@ describe('importing a forwarded booking', () => {
     const r = await run([message({ html: '<p>Your museum tour is booked.</p>' })]);
     expect(r).toMatchObject({ imported: 1, unreadable: 0 });
     expect((await bookings())[0]).toMatchObject({ type: 'activity', status: 'draft' });
-    // the model's own zone is saved as a review flag on the field (migration 014), not as a note
-    expect(await storedFlags()).toEqual([[{ field: 'start_tz', reason: 'zone-model' }]]);
+    // the model's own zone is saved as a review flag on the segment's field (migrations 014, 016), not as a note
+    expect(await storedFlags()).toEqual([{ booking: null, segments: [[{ field: 'start_tz', reason: 'zone-model' }]] }]);
+  });
+
+  it('a partly read email is still imported (#768): the type from its segment, a stand-in start date, both flags stored', async () => {
+    ollama = vi.fn(async (prompt) => (prompt.startsWith('You find the dates of travel legs') ? '{}' : JSON.stringify({ bookings: [{
+      type: 'event', title: 'Museum tour', segments: [{ kind: 'activity', start_local: '10:00', start_tz: 'Europe/Madrid', start_place: { name: 'Sample Museum' } }] }] })));
+    const r = await run([message({ html: '<p>Your museum tour at 10:00 is booked.</p>' })]);
+    expect(r).toMatchObject({ imported: 1, unreadable: 0 });
+    // the received date in London, date-only: a stand-in never pushes
+    expect((await bookings())[0]).toMatchObject({ type: 'activity', status: 'draft', start_local: '2027-02-28' });
+    const [flags] = await storedFlags();
+    expect(flags.booking).toEqual([{ field: 'type', reason: 'type-guessed' }]);
+    expect(flags.segments[0]).toContainEqual({ field: 'start_date', reason: 'date-missing' });
+  });
+
+  it('a first segment on a received-date stand-in is left unfiled, and its push says "date to set" (#768 I1)', async () => {
+    await addTrip('Covers the received day', '2027-02-20', '2027-03-05');
+    ollama = vi.fn(async (prompt) => (prompt.startsWith('You find the dates of travel legs') ? '{}' : JSON.stringify({ bookings: [{
+      type: 'activity', title: 'Museum tour', segments: [{ kind: 'activity', start_local: '10:00', start_place: { name: 'Sample Museum', city: 'Madrid', country: 'ES' } }] }] })));
+    await run([message({ html: '<p>Your museum tour at 10:00 is booked.</p>' })]);
+    const [b] = await bookings();
+    expect(b).toMatchObject({ trip_id: null, start_local: '2027-02-28' });
+    expect(send.mock.calls[0][0].body).toMatch(/, date to set$/);
+    expect(send.mock.calls[0][0].url).toBe('/admin/trips.html');
+  });
+
+  it('an email no reading can save keeps what the model read on the plain draft, flagged (#768)', async () => {
+    ollama = vi.fn(async () => JSON.stringify({ bookings: [{ type: 'journey', provider: 'Example Air',
+      segments: [{ start_local: '10:05', details: { flight_number: 'EX 31', departure_airport: 'LGW', arrival_airport: 'BCN' } }] }] }));
+    const r = await run([message({ html: '<p>Flight EX 31 LGW to BCN, departs 10:05.</p>' })]);
+    expect(r).toMatchObject({ imported: 0, unreadable: 1 });
+    const { rows: [b] } = await pool.query('SELECT type, provider, notes FROM trip_bookings');
+    expect(b).toEqual({ type: 'other', provider: 'Example Air', notes: 'EX 31 LGW→BCN 10:05' });
+    const [flags] = await storedFlags();
+    expect(flags.booking).toEqual(expect.arrayContaining([{ field: 'provider', reason: 'model-unchecked' }, { field: 'notes', reason: 'model-unchecked' }]));
   });
 
   it('a draft from markup has no review flags', async () => {
     await run([message()]);
-    expect(await storedFlags()).toEqual([null]);
+    expect(await storedFlags()).toEqual([{ booking: null, segments: [null] }]);
   });
 
   it('no push, and nothing claimed, when Trips email pushes are off', async () => {
@@ -152,19 +220,28 @@ describe('importing a forwarded booking', () => {
     expect(await bookings()).toHaveLength(1);
   });
 
-  it('an email with two bookings imports the first, notes how many, and says "(1 of 2)" in the push', async () => {
-    const leg = (n, time) => ({ '@type': 'FlightReservation', reservationNumber: `MULTI${n}`,
-      reservationFor: { flightNumber: String(n), departureAirport: { name: 'X', timeZone: 'Europe/London' }, departureTime: time } });
-    const html = `<script type="application/ld+json">${JSON.stringify([leg(1, '2027-03-12T08:00:00Z'), leg(2, '2027-03-19T08:00:00Z')])}</script>`;
-    const r = await run([message({ html })]);
-    expect(r).toMatchObject({ imported: 1 });
-    const { rows } = await pool.query('SELECT notes, reference FROM trip_bookings');
-    expect(rows).toEqual([{ reference: 'MULTI1', notes: 'This email had 2 bookings; only the first was imported. Add the others by hand.' }]);
-    expect(send.mock.calls[0][0].body).toMatch(/, 12 Mar \(1 of 2\)$/);
+  it('an email with two bookings files both, notes nothing, and pushes "2 bookings to check" once', async () => {
+    const tripId = await addTrip('Porto', '2027-06-09', '2027-06-14');
+    const r = await run([message({ html: fixture('stay-car-jsonld.html') })]);
+    expect(r).toEqual({ result: 'ok', checked: 1, imported: 1, rejected: 0, unreadable: 0, duplicate: 0 });
+    const all = await bookings();
+    expect(all.map((b) => [b.type, b.reference, b.trip_id, b.status])).toEqual([
+      ['car', 'TEST43', tripId, 'draft'], ['stay', 'TEST42', tripId, 'draft']]);
+    expect((await pool.query('SELECT notes FROM trip_bookings')).rows).toEqual([{ notes: null }, { notes: null }]);
+    const [log] = await mailLog();
+    // booking_id is the first saved: the hotel, first in the email
+    const hotel = all.find((b) => b.type === 'stay');
+    expect(log).toMatchObject({ outcome: 'imported', booking_id: hotel.id, booking_count: 2 });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0]).toMatchObject({ title: '2 bookings to check', body: `${hotel.title}, 10 Jun`, url: `/admin/trip.html?id=${tripId}` });
+    expect(JSON.stringify(send.mock.calls[0][0])).not.toMatch(/TEST4[23]/);
+    expect(await mailSends()).toHaveLength(1);
+    expect(filedLines()).toEqual([`[trips/mail] filed — saved=2 duplicate=0 refused=0 outcome=imported log=${log.id}`]);
   });
 
-  it('a single-booking email has no "(1 of N)" and no note', async () => {
+  it('a single-booking email says "Booking to check" and has no note', async () => {
     await run([message()]);
+    expect(send.mock.calls[0][0].title).toBe('Booking to check');
     expect(send.mock.calls[0][0].body).not.toContain(' of ');
     expect((await pool.query('SELECT notes FROM trip_bookings')).rows[0].notes).toBeNull();
   });
@@ -183,22 +260,23 @@ describe('unreadable and duplicate emails', () => {
     expect(r).toMatchObject({ checked: 1, imported: 0, unreadable: 1 });
     const [b] = await bookings();
     expect(b).toMatchObject({ type: 'other', status: 'draft', title: SUBJECT, source: 'email' });
-    expect((await mailLog())[0]).toMatchObject({ outcome: 'unreadable', booking_id: b.id });
-    expect(await storedFlags()).toEqual([[{ field: 'title', reason: 'title-subject' }, { field: 'start_local', reason: 'time-unknown' }, { field: 'start_tz', reason: 'zone-fallback' }]]);
+    expect((await mailLog())[0]).toMatchObject({ outcome: 'unreadable', booking_id: b.id, booking_count: 1 });
+    expect(await storedFlags()).toEqual([PLAIN_FLAGS]);
     // The subject (which can carry a booking reference) stays off the lock screen
     expect(send.mock.calls[0][0]).toMatchObject({ title: 'Booking to check', body: 'Forwarded booking, 28 Feb' });
     expect(JSON.stringify(send.mock.calls[0][0])).not.toContain(SUBJECT);
   });
 
-  it('a booking the site already has (same reference and start) is a duplicate: no draft, no push', async () => {
+  it('a booking the site already has (same reference and start date) is a duplicate: no draft, no push', async () => {
     const tripId = await addTrip('Barcelona', '2027-03-11', '2027-03-16');
-    const { rows } = await pool.query(
-      `INSERT INTO trip_bookings (trip_id, type, title, reference, start_local, start_tz)
-       VALUES ($1, 'flight', 'By hand', 'TEST01', '2027-03-12 14:05', 'Europe/London') RETURNING id`, [tripId]);
+    // Another time on the same day still matches: the rule is the first segment's start date
+    const heldId = await addBooking({ tripId, reference: 'TEST01', start_date: '2027-03-12', start_time: '09:00' });
     const r = await run([message()]);
     expect(r).toMatchObject({ checked: 1, imported: 0, duplicate: 1 });
     expect(await bookings()).toHaveLength(1);
-    expect((await mailLog())[0]).toMatchObject({ outcome: 'duplicate', booking_id: rows[0].id });
+    const [log] = await mailLog();
+    expect(log).toMatchObject({ outcome: 'duplicate', reason: null, booking_id: heldId, booking_count: 0 });
+    expect(filedLines()).toEqual([`[trips/mail] filed — saved=0 duplicate=1 refused=0 outcome=duplicate log=${log.id}`]);
     expect(send).not.toHaveBeenCalled();
     expect((await run([message()])).checked).toBe(0);
   });
@@ -226,9 +304,8 @@ describe('unreadable and duplicate emails', () => {
     expect((await run([message()])).imported).toBe(1);
   });
 
-  it('the same reference on another start is not a duplicate', async () => {
-    await pool.query(`INSERT INTO trip_bookings (type, status, title, reference, start_local, start_tz)
-      VALUES ('flight', 'draft', 'Earlier', 'TEST01', '2027-01-02 08:00', 'Europe/London')`);
+  it('the same reference on another start date is not a duplicate', async () => {
+    await addBooking({ title: 'Earlier', reference: 'TEST01', start_date: '2027-01-02', start_time: '08:00' });
     expect((await run([message()])).imported).toBe(1);
   });
 
@@ -245,8 +322,8 @@ describe('unreadable and duplicate emails', () => {
     const r = await run([message({ html })]);
     expect(r).toMatchObject({ result: 'ok', unreadable: 1 });
     expect((await bookings())[0]).toMatchObject({ type: 'other', title: SUBJECT });
-    expect((await mailLog())[0]).toMatchObject({ outcome: 'unreadable', reason: 'insert-refused' });
-    expect(await storedFlags()).toEqual([[{ field: 'title', reason: 'title-subject' }, { field: 'start_local', reason: 'time-unknown' }, { field: 'start_tz', reason: 'zone-fallback' }]]);
+    expect((await mailLog())[0]).toMatchObject({ outcome: 'unreadable', reason: 'insert-refused', booking_count: 1 });
+    expect(await storedFlags()).toEqual([PLAIN_FLAGS]);
   });
 
   it('a model reply that ends before it starts loses only its end, and is imported', async () => {
@@ -255,9 +332,118 @@ describe('unreadable and duplicate emails', () => {
     const r = await run([message({ html: '<p>odd</p>' })]);
     expect(r).toMatchObject({ result: 'ok', imported: 1, unreadable: 0 });
     expect((await bookings())[0]).toMatchObject({ type: 'flight', title: 'Odd flight', start_local: '2027-03-13T10:00' });
-    expect((await pool.query('SELECT end_local, end_tz FROM trip_bookings')).rows[0]).toEqual({ end_local: null, end_tz: null });
-    expect(await storedFlags()).toEqual([[
-      { field: 'start_tz', reason: 'zone-model' }, { field: 'end_local', reason: 'dropped' }, { field: 'end_tz', reason: 'dropped' }]]);
+    expect((await pool.query('SELECT end_date, end_time, end_tz FROM trip_segments')).rows[0]).toEqual({ end_date: null, end_time: null, end_tz: null });
+    expect(await storedFlags()).toEqual([{ booking: null, segments: [[
+      { field: 'start_tz', reason: 'zone-model' }, { field: 'end_date', reason: 'dropped' }, { field: 'end_tz', reason: 'dropped' }]] }]);
+  });
+});
+
+// ── Filing every booking an email holds (#768): duplicates per booking, refused ones dropped
+describe('filing several bookings from one email', () => {
+  const STAY_CAR = () => message({ internetMessageId: '<stay-car@example.com>', html: fixture('stay-car-jsonld.html') });
+
+  it('a hotel already held and a new car: the car is saved, imported, booking_count 1, one "Booking to check"', async () => {
+    const tripId = await addTrip('Porto', '2027-06-09', '2027-06-14');
+    const heldId = await addBooking({ tripId, type: 'stay', reference: 'TEST42', start_date: '2027-06-10', tz: 'Europe/Lisbon' });
+    const r = await run([STAY_CAR()]);
+    expect(r).toMatchObject({ checked: 1, imported: 1, duplicate: 0, unreadable: 0 });
+    const all = await bookings();
+    expect(all.map((b) => [b.type, b.reference, b.source])).toEqual([['stay', 'TEST42', 'manual'], ['car', 'TEST43', 'email']]);
+    const car = all[1];
+    expect(car.id).not.toBe(heldId);
+    const [log] = await mailLog();
+    expect(log).toMatchObject({ outcome: 'imported', reason: null, booking_id: car.id, booking_count: 1 });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0]).toMatchObject({ title: 'Booking to check', body: `${car.title}, 10 Jun`, url: `/admin/trip.html?id=${tripId}` });
+    expect(filedLines()).toEqual([`[trips/mail] filed — saved=1 duplicate=1 refused=0 outcome=imported log=${log.id}`]);
+  });
+
+  it('every booking a duplicate: duplicate, no draft, no push, booking_id the first held', async () => {
+    const hotel = await addBooking({ type: 'stay', reference: 'TEST42', start_date: '2027-06-10', tz: 'Europe/Lisbon' });
+    await addBooking({ type: 'car', reference: 'TEST43', start_date: '2027-06-10', tz: 'Europe/Lisbon' });
+    const r = await run([STAY_CAR()]);
+    expect(r).toMatchObject({ checked: 1, imported: 0, duplicate: 1 });
+    expect(await bookings()).toHaveLength(2);
+    expect((await mailLog())[0]).toMatchObject({ outcome: 'duplicate', reason: null, booking_id: hotel, booking_count: 0 });
+    expect(send).not.toHaveBeenCalled();
+    expect(await mailSends()).toEqual([]);
+    expect(filedLines()[0]).toMatch(/filed — saved=0 duplicate=2 refused=0 outcome=duplicate /);
+  });
+
+  it('one refused and one saved: the saved one is imported, the refused one dropped (saved=1 refused=1)', async () => {
+    const r = await run([message({ html: jsonLd(refusedFlight('TEST31'), carHire('TEST44')) })]);
+    expect(r).toMatchObject({ result: 'ok', imported: 1, unreadable: 0 });
+    const all = await bookings();
+    expect(all.map((b) => [b.type, b.reference])).toEqual([['car', 'TEST44']]);
+    const [log] = await mailLog();
+    expect(log).toMatchObject({ outcome: 'imported', reason: null, booking_id: all[0].id, booking_count: 1 });
+    expect(send.mock.calls[0][0]).toMatchObject({ title: 'Booking to check', body: `${all[0].title}, 10 Jun` });
+    expect(filedLines()).toEqual([`[trips/mail] filed — saved=1 duplicate=0 refused=1 outcome=imported log=${log.id}`]);
+  });
+
+  it('all refused: the plain `other` draft, unreadable, insert-refused, its push never naming the subject', async () => {
+    const r = await run([message({ html: jsonLd(refusedFlight('TEST31'), refusedFlight('TEST32', '2027-06-12')) })]);
+    expect(r).toMatchObject({ result: 'ok', imported: 0, unreadable: 1 });
+    const all = await bookings();
+    expect(all).toHaveLength(1);
+    expect(all[0]).toMatchObject({ type: 'other', title: SUBJECT, reference: null });
+    expect(await storedFlags()).toEqual([PLAIN_FLAGS]);
+    const [log] = await mailLog();
+    expect(log).toMatchObject({ outcome: 'unreadable', reason: 'insert-refused', booking_id: all[0].id, booking_count: 1 });
+    expect(send.mock.calls[0][0]).toMatchObject({ title: 'Booking to check', body: 'Forwarded booking, 28 Feb' });
+    expect(JSON.stringify(send.mock.calls[0][0])).not.toContain(SUBJECT);
+    expect(filedLines()).toEqual([`[trips/mail] filed — saved=1 duplicate=0 refused=2 outcome=unreadable log=${log.id}`]);
+  });
+
+  it('a duplicate and a refused one, nothing saved: still the plain draft, so the refused booking is not lost unseen', async () => {
+    await addBooking({ type: 'car', reference: 'TEST44', start_date: '2027-06-10', tz: 'Europe/Lisbon' });
+    const r = await run([message({ html: jsonLd(refusedFlight('TEST31'), carHire('TEST44')) })]);
+    expect(r).toMatchObject({ imported: 0, duplicate: 0, unreadable: 1 });
+    expect((await mailLog())[0]).toMatchObject({ outcome: 'unreadable', reason: 'insert-refused', booking_count: 1 });
+    expect(filedLines()[0]).toMatch(/filed — saved=1 duplicate=1 refused=1 outcome=unreadable /);
+  });
+
+  it('two bookings in one email with the same reference: merged into one draft with both segments, never a duplicate of itself (#768)', async () => {
+    const seg = (start) => ({ kind: 'activity', start_local: start, start_place: { city: 'Porto', country: 'PT' } });
+    ollama = vi.fn(async () => JSON.stringify({ bookings: [
+      { type: 'activity', title: 'Sample walking tour', reference: 'TEST45', segments: [seg('2027-06-10T09:00')] },
+      { type: 'activity', title: 'Sample river cruise', reference: 'test45', segments: [seg('2027-06-10T15:00')] },
+    ] }));
+    const r = await run([message({ internetMessageId: '<two-same-ref@example.com>', html: '<p>Your activities, booking reference TEST45</p>' })]);
+    expect(r).toMatchObject({ checked: 1, imported: 1, duplicate: 0 });
+    const all = await bookings();
+    expect(all.map((b) => [b.reference, b.start_local])).toEqual([['TEST45', '2027-06-10T09:00']]);
+    const { rows } = await pool.query('SELECT start_time FROM trip_segments WHERE booking_id = $1 ORDER BY position', [all[0].id]);
+    expect(rows.map((row) => String(row.start_time).slice(0, 5))).toEqual(['09:00', '15:00']);
+    expect((await mailLog())[0]).toMatchObject({ outcome: 'imported', booking_count: 1 });
+    expect(filedLines()[0]).toMatch(/filed — saved=1 duplicate=0 refused=0 outcome=imported /);
+  });
+
+  it('a re-read sets booking_count again on the same row, and files every booking beside the old drafts', async () => {
+    await run([STAY_CAR()]);
+    const [{ id: logId, booking_count: first }] = await mailLog();
+    expect(first).toBe(2);
+    await pool.query("UPDATE trip_mail_log SET outcome = 'requeued', booking_id = NULL, booking_count = NULL");
+    send.mockClear();
+    const r = await run([STAY_CAR()], { now: new Date('2027-03-02T10:00:00Z') });
+    expect(r).toMatchObject({ checked: 1, imported: 1, duplicate: 0 });
+    expect(await bookings()).toHaveLength(4);
+    const log = await mailLog();
+    expect(log).toHaveLength(1);
+    expect(log[0]).toMatchObject({ id: logId, outcome: 'imported', booking_count: 2 });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0].title).toBe('2 bookings to check');
+  });
+
+  it('the file line and the push carry no reference, subject or From', async () => {
+    await run([STAY_CAR()]);
+    const text = loggedText(spies);
+    for (const secret of ['TEST42', 'TEST43', SUBJECT, OWNER, 'Sample Harbour', 'Porto']) {
+      expect(filedLines().join('\n')).not.toContain(secret);
+      // the hotel's name is the push's title, by design
+      if (secret !== 'Sample Harbour') expect(JSON.stringify(send.mock.calls.map(([m]) => m))).not.toContain(secret);
+    }
+    expect(text).not.toMatch(/TEST4[23]/);
   });
 });
 
@@ -318,8 +504,7 @@ describe('rejected senders', () => {
 
 describe('what the logs never carry', () => {
   it('no subject, From address or reference in any log line, across every outcome', async () => {
-    await pool.query(`INSERT INTO trip_bookings (type, status, title, reference, start_local, start_tz)
-      VALUES ('stay', 'draft', 'Held', 'TEST02', '2027-03-12 15:00', 'Europe/Madrid')`);
+    await addBooking({ type: 'stay', title: 'Held', reference: 'TEST02', start_date: '2027-03-12', start_time: '15:00', tz: 'Europe/Madrid' });
     await run([
       message(),
       message({ internetMessageId: '<dup@x>', html: fixture('hotel-microdata.html') }),
@@ -355,7 +540,7 @@ describe('Read again: a requeued email', () => {
     expect((await pool.query('SELECT * FROM trip_bookings WHERE id = $1', [first.id])).rows[0]).toEqual(firstRow);
     const log = await mailLog();
     expect(log).toHaveLength(1);
-    expect(log[0]).toMatchObject({ id: logId, outcome: 'imported', reason: null, booking_id: all[1].id });
+    expect(log[0]).toMatchObject({ id: logId, outcome: 'imported', reason: null, booking_id: all[1].id, booking_count: 1 });
     // Same push rules: a "Booking to check" for the new draft (a later day, so its own claim)
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0][0]).toMatchObject({ title: 'Booking to check' });

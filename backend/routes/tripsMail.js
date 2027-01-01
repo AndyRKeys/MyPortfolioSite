@@ -105,7 +105,7 @@ router.post('/check-now', tripsRateLimit, tripsMailRunLimit, resolveUser, authen
 router.get('/log', tripsRateLimit, resolveUser, authenticate, noStore, async (req, res, next) => {
   try {
     const { rows } = await pool.query(
-      `SELECT l.id, l.received_at, l.created_at, l.outcome, l.reason, l.sender_masked, l.booking_id, l.web_link,
+      `SELECT l.id, l.received_at, l.created_at, l.outcome, l.reason, l.sender_masked, l.booking_id, l.web_link, l.booking_count,
               b.title AS booking_title, b.type AS booking_type, b.status AS booking_status, b.trip_id AS booking_trip_id
        FROM trip_mail_log l
        LEFT JOIN trip_bookings b ON b.id = l.booking_id
@@ -121,6 +121,8 @@ router.get('/log', tripsRateLimit, resolveUser, authenticate, noStore, async (re
         sender_masked: r.sender_masked,
         // Outlook's own link to the email (migration 015), or null; checked again by the page
         web_link: r.web_link ?? null,
+        // how many bookings the email's latest read saved (migration 016); null for rows read before it (shown as one)
+        booking_count: r.booking_count ?? null,
         // booking_id is cleared when its booking is deleted (ON DELETE SET NULL)
         booking: r.booking_id
           ? { id: r.booking_id, title: r.booking_title, type: r.booking_type, status: r.booking_status, trip_id: r.booking_trip_id }

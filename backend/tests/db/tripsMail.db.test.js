@@ -9,15 +9,17 @@
 import { describe, it, expect, beforeEach, afterAll } from 'vitest';
 import { api, pool, resetWorkspace, auditRows } from './helpers.js';
 import { resetTripMailJobForTests } from '../../utils/tripMailJob.js';
+import { withTransaction } from '../../db/transaction.js';
+import { insertBooking } from '../../utils/trips.js';
 
 const addLog = async ({ messageId, outcome = 'imported', receivedDaysAgo = 1, bookingId = null, sender = null, reason = null }) => (await pool.query(
   `INSERT INTO trip_mail_log (message_id, received_at, outcome, booking_id, sender_masked, reason)
    VALUES ($1, now() - make_interval(days => $2), $3, $4, $5, $6) RETURNING id`,
   [messageId, receivedDaysAgo, outcome, bookingId, sender, reason])).rows[0].id;
-const addDraft = async (title, tripId = null) => (await pool.query(
-  `INSERT INTO trip_bookings (trip_id, type, status, title, start_local, start_tz, source, source_message_id)
-   VALUES ($1, 'flight', 'draft', $2, '2027-05-01 09:30', 'Europe/London', 'email', $3) RETURNING id`,
-  [tripId, title, `<${title}@mail.test>`])).rows[0].id;
+// An email draft with one segment, as the mail check files it
+const addDraft = (title, tripId = null) => withTransaction((client) => insertBooking(client, tripId,
+  { type: 'flight', title, segments: [{ kind: 'flight', start_date: '2027-05-01', start_time: '09:30', start_tz: 'Europe/London' }] },
+  { status: 'draft', source: 'email', sourceMessageId: `<${title}@mail.test>` }));
 
 beforeEach(async () => {
   await resetWorkspace();
@@ -51,6 +53,14 @@ describe('GET /trips/mail/log', () => {
     const without = await addLog({ messageId: '<n@x>', receivedDaysAgo: 2 });
     const { log } = (await api('get', '/trips/mail/log')).body;
     expect(log.map((r) => [r.id, r.web_link])).toEqual([[withLink, link], [without, null]]);
+  });
+
+  it('returns each row\'s booking_count (migration 016), null for a row read before it', async () => {
+    const three = await addLog({ messageId: '<three@x>', receivedDaysAgo: 1 });
+    await pool.query('UPDATE trip_mail_log SET booking_count = 3 WHERE id = $1', [three]);
+    const old = await addLog({ messageId: '<old016@x>', receivedDaysAgo: 2 });
+    const { log } = (await api('get', '/trips/mail/log')).body;
+    expect(log.map((r) => [r.id, r.booking_count])).toEqual([[three, 3], [old, null]]);
   });
 
   it('a deleted booking leaves its row with booking null', async () => {

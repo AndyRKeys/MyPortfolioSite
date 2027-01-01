@@ -17,10 +17,13 @@ import {
   CreateTaskSchema,
   UpdateTaskSchema,
   CreateRoutineSchema,
-  ReviewFlagsSchema,
+  BookingReviewFlagsSchema,
+  SegmentReviewFlagsSchema,
   UpdateBookingSchema,
   REVIEW_REASONS,
-  flagFitsType,
+  BOOKING_REVIEW_FIELDS,
+  SEGMENT_REVIEW_FIELDS,
+  flagFitsKind,
 } from '../../middleware/validate.js';
 
 // Helper: run validate() middleware synchronously against a mock req.body
@@ -258,26 +261,48 @@ describe('reminder_time', () => {
   });
 });
 
-describe('review flags (#731, migration 014)', () => {
+describe('review flags (#731, migration 014; split by #768)', () => {
+  const SEG_ID = '1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed';
+
+  it('a booking marks its own fields, a segment its own', () => {
+    expect([...BOOKING_REVIEW_FIELDS]).toEqual(['type', 'title', 'provider', 'reference', 'notes', 'days']);
+    for (const field of ['start_date', 'start_time', 'start_tz', 'end_date', 'end_time', 'end_tz', 'start_place', 'end_place',
+      'details.airline', 'details.flight_number', 'details.seat', 'details.terminal', 'details.checkin_opens',
+      'details.departure_airport', 'details.arrival_airport', 'details.fare', 'details.room_type', 'details.pickup_instructions']) {
+      expect(SEGMENT_REVIEW_FIELDS.has(field), field).toBe(true);
+    }
+    expect(SEGMENT_REVIEW_FIELDS.size).toBe(18);
+  });
+
   it('accepts every known reason and deduplicates by field and reason', () => {
     const flags = REVIEW_REASONS.map((reason) => ({ field: 'start_tz', reason }));
-    const parsed = ReviewFlagsSchema.parse([...flags, flags[0], { field: 'details.seat', reason: 'dropped' }]);
+    const parsed = SegmentReviewFlagsSchema.parse([...flags, flags[0], { field: 'details.seat', reason: 'dropped' }]);
     expect(parsed).toEqual([...flags, { field: 'details.seat', reason: 'dropped' }]);
+    const titles = BookingReviewFlagsSchema.parse([{ field: 'title', reason: 'title-subject' }, { field: 'title', reason: 'title-subject' }]);
+    expect(titles).toEqual([{ field: 'title', reason: 'title-subject' }]);
+  });
+
+  it('a booking flag on a segment field, or a segment flag on a booking field, is refused', () => {
+    expect(BookingReviewFlagsSchema.safeParse([{ field: 'start_date', reason: 'date-check' }]).success).toBe(false);
+    expect(BookingReviewFlagsSchema.safeParse([{ field: 'details.seat', reason: 'dropped' }]).success).toBe(false);
+    expect(SegmentReviewFlagsSchema.safeParse([{ field: 'title', reason: 'title-default' }]).success).toBe(false);
+    expect(SegmentReviewFlagsSchema.safeParse([{ field: 'start_local', reason: 'time-assumed' }]).success).toBe(false);
+    expect(BookingReviewFlagsSchema.safeParse([{ field: 'days', reason: 'dropped' }]).success).toBe(true);
   });
 
   it.each([
-    ['an unknown reason', [{ field: 'title', reason: 'looks-odd' }]],
-    ['an extra key', [{ field: 'title', reason: 'dropped', note: 'x' }]],
+    ['an unknown reason', [{ field: 'start_tz', reason: 'looks-odd' }]],
+    ['an extra key', [{ field: 'start_tz', reason: 'dropped', note: 'x' }]],
     ['a field over 64 characters', [{ field: 'x'.repeat(65), reason: 'dropped' }]],
     ['an empty field', [{ field: ' ', reason: 'dropped' }]],
-    ['more than 40 flags', Array.from({ length: 41 }, (_, i) => ({ field: i % 2 ? 'title' : 'notes', reason: REVIEW_REASONS[i % 9] }))],
+    ['more than 40 flags', Array.from({ length: 41 }, (_, i) => ({ field: i % 2 ? 'start_tz' : 'end_tz', reason: REVIEW_REASONS[i % 9] }))],
     // the page can mark only its own fields: a flag it can't show is never stored
     ['a field the page has no box for', [{ field: 'colour', reason: 'dropped' }]],
     ['the bare details object', [{ field: 'details', reason: 'dropped' }]],
     ['an unknown details key', [{ field: 'details.colour', reason: 'dropped' }]],
-    ['not a list', { field: 'title', reason: 'dropped' }],
-  ])('refuses %s', (_name, flags) => {
-    expect(ReviewFlagsSchema.safeParse(flags).success).toBe(false);
+    ['not a list', { field: 'start_tz', reason: 'dropped' }],
+  ])('a segment refuses %s', (_name, flags) => {
+    expect(SegmentReviewFlagsSchema.safeParse(flags).success).toBe(false);
   });
 
   it('an update takes clear_flags as field names, and never review_flags', () => {
@@ -287,23 +312,46 @@ describe('review flags (#731, migration 014)', () => {
     expect(UpdateBookingSchema.safeParse({ clear_flags: [] }).success).toBe(false);
   });
 
+  it('clear_flags takes booking fields, <segment id>:<segment field> and *', () => {
+    const clear = ['title', `${SEG_ID}:start_date`, `${SEG_ID}:details.pickup_instructions`, '*'];
+    expect(UpdateBookingSchema.parse({ clear_flags: clear })).toEqual({ clear_flags: clear });
+  });
+
+  it.each([
+    ['a segment field alone', 'start_date'],
+    ['a booking field on a segment', `${SEG_ID}:title`],
+    ['an unknown segment field', `${SEG_ID}:colour`],
+    ['a segment id that is not a uuid', 'abc:start_date'],
+    ['an unknown booking field', 'colour'],
+    ['* on a segment', `${SEG_ID}:*`],
+  ])('clear_flags refuses %s', (_name, item) => {
+    expect(UpdateBookingSchema.safeParse({ clear_flags: [item] }).success).toBe(false);
+  });
+
   it('time-unknown and code-mismatch are known reasons', () => {
     expect(REVIEW_REASONS).toContain('time-unknown');
     expect(REVIEW_REASONS).toContain('code-mismatch');
     expect(REVIEW_REASONS).toContain('code-from-city');
+    // #768: partly read bookings are kept, their guesses flagged
+    expect(REVIEW_REASONS).toEqual(expect.arrayContaining(['date-missing', 'type-guessed', 'model-unchecked']));
+    expect(BookingReviewFlagsSchema.safeParse([{ field: 'type', reason: 'type-guessed' }]).success).toBe(true);
     expect(REVIEW_REASONS).toContain('flightno-email');
   });
 
   it('a flight\'s fare can be flagged, a stay\'s cannot', () => {
-    expect(flagFitsType('details.fare', 'flight')).toBe(true);
-    expect(flagFitsType('details.fare', 'stay')).toBe(false);
+    expect(flagFitsKind('details.fare', 'flight')).toBe(true);
+    expect(flagFitsKind('details.fare', 'stay')).toBe(false);
   });
 
-  it('flagFitsType: a details flag fits only a type with that key', () => {
-    expect(flagFitsType('details.seat', 'flight')).toBe(true);
-    expect(flagFitsType('details.seat', 'stay')).toBe(false);
-    expect(flagFitsType('details.room_type', 'stay')).toBe(true);
-    expect(flagFitsType('start_tz', 'other')).toBe(true);
-    expect(flagFitsType('details', 'flight')).toBe(false);
+  it('flagFitsKind: a details flag fits only a kind with that key, and only segment fields fit', () => {
+    expect(flagFitsKind('details.seat', 'flight')).toBe(true);
+    expect(flagFitsKind('details.seat', 'stay')).toBe(false);
+    expect(flagFitsKind('details.room_type', 'stay')).toBe(true);
+    expect(flagFitsKind('start_tz', 'other')).toBe(true);
+    expect(flagFitsKind('start_time', 'stay')).toBe(true);
+    expect(flagFitsKind('details', 'flight')).toBe(false);
+    expect(flagFitsKind('title', 'flight')).toBe(false);
+    expect(flagFitsKind('start_local', 'flight')).toBe(false);
+    expect(flagFitsKind('details.seat', 'tour')).toBe(false);
   });
 });

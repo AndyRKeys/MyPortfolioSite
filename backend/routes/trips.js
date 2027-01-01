@@ -1,8 +1,9 @@
 /**
- * Trips and their bookings (#731). Admin only.
+ * Trips and their bookings (#731), each booking with its segments (#768).
+ * Admin only.
  *
- * Logs and audit rows carry ids and the booking type only: never titles,
- * references, addresses or notes.
+ * Logs and audit rows carry ids, the booking type and counts only: never
+ * titles, references, places, notes or day lines.
  */
 import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -13,14 +14,14 @@ import { resolveUser } from '../middleware/resolveUser.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { noStore } from '../middleware/cacheHeaders.js';
 import {
-  validate, CreateTripSchema, UpdateTripSchema, CreateBookingSchema, UpdateBookingSchema, BookingDetailsSchemas,
+  validate, CreateTripSchema, UpdateTripSchema, CreateBookingSchema, UpdateBookingSchema, ShiftBookingSchema,
 } from '../middleware/validate.js';
 import { logAudit } from '../utils/audit.js';
 import { logger } from '../utils/logger.js';
 import { requireUuid } from '../utils/uuid.js';
 import {
   TripRequestError, listTrips, getTrip, getTripRow, listDrafts, getBooking, insertTrip, insertBooking, lockBooking,
-  updateBooking, bookingColumns, flagsAfterEdit,
+  updateBooking, bookingColumns, flagsAfterEdit, replaceSegments, clearSegmentFlags, shiftBooking,
 } from '../utils/trips.js';
 import { TRIPS_RATE_WINDOW_MS, TRIPS_RATE_LIMIT } from '../utils/constants.js';
 
@@ -138,7 +139,9 @@ router.delete('/:id', tripsRateLimit, resolveUser, authenticate, requireUuid(), 
 
 // ── Bookings
 
-// By hand: always confirmed and manual (drafts come from the mail check)
+// By hand: always confirmed and manual (drafts come from the mail check). The
+// booking and its segments are written in one transaction: a segment ending
+// before it starts refuses the whole booking.
 router.post('/:id/bookings', tripsRateLimit, resolveUser, authenticate, requireUuid(), validate(CreateBookingSchema), async (req, res, next) => {
   const { id: tripId } = req.params;
   try {
@@ -148,22 +151,27 @@ router.post('/:id/bookings', tripsRateLimit, resolveUser, authenticate, requireU
       return getBooking(await insertBooking(client, tripId, req.body), client);
     });
     if (!booking) return res.status(404).json({ error: 'Trip not found' });
-    logger.info({ tripId, bookingId: booking.id, type: booking.type },
-      `[trips] created — trip=${tripId} booking=${booking.id} type=${booking.type}`);
-    await logAudit(req, 'trips.booking.create', 'trip_booking', booking.id, { type: booking.type });
+    const segments = booking.segments.length;
+    logger.info({ tripId, bookingId: booking.id, type: booking.type, segments },
+      `[trips] created — trip=${tripId} booking=${booking.id} type=${booking.type} segments=${segments}`);
+    await logAudit(req, 'trips.booking.create', 'trip_booking', booking.id, { type: booking.type, segments });
     res.status(201).json(booking);
   } catch (err) {
     fail(res, next, err, 'create-booking', { tripId });
   }
 });
 
-// May move the booking to another trip, or to no trip if it is a draft. details
-// are re-parsed for the type it ends up with: sent details, or the stored ones
-// when only the type changes, so stored details always fit the stored type.
-// Review flags: a field whose value changes loses its flags, and clear_flags
-// (["*"] for all) clears fields without changing them. Flags are never set here.
+// May move the booking to another trip, or to no trip if it is a draft.
+// segments, when sent, replaces the list (replaceSegments: an item with an id
+// updates that segment, one without is inserted, an unlisted one is deleted,
+// the order sets position); a foreign segment id or an end before its start is
+// a 400 and the transaction rolls back, so nothing changes. Review flags: a
+// field whose value changes loses its flags, and clear_flags (booking fields,
+// '<segment id>:<field>', or ["*"]) clears fields without changing them.
+// Flags are never set here.
 router.patch('/bookings/:bookingId', tripsRateLimit, resolveUser, authenticate, requireUuid('bookingId'), validate(UpdateBookingSchema), async (req, res, next) => {
   const { bookingId } = req.params;
+  const { segments: items, clear_flags: clearFlags } = req.body;
   let flagsCleared = 0;
   try {
     const booking = await withTransaction(async (client) => {
@@ -173,22 +181,43 @@ router.patch('/bookings/:bookingId', tripsRateLimit, resolveUser, authenticate, 
         throw new TripRequestError(400, 'A confirmed booking must stay on a trip');
       }
       const after = { ...stored, ...bookingColumns(req.body) };
-      const parsed = BookingDetailsSchemas[after.type].safeParse(after.details ?? {});
-      if (!parsed.success) throw new TripRequestError(400, `details: ${parsed.error.issues[0].message}`);
-      after.details = parsed.data;
-      after.review_flags = flagsAfterEdit(stored.review_flags, stored, after, req.body.clear_flags);
+      after.review_flags = flagsAfterEdit(stored.review_flags, stored, after, clearFlags);
       flagsCleared = (stored.review_flags?.length ?? 0) - after.review_flags.length;
       await updateBooking(client, bookingId, after);
+      if (items) {
+        flagsCleared += (await replaceSegments(client, bookingId, items, stored.segments, { clearFlags })).flagsCleared;
+      } else if (clearFlags) {
+        flagsCleared += await clearSegmentFlags(client, stored.segments, clearFlags);
+      }
       return getBooking(bookingId, client);
     });
     if (!booking) return res.status(404).json({ error: 'Booking not found' });
+    const segments = booking.segments.length;
     // flags_cleared: how many review flags this edit or clear_flags removed (a count, never their content)
-    logger.info({ tripId: booking.trip_id, bookingId, type: booking.type, flagsCleared },
-      `[trips] updated — trip=${booking.trip_id} booking=${bookingId} type=${booking.type}${flagsCleared ? ` flags_cleared=${flagsCleared}` : ''}`);
-    await logAudit(req, 'trips.booking.update', 'trip_booking', bookingId, { type: booking.type });
+    logger.info({ tripId: booking.trip_id, bookingId, type: booking.type, segments, flagsCleared },
+      `[trips] updated — trip=${booking.trip_id} booking=${bookingId} type=${booking.type} segments=${segments}${flagsCleared ? ` flags_cleared=${flagsCleared}` : ''}`);
+    await logAudit(req, 'trips.booking.update', 'trip_booking', bookingId, { type: booking.type, segments });
     res.json(booking);
   } catch (err) {
     fail(res, next, err, 'update-booking', { bookingId });
+  }
+});
+
+// Shift dates: every segment's dates (and a valid checkin_opens) move by
+// `days`, times and zones kept, date-check flags cleared (shiftBooking). An
+// end landing before its start is a 400, rolled back.
+router.post('/bookings/:bookingId/shift', tripsRateLimit, resolveUser, authenticate, requireUuid('bookingId'), validate(ShiftBookingSchema), async (req, res, next) => {
+  const { bookingId } = req.params;
+  const { days } = req.body;
+  try {
+    const booking = await withTransaction(async (client) =>
+      ((await shiftBooking(client, bookingId, days)) ? getBooking(bookingId, client) : null));
+    if (!booking) return res.status(404).json({ error: 'Booking not found' });
+    logger.info({ tripId: booking.trip_id, bookingId, days }, `[trips] shifted — booking=${bookingId} days=${days}`);
+    await logAudit(req, 'trips.booking.shift', 'trip_booking', bookingId, { days });
+    res.json(booking);
+  } catch (err) {
+    fail(res, next, err, 'shift-booking', { bookingId, days });
   }
 });
 
@@ -206,7 +235,9 @@ router.delete('/bookings/:bookingId', tripsRateLimit, resolveUser, authenticate,
   }
 });
 
-// A draft becomes confirmed, once, and only on a trip; its review flags go
+// A draft becomes confirmed, once, only on a trip and only with no date
+// flagged date-missing (#768: 409 "Set the missing dates first"); its review flags and
+// every segment's go
 router.post('/bookings/:bookingId/accept', tripsRateLimit, resolveUser, authenticate, requireUuid('bookingId'), async (req, res, next) => {
   const { bookingId } = req.params;
   try {
@@ -216,8 +247,17 @@ router.post('/bookings/:bookingId/accept', tripsRateLimit, resolveUser, authenti
       if (!rows.length) return null;
       if (rows[0].status === 'confirmed') throw new TripRequestError(409, 'Already confirmed');
       if (rows[0].trip_id === null) throw new TripRequestError(409, 'Add it to a trip first');
+      // a stand-in date from the mail check (#768) must be set, or its flag
+      // cleared with Looks right, before the booking is confirmed
+      const { rows: unset } = await client.query(
+        `SELECT 1 FROM trip_segments s, jsonb_array_elements(CASE WHEN jsonb_typeof(s.review_flags) = 'array' THEN s.review_flags END) f
+         WHERE s.booking_id = $1 AND f->>'reason' = 'date-missing' AND f->>'field' IN ('start_date', 'end_date') LIMIT 1`, [bookingId]);
+      if (unset.length) throw new TripRequestError(409, 'Set the missing dates first');
       await client.query(
         "UPDATE trip_bookings SET status = 'confirmed', review_flags = NULL, updated_at = now() WHERE id = $1", [bookingId]);
+      await client.query(
+        'UPDATE trip_segments SET review_flags = NULL, updated_at = now() WHERE booking_id = $1 AND review_flags IS NOT NULL',
+        [bookingId]);
       return getBooking(bookingId, client);
     });
     if (!booking) return res.status(404).json({ error: 'Booking not found' });

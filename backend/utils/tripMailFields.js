@@ -24,6 +24,7 @@
  */
 
 import { isBookingSite } from './tripMailTitle.js';
+import { lookupAirport } from './airports.js';
 
 const NAME_MAX = 80;
 
@@ -32,6 +33,19 @@ const NAME_MAX = 80;
 const ADDRESS = String.raw`[ \t]*(?:mailto:)?[^\s@<>[\]()]+@[^\s<>[\]()]+[ \t]*`;
 const FROM_RE = new RegExp(String.raw`^[ \t>]*From:[ \t]*"?([^"\n<[@]{1,${NAME_MAX}}?)"?[ \t]*[<[(]${ADDRESS}[>\])]`, 'm');
 const WROTE_RE = new RegExp(String.raw`\bOn [^\n]{0,160}?,[ \t]*"?([^",\n<[@]{1,${NAME_MAX}}?)"?[ \t]*[<[]${ADDRESS}[>\]][ \t]*\n?[ \t]*wrote:`);
+
+// A date and time a forward header may leave before the name, as Proton's
+// "On Tuesday, dd/mm/yy at hh:mm <name> <address> wrote:" does (no comma after the time)
+// (no comma after the time). A month is a whole word, full or three letters;
+// a date with its year may stand alone, a bare day and month only with a time.
+const MONTH_WORD = String.raw`\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?`;
+const DAY_WORD = String.raw`\d{1,2}(?:st|nd|rd|th)?`;
+const YEAR_DATE = String.raw`(?:\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}|${DAY_WORD}\s+${MONTH_WORD}\s+\d{2,4}|${MONTH_WORD}\s+${DAY_WORD},?\s+\d{4})`;
+const BARE_DATE = String.raw`(?:${DAY_WORD}\s+${MONTH_WORD}|${MONTH_WORD}\s+${DAY_WORD})`;
+const STAMP_TIME = String.raw`\d{1,2}[:.]\d{2}(?:\s*[ap]\.?m\.?)?`;
+const AT_TIME = String.raw`\s*,?\s*(?:at\s+)?(${STAMP_TIME})`;
+// [stamp, time?]: a dated stamp with an optional time, or a bare day and month with its time; then a space or the end
+const STAMP_RE = new RegExp(String.raw`^(?:${YEAR_DATE}(?:${AT_TIME})?|${BARE_DATE}${AT_TIME})(?=\s|$)`, 'i');
 
 const FROM_ALL_RE = new RegExp(FROM_RE.source, 'gm');
 const WROTE_ALL_RE = new RegExp(WROTE_RE.source, 'g');
@@ -47,7 +61,14 @@ export function forwardedSender(text) {
   const t = text.slice(0, SENDER_TEXT_MAX);
   const found = [...t.matchAll(FROM_ALL_RE), ...t.matchAll(WROTE_ALL_RE)].sort((a, b) => b.index - a.index)[0];
   const name = found?.[1].replace(/\s+/g, ' ').trim();
-  return name || null;
+  if (!name) return null;
+  // a date and time before the name are dropped; what is left must be a name,
+  // with no digits. A date with no time there is no sender's name: none.
+  const stamp = STAMP_RE.exec(name);
+  if (!stamp) return name;
+  if (!stamp[1] && !stamp[2]) return null;
+  const rest = name.slice(stamp[0].length).replace(/^\s*,?\s*(?:at\s+)?/i, '').trim();
+  return rest && !/\d/.test(rest) ? rest : null;
 }
 
 // Words in a company's name, never a person's
@@ -178,8 +199,35 @@ export function emailFlightNumber(text, airline, { digits = null } = {}) {
 
 const ROUTING_RE = /^(?:non[\s-]?stop|direct|(?:non[\s-]?)?refundable|free[\s-]?changes?|\d+[\s-]*stops?)$/i;
 
-/** The fare, or null when it is a routing or refund word, not a fare name. */
+const DASHES_RE = /[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g;
+// Routing words and durations inside a fare ("Economy · Non-stop", "7h 05m Non-stop")
+const ROUTING_WORDS_RE = /\b(?:non[\s-]?stop|direct|\d+[\s-]*stops?)(?:[\s-]+flights?)?\b|\b\d{1,2}\s*h(?:\s*\d{1,2}\s*m)?\b/gi;
+// "via AUH" (and any "and DOH", "& SIN" or ", BKK" after it that the airport
+// table knows: "via DXB and ECO class" keeps "ECO class"): connections' airport codes, never a fare
+const VIA_CODE_RE = /\b[Vv][Ii][Aa]\s+[A-Z]{3}((?:\s*(?:,|&|\band\b)\s*[A-Z]{3}\b)*)/g;
+const MORE_CODE_RE = /\s*(?:,|&|\band\b)\s*([A-Z]{3})\b/y;
+function withoutViaCodes(text) {
+  return text.replace(VIA_CODE_RE, (all, more) => {
+    // keep the "and XXX" parts from the first that isn't an airport on
+    MORE_CODE_RE.lastIndex = 0;
+    let used = 0;
+    for (let m = MORE_CODE_RE.exec(more); m && lookupAirport(m[1]); m = MORE_CODE_RE.exec(more)) used = MORE_CODE_RE.lastIndex;
+    return ` ${more.slice(used)}`;
+  });
+}
+const EDGE_PUNCT_RE = /^[\s,·|/;:+&-]+|[\s,·|/;:+&-]+$/g;
+
+/**
+ * The fare, or null when it is a routing or refund word, not a fare name.
+ * Routing words (Non-stop however dashed, Nonstop, Direct, N stops, with or
+ * without "flight") and durations are never a fare: removed, and the rest
+ * kept only when it still holds a word ("Economy · Non-stop" → "Economy").
+ */
 export function cleanFare(fare) {
   if (typeof fare !== 'string') return fare ?? null;
-  return ROUTING_RE.test(fare.trim()) ? null : fare;
+  const t = fare.replace(DASHES_RE, '-').trim();
+  if (ROUTING_RE.test(t)) return null;
+  const rest = withoutViaCodes(t).replace(ROUTING_WORDS_RE, ' ').replace(/\s+/g, ' ').replace(EDGE_PUNCT_RE, '').trim();
+  if (!/\p{L}/u.test(rest)) return null;
+  return rest === t ? fare : rest;
 }
