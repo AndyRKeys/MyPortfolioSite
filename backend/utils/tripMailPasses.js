@@ -432,10 +432,11 @@ function startsBefore(a, b) {
 // The segments' new order (indexes): the legs not moved in their order, each
 // moved leg (a stand-in given its date) put back before the first of them it
 // starts before, else last
-function placeMoved(segments, moved) {
-  const order = segments.map((s, i) => i).filter((i) => !moved.includes(i));
-  for (const i of moved) {
-    const at = order.findIndex((j) => !moved.includes(j) && startsBefore(segments[i], segments[j]));
+function placeMoved(segments, movedList) {
+  const moved = new Set(movedList);
+  const order = segments.map((s, i) => i).filter((i) => !moved.has(i));
+  for (const i of movedList) {
+    const at = order.findIndex((j) => !moved.has(j) && startsBefore(segments[i], segments[j]));
     order.splice(at === -1 ? order.length : at, 0, i);
   }
   return order;

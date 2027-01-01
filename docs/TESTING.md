@@ -569,6 +569,9 @@ npx vitest run tests/utils/tripMailFlightBlocks.test.js # expect: 42 passed
 # out; name and town kept only when printed; a stay's end not after its start dropped, never swapped;
 # an activity's end time on its start date; one booking per item in the single question's shape
 npx vitest run tests/utils/tripMailPassItems.test.js    # expect: 25 passed
+# Filling a read flight booking (#776): the legs keep the order read (a made-up same-day itinerary with
+# stand-in legs scores the same single and multipass); only a leg whose date was filled moves into place
+npx vitest run tests/utils/tripMailPasses.test.js       # expect: 4 passed
 # The tour reader (#776): Day chunks from PDFs (headings or OCR'd DAY N lines), else the body, in reading
 # order; each day's answer checked against its chunk (town and lodging printed, 4 lines of 300 characters,
 # travel with both places printed); assembly: a stay per run of nights in one town, date-only travel
@@ -655,7 +658,7 @@ npx vitest run tests/scripts/trip-mail-view.test.js     # expect: 36 passed
 # an attachments failure scores the email on its body with pdf_fail=1, the error's text never printed;
 # --reader single|multipass (#776; default multipass, single passes passes: false, anything else a usage error)
 # #772: the Settings page's saved model settings reach the reader; --ctx still wins for the window
-npx vitest run tests/utils/tripMailBench.test.js tests/scripts/trip-mail-bench.test.js   # expect: 39 passed
+npx vitest run tests/utils/tripMailBench.test.js tests/scripts/trip-mail-bench.test.js   # expect: 44 passed
 # The answer key on real PostgreSQL: confirmed email bookings with segments; drafts and manual ones never
 npx vitest run --config vitest.db.config.js tests/db/tripMailBench.db.test.js          # expect: 2 passed
 # Airport codes read from the email in code (PR #764): pairs (arrows, dashes, "to", "/", times beside
