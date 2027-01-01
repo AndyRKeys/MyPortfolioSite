@@ -266,16 +266,17 @@ describe('trip-model-smoke: each email\'s time limit follows its calls and the m
 
   it('each email gets its own calls × timeout + slack: the 7-call tour outlasts a 4-call email', async () => {
     const lines = [];
-    // each reading takes 160 ms: 4 × 30 ms is too little, 7 × 30 ms enough
-    const slow = (name) => new Promise((resolve) => { setTimeout(() => resolve(GOOD[name]), 160); });
+    // each reading takes 825 ms: 4 × 150 ms is too little, 7 × 150 ms enough
+    // (225 ms of margin either side, so CI load can't flip it)
+    const slow = (name) => new Promise((resolve) => { setTimeout(() => resolve(GOOD[name]), 825); });
     const code = await runSmoke({
       extract: (email) => slow(CASES.find((c) => c.email.subject === email.subject).name),
-      readPdfs: READ_OK, probe: async () => ({ ok: true }), log: (l) => lines.push(l), timeoutMs: 30, slackMs: 0, model: 'm',
+      readPdfs: READ_OK, probe: async () => ({ ok: true }), log: (l) => lines.push(l), timeoutMs: 150, slackMs: 0, model: 'm',
     });
     expect(code).toBe(1);
     expect(lines.filter((l) => / ok /.test(l)).map((l) => l.split(' ')[1])).toEqual(['tour-pdf']);
     expect(lines.filter((l) => /missing=timeout$/.test(l))).toHaveLength(4);
-  });
+  }, 15_000);
 });
 
 describe('trip-model-smoke: a model that can\'t think (round 6 fallback)', () => {
