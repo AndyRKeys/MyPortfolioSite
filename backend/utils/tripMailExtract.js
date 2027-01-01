@@ -75,7 +75,7 @@ import { titleFromFields, flightLegsTitle, TITLE_MAX, isBookingSite } from './tr
 import { TRIP_NOTES_MAX } from './constants.js';
 import { forwardedSender, emailReference, emailFlightNumber, isFlightNumber, cleanFare, airlineCodeFor, senderAsProvider } from './tripMailFields.js';
 import { isAurigny, aurignyLegs, isBookingCom, bookingComStay, tourActivity } from './tripMailTemplates.js';
-import { scrubMarkers, textBudget, readerText, readerBody, withoutHeaders } from './tripMailText.js';
+import { scrubMarkers, textBudget, readerText, withoutHeaders } from './tripMailText.js';
 import { pdfText } from './tripMailPdf.js';
 import { focusPdf } from './tripMailPdfFocus.js';
 import {
@@ -1052,10 +1052,11 @@ function fixReference(b, text) {
   return 'email';
 }
 
-function emailFields(b, subject, emailText) {
+// sender: the forwarded sender, read once by extractBookings from the body
+// only (never a PDF's text), the same one the fixed layouts use
+function emailFields(b, subject, emailText, sender) {
   const text = `${subject ?? ''}\n${String(emailText ?? '')}`;
-  // the forwarded sender from the body only, never a PDF's text
-  fixProvider(b, forwardedSender(readerBody(emailText)));
+  fixProvider(b, sender);
   return { flightno: fixFlightNumber(b, text), ref: fixReference(b, text) };
 }
 
@@ -1265,10 +1266,10 @@ function applyStandIn(b, { neighbour, received }, receivedAt, dates) {
 
 // Picked model keys tidied, places read for zones, times normalised and
 // placed in zones, and the title tidied
-function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = null, legFill = null, standIn = null } = {}) {
+function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = null, legFill = null, standIn = null, sender = null } = {}) {
   const b = Object.fromEntries(BOOKING_KEYS.filter((k) => value[k] != null).map((k) => [k, value[k]]));
   tidyEmpty(b);
-  const read = emailFields(b, subject, emailText);
+  const read = emailFields(b, subject, emailText, sender);
   const codes = reconcileCodes(b, subject, emailText);
   const placesFromTable = tablePlaces(b, codes);
   const airportsIgnored = codes.ignored;
@@ -1576,10 +1577,10 @@ function joinReadings(results, { type, title, typeRepaired }, subject) {
 // keeps it beside that neighbour in time order (the same instant: the sort
 // is stable, so the listed order decides), else with the other stand-ins.
 // { tries, standIns } (how many were saved so).
-function readFlats(flats, subject, emailText, receivedAt, legDates) {
+function readFlats(flats, subject, emailText, receivedAt, legDates, sender) {
   const tries = flats.map((flat) => {
     const legFill = legDates?.fills.get(flat);
-    return { flat, legFill, result: fromValue(flat, subject, emailText, receivedAt, { legFill }) };
+    return { flat, legFill, result: fromValue(flat, subject, emailText, receivedAt, { legFill, sender }) };
   });
   const own = (t) => (t.result.booking && !t.standIn ? t.result.booking.segments[0] : null);
   let standIns = 0;
@@ -1590,7 +1591,7 @@ function readFlats(flats, subject, emailText, receivedAt, legDates) {
     const after = tries.slice(i + 1).map(own).find(Boolean);
     const neighbour = before ? before.end_date ?? before.start_date : after?.start_date ?? null;
     const received = londonLocal(receivedAt).slice(0, 10);
-    const again = fromValue(t.flat, subject, emailText, receivedAt, { legFill: t.legFill, standIn: { neighbour, received } });
+    const again = fromValue(t.flat, subject, emailText, receivedAt, { legFill: t.legFill, standIn: { neighbour, received }, sender });
     if (!again.booking) return;
     const from = again.dates.standInFrom;
     const sortAt = from === 'neighbour' ? startInstant(before ?? after)
@@ -1613,7 +1614,7 @@ function readFlats(flats, subject, emailText, receivedAt, legDates) {
 // standIns, typeRepaired, segmentDropped, capped, bookingsCapped }, or with
 // no valid booking the first failed reading's { reason, … } (else
 // model-no-booking), the counts and salvage (what the plain draft may keep: salvageOf).
-async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama, budget, modelText = emailText } = {}) {
+async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama, budget, modelText = emailText, sender = null } = {}) {
   let value;
   try {
     value = JSON.parse(raw);
@@ -1640,7 +1641,7 @@ async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama, bu
   for (const read of kept) {
     const results = [];
     let dropped = read.dropped;
-    const flats = readFlats(read.flats, subject, emailText, receivedAt, legDates);
+    const flats = readFlats(read.flats, subject, emailText, receivedAt, legDates, sender);
     for (const { result } of flats.tries) {
       if (result.booking) results.push(result);
       else {
@@ -1920,7 +1921,7 @@ function fromAurigny(text) {
 // and details are merged key by key, and the model's zones are dropped (the
 // zone comes from the city and country, else the printed offset).
 // { result, model: ok|error|unreadable }
-function fromBookingCom(stay, raw, modelError, subject, emailText, receivedAt) {
+function fromBookingCom(stay, raw, modelError, subject, emailText, receivedAt, sender) {
   let value = null;
   if (!modelError) {
     try { value = JSON.parse(raw); } catch { value = null; }
@@ -1935,7 +1936,7 @@ function fromBookingCom(stay, raw, modelError, subject, emailText, receivedAt) {
   // the model's end, when the email prints none, never goes with the template's start
   if (!stay.fields.end_local) delete merged.end_local;
   const printedOffsetTz = stay.offset ? offsetZone(stay.offset) : null;
-  const result = fromValue(merged, subject, emailText, receivedAt, { printedOffsetTz });
+  const result = fromValue(merged, subject, emailText, receivedAt, { printedOffsetTz, sender });
   // the template's reference is the email's own
   if (result.read && stay.fields.reference) result.read.ref = 'email';
   return { result, model };
@@ -2086,7 +2087,7 @@ export async function extractBookings({ subject, html, text, receivedAt, pdfs = 
   if (stay) {
     let read;
     try {
-      read = fromBookingCom(stay, raw, modelError ? modelError?.name ?? 'Error' : null, subject, emailText, receivedAt);
+      read = fromBookingCom(stay, raw, modelError ? modelError?.name ?? 'Error' : null, subject, emailText, receivedAt, sender);
     } catch (err) {
       read = { result: { reason: `error err=${err?.name ?? 'Error'}` }, model: 'error' };
     }
@@ -2105,7 +2106,7 @@ export async function extractBookings({ subject, html, text, receivedAt, pdfs = 
   } else {
     let result;
     try {
-      result = await fromModelOutput(raw, subject, emailText, receivedAt, { ollama, budget, modelText });
+      result = await fromModelOutput(raw, subject, emailText, receivedAt, { ollama, budget, modelText, sender });
     } catch (err) {
       // never thrown for bad output; a bug here still leaves a plain draft
       result = { reason: `model-error err=${err?.name ?? 'Error'}` };
