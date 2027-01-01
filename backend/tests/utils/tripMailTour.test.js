@@ -170,6 +170,16 @@ describe('assembleTour', () => {
     expect(bySubject.flags.booking).toEqual([{ field: 'title', reason: 'title-subject' }]);
   });
 
+  it('a range printed with no Trip: line still dates the days; the title is the PDF heading', () => {
+    const text = 'Dates: 3 Mar 2031 - 7 Mar 2031';
+    const days = readAll(chunks, ANSWERS);
+    const { booking, flags } = assembleTour({ chunks, days, text, subject: 'Fwd: itinerary', provider: null, receivedAt: RECEIVED, pdfs: [TOUR_PDF] });
+    expect(booking.title).toBe('Sample Coast Explorer');
+    expect(booking.segments[0]).toMatchObject({ kind: 'stay', start_date: '2031-03-03', end_date: '2031-03-05' });
+    expect(booking.segments.at(-1)).toMatchObject({ start_date: '2031-03-06', end_date: '2031-03-07' });
+    expect(flags.segments.flat().some((f) => /^date-/.test(f.reason))).toBe(false);
+  });
+
   it('a 10-day range for 4 day chunks: the start flagged date-check', () => {
     const text = 'Trip: Sample Coast Explorer\nDates: 3 Mar 2031 - 12 Mar 2031';
     const days = readAll(chunks, ANSWERS);

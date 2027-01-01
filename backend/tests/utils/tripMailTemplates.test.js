@@ -4,7 +4,7 @@
  * tripMailExtractRound7.test.js. Every email here is made up.
  */
 import { describe, it, expect } from 'vitest';
-import { aurignyLegs, isAurigny, isBookingCom, bookingComStay, tourActivity } from '../../utils/tripMailTemplates.js';
+import { aurignyLegs, isAurigny, isBookingCom, bookingComStay, tourActivity, tourRange } from '../../utils/tripMailTemplates.js';
 
 describe('aurignyLegs', () => {
   it('a leg without a fare line still reads', () => {
@@ -137,5 +137,13 @@ describe('tourActivity: labels sharing a line', () => {
 
   it('"Trip Price:" is not a trip name', () => {
     expect(tourActivity('Trip Price: $500\nDates: 3 - 14 Mar 2027')).toBeNull();
+  });
+});
+
+describe('tourRange', () => {
+  it('a printed range with no trip name; null with none', () => {
+    expect(tourRange('Your itinerary\nDates: 3 Mar 2031 - 7 Mar 2031')).toEqual({ start: '2031-03-03', end: '2031-03-07' });
+    expect(tourActivity('Your itinerary\nDates: 3 Mar 2031 - 7 Mar 2031')).toBeNull();
+    expect(tourRange('No dates here.')).toBeNull();
   });
 });

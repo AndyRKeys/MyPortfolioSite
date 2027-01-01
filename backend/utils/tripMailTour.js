@@ -17,7 +17,7 @@
  * 300 characters, 4 at most; travel only when both its places are printed.
  *
  * Assembly (assembleTour): day i is the start + i days. The start and end
- * are the printed trip range (tourActivity, utils/tripMailTemplates.js);
+ * are the printed trip range (tourRange, utils/tripMailTemplates.js);
  * with none the days start on the received date, the first stay flagged
  * date-missing (the owner moves them with Shift dates), and a range whose
  * days differ from the chunks by more than one has its start flagged
@@ -35,7 +35,7 @@ import { zoneForCity, zoneForCountry, countryCode } from './airports.js';
 import { parseClockTime } from './tripMailDates.js';
 import { emailReference } from './tripMailFields.js';
 import { titleFromFields, TITLE_MAX } from './tripMailTitle.js';
-import { tourActivity } from './tripMailTemplates.js';
+import { tourActivity, tourRange } from './tripMailTemplates.js';
 import { emailBlock, textBudget, NONE_TITLE, NONE_ZONE, ZONE_REASONS } from './tripMailText.js';
 import { pdfBlocks, isDayBlock } from './tripMailPdfFocus.js';
 import { isPrinted, textOf } from './tripMailPassFlights.js';
@@ -202,16 +202,17 @@ export function assembleTour({ chunks = [], days = [], text = '', subject = '', 
   const runs = townRuns(read);
   if (!runs.length) return null;
 
-  const tour = tourActivity(text);
-  const start = tour?.start ?? receivedDate(receivedAt);
+  // the dates from a printed range (with or without a trip name), the name from tourActivity
+  const range = tourRange(text);
+  const start = range?.start ?? receivedDate(receivedAt);
   const dateOf = (i) => addDays(start, i);
-  const rangeOff = tour && Math.abs(daysBetween(tour.start, tour.end) + 1 - chunks.length) > 1;
+  const rangeOff = range && Math.abs(daysBetween(range.start, range.end) + 1 - chunks.length) > 1;
 
   // stays, then travel, each with its flags, sorted by date (travel first on a day)
   const items = runs.map((run, r) => {
     const [from, tz] = zoneOf(run.town, run.country);
     let end = dateOf(run.last + 1);
-    if (r === runs.length - 1 && tour && tour.end > dateOf(run.first)) end = tour.end;
+    if (r === runs.length - 1 && range && range.end > dateOf(run.first)) end = range.end;
     const place = { name: run.lodging ?? 'Hotel', city: run.town, ...(run.country && { country: run.country }) };
     const segment = { kind: 'stay', start_date: dateOf(run.first), start_time: null, start_tz: tz, end_date: end, end_time: null, end_tz: tz, start_place: place };
     return { order: 1, segment, flags: zoneFlags(from, ['start_tz', 'end_tz']) };
@@ -228,7 +229,7 @@ export function assembleTour({ chunks = [], days = [], text = '', subject = '', 
   });
   items.sort((a, b) => a.segment.start_date.localeCompare(b.segment.start_date) || a.order - b.order);
 
-  if (!tour) items.find((it) => it.segment.kind === 'stay').flags.push({ field: 'start_date', reason: 'date-missing' });
+  if (!range) items.find((it) => it.segment.kind === 'stay').flags.push({ field: 'start_date', reason: 'date-missing' });
   if (rangeOff) items[0].flags.push({ field: 'start_date', reason: 'date-check' });
 
   // day lines keyed from the first segment's date (a day before it has no offset)
@@ -242,7 +243,7 @@ export function assembleTour({ chunks = [], days = [], text = '', subject = '', 
   const reference = emailReference(`${subject ?? ''}\n${text}`);
   if (reference) b.reference = reference;
   // the trip's name, else the PDF's first heading (a tour type builds no title from fields), else the subject
-  const name = tour?.name ?? pdfHeading(pdfs);
+  const name = tourActivity(text)?.name ?? pdfHeading(pdfs);
   const titled = name ? titleFromFields(b, { modelTitle: name }).title ?? clip(name, TITLE_MAX) : null;
   const bookingFlags = [];
   if (titled) b.title = titled;
