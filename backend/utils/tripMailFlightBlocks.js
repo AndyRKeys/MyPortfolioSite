@@ -14,7 +14,13 @@
  * the next block on its page: the times line is a heading of its own, so a
  * table header between the two headings cuts the flight in two. A leg needs,
  * between one route line and the next (or the block's end), all of:
- *   - the route line: two place names around ✈ or → (a dash is never one);
+ *   - the route line: two place names around ✈ or → (a dash is never one;
+ *     a second arrow, a connection under one number, is not read);
+ *   - a flight's context: ✈, or → with the word 'flight' in the section
+ *     (a table header or a label), and no word of a transfer, train, ferry
+ *     or stay (pick-up, drop-off, train, platform, station, hotel,
+ *     check-out, room, night…): a voucher or rail ticket with two times and
+ *     a number of a flight number's shape is never a flight;
  *   - exactly one line with exactly two clock times: departure, arrival;
  *   - exactly one flight number (isFlightNumber), at the start of a line or
  *     after 'Flight';
@@ -32,7 +38,13 @@ import { isFlightNumber } from './tripMailFields.js';
 import { pdfBlocks, isKeptBlock } from './tripMailPdfFocus.js';
 import { printedDateOf } from './tripMailPassFlights.js';
 
-const ROUTE_RE = /^(.*?\p{L}.*?)\s*(?:✈\uFE0F?|→)\s*(.*?\p{L}.*?)$/u;
+const ARROW_RE = /✈\uFE0F?|→/u;
+const ROUTE_RE = /^(.*?\p{L}.*?)\s*(✈\uFE0F?|→)\s*(.*?\p{L}.*?)$/u;
+// The word flight (a table header 'Flight  Aircraft', a label 'Flight ZZ 123')
+const FLIGHT_WORD_RE = /(?<!\p{L})flights?(?!\p{L})/iu;
+// Words of a transfer, a train, a ferry or a stay: a section holding one is never a flight
+// (a voucher 'Pick-up 08:30  Drop-off 09:15' beside the guest's flight number, a train's 'ES 9014')
+const NOT_FLIGHT_RE = /(?<!\p{L})(?:transfers?|pick[- ]?ups?|drop[- ]?offs?|shuttles?|taxis?|drivers?|chauffeurs?|minibus(?:es)?|buses|bus|trains?|rail(?:way)?s?|platforms?|carriages?|stations?|ferr(?:y|ies)|sailings?|hotels?|check[- ]?outs?|rooms?|nights?|guest ?houses?|hostels?|lodges?|apartments?|accommodation)(?!\p{L})/iu;
 // A clock time (a dotted one only with am/pm, so a price or 10.15% never is)
 const TIME_RE = /(?<![\d.:])\d{1,2}([:.])\d{2}(?:\s*([ap]\.?m\.?)(?![\p{L}]))?(?![\d%]|[.:]\d)/giu;
 const NUMBER = String.raw`((?:[A-Z]{2}|[A-Z]\d|\d[A-Z]) ?\d{1,4})(?![A-Za-z0-9])`;
@@ -48,7 +60,9 @@ const normNumber = (n) => n.replace(/\s+/g, '').toUpperCase();
 
 const routeOf = (text) => {
   const m = ROUTE_RE.exec(text.trim());
-  return m ? { from: m[1].trim(), to: m[2].trim() } : null;
+  // a second arrow (a connection 'A ✈ B ✈ C' under one number) is not read
+  if (!m || ARROW_RE.test(m[1]) || ARROW_RE.test(m[3])) return null;
+  return { from: m[1].trim(), to: m[3].trim(), plane: m[2] !== '→' };
 };
 
 // The line's two clock times as [departs, arrives], else null (none, one, or three or more)
@@ -113,6 +127,10 @@ function legOf(texts, { text, receivedAt }) {
   const times = texts.map(timesOf).filter(Boolean);
   const numbers = [...new Map(texts.map(numberOf).filter(Boolean).map((n) => [normNumber(n), n])).values()];
   if (!route || times.length !== 1 || numbers.length !== 1) return null;
+  // a flight's context: a plane route, or an arrow with the word flight; never a transfer, train or stay
+  const sectionWords = texts.join('\n');
+  if (!route.plane && !FLIGHT_WORD_RE.test(sectionWords)) return null;
+  if (NOT_FLIGHT_RE.test(sectionWords)) return null;
   const dates = texts.map((t) => [...printedDates(t, receivedAt)]).find((list) => list.length) ?? [];
   const date = dates.length ? printedDateOf(dates[0], text, receivedAt) : null;
   if (!date) return null;

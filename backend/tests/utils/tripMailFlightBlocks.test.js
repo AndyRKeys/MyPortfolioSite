@@ -138,6 +138,34 @@ describe('flightBlockLegs', () => {
     expect(read([block])).toEqual([]);
   });
 
+  it('a transfer voucher with an arrow, two times and the guest\'s flight number gives no leg', () => {
+    expect(read([[line('Sampleton Airport → Lantern Hotel', true), 'Pick-up 08:30  Drop-off 09:15', 'Flight ZZ 123 arriving',
+      'Mon, 13 Jan 2031']])).toEqual([]);
+  });
+
+  it('a train ticket with an arrow, two times and a number of a flight number\'s shape gives no leg', () => {
+    expect(read([[line('Sampleton → Exampleville', true), 'Train  Carriage  Seat', line('08:05  09:20', true), 'ES 9014  Carriage 4  Seat 21',
+      'Mon, 13 Jan 2031', 'Sampleton Central  Exampleville Station']])).toEqual([]);
+    // even under a plane route, a platform or station says rail
+    expect(read([flightBlock({ cities: 'Platform 4  Exampleville' })])).toEqual([]);
+  });
+
+  it('a hotel check-in and check-out block gives no leg', () => {
+    expect(read([[line('Sampleton → Lantern Hotel', true), 'Check-in  Check-out', line('15:00  11:00', true), 'ZZ 123  Double room',
+      'Mon, 13 Jan 2031  2 nights  Wed, 15 Jan 2031']])).toEqual([]);
+  });
+
+  it('an arrow route with no word flight in its section gives no leg; a plane route needs none', () => {
+    const arrow = flightBlock({ route: 'Sampleton → Exampleville' }).filter((l) => l !== 'Flight  Aircraft  Class');
+    expect(read([arrow])).toEqual([]);
+    expect(read([flightBlock({ route: 'Sampleton → Exampleville' })])).toHaveLength(1);
+    expect(read([flightBlock().filter((l) => l !== 'Flight  Aircraft  Class')])).toHaveLength(1);
+  });
+
+  it('a connection route (two arrows under one number) is not read', () => {
+    expect(read([flightBlock({ route: 'Sampleton ✈ Exampleville ✈ Testford' })])).toEqual([]);
+  });
+
   it('a flight number after "Flight" is read', () => {
     expect(read([flightBlock({ row: 'Flight ZZ 123  Sample 100' })])[0].flight_number).toBe('ZZ 123');
   });
