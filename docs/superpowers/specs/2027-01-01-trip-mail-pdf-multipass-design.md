@@ -1,6 +1,6 @@
 # Trip emails: PDF attachments and focused multi-pass reading — design
 
-Issues #760 and #776, part of epic #734. Status: **draft, waiting for the owner's approval**.
+Issues #760 and #776, part of epic #734. Status: **approved by the owner, 2027-01-01** (PR 1 to be planned and built; PR 2 detailed in an addendum after PR 1's benchmark).
 
 **Builds on:** #731 (the mail check, `2026-12-27-trip-tracking-design.md`) and #768 (trip → booking → segment, `2026-12-31-trip-segments-design.md`, merged as #773). Everything there stays true unless this document changes it.
 
