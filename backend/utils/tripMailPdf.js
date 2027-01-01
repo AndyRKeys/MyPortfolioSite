@@ -92,6 +92,8 @@ function runChild(bytes, limits, workerUrl) {
       resolve(result);
     };
     const fail = (reason) => {
+      // Already settled: this is the close of a child we stopped ourselves (after its result)
+      if (settled) return;
       if (reason === 'timeout' || reason === 'memory') {
         logger.warn(`[trips/mail] pdf worker — reason=${reason}`);
       }

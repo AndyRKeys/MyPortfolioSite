@@ -180,6 +180,14 @@ describe('readPdf', () => {
     await readPdf(goodPdf());
     expect(loggedText(spies)).not.toContain('XX 101');
   });
+
+  it('a PDF read fine logs no worker warning when its child is stopped afterwards', async () => {
+    const warn = vi.spyOn(logger, 'warn');
+    expect((await readPdf(goodPdf())).ok).toBe(true);
+    // the child's close comes after the result: wait for it
+    await new Promise((r) => setTimeout(r, 500));
+    expect(loggedText(warn)).not.toContain('pdf worker');
+  });
 });
 
 describe('readPdfs', () => {
