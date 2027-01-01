@@ -35,10 +35,16 @@ const WROTE_RE = new RegExp(String.raw`\bOn [^\n]{0,160}?,[ \t]*"?([^",\n<[@]{1,
 
 // A date and time a forward header may leave before the name, as Proton's
 // "On Tuesday, dd/mm/yy at hh:mm <name> <address> wrote:" does (no comma after the time)
-const MONTH_WORD = String.raw`(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?`;
-const STAMP_DATE = String.raw`(?:\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}|\d{1,2}(?:st|nd|rd|th)?\s+${MONTH_WORD}(?:\s+\d{2,4})?|${MONTH_WORD}\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?)`;
+// (no comma after the time). A month is a whole word, full or three letters;
+// a date with its year may stand alone, a bare day and month only with a time.
+const MONTH_WORD = String.raw`\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?`;
+const DAY_WORD = String.raw`\d{1,2}(?:st|nd|rd|th)?`;
+const YEAR_DATE = String.raw`(?:\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}|${DAY_WORD}\s+${MONTH_WORD}\s+\d{2,4}|${MONTH_WORD}\s+${DAY_WORD},?\s+\d{4})`;
+const BARE_DATE = String.raw`(?:${DAY_WORD}\s+${MONTH_WORD}|${MONTH_WORD}\s+${DAY_WORD})`;
 const STAMP_TIME = String.raw`\d{1,2}[:.]\d{2}(?:\s*[ap]\.?m\.?)?`;
-const STAMP_RE = new RegExp(String.raw`^(?:${STAMP_DATE}(?:\s*,?\s*(?:at\s+)?${STAMP_TIME})?|(?:at\s+)?${STAMP_TIME})\s*,?\s*(?:at\s+)?`, 'i');
+const AT_TIME = String.raw`\s*,?\s*(?:at\s+)?(${STAMP_TIME})`;
+// [stamp, time?]: a dated stamp with an optional time, or a bare day and month with its time; then a space or the end
+const STAMP_RE = new RegExp(String.raw`^(?:${YEAR_DATE}(?:${AT_TIME})?|${BARE_DATE}${AT_TIME})(?=\s|$)`, 'i');
 
 const FROM_ALL_RE = new RegExp(FROM_RE.source, 'gm');
 const WROTE_ALL_RE = new RegExp(WROTE_RE.source, 'g');
@@ -55,10 +61,12 @@ export function forwardedSender(text) {
   const found = [...t.matchAll(FROM_ALL_RE), ...t.matchAll(WROTE_ALL_RE)].sort((a, b) => b.index - a.index)[0];
   const name = found?.[1].replace(/\s+/g, ' ').trim();
   if (!name) return null;
-  // a date and time before the name are dropped; what is left must be a name, with no digits
+  // a date and time before the name are dropped; what is left must be a name,
+  // with no digits. A date with no time there is no sender's name: none.
   const stamp = STAMP_RE.exec(name);
-  if (!stamp || !stamp[0]) return name;
-  const rest = name.slice(stamp[0].length).trim();
+  if (!stamp) return name;
+  if (!stamp[1] && !stamp[2]) return null;
+  const rest = name.slice(stamp[0].length).replace(/^\s*,?\s*(?:at\s+)?/i, '').trim();
   return rest && !/\d/.test(rest) ? rest : null;
 }
 
@@ -193,6 +201,8 @@ const ROUTING_RE = /^(?:non[\s-]?stop|direct|(?:non[\s-]?)?refundable|free[\s-]?
 const DASHES_RE = /[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g;
 // Routing words and durations inside a fare ("Economy · Non-stop", "7h 05m Non-stop")
 const ROUTING_WORDS_RE = /\b(?:non[\s-]?stop|direct|\d+[\s-]*stops?)(?:[\s-]+flights?)?\b|\b\d{1,2}\s*h(?:\s*\d{1,2}\s*m)?\b/gi;
+// "via AUH": a connection's airport code, never a fare
+const VIA_CODE_RE = /\b[Vv][Ii][Aa]\s+[A-Z]{3}\b/g;
 const EDGE_PUNCT_RE = /^[\s,·|/;:+&-]+|[\s,·|/;:+&-]+$/g;
 
 /**
@@ -205,7 +215,7 @@ export function cleanFare(fare) {
   if (typeof fare !== 'string') return fare ?? null;
   const t = fare.replace(DASHES_RE, '-').trim();
   if (ROUTING_RE.test(t)) return null;
-  const rest = t.replace(ROUTING_WORDS_RE, ' ').replace(/\s+/g, ' ').replace(EDGE_PUNCT_RE, '').trim();
+  const rest = t.replace(VIA_CODE_RE, ' ').replace(ROUTING_WORDS_RE, ' ').replace(/\s+/g, ' ').replace(EDGE_PUNCT_RE, '').trim();
   if (!/\p{L}/u.test(rest)) return null;
   return rest === t ? fare : rest;
 }

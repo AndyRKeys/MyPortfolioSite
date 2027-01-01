@@ -80,10 +80,15 @@ describe('readLegDates: the checks', () => {
     expect(result).toMatchObject({ asked: 1, filled: 1, outcome: 'filled' });
   });
 
-  it('a filled start earlier than a leg the first answer dated before it: every fill refused (order)', () => {
+  it('legs are checked in time order, not listed order: a filled leg before a model-dated one is fine (I1)', () => {
     const flats = [flight('XQ 301', 'MAN', 'DOH', '2027-01-20T21:05', '2027-01-21T07:10'), flight('XQ 845', 'DOH', 'SIN', '09:20', '21:40')];
     const { result } = read(flats, [{ leg: 1, start_date: '2027-01-13', end_date: '2027-01-13' }]);
-    expect(result).toMatchObject({ filled: 0, outcome: 'order' });
+    expect(result).toMatchObject({ filled: 2, outcome: 'filled' });
+  });
+
+  it('a model year that is no real date still finds the printed one: 2027-02-29 with 2028-02-29 printed (M4)', () => {
+    const { result } = read([flight('XQ 301', 'MAN', 'DOH', '21:05', '23:10')], [{ leg: 1, start_date: '2027-02-29', end_date: '2027-02-29' }], new Set(['2028-02-29']));
+    expect([...result.fills.values()]).toEqual([{ start_local: '2028-02-29T21:05', end_local: '2028-02-29T23:10' }]);
   });
 
   it('a journey leaving before the previous one arrived: refused (connection)', () => {

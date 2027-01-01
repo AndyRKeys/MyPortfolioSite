@@ -3,7 +3,7 @@
  * 3), so every email of a kind gets the same kind of title. Made-up values only.
  */
 import { describe, it, expect } from 'vitest';
-import { titleFromFields, TITLE_MAX, isBookingSite } from '../../utils/tripMailTitle.js';
+import { titleFromFields, TITLE_MAX, isBookingSite, flightLegsTitle } from '../../utils/tripMailTitle.js';
 
 const t = (b, opts) => titleFromFields(b, opts);
 
@@ -140,5 +140,26 @@ describe('isBookingSite', () => {
   });
   it.each(['Hotel Sample', 'Sample Tours', 'Example Air', '', null, 42])('%j is not', (name) => {
     expect(isBookingSite(name)).toBe(false);
+  });
+});
+
+describe('multi-leg flight titles (#768, owner)', () => {
+  const leg = (dep, arr) => ({ dep, arr });
+  it('every leg, "/"-delimited, in the order given', () => {
+    expect(flightLegsTitle([leg('LHR', 'AUH'), leg('AUH', 'BKK'), leg('BKK', 'AUH'), leg('AUH', 'LHR')])).toBe('Flight LHR → AUH / AUH → BKK / BKK → AUH / AUH → LHR');
+  });
+  it('codes, else city names; a leg with neither gives no title', () => {
+    expect(flightLegsTitle([leg('LHR', 'AUH'), { from: 'Abu Dhabi', to: 'Bangkok' }])).toBe('Flight LHR → AUH / Abu Dhabi → Bangkok');
+    expect(flightLegsTitle([leg('LHR', 'AUH'), { from: 'Abu Dhabi' }])).toBeNull();
+  });
+  it('one leg: no multi-leg title (today\'s title stays)', () => {
+    expect(flightLegsTitle([leg('LHR', 'AUH')])).toBeNull();
+  });
+  it('cut at 200 characters on a leg boundary, with …', () => {
+    const legs = Array.from({ length: 30 }, (_, i) => leg(`A${String.fromCharCode(65 + (i % 26))}A`, `B${String.fromCharCode(65 + (i % 26))}B`));
+    const title = flightLegsTitle(legs);
+    expect(title.length).toBeLessThanOrEqual(200);
+    expect(title).toMatch(/^Flight AAA → BAB \/ .* \/ …$/);
+    expect(title.replace(' / …', '').split(' / ').every((p) => /^(Flight )?[A-Z]{3} → [A-Z]{3}$/.test(p))).toBe(true);
   });
 });

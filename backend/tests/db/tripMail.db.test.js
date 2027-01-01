@@ -375,7 +375,7 @@ describe('filing several bookings from one email', () => {
       { type: 'activity', title: 'Sample walking tour', reference: 'TEST45', segments: [seg('2027-06-10T09:00')] },
       { type: 'activity', title: 'Sample river cruise', reference: 'test45', segments: [seg('2027-06-10T15:00')] },
     ] }));
-    const r = await run([message({ internetMessageId: '<two-same-ref@example.com>', html: '<p>Your activities</p>' })]);
+    const r = await run([message({ internetMessageId: '<two-same-ref@example.com>', html: '<p>Your activities, booking reference TEST45</p>' })]);
     expect(r).toMatchObject({ checked: 1, imported: 1, duplicate: 0 });
     const all = await bookings();
     expect(all.map((b) => [b.reference, b.start_local])).toEqual([['TEST45', '2027-06-10T09:00']]);

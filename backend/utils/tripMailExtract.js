@@ -58,7 +58,7 @@ import {
 import { emailAirportCodes } from './tripMailAirports.js';
 import { parseHumanDate, printedDates } from './tripMailDates.js';
 import { timeOnlyLegs, legDatesQuestion, readLegDates, noLegDates } from './tripMailLegDates.js';
-import { titleFromFields, TITLE_MAX, isBookingSite } from './tripMailTitle.js';
+import { titleFromFields, flightLegsTitle, TITLE_MAX, isBookingSite } from './tripMailTitle.js';
 import { forwardedSender, emailReference, emailFlightNumber, isFlightNumber, cleanFare, airlineCodeFor, senderAsProvider } from './tripMailFields.js';
 import { isAurigny, aurignyLegs, isBookingCom, bookingComStay, tourActivity } from './tripMailTemplates.js';
 import {
@@ -330,6 +330,19 @@ function joinBodies(bodies, { type } = {}) {
   return { body: parsed.success ? parsed.data : null, capped: sorted.length - kept.length };
 }
 
+// A flight booking of two or more flight legs titled with every leg (#768,
+// owner): "Flight LHR → AUH / AUH → BKK", by codes, else cities (cities[i]:
+// { start, end } for segment i, when known). Only for a title built from the
+// fields; changes body in place.
+function withLegsTitle(body, cities = []) {
+  if (body?.type !== 'flight' || body.segments.length < 2 || body.segments.some((s) => s.kind !== 'flight')) return body;
+  const title = flightLegsTitle(body.segments.map((s, i) => ({
+    dep: s.details?.departure_airport, arr: s.details?.arrival_airport, from: cities[i]?.start, to: cities[i]?.end,
+  })));
+  if (title) body.title = title;
+  return body;
+}
+
 // Empty flags for a body: none on the booking, none on each segment
 const noFlags = (body) => ({ booking: [], segments: body.segments.map(() => []) });
 
@@ -556,6 +569,8 @@ function fromMarkup(html) {
     for (const group of byReference(valid)) {
       const joined = joinBodies(group);
       capped += joined.capped;
+      // every leg in a flight's title, when its title is built from the fields
+      if (joined.body && titleFromFields({ ...flatView(joined.body), title: undefined }).from === 'fields') withLegsTitle(joined.body);
       if (joined.body) bodies.push(joined.body);
       else logger.debug(`${LOG} skipped — reason=group-invalid source=${source} segments=${group.length}`);
     }
@@ -1100,19 +1115,25 @@ function endBeforeStart(b, zones) {
 const foldText = (v) => (typeof v === 'string' ? v.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ').trim() : '');
 
 // A flight whose two airport codes are in use (after reconcileCodes, so
-// trusted) and in the table, but whose places the model muddled (#768): both
-// ends given the same place, or a place named with both ends' cities ("<dep
-// city> <arr city>"). Both places are removed, so applyAirports gives each
+// trusted: from the model, the email or an airport's name, never guessed) and
+// in the table, but whose places the model muddled (#768): both
+// ends given the same place, or a place named with both ends' cities as whole
+// words ("<dep city> <arr city>"). Both places are removed, so applyAirports gives each
 // end the table's airport. Changes b in place; true when it did.
-function tablePlaces(b) {
+const TRUSTED_CODE_SOURCES = new Set(['model', 'email', 'name']);
+
+function tablePlaces(b, codes) {
   if (b.type !== 'flight' || !isObject(b.details)) return false;
+  // never on a guessed code (a city's only airport, a short name)
+  if (codes.sources.length !== 2 || !codes.sources.every((src) => TRUSTED_CODE_SOURCES.has(src)) || codes.fromCity.length) return false;
   const [dep, arr] = [lookupAirport(b.details.departure_airport), lookupAirport(b.details.arrival_airport)];
   if (!dep || !arr) return false;
   const [start, end] = [b.start_place, b.end_place];
   const key = (p) => (isObject(p) ? JSON.stringify([foldText(p.name), foldText(p.city), foldText(p.address)]) : null);
   const same = key(start) !== null && key(start) === key(end) && key(start) !== JSON.stringify(['', '', '']);
   const cities = [dep.city, arr.city].map(foldText);
-  const namesBoth = (p) => isObject(p) && cities.every((c) => c && foldText(p.name).includes(c));
+  const hasWord = (textValue, word) => new RegExp(`(?<![\\p{L}\\p{N}])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u').test(textValue);
+  const namesBoth = (p) => isObject(p) && cities.every((c) => c && hasWord(foldText(p.name), c));
   if (!same && !namesBoth(start) && !namesBoth(end)) return false;
   delete b.start_place;
   delete b.end_place;
@@ -1126,7 +1147,7 @@ function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = n
   tidyEmpty(b);
   const read = emailFields(b, subject, emailText);
   const codes = reconcileCodes(b, subject, emailText);
-  const placesFromTable = tablePlaces(b);
+  const placesFromTable = tablePlaces(b, codes);
   const airportsIgnored = codes.ignored;
   const facts = placeFacts(b);
   applyAirports(b);
@@ -1286,32 +1307,51 @@ function modelBookings(value) {
   });
 }
 
-// A reference compared without case or spaces ('qzx 4tp' is 'QZX4TP'); '' for none
-const referenceKey = (ref) => (typeof ref === 'string' ? ref.replace(/\s+/g, '').toUpperCase() : '');
+// Words a model puts in the reference field that are no reference
+const NOT_A_REFERENCE = new Set(['NA', 'NONE', 'TBC', 'TBA', 'PENDING', 'CONFIRMED', 'BOOKED', 'PAID', 'REFERENCE']);
+
+// A reference as a merge key, compared without case or spaces ('qzx 4tp' is
+// 'QZX4TP'), only when it looks like one: 5 or more letters and digits, with
+// a digit or printed all capitals, not a placeholder word, and printed in the
+// email (printed: the email with spaces removed, upper-cased). '' otherwise.
+function referenceKey(ref, printed) {
+  const raw = asText(ref);
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  const key = trimmed.replace(/\s+/g, '').toUpperCase();
+  if (key.length < 5 || !/^[A-Z0-9]+$/.test(key) || NOT_A_REFERENCE.has(key)) return '';
+  if (!/\d/.test(key) && !/^[A-Z]+$/.test(trimmed)) return '';
+  return printed.includes(key) ? key : '';
+}
 
 // The model's bookings with the same non-empty reference as one (#768: a
 // small model may give one booking per leg under one reference, though the
 // prompt says parts under one reference are one booking's segments): in the
 // order first listed, their segments together (joinReadings then puts them
-// in time order, at most SEGMENTS_MAX), the first one's reference on each, and
-// type other when their types differ, as markup grouping does. Before the
-// bookings cap and the one-booking reference rule. { reads, merged } (how
-// many bookings were folded into another, a count for the log).
-function mergeByReference(reads) {
+// in time order, at most SEGMENTS_MAX), the first one's reference set on each
+// (in place: the same flat objects, which time-only leg dates are keyed by),
+// and type other when their types differ, as markup grouping does. Only
+// references that look real and are printed merge (referenceKey). Before the
+// bookings cap and the one-booking reference rule. { reads (each with
+// sources: the model's bookings it holds, as listed), merged (how many were
+// folded into another, a count for the log) }.
+function mergeByReference(reads, printed) {
   const out = [];
   const byRef = new Map();
   let merged = 0;
   for (const read of reads) {
-    const key = referenceKey(read.reference);
+    const key = referenceKey(read.reference, printed);
     const into = key ? byRef.get(key) : null;
     if (!into) {
-      const copy = { ...read, flats: [...read.flats] };
+      const copy = { ...read, flats: [...read.flats], sources: [read] };
       out.push(copy);
       if (key) byRef.set(key, copy);
       continue;
     }
     merged += 1;
-    into.flats.push(...read.flats.map((flat) => ({ ...flat, reference: into.reference })));
+    for (const flat of read.flats) flat.reference = into.reference;
+    into.flats.push(...read.flats);
+    into.sources.push(read);
     if (into.type !== read.type) into.type = 'other';
     into.listed = true;
     into.dropped += read.dropped;
@@ -1332,6 +1372,7 @@ function joinReadings(results, { type, title }, subject) {
   const { body, capped } = joinBodies(sorted.map((r) => r.booking), { type: BOOKING_TYPES.includes(type) ? type : undefined });
   if (!body) return null;
   const [head] = sorted;
+  if (head.titleFrom === 'fields') withLegsTitle(body, sorted.slice(0, SEGMENTS_MAX).map((r) => ({ start: r.facts?.start.city, end: r.facts?.end.city })));
   let bookingFlags = head.flags.booking;
   if (body.type === 'tour') {
     const named = titleFromFields({ type: 'tour', provider: body.provider }, { modelTitle: title, subject: subjectTitle(subject) });
@@ -1367,12 +1408,14 @@ async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama } =
   let segmentDropped = 0;
   let capped = 0;
   const heads = [];
-  const { reads: listed, merged: bookingsMerged } = mergeByReference(modelBookings(value));
+  const printedRefs = `${subject ?? ''}\n${String(emailText ?? '').slice(0, MAX_EMAIL_CHARS)}`.replace(/\s+/g, '').toUpperCase();
+  const { reads: listed, merged: bookingsMerged } = mergeByReference(modelBookings(value), printedRefs);
   if (bookingsMerged) logger.debug(`${LOG} merged — source=model bookings_merged=${bookingsMerged}`);
   const bookingsCapped = Math.max(0, listed.length - BOOKINGS_MAX);
   if (bookingsCapped) logger.debug(`${LOG} capped — source=model bookings_capped=${bookingsCapped}`);
   const kept = listed.slice(0, BOOKINGS_MAX);
-  const legDates = await askLegDates(kept, subject, emailText, receivedAt, ollama);
+  // time-only legs are dated per booking as the model listed them, before the merge joins them
+  const legDates = await askLegDates(kept.flatMap((read) => read.sources.map((source) => source.flats)), subject, emailText, receivedAt, ollama);
   for (const read of kept) {
     const results = [];
     let dropped = read.dropped;
@@ -1412,8 +1455,7 @@ async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama } =
 // On any failure (a timeout, junk, a refused date) the legs stay as they
 // are, refused as before. Logged at debug: the outcome and counts only.
 // The result (fills and counts), or null when nothing was asked.
-async function askLegDates(kept, subject, emailText, receivedAt, ollama) {
-  const groups = kept.map((read) => read.flats);
+async function askLegDates(groups, subject, emailText, receivedAt, ollama) {
   const legs = timeOnlyLegs(groups);
   if (!legs.length) return null;
   let legDates;
@@ -1550,7 +1592,7 @@ function fromAurigny(text) {
     legs.push(parsed.data);
   }
   const { body } = joinBodies(legs);
-  return body ? { booking: body } : { miss: 'schema-invalid' };
+  return body ? { booking: withLegsTitle(body) } : { miss: 'schema-invalid' };
 }
 
 // Booking.com's printed fields over the model's answer's first segment, read

@@ -13,11 +13,10 @@
  * received date), and that date's year is taken; several years, or none,
  * refuse it. The date is joined to the leg's bare time; an end
  * is used only when the leg's start is dated too. The fills must then hold
- * together with every dated segment of their booking, in listed order:
- * starts never go backwards; a flight's or transport's end falls within 2
- * days of its start (a day earlier allowed, for the date line) and no later
- * than the next flight or transport leaves; any other kind ends on or after
- * its start. Any breach refuses every fill from that answer. Anything
+ * together with every dated segment of their booking, in time order: a
+ * flight's or transport's end falls within 2 days of its start (a day
+ * earlier allowed, for the date line) and no later than the next flight or
+ * transport leaves; any other kind ends on or after its start. Any breach refuses every fill from that answer. Anything
  * refused stays as the model gave it, so the segment is refused as before.
  * Never a guess.
  *
@@ -33,7 +32,6 @@ const JOURNEY_KINDS = new Set(['flight', 'transport']);
 
 const SPAN_AFTER_DAYS = 2;
 const SPAN_BEFORE_DAYS = 1;
-const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const DATED_RE = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}))?/;
 const CODE_RE = /^[A-Z]{3}$/;
 const PLACE_RE = /^\p{L}[\p{L} .'-]{0,39}$/u;   // a city as the question may name it: letters only, short, and in the table
@@ -47,14 +45,6 @@ Each leg below was read from the email with its local times but without its date
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const localOf = (date, time) => (time ? `${date}T${time}` : date);
-
-// A real calendar date 'YYYY-MM-DD', else null
-function realIsoDate(value) {
-  const m = typeof value === 'string' ? ISO_DATE_RE.exec(value) : null;
-  if (!m) return null;
-  const at = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
-  return at.getUTCFullYear() === Number(m[1]) && at.getUTCMonth() === Number(m[2]) - 1 && at.getUTCDate() === Number(m[3]) ? value : null;
-}
 
 const dayNumber = (date) => Date.parse(`${date}T00:00:00Z`) / 86_400_000;
 
@@ -137,27 +127,26 @@ const dayOf = (at) => dayNumber(at.slice(0, 10));
 // Whether local value a is before b: by date and time when both have a time, else by date
 const isBefore = (a, b) => (a.length > 10 && b.length > 10 ? a < b : a.slice(0, 10) < b.slice(0, 10));
 
+// Local values a before b, the same or after: by date and time when both have a time, else by date
+const compareAt = (a, b) => (isBefore(a, b) ? -1 : isBefore(b, a) ? 1 : 0);
+
 // The fills must hold together with every dated segment of their booking, in
-// listed order (a pair is checked only when a fill is in it). The breach, or null.
+// time order (not the listed order: a model may list a return first), a pair
+// checked only when a fill is in it. The breach (span, connection), or null.
 function breach(groups, fills) {
   for (const flats of groups) {
-    let lastStart = null;
+    const dated = flats.map((flat) => sides(flat, fills.get(flat))).filter((x) => x.start)
+      .sort((a, b) => compareAt(a.start.at, b.start.at));
     let lastJourneyEnd = null;
-    for (const flat of flats) {
-      const { kind, start, end } = sides(flat, fills.get(flat));
-      if (start) {
-        if (lastStart && (start.filled || lastStart.filled) && start.at.slice(0, 10) < lastStart.at.slice(0, 10)) return 'order';
-        lastStart = start;
-      }
-      if (start && end && (start.filled || end.filled)) {
+    for (const { kind, start, end } of dated) {
+      if (end && (start.filled || end.filled)) {
         const days = dayOf(end.at) - dayOf(start.at);
         if (JOURNEY_KINDS.has(kind) ? days > SPAN_AFTER_DAYS || days < -SPAN_BEFORE_DAYS : days < 0) return 'span';
       }
       if (!JOURNEY_KINDS.has(kind)) continue;
       // a journey leaves no earlier than the previous journey arrived
-      if (start && lastJourneyEnd && (start.filled || lastJourneyEnd.filled) && isBefore(start.at, lastJourneyEnd.at)) return 'connection';
-      if (end) lastJourneyEnd = end;
-      else if (start) lastJourneyEnd = null;
+      if (lastJourneyEnd && (start.filled || lastJourneyEnd.filled) && isBefore(start.at, lastJourneyEnd.at)) return 'connection';
+      lastJourneyEnd = end;
     }
   }
   return null;
@@ -166,8 +155,7 @@ function breach(groups, fills) {
 /**
  * The model's second answer read for the legs: { fills: Map(flat → {
  * start_local?, end_local? } as 'YYYY-MM-DDTHH:MM'), asked, filled, refused,
- * outcome (filled, partial, none, not-json, no-legs, order, span,
- * connection) }. printed: the full 'YYYY-MM-DD' dates the email prints, each
+ * outcome (filled, partial, none, not-json, no-legs, span, connection) }. printed: the full 'YYYY-MM-DD' dates the email prints, each
  * month and day used only when one printed date has it
  * (printedDates); groups: each booking's flats in listed order.
  */
@@ -187,8 +175,10 @@ export function readLegDates(raw, legs, printed, groups) {
   // the model gives the month and day; the year is always the printed date's (one only)
   const byMonthDay = new Map();
   for (const date of printed) byMonthDay.set(date.slice(5), [...(byMonthDay.get(date.slice(5)) ?? []), date]);
+  // the model's year isn't even checked: 2027-02-29 finds a printed 2028-02-29
   const usable = (date) => {
-    const found = realIsoDate(date) ? byMonthDay.get(date.slice(5)) : null;
+    const monthDay = typeof date === 'string' ? /^\d{4}-(\d{2}-\d{2})$/.exec(date)?.[1] : null;
+    const found = monthDay ? byMonthDay.get(monthDay) : null;
     return found?.length === 1 ? found[0] : null;
   };
   const fills = new Map();

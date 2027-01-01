@@ -46,9 +46,19 @@ describe('forwardedSender', () => {
   it.each([
     'On Tuesday, 12/01/27 at 10:15 Flight 301 <noreply@example.com> wrote:',
     'On Tuesday, 12/01/27 at 10:15 <noreply@example.com> wrote:',
-  ])('no name once the date and time are gone, or digits still in it: none (%s)', (text) => {
+    'On Tuesday, 12/01/27 Example Airways <noreply@example.com> wrote:',
+  ])('no name once the date and time are gone, digits still in it, or a date with no time: none (%s)', (text) => {
     expect(forwardedSender(text)).toBeNull();
   });
+});
+
+describe('forwardedSender keeps real names that start like a date or time (M1)', () => {
+  it.each([
+    ['On Mon, 1 Mar 2027, 3 Marriott Hotels <stay@example.com> wrote:', '3 Marriott Hotels'],
+    ['On Mon, 1 Mar 2027, 10.30 Travel <x@example.com> wrote:', '10.30 Travel'],
+    ['On Mon, 1 Mar 2027, 12 Mayfair Tours <x@example.com> wrote:', '12 Mayfair Tours'],
+    ['On Tuesday, 3 March at 10:15 Example Rail <x@example.com> wrote:', 'Example Rail'],
+  ])('%s → %s', (text, name) => expect(forwardedSender(text)).toBe(name));
 });
 
 describe('emailReference', () => {
@@ -156,7 +166,8 @@ describe('cleanFare', () => {
   it.each(['Non\u2011stop', 'NON-STOP', 'Nonstop flight', 'Direct flight', '7h 05m Non-stop', 'Non-stop · 1 stop', '0 stops'])(
     '%s is dropped', (v) => expect(cleanFare(v)).toBeNull(),
   );
-  it.each([['Economy · Non-stop', 'Economy'], ['Non-stop, Economy Saver', 'Economy Saver']])('%s keeps only the fare: %s', (v, out) => {
+  it.each(['via AUH', 'Non-stop via DOH', '1 stop via AUH'])('%s is dropped (M5)', (v) => expect(cleanFare(v)).toBeNull());
+  it.each([['Economy · Non-stop', 'Economy'], ['Non-stop, Economy Saver', 'Economy Saver'], ['Economy Saver via AUH', 'Economy Saver']])('%s keeps only the fare: %s', (v, out) => {
     expect(cleanFare(v)).toBe(out);
   });
 });

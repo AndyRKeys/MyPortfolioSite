@@ -248,7 +248,7 @@ describe('the Aurigny template (A)', () => {
     expect(body.segments).toHaveLength(2);
     valid(booking);
     expect(booking).toMatchObject({
-      type: 'flight', title: 'Flight GCI → LGW', provider: 'Aurigny', reference: 'QX7RTA',
+      type: 'flight', title: 'Flight GCI → LGW / LCY → GCI', provider: 'Aurigny', reference: 'QX7RTA',
       start_date: '2027-03-05', start_time: '07:10', start_tz: 'Europe/Guernsey', end_date: '2027-03-05', end_time: '08:05', end_tz: 'Europe/London',
       start_place: { name: 'Guernsey Airport (GCI)', lat: expect.any(Number) },
       end_place: { name: 'London Gatwick Airport (LGW)', lat: expect.any(Number) },
