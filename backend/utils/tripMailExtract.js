@@ -75,7 +75,7 @@ import { titleFromFields, flightLegsTitle, TITLE_MAX, isBookingSite } from './tr
 import { TRIP_NOTES_MAX } from './constants.js';
 import { forwardedSender, emailReference, emailFlightNumber, isFlightNumber, cleanFare, airlineCodeFor, senderAsProvider } from './tripMailFields.js';
 import { isAurigny, aurignyLegs, isBookingCom, bookingComStay, tourActivity } from './tripMailTemplates.js';
-import { scrubMarkers, textBudget, readerText, withoutHeaders } from './tripMailText.js';
+import { scrubMarkers, textBudget, readerText, withoutHeaders, emailBlock, EMAIL_START, EMAIL_END } from './tripMailText.js';
 import { pdfText } from './tripMailPdf.js';
 import { focusPdf } from './tripMailPdfFocus.js';
 import {
@@ -95,8 +95,8 @@ const NONE_ZONE = 'Europe/London';
 // At most this many bookings from one email (markup groups, the model's list): the first, in the order they come
 export const BOOKINGS_MAX = 20;
 
-export const EMAIL_START = '<<<EMAIL_START>>>';
-export const EMAIL_END = '<<<EMAIL_END>>>';
+// The data block's marker lines (utils/tripMailText.js); re-exported for existing importers
+export { EMAIL_START, EMAIL_END };
 
 // ── Small helpers
 
@@ -649,12 +649,6 @@ export function emailTextFor({ html, text } = {}) {
 /** Characters of email and PDF text the model reads: TRIPS_OLLAMA_CTX less the instructions and the reply (utils/tripMailText.js). */
 export function emailBudget(env = process.env) {
   return textBudget(ollamaSettings(env).ctx, INSTRUCTIONS.length);
-}
-
-// The email as delimited data: markers scrubbed, cut at the budget
-function emailBlock({ subject, text, budget }) {
-  const email = `Subject: ${scrubMarkers(subject)}\n\n${scrubMarkers(text).slice(0, budget)}`;
-  return `${EMAIL_START}\n${email}\n${EMAIL_END}\n`;
 }
 
 // The fixed instructions, then the email as delimited data

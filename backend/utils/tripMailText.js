@@ -25,6 +25,16 @@ const SEPARATOR = '\n\n';
 // Marker look-alikes in the email are removed so it can't close the data block early
 export const scrubMarkers = (s) => String(s ?? '').replace(/<<<\s*EMAIL_(START|END)\s*>>>/gi, '[removed]');
 
+// The prompt's data block: the email sits between these two marker lines
+export const EMAIL_START = '<<<EMAIL_START>>>';
+export const EMAIL_END = '<<<EMAIL_END>>>';
+
+/** The email as delimited data for a model question: markers scrubbed, the text cut at budget characters. */
+export function emailBlock({ subject, text, budget }) {
+  const email = `Subject: ${scrubMarkers(subject)}\n\n${scrubMarkers(text).slice(0, budget)}`;
+  return `${EMAIL_START}\n${email}\n${EMAIL_END}\n`;
+}
+
 // ── The budget
 
 /** Characters of email and PDF text that fit a window of ctx tokens beside instructionChars of instructions (never below 0). */
