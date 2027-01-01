@@ -1615,7 +1615,8 @@ describe('zone_miss: why an end fell back to the placeholder zone', () => {
   ])('%s', async (_label, place, reason) => {
     const { booking } = await run({ ...BASE, start_place: { name: 'Sample Field', ...place }, end_place: { name: 'Sample Strip', ...place } });
     expect([booking.start_tz, booking.end_tz]).toEqual(['Europe/London', 'Europe/London']);
-    expect(extractLog()).toMatch(new RegExp(` zone=fallback zone_miss=start:${reason.replace(/\+/g, '\\+')},end:${reason.replace(/\+/g, '\\+')}(\\s|$)`));
+    const escaped = reason.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    expect(extractLog()).toMatch(new RegExp(` zone=fallback zone_miss=start:${escaped},end:${escaped}(\\s|$)`));
     expect(allLogs()).not.toMatch(/Sampleville|Atlantis|United States|Sample Field/);
   });
 
