@@ -2543,7 +2543,7 @@ describe('PDF attachments: the combined text (#760)', () => {
     expect(prompt.indexOf('Your e-ticket is attached')).toBeLessThan(prompt.indexOf('=== Attachment 1'));
     expect(prompt.indexOf('=== Attachment 1')).toBeGreaterThan(prompt.indexOf(EMAIL_START));
     expect(prompt.indexOf('=== Attachment 1')).toBeLessThan(prompt.indexOf(EMAIL_END));
-    expect(result.marker).toMatch(/ pdfs=1 pdf_chars=\d+ cut_chars=0 ctx=8192$/);
+    expect(result.marker).toMatch(/ pdfs=1 pdf_chars=\d+ cut_chars=0 ctx=8192 focus=2\/2$/);
     expect(allLogs()).not.toMatch(/ZQ4KTM|Edinburgh|Copenhagen|XQ 41/);
   });
 
@@ -2555,7 +2555,7 @@ describe('PDF attachments: the combined text (#760)', () => {
   it('the pdf counts are on every method\'s marker: markup too', async () => {
     const result = await extractBookings({ subject: 'Your flight', html: fixture('flight-jsonld.html'), pdfs: [TICKET] }, { ollama: noModel });
     expect(result.method).toBe('schema');
-    expect(result.marker).toMatch(/ pdfs=1 pdf_chars=\d+ cut_chars=0 ctx=8192$/);
+    expect(result.marker).toMatch(/ pdfs=1 pdf_chars=\d+ cut_chars=0 ctx=8192 focus=2\/2$/);
   });
 
   it('marker look-alikes in PDF text are scrubbed before the model sees them', async () => {
@@ -2575,7 +2575,7 @@ describe('PDF attachments: the combined text (#760)', () => {
     const given = Number(result.marker.match(/ pdf_chars=(\d+)/)[1]);
     expect(given + cut).toBe(40_000);
     expect(given).toBeLessThan(budget);
-    expect(result.marker).toMatch(/ ctx=4096$/);
+    expect(result.marker).toMatch(/ ctx=4096 focus=0\/1$/);
     expect(ollama.mock.calls[0][0]).toContain('=== Attachment 1 (PDF, 1 pages) ===');
   });
 
@@ -2620,5 +2620,77 @@ describe('PDF attachments: the combined text (#760)', () => {
   it('without the PDF the same dates are not printed, so they are refused', async () => {
     const result = await extractBookings(EMAIL, { ollama: models() });
     expect(result.marker).toMatch(/ dates_filled=0 /);
+  });
+});
+
+// ── Travel blocks (#760, PR 1 addendum): the model reads a PDF's travel
+// blocks; the code checks still read everything
+describe('PDF attachments: travel blocks for the model (#760)', () => {
+  const line = (text, heading = false) => ({ text, size: heading ? 1.6 : 1, heading });
+  const pdfResult = (pages) => ({
+    ok: true,
+    pages: pages.map((lines, i) => ({ number: i + 1, lines })),
+    pageCount: pages.length,
+    readPages: pages.length,
+    chars: pages.flat().map((l) => l.text).join('').length,
+    cut: 0,
+  });
+  const TICKET = pdfResult([
+    [line('Important information', true), line('Please read these notices before you travel with us.'), line('Our flight crew may refuse boarding to anyone who is unwell.')],
+    [
+      line('Sampleton ✈ Exampleville', true), line('10:15  11:30', true), line('ZZ 104  Airbus A320  Economy'),
+      line('Wed, 13 Jan 2027  1h 15m  Wed, 13 Jan 2027'), line('Sampleton  Exampleville'),
+      line('Sampleton International  Exampleville International'), line('Booking status: Confirmed'),
+    ],
+    [line('Baggage rules', true), line('Cabin bags must fit the sizer at the gate.')],
+    [line('Payment and changes', true), line('Card payment was taken in full.'), line('Fares valid until Fri 22 Jan 2027.')],
+  ]);
+  const EMAIL = { subject: 'Fwd: Your e-ticket', text: 'Your e-ticket is attached.', receivedAt: '2027-01-02T09:00:00Z' };
+  // one time-only leg, dated by the second question from a date printed only in a dropped block
+  const REPLY = { bookings: [{ type: 'flight', title: 'Flight', segments: [
+    { kind: 'flight', start_local: '10:15', end_local: '11:30', details: { flight_number: 'ZZ 104' } },
+  ] }] };
+  const DATES = { legs: [{ leg: 1, start_date: '2027-01-22', end_date: '2027-01-22' }] };
+  const isSecond = (prompt) => prompt.startsWith('You find the dates of travel legs');
+  const models = () => vi.fn(async (prompt) => JSON.stringify(isSecond(prompt) ? DATES : REPLY));
+
+  it('the model is given the flight block, not the boilerplate; the checks still see every date', async () => {
+    const ollama = models();
+    const result = await extractBookings({ ...EMAIL, pdfs: [TICKET] }, { ollama });
+    expect(ollama).toHaveBeenCalledTimes(2);
+    for (const [prompt] of ollama.mock.calls) {
+      expect(prompt).toContain('=== Attachment 1 (PDF, 4 pages) ===');
+      expect(prompt).toContain('Sampleton ✈ Exampleville\n10:15  11:30\nZZ 104  Airbus A320  Economy');
+      expect(prompt).not.toContain('Please read these notices');
+      expect(prompt).not.toContain('Fares valid until');
+    }
+    // 22 Jan is printed only in a dropped block: the printed-date check reads the full text
+    expect(result.marker).toMatch(/ dates_asked=2 dates_filled=2 dates_refused=0 /);
+    expect(result.bookings[0].booking.segments[0].start_date).toBe('2027-01-22');
+    expect(result.marker).toMatch(/ pdfs=1 pdf_chars=\d+ cut_chars=0 ctx=8192 focus=1\/4$/);
+    expect(allLogs()).not.toMatch(/Sampleton|ZZ 104/);
+  });
+
+  it('pdf_chars counts what the model was given', async () => {
+    const result = await extractBookings({ ...EMAIL, pdfs: [TICKET] }, { ollama: async () => '{"bookings":[]}' });
+    const flight = TICKET.pages[1].lines.map((l) => l.text).join('\n');
+    expect(result.marker).toContain(` pdf_chars=${flight.length} `);
+  });
+
+  it('{ focus: false } gives the model the whole PDF', async () => {
+    const ollama = vi.fn(async () => '{"bookings":[]}');
+    const result = await extractBookings({ ...EMAIL, pdfs: [TICKET] }, { ollama, focus: false });
+    const [prompt] = ollama.mock.calls[0];
+    expect(prompt).toContain('Please read these notices');
+    expect(prompt).toContain('Fares valid until Fri 22 Jan 2027.');
+    expect(result.marker).toMatch(/ ctx=8192 focus=off$/);
+  });
+
+  it('a PDF with no travel block goes in whole', async () => {
+    const prose = pdfResult([[line('Notices', true), line('Please read these notices before you travel with us.')]]);
+    const ollama = vi.fn(async () => '{"bookings":[]}');
+    const result = await extractBookings({ ...EMAIL, pdfs: [prose] }, { ollama });
+    expect(ollama.mock.calls[0][0]).toContain('Please read these notices');
+    expect(result.marker).toMatch(/ focus=0\/1$/);
   });
 });

@@ -3,7 +3,7 @@
 // bookings the owner accepted and scores the reader against them as they are
 // now. Dev only, print only, counts only, inside the dev backend container:
 //
-//   docker compose exec backend node scripts/trip-mail-bench.js [--ctx 4096,8192,16384] [--no-pdf] [--log <id>] [--reader current]
+//   docker compose exec backend node scripts/trip-mail-bench.js [--ctx 4096,8192,16384] [--no-pdf] [--no-focus] [--log <id>] [--reader current]
 //
 // The answer key (loadKey: KEY_SQL in utils/tripMailBench.js) is every
 // confirmed booking from an email in trip_mail_log, with its segments;
@@ -11,7 +11,9 @@
 // once (fetchMessage, then fetchPdfAttachments and readPdfs unless --no-pdf:
 // in memory only), then, for each --ctx value (default: TRIPS_OLLAMA_CTX), run
 // through the real extractBookings with TRIPS_OLLAMA_CTX set to it (the local
-// model, never Anthropic) and scored (utils/tripMailBench.js). Nothing is
+// model, never Anthropic) and scored (utils/tripMailBench.js). The model is
+// given each PDF's travel blocks (utils/tripMailPdfFocus.js) as in the mail
+// check; --no-focus gives it each PDF whole, to compare. Nothing is
 // saved: the filing code is never called.
 //
 // It prints counts only, the same whatever is in the mailbox: one line per
@@ -40,18 +42,22 @@ import {
 import { isDev, refusedLine, errorSummary } from './devOnly.js';
 
 const SCRIPT = 'trip-mail-bench';
-const USAGE = `usage: node scripts/${SCRIPT}.js [--ctx N[,N…]] [--no-pdf] [--log <trip_mail_log id>] [--reader current]`;
+const USAGE = `usage: node scripts/${SCRIPT}.js [--ctx N[,N…]] [--no-pdf] [--no-focus] [--log <trip_mail_log id>] [--reader current]`;
 const READERS = ['current'];   // PR 2 adds multipass
 const PS_TIMEOUT_MS = 5000;
 
-/** { ctx: number[] | null, pdf, logId, reader } from the arguments, or { error }. */
+/** { ctx: number[] | null, pdf, focus, logId, reader } from the arguments, or { error }. */
 export function parseArgs(argv = []) {
-  const out = { ctx: null, pdf: true, logId: null, reader: 'current' };
+  const out = { ctx: null, pdf: true, focus: true, logId: null, reader: 'current' };
   const bad = { error: USAGE };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--no-pdf') {
       out.pdf = false;
+      continue;
+    }
+    if (a === '--no-focus') {
+      out.focus = false;
       continue;
     }
     if (!['--ctx', '--log', '--reader'].includes(a) || i + 1 >= argv.length) return bad;
@@ -171,7 +177,7 @@ async function bench({
         const loaded = await load(entry);
         if (loaded.error) throw loaded.error;
         const started = now();
-        const result = await extract(loaded.email, { ollama, env: ctxEnv });
+        const result = await extract(loaded.email, { ollama, env: ctxEnv, focus: args.focus });
         const took = (now() - started) / 1000;
         const predicted = (result.bookings ?? []).map((b) => b.booking);
         const score = scoreEmail(predicted, entry.bookings);

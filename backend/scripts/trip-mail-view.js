@@ -15,11 +15,18 @@
 // in memory only) and reads them (readPdfs, the sandboxed reader): counts of
 // found, read, pages and characters, one `Attachment skipped — reason=… count=N`
 // line per skip or failure reason (never a name), the combined text's split
-// (`Model text: body=N pdf=N cut=N budget=N`, readerText), then the body and
-// each PDF's structure: `=== Attachment N (PDF, R of P pages read, C chars) ===`,
+// (`Model text: body=N pdf=N cut=N budget=N`, readerText over the text the
+// model is given), `Focus: focus=K/N` (travel blocks kept / total,
+// utils/tripMailPdfFocus.js: the model is given only a PDF's kept blocks, or
+// the whole PDF when none is kept), then the body and each PDF whole, with its
+// structure: `=== Attachment N (PDF, R of P pages read, C chars) ===`,
 // `--- page N ---` per page, a heading line prefixed `# ` with its size
-// relative to the page's body text (`[1.6×]`), and the cut line wherever the
-// model stops reading a part (after everything when it all fits).
+// relative to the page's body text (`[1.6×]`), `[kept]` after the first line
+// of each kept block, and the cut line wherever the model stops reading a
+// part (after everything when it all fits). A PDF with kept blocks gets no
+// cut line inside it (the model reads its kept blocks, not the pages in
+// order): when the budget cuts its kept text, a
+// `--- the model reads N of the M chars of the [kept] blocks ---` line follows it.
 // An attachment fetch failure prints its code only and the body still shows.
 // --extract also runs the real extractBookings (the local model, never
 // Anthropic) and prints the model's reasoning (TRIPS_OLLAMA_THINK=on only),
@@ -41,6 +48,7 @@ import { UUID_RE } from '../utils/uuid.js';
 import { fetchMessage as graphFetchMessage, fetchPdfAttachments } from '../utils/tripMailGraph.js';
 import { readPdfs, pdfText } from '../utils/tripMailPdf.js';
 import { readerText } from '../utils/tripMailText.js';
+import { focusPdf, pdfBlocks, isKeptBlock } from '../utils/tripMailPdfFocus.js';
 import { emailAirportCodes } from '../utils/tripMailAirports.js';
 import {
   extractBookings, askOllama, emailTextFor, scrubMarkers, ollamaSettings, emailBudget,
@@ -103,8 +111,9 @@ function givenChars(reader, texts, results) {
 }
 
 // One PDF's pages and lines, with the cut line where the model stops (given
-// characters into pagesToText's text: lines joined by \n, pages with text by \n\n)
-function pdfLines(result, n, given) {
+// characters into pagesToText's text: lines joined by \n, pages with text by
+// \n\n) and [kept] after the first line of each kept block (keptFirst)
+function pdfLines(result, n, given, keptFirst = new Set()) {
   const out = [`=== Attachment ${n} (PDF, ${result.readPages} of ${result.pageCount} pages read, ${result.chars} chars) ===`];
   let pos = 0;
   let first = true;
@@ -126,7 +135,7 @@ function pdfLines(result, n, given) {
       const k = cutAt(l.text.length);
       if (k === 0) out.push(CUT_LINE);
       const mark = l.heading ? '# ' : '';
-      const size = l.heading ? ` [${l.size}×]` : '';
+      const size = `${l.heading ? ` [${l.size}×]` : ''}${keptFirst.has(l) ? ' [kept]' : ''}`;
       if (k > 0) {
         out.push(`${mark}${l.text.slice(0, k)}`, CUT_LINE, `${l.text.slice(k)}${size}`);
       } else {
@@ -205,11 +214,16 @@ async function view({
     const loaded = await loadPdfs(msg, { fetchPdfs, readPdfsImpl });
     pdfs = loaded.results;
     for (const l of loaded.lines) out(l);
-    const texts = pdfs.map((r) => scrubMarkers(pdfText(r)));
+    // the model is given each PDF's travel blocks (extractBookings); the checks read the PDFs whole
+    const focused = pdfs.map((r) => focusPdf(r));
+    const texts = focused.map((f) => scrubMarkers(f.text));
     const reader = readerText({ bodyText: text, pdfs: pdfs.map((r, i) => ({ text: texts[i], pages: r.readPages })), budget });
-    seenText = reader.text;
+    seenText = readerText({ bodyText: text, pdfs: pdfs.map((r) => ({ text: pdfText(r), pages: r.readPages })), budget }).text;
     out(`Characters: ${text.length} (the body; the model reads ${budget} of body and PDFs together)`);
     out(`Model text: body=${reader.bodyChars} pdf=${reader.pdfChars} cut=${reader.cutChars} budget=${budget}`);
+    const kept = focused.reduce((n, f) => n + f.kept, 0);
+    const blocks = focused.reduce((n, f) => n + f.blocks, 0);
+    out(`Focus: focus=${kept}/${blocks} (the model reads a PDF's [kept] blocks, or all of one with none kept)`);
     out('');
     out(text.slice(0, reader.bodyChars));
     let cutShown = text.length > reader.bodyChars;
@@ -220,6 +234,16 @@ async function view({
     const given = givenChars(reader, texts, pdfs);
     for (const [i, r] of pdfs.entries()) {
       out('');
+      if (focused[i].kept) {
+        // the model reads the kept blocks only: no cut line inside the whole PDF
+        const keptFirst = new Set(pdfBlocks(r).filter(isKeptBlock).map((b) => b.lines[0]));
+        for (const l of pdfLines(r, i + 1, Infinity, keptFirst).lines) out(l);
+        if (given[i] < texts[i].length) {
+          out(`--- the model reads ${given[i]} of the ${texts[i].length} chars of the [kept] blocks ---`);
+          cutShown = true;
+        }
+        continue;
+      }
       // a part is cut when the model reads less than its whole text (the
       // reader's 60,000-character cap included); one cut line per cut part
       const shown = pdfLines(r, i + 1, given[i] < r.chars + r.cut ? given[i] : Infinity);

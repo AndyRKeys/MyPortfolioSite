@@ -269,7 +269,7 @@ describe('--pdf', () => {
     expect(h.readPdfsImpl).toHaveBeenCalledWith([{ bytes: new Uint8Array([1]), index: 0 }]);
     const out = h.out();
     expect(out).toContain(`=== Attachment 1 (PDF, 2 of 5 pages read, ${ITINERARY.chars} chars) ===`);
-    expect(out).toMatch(/--- page 1 ---\n# Day 1  Arrival in Sampleton \[1\.6×\]\nHotel Example  Check-in 15:00\nGuide: \[email\]\n--- page 2 ---\n# Day 2  Old Town walk \[1\.6×\]/);
+    expect(out).toMatch(/--- page 1 ---\n# Day 1  Arrival in Sampleton \[1\.6×\] \[kept\]\nHotel Example  Check-in 15:00\nGuide: \[email\]\n--- page 2 ---\n# Day 2  Old Town walk \[1\.6×\]/);
     expect(out).not.toContain('guide@example-tours.test');
     expect(out).toMatch(/Model text: body=\d+ pdf=\d+ cut=0 budget=\d+/);
     // everything fits: the cut line after the last attachment
@@ -297,6 +297,57 @@ describe('--pdf', () => {
     expect(out.indexOf('Your e-ticket is attached.')).toBeLessThan(cut);
     expect(out.match(/--- model reads up to here ---/g)).toHaveLength(1);
     expect(out).toMatch(/Model text: body=26 pdf=\d+ cut=[1-9]\d* budget=\d+/);
+  });
+
+  // an e-ticket like the owner's: notices, one flight, two pages of rules (made up)
+  const TICKET = pdfResult([
+    { number: 1, lines: [line('Important information', 1.6, true), line('Please read these notices before you travel with us.')] },
+    { number: 2, lines: [
+      line('Sampleton ✈ Exampleville', 1.8, true), line('10:15  11:30', 1.5, true), line('ZZ 104  Airbus A320  Economy'),
+      line('Wed, 13 Jan 2027  1h 15m  Wed, 13 Jan 2027'), line('Booking status: Confirmed'),
+    ] },
+    { number: 3, lines: [line('Baggage rules', 1.6, true), line('Cabin bags must fit the sizer at the gate.')] },
+    { number: 4, lines: [line('Payment and changes', 1.6, true), line('Card payment was taken in full.')] },
+  ]);
+
+  it('marks the travel blocks the model is given and prints focus=K/N', async () => {
+    const h = harness({
+      message: { ...PDF_MESSAGE, html: null, text: 'Your e-ticket is attached.' },
+      attachments: { pdfs: [{ bytes: new Uint8Array([1]), index: 0 }], skipped: {} },
+      read: pdfRead([TICKET]),
+    });
+    expect(await h.run([LOG_ID, '--pdf'])).toBe(0);
+    const out = h.out();
+    expect(out).toContain('Focus: focus=1/4');
+    const flight = TICKET.pages[1].lines.map((l) => l.text).join('\n');
+    // the counts are the model's text: the body and the kept block
+    expect(out).toContain(`Model text: body=26 pdf=${flight.length} cut=0 budget=`);
+    // the whole PDF is still printed, the kept block marked after its first line only
+    expect(out).toMatch(/# Sampleton ✈ Exampleville \[1\.8×\] \[kept\]\n# 10:15  11:30 \[1\.5×\]\nZZ 104/);
+    expect(out.match(/ \[kept\]$/gm)).toHaveLength(1);
+    expect(out).toContain('Please read these notices before you travel with us.');
+    expect(out).toContain('Card payment was taken in full.');
+    // it all fits: one cut line, after the last attachment
+    expect(out.match(/--- model reads up to here ---/g)).toHaveLength(1);
+    expect(out.indexOf(CUT_LINE)).toBeGreaterThan(out.indexOf('Card payment was taken in full.'));
+  });
+
+  it('a focused PDF cut by the budget says so in counts, never a cut line inside the whole PDF', async () => {
+    const long = `Departs 10:15 ${'x'.repeat(emailBudget())}`;
+    const big = pdfResult([
+      { number: 1, lines: [line('Notices', 1.6, true), line('Please read these notices.')] },
+      { number: 2, lines: [line('Sampleton ✈ Exampleville', 1.6, true), line(long)] },
+    ]);
+    const h = harness({
+      message: { ...PDF_MESSAGE, html: null, text: 'Your e-ticket is attached.' },
+      attachments: { pdfs: [{ bytes: new Uint8Array([1]), index: 0 }], skipped: {} },
+      read: pdfRead([big]),
+    });
+    await h.run([LOG_ID, '--pdf']);
+    const out = h.out();
+    expect(out).toContain('Focus: focus=1/2');
+    expect(out).not.toContain(CUT_LINE);
+    expect(out).toMatch(/--- the model reads \d+ of the \d+ chars of the \[kept\] blocks ---/);
   });
 
   it('skipped and failed attachments print the reason only', async () => {

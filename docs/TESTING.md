@@ -490,8 +490,14 @@ npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js       
 # code or a city inside another word never brings the table's places; every leg in a flight's title.
 # Partly read round: a leg whose date is refused, a timeout or junk answer, and a start that can't be
 # read keep their segments with stand-in dates (dates_standin=N); a breach refuses only its leg
-# (legs_breach=N); an unknown type is repaired to other
-npx vitest run tests/utils/tripMailExtract.test.js      # expect: 332 passed
+# (legs_breach=N); an unknown type is repaired to other. PDF travel blocks (#760): the model's two
+# questions get a PDF's travel blocks, the printed-date check still sees a date only in a dropped block;
+# the marker's focus=K/N (focus=off with { focus: false }, which gives the whole PDF)
+npx vitest run tests/utils/tripMailExtract.test.js      # expect: 350 passed
+# PDF travel blocks (#760): blocks cut at page breaks and headings (a heading right after a heading
+# stays in its block; a tour's Day N headings each start one), each signal kind on one line and its near
+# misses (Page 1, 10.15%, A320), an e-ticket keeps only its flight block (and a reference block), prose whole
+npx vitest run tests/utils/tripMailPdfFocus.test.js     # expect: 10 passed
 # Partly read bookings (#768, owner: one wrong thing never sinks the email): a segment whose start date
 # can't be read kept when it has something real, its start the previous segment's end, else the next
 # one's start, else the received date (London), never after its own end, date-only on both sides,
@@ -535,13 +541,15 @@ npx vitest run tests/utils/tripMailGraph.test.js        # expect: 5 passed
 # refused for DB_NAME=portfolio_prod or NODE_ENV=production (env or process) even with DEPLOY_ENV=dev;
 # any unexpected error prints only its name and code (never message or stack) and exits 1
 # #768: a time-only reply prints both model answers, the second as the leg dates question
-npx vitest run tests/scripts/trip-mail-view.test.js     # expect: 23 passed
+# #760 --pdf: pages, headings, [kept] after a travel block's first line and focus=K/N; Model text counts
+# are the focused text's; a focused PDF cut by the budget says so in a counts line, never a cut line inside it
+npx vitest run tests/scripts/trip-mail-view.test.js     # expect: 32 passed
 # The benchmark (#760): matching (reference, then first date + type; segments by kind + date, then
 # order), per-field right/wrong/missing/extra (HH:MM:SS = HH:MM, absent on both not counted) and the
 # exact output lines; the script with DB, Graph, PDFs, extractor and Ollama injected: refused off dev
-# before any read, counts-only output with no made-up value leaking, --no-pdf, --ctx per window, GPU state;
+# before any read, counts-only output with no made-up value leaking, --no-pdf, --no-focus, --ctx per window, GPU state;
 # an attachments failure scores the email on its body with pdf_fail=1, the error's text never printed
-npx vitest run tests/utils/tripMailBench.test.js tests/scripts/trip-mail-bench.test.js   # expect: 29 passed
+npx vitest run tests/utils/tripMailBench.test.js tests/scripts/trip-mail-bench.test.js   # expect: 30 passed
 # The answer key on real PostgreSQL: confirmed email bookings with segments; drafts and manual ones never
 npx vitest run --config vitest.db.config.js tests/db/tripMailBench.db.test.js          # expect: 2 passed
 # Airport codes read from the email in code (PR #764): pairs (arrows, dashes, "to", "/", times beside

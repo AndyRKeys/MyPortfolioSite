@@ -77,6 +77,7 @@ import { forwardedSender, emailReference, emailFlightNumber, isFlightNumber, cle
 import { isAurigny, aurignyLegs, isBookingCom, bookingComStay, tourActivity } from './tripMailTemplates.js';
 import { scrubMarkers, textBudget, readerText, readerBody, withoutHeaders } from './tripMailText.js';
 import { pdfText } from './tripMailPdf.js';
+import { focusPdf } from './tripMailPdfFocus.js';
 import {
   CreateBookingSchema, REVIEW_FLAGS_MAX, SEGMENTS_MAX, BOOKING_REVIEW_FIELDS, BOOKING_TYPES, SEGMENT_KINDS, flagFitsKind,
 } from '../middleware/validate.js';
@@ -1612,7 +1613,7 @@ function readFlats(flats, subject, emailText, receivedAt, legDates) {
 // standIns, typeRepaired, segmentDropped, capped, bookingsCapped }, or with
 // no valid booking the first failed reading's { reason, … } (else
 // model-no-booking), the counts and salvage (what the plain draft may keep: salvageOf).
-async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama, budget } = {}) {
+async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama, budget, modelText = emailText } = {}) {
   let value;
   try {
     value = JSON.parse(raw);
@@ -1635,7 +1636,7 @@ async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama, bu
   if (bookingsCapped) logger.debug(`${LOG} capped — source=model bookings_capped=${bookingsCapped}`);
   const kept = listed.slice(0, BOOKINGS_MAX);
   // time-only legs are dated per booking as the model listed them, before the merge joins them
-  const legDates = await askLegDates(kept.flatMap((read) => read.sources.map((source) => source.flats)), subject, emailText, receivedAt, ollama, budget);
+  const legDates = await askLegDates(kept.flatMap((read) => read.sources.map((source) => source.flats)), subject, { emailText, modelText }, receivedAt, ollama, budget);
   for (const read of kept) {
     const results = [];
     let dropped = read.dropped;
@@ -1768,13 +1769,15 @@ function keepSalvage(booking, salvage) {
 // for the whole email, for those legs' dates; its answer is checked there.
 // On any failure (a timeout, junk, a refused date or a leg in a breach) the
 // legs stay as they are, and readFlats keeps them with a stand-in date. Logged at debug: the outcome and counts only.
+// The question reads modelText (the model's text: PDFs' travel blocks); its
+// answer is checked against every date emailText (the full text) prints.
 // The result (fills and counts), or null when nothing was asked.
-async function askLegDates(groups, subject, emailText, receivedAt, ollama, budget) {
+async function askLegDates(groups, subject, { emailText, modelText }, receivedAt, ollama, budget) {
   const legs = timeOnlyLegs(groups);
   if (!legs.length) return null;
   let legDates;
   try {
-    const answer = await ollama(buildLegDatesPrompt({ subject, text: emailText, budget }, legs));
+    const answer = await ollama(buildLegDatesPrompt({ subject, text: modelText, budget }, legs));
     const printed = printedDates(`${subject ?? ''}\n${String(emailText ?? '')}`, receivedAt);
     legDates = readLegDates(answer, legs, printed, groups);
   } catch (err) {
@@ -1993,27 +1996,41 @@ export function noneBooking(subject, receivedAt) {
  * extract log line, exactly as logged (markers only, never content), ending
  * ' bookings=N segments=N', then the counts countNote names when not 0
  * (dates_standin, type_repaired, segment_dropped, segments_capped, bookings_capped…),
- * then, when PDFs were read, ' pdfs=N pdf_chars=N cut_chars=N ctx=N'.
+ * then, when PDFs were read, ' pdfs=N pdf_chars=N cut_chars=N ctx=N
+ * focus=K/N' (pdf_chars and cut_chars for the model's text; focus: travel
+ * blocks kept / total over all PDFs, or focus=off).
  * pdfs: the email's PDF attachments as read (utils/tripMailPdf.js, ok
- * results only). The model, the leg dates, airport codes, printed dates,
- * references, salvage and the tour fallback read the body and the PDFs'
- * text joined within the budget (readerText, utils/tripMailText.js); the
+ * results only). The model's two questions (the booking and the leg dates)
+ * read the body and each PDF's travel blocks (focusPdf,
+ * utils/tripMailPdfFocus.js; a PDF with none kept goes in whole) joined
+ * within the budget (readerText, utils/tripMailText.js); airport codes,
+ * printed dates, references, salvage and the tour fallback check against
+ * the body and the PDFs' full text joined the same way; the
  * fixed layouts (Aurigny, Booking.com) and the forwarded sender read the
  * body only, cut at the same budget. env sets the window (TRIPS_OLLAMA_CTX)
- * for the budget and, when no ollama is given, for the model call.
+ * for the budget and, when no ollama is given, for the model call. focus
+ * (default true): false gives the model each PDF whole (the benchmark's --no-focus).
  * A plain draft (method none) keeps what the model read that passes the
  * checks (keepSalvage), flagged model-unchecked. At most BOOKINGS_MAX bookings, the first.
  * @returns {Promise<{ method: 'schema'|'template:aurigny'|'template:booking'|'template:tour'|'model'|'none', bookings: { booking: object, flags: { booking: object[], segments: object[][] } }[], marker: string }>}
  */
-export async function extractBookings({ subject, html, text, receivedAt, pdfs = [] } = {}, { ollama, env = process.env } = {}) {
+export async function extractBookings({ subject, html, text, receivedAt, pdfs = [] } = {}, { ollama, env = process.env, focus = true } = {}) {
   // the model call uses the same env as the budget
   ollama ??= async (prompt) => (await askOllama(prompt, { env })).response;
   const budget = emailBudget(env);
   const bodyText = emailTextFor({ html, text });
+  // the full text for the checks; the model's text with each PDF's travel blocks
   const reader = readerText({ bodyText, pdfs: pdfs.map((r) => ({ text: pdfText(r), pages: r.readPages })), budget });
+  const focused = focus ? pdfs.map((r) => focusPdf(r)) : null;
+  const modelReader = focused
+    ? readerText({ bodyText, pdfs: pdfs.map((r, i) => ({ text: focused[i].text, pages: r.readPages })), budget })
+    : reader;
+  const focusNote = focused
+    ? `${focused.reduce((n, f) => n + f.kept, 0)}/${focused.reduce((n, f) => n + f.blocks, 0)}`
+    : 'off';
   // counts only, on every method's marker when PDFs were read
   const pdfNote = pdfs.length
-    ? ` pdfs=${pdfs.length} pdf_chars=${reader.pdfChars} cut_chars=${reader.cutChars} ctx=${ollamaSettings(env).ctx}`
+    ? ` pdfs=${pdfs.length} pdf_chars=${modelReader.pdfChars} cut_chars=${modelReader.cutChars} ctx=${ollamaSettings(env).ctx} focus=${focusNote}`
     : '';
 
   const markup = html ? fromMarkup(String(html)) : null;
@@ -2025,9 +2042,10 @@ export async function extractBookings({ subject, html, text, receivedAt, pdfs = 
     return { method: 'schema', bookings, marker };
   }
 
-  // the model and the checks read the body and PDFs joined; the fixed
-  // layouts and the forwarded sender the body only, within the same budget
+  // the model reads modelText, the checks emailText (body and full PDFs);
+  // the fixed layouts and the forwarded sender the body only, within the same budget
   const emailText = reader.text;
+  const modelText = modelReader.text;
   const seen = bodyText.slice(0, budget);
   const sender = forwardedSender(seen);
   const senderProvider = senderAsProvider(sender);
@@ -2057,7 +2075,7 @@ export async function extractBookings({ subject, html, text, receivedAt, pdfs = 
   let raw = null;
   let modelError = null;
   try {
-    raw = await ollama(buildPrompt({ subject, text: emailText, budget }));
+    raw = await ollama(buildPrompt({ subject, text: modelText, budget }));
   } catch (err) {
     modelError = err;
   }
@@ -2083,7 +2101,7 @@ export async function extractBookings({ subject, html, text, receivedAt, pdfs = 
   } else {
     let result;
     try {
-      result = await fromModelOutput(raw, subject, emailText, receivedAt, { ollama, budget });
+      result = await fromModelOutput(raw, subject, emailText, receivedAt, { ollama, budget, modelText });
     } catch (err) {
       // never thrown for bad output; a bug here still leaves a plain draft
       result = { reason: `model-error err=${err?.name ?? 'Error'}` };

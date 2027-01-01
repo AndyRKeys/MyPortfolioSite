@@ -72,10 +72,10 @@ const TOTAL_LINE = /^(?:[a-z_]+ \d+\/\d+|overall \d+\.\d%)$/;
 const CTX_LINE = /^ctx=\d+ s_per_email=[\d.]+ gpu=(?:full|partial|unknown)$/;
 
 describe('parseArgs', () => {
-  it('takes --ctx, --no-pdf, --log and --reader current', () => {
-    expect(parseArgs([])).toEqual({ ctx: null, pdf: true, logId: null, reader: 'current' });
-    expect(parseArgs(['--ctx', '4096,8192', '--no-pdf', '--log', LOG_A, '--reader', 'current']))
-      .toEqual({ ctx: [4096, 8192], pdf: false, logId: LOG_A, reader: 'current' });
+  it('takes --ctx, --no-pdf, --no-focus, --log and --reader current', () => {
+    expect(parseArgs([])).toEqual({ ctx: null, pdf: true, focus: true, logId: null, reader: 'current' });
+    expect(parseArgs(['--ctx', '4096,8192', '--no-pdf', '--no-focus', '--log', LOG_A, '--reader', 'current']))
+      .toEqual({ ctx: [4096, 8192], pdf: false, focus: false, logId: LOG_A, reader: 'current' });
   });
   it('refuses a bad window, a bad log id, another reader or an unknown flag', () => {
     for (const argv of [['--ctx', '100'], ['--ctx', '8192,abc'], ['--ctx'], ['--log', 'nope'], ['--reader', 'multipass'], ['--write'], ['extra']]) {
@@ -130,6 +130,15 @@ describe('a run', () => {
     const h = harness({ ps });
     await h.run();
     expect(h.lines.at(-1)).toMatch(new RegExp(`gpu=${gpu}$`));
+  });
+
+  it('gives the reader each PDF whole with --no-focus, travel blocks by default', async () => {
+    const h = harness();
+    expect(await h.run(['--no-focus'])).toBe(0);
+    for (const call of h.extract.mock.calls) expect(call[1].focus).toBe(false);
+    const d = harness();
+    expect(await d.run()).toBe(0);
+    for (const call of d.extract.mock.calls) expect(call[1].focus).toBe(true);
   });
 
   it('skips the attachments with --no-pdf', async () => {
