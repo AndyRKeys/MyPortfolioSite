@@ -122,7 +122,7 @@ describe('a segment whose start date can\'t be read is kept with a stand-in date
     const [{ booking, flags }] = result.bookings;
     expect(booking.segments.map(when)).toEqual([['XQ 301', '2026-12-20', null, null, null]]);
     expect(flags.segments[0]).toContainEqual(MISSING('start_date'));
-    expect(result.marker).toMatch(/shape_start=99 aaaaa 9999, 99:99aa aaa bookings=1 segments=1 dates_standin=1$/);
+    expect(result.marker).toMatch(/shape_start=99 aaaaa 9999, 99:99aa aaa passes=flights filled=0 bookings=1 segments=1 dates_standin=1$/);
     expect(allLogs()).not.toMatch(/March|10:30/);
   });
 
@@ -305,7 +305,7 @@ describe('a plain draft keeps what the model read that passes the checks', () =>
       { field: 'provider', reason: 'model-unchecked' }, { field: 'reference', reason: 'model-unchecked' }, { field: 'notes', reason: 'model-unchecked' },
     ]));
     expect(flags.booking).not.toContainEqual({ field: 'type', reason: 'model-unchecked' });
-    expect(result.marker).toMatch(/method=none reason=model-no-booking .*kept=provider,reference,notes kept_lines=4 bookings=1 segments=1 segment_dropped=4$/);
+    expect(result.marker).toMatch(/method=none reason=model-no-booking .*kept=provider,reference,notes kept_lines=4 passes=flights bookings=1 segments=1 segment_dropped=4$/);
     expect(allLogs()).not.toMatch(/XQ ?\d|QZX4TP|MAN|Example Airways/);
   });
 

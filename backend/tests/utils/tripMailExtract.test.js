@@ -460,7 +460,8 @@ describe("repairing the model's reply", () => {
     expect(booking.start_date <= '2027-03-12').toBe(true);
     expect(flags).toContainEqual({ field: 'start_date', reason: 'date-missing' });
     const log = extractLog();
-    expect(log).toMatch(/method=model .*shape_start=99 aaaaa 9999, 99:99aa aaa bookings=1 segments=1 dates_standin=1$/);
+    // a flight leg on a stand-in date: the flights pass (#776) is asked, and finds nothing here
+    expect(log).toMatch(/method=model .*shape_start=99 aaaaa 9999, 99:99aa aaa passes=flights filled=0 bookings=1 segments=1 dates_standin=1$/);
     expect(allLogs()).not.toContain('March');
     expect(allLogs()).not.toContain('10:30');
   });
@@ -475,7 +476,7 @@ describe("repairing the model's reply", () => {
 
   it('the shape is cut to 40 characters and hides control characters', async () => {
     await run({ start_local: `x\n[trips/mail] forged ${'1'.repeat(80)}` });
-    const shape = /shape_start=(.*) bookings=\d+ segments=\d+/.exec(extractLog())[1]; // shapes come last but for the counts
+    const shape = /shape_start=(.*?)(?: passes=\S+(?: filled=\d+)?)? bookings=\d+ segments=\d+/.exec(extractLog())[1]; // shapes come last but for the passes and counts
     expect(shape.length).toBeLessThanOrEqual(40);
     expect(extractLog()).not.toContain('\n[trips');
   });
@@ -2290,7 +2291,8 @@ describe('time-only legs: the model is asked once more for their dates (#768)', 
     const timeout = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
     const result = await run(models(reply(TIME_ONLY), timeout));
     expect(result.method).toBe('model');
-    expect(result.marker).toMatch(/shape_start=99:99 shape_end=99:99 bookings=1 segments=4 dates_asked=8 dates_filled=0 dates_refused=8 dates_standin=4$/);
+    // the legs on stand-in dates: the flights pass (#776) is asked too
+    expect(result.marker).toMatch(/shape_start=99:99 shape_end=99:99 passes=flights filled=\d+ bookings=1 segments=4 dates_asked=8 dates_filled=0 dates_refused=8 dates_standin=4$/);
   });
 
   it.each([
@@ -2657,7 +2659,9 @@ describe('PDF attachments: travel blocks for the model (#760)', () => {
   it('the model is given the flight block, not the boilerplate; the checks still see every date', async () => {
     const ollama = models();
     const result = await extractBookings({ ...EMAIL, pdfs: [TICKET] }, { ollama });
-    expect(ollama).toHaveBeenCalledTimes(2);
+    // the booking, its leg dates, and the flights pass (#776: the leg has no code and a fallback zone)
+    expect(ollama).toHaveBeenCalledTimes(3);
+    expect(result.marker).toContain(' passes=flights filled=0 ');
     for (const [prompt] of ollama.mock.calls) {
       expect(prompt).toContain('=== Attachment 1 (PDF, 4 pages) ===');
       expect(prompt).toContain('Sampleton ✈ Exampleville\n10:15  11:30\nZZ 104  Airbus A320  Economy');
@@ -2716,5 +2720,336 @@ describe('PDF attachments: travel blocks for the model (#760)', () => {
     const result = await extractBookings({ ...EMAIL, pdfs: [prose] }, { ollama });
     expect(ollama.mock.calls[0][0]).toContain('Please read these notices');
     expect(result.marker).toMatch(/ focus=0\/1$/);
+  });
+});
+
+// ── Focused passes (#776): asked only when the single question didn't read
+// the email. Made-up emails: invented towns and names, ZZ flight numbers,
+// far-future dates. The canned model answers by each question's first words.
+describe('focused passes', () => {
+  const line = (text, heading = false) => ({ text, size: heading ? 1.6 : 1, heading });
+  const pdfResult = (pages) => ({
+    ok: true,
+    pages: pages.map((lines, i) => ({ number: i + 1, lines: lines.map((l) => (typeof l === 'string' ? line(l) : l)) })),
+    pageCount: pages.length,
+    readPages: pages.length,
+    chars: pages.flat().map((l) => (typeof l === 'string' ? l : l.text)).join('').length,
+    cut: 0,
+  });
+  const QUESTIONS = {
+    single: 'You extract the travel bookings',
+    dates: 'You find the dates of travel legs',
+    flights: 'You list the flight legs',
+    items: 'You list the hotel stays',
+    day: 'You read one day',
+  };
+  const questionOf = (prompt) => Object.keys(QUESTIONS).find((k) => prompt.startsWith(QUESTIONS[k])) ?? 'unknown';
+  // answers: { single, dates, flights, items, day }: a value (sent as JSON), a string, or a function of the prompt
+  const canned = (answers) => vi.fn(async (prompt) => {
+    const answer = answers[questionOf(prompt)];
+    const value = typeof answer === 'function' ? answer(prompt) : answer;
+    return typeof value === 'string' ? value : JSON.stringify(value ?? {});
+  });
+  const asked = (ollama, question) => ollama.mock.calls.filter(([prompt]) => questionOf(prompt) === question);
+  const NONE = { bookings: [] };
+
+  // an e-ticket: the flight only in the PDF
+  const TICKET = pdfResult([
+    [line('ELECTRONIC TICKET', true), 'Booking reference: ZQ4KTM', 'Flight ZZ 411  EDI to CPH', 'Fri 12 Mar 2027  departs 07:40  arrives 10:55'],
+    [line('Baggage rules', true), 'Cabin bags must fit the sizer at the gate.'],
+  ]);
+  const TICKET_EMAIL = { subject: 'Fwd: Your e-ticket', text: 'Your e-ticket is attached.', receivedAt: '2027-01-02T09:00:00Z', pdfs: [TICKET] };
+  const LEG = { flight_number: 'ZZ 411', from: 'EDI', to: 'CPH', date: 'Fri 12 Mar 2027', departs: '07:40', arrives: '10:55' };
+
+  // a scanned tour: OCR'd DAY N lines, a printed range in the body
+  const TOUR_PDF = pdfResult([
+    [line('Sample Coast Explorer', true), 'Your itinerary', 'DAY 1', 'Arrive in Sampleton. Welcome dinner.', 'DAY 2', 'Sampleton old town walk.'],
+    ['DAY 3', 'Boat from Sampleton to Exampleville. Lunch on board.', 'DAY 4', 'Drive to Testford.'],
+  ]);
+  const TOUR_EMAIL = {
+    subject: 'Fwd: Your tour', text: 'Trip: Sample Coast Explorer\nDates: 3 Mar 2031 - 7 Mar 2031\nBooking reference: ZZTOUR42',
+    receivedAt: '2031-01-10T09:00:00Z', pdfs: [TOUR_PDF],
+  };
+  const DAYS = [
+    { town: 'Sampleton', country: 'Italy', lines: ['Arrive in Sampleton'], meals: 'Dinner', travel: [] },
+    { town: 'Sampleton', country: 'Italy', lines: ['Old town walk'], travel: [] },
+    { town: 'Exampleville', country: 'Italy', lines: ['Boat to Exampleville'], travel: [{ kind: 'boat', from: 'Sampleton', to: 'Exampleville' }] },
+    { town: 'Testford', country: 'Italy', lines: ['Drive to Testford'], travel: [] },
+  ];
+  // the day number the day question is about (its chunk's DAY line)
+  const dayOf = (prompt) => Number(/DAY (\d+)/.exec(prompt.slice(prompt.indexOf(EMAIL_START)))[1]);
+
+  const GUESTHOUSE = {
+    subject: 'Fwd: Your stay', receivedAt: '2027-01-02T09:00:00Z',
+    text: 'Dear guest,\nThank you for choosing Lantern Guesthouse in Sampleton.\n'
+      + 'We look forward to welcoming you: check-in Fri 14 May 2027 from 15:00, check-out Sun 16 May 2027 by 11:00.\n'
+      + 'Confirmation number: GH48213',
+  };
+  const STAY = { kind: 'stay', name: 'Lantern Guesthouse', town: 'Sampleton', start_date: 'Fri 14 May 2027', end_date: 'Sun 16 May 2027', start_time: '15:00', end_time: '11:00' };
+
+  it('an e-ticket the single question answers nothing for: the flights pass reads its flight', async () => {
+    const ollama = canned({ single: NONE, flights: { legs: [LEG] } });
+    const result = await extractBookings(TICKET_EMAIL, { ollama });
+    expect(result.method).toBe('passes');
+    expect(result.bookings).toHaveLength(1);
+    const [{ booking }] = result.bookings;
+    valid(booking);
+    expect(booking.type).toBe('flight');
+    expect(booking.segments.map((s) => [s.start_date, s.start_time, s.start_tz, s.end_date, s.end_time, s.end_tz, s.details.flight_number])).toEqual([
+      ['2027-03-12', '07:40', 'Europe/London', '2027-03-12', '10:55', 'Europe/Copenhagen', 'ZZ 411'],
+    ]);
+    expect(booking.reference).toBe('ZQ4KTM');
+    expect(result.marker).toMatch(/method=passes type=flight .* passes=flights bookings=1 segments=1 pdfs=1 /);
+    expect(ollama).toHaveBeenCalledTimes(2);
+    expect(asked(ollama, 'flights')[0][0]).toContain('Flight ZZ 411  EDI to CPH');
+  });
+
+  it('a 4-day OCR tour: one tour booking with 3 stays, each day asked with a 4096 window', async () => {
+    const ollama = canned({ single: NONE, day: (prompt) => DAYS[dayOf(prompt) - 1] });
+    const result = await extractBookings(TOUR_EMAIL, { ollama });
+    expect(result.method).toBe('passes');
+    expect(result.bookings).toHaveLength(1);
+    const [{ booking, flags, unfiled }] = result.bookings;
+    valid(booking);
+    expect(booking).toMatchObject({ type: 'tour', title: 'Sample Coast Explorer', reference: 'ZZTOUR42' });
+    expect(booking.segments.filter((s) => s.kind === 'stay').map((s) => [s.start_place.city, s.start_date, s.end_date])).toEqual([
+      ['Sampleton', '2031-03-03', '2031-03-05'], ['Exampleville', '2031-03-05', '2031-03-06'], ['Testford', '2031-03-06', '2031-03-07'],
+    ]);
+    expect(flags.segments).toHaveLength(booking.segments.length);
+    expect(unfiled).toBeUndefined();
+    const days = asked(ollama, 'day');
+    expect(days).toHaveLength(4);
+    for (const call of days) expect(call[1]).toEqual({ ctx: 4096 });
+    // the single question goes out with no window of its own (TRIPS_OLLAMA_CTX)
+    expect(asked(ollama, 'single')[0][1]).toBeUndefined();
+    expect(result.marker).toMatch(/ passes=tour days=4 days_read=4 bookings=1 segments=4 /);
+    expect(asked(ollama, 'flights')).toHaveLength(0);
+    expect(asked(ollama, 'items')).toHaveLength(0);
+  });
+
+  it('a tour with no printed range is unfiled: its dates are only the received date', async () => {
+    const ollama = canned({ single: NONE, day: (prompt) => DAYS[dayOf(prompt) - 1] });
+    const result = await extractBookings({ ...TOUR_EMAIL, text: 'Your itinerary is attached.' }, { ollama });
+    expect(result.method).toBe('passes');
+    expect(result.bookings[0].unfiled).toBe(true);
+    expect(result.bookings[0].booking.segments[0].start_date).toBe('2031-01-10');
+  });
+
+  it('a guesthouse in prose: the items pass reads the stay', async () => {
+    const ollama = canned({ single: NONE, items: { items: [STAY] } });
+    const result = await extractBookings(GUESTHOUSE, { ollama });
+    expect(result.method).toBe('passes');
+    const [{ booking, flags }] = result.bookings;
+    valid(booking);
+    expect(booking).toMatchObject({ type: 'stay', reference: 'GH48213' });
+    expect(booking.title).toContain('Lantern Guesthouse');
+    expect(booking.segments[0]).toMatchObject({
+      kind: 'stay', start_date: '2027-05-14', start_time: '15:00', end_date: '2027-05-16', end_time: '11:00',
+      // the model path's own place rules: the town is the address
+      start_place: { name: 'Lantern Guesthouse', address: 'Sampleton' },
+    });
+    // an invented town: the placeholder zone, flagged
+    expect(flags.segments[0]).toContainEqual({ field: 'start_tz', reason: 'zone-fallback' });
+    expect(result.marker).toMatch(/ passes=items bookings=1 /);
+    expect(asked(ollama, 'flights')).toHaveLength(0);
+  });
+
+  it('a passes answer of prose: today\'s plain draft, the passes on its marker', async () => {
+    const ollama = canned({ single: NONE, flights: 'I found one flight for you.' });
+    const result = await extractBookings(TICKET_EMAIL, { ollama });
+    const before = await extractBookings(TICKET_EMAIL, { ollama: canned({ single: NONE }), passes: false });
+    expect(result.method).toBe('none');
+    expect(result.bookings).toEqual(before.bookings);
+    expect(result.marker).toMatch(/method=none .* passes=flights bookings=1 /);
+  });
+
+  it('{ passes: false } gives PR 1\'s reading exactly: one call, no passes', async () => {
+    const ollama = canned({ single: NONE, flights: { legs: [LEG] } });
+    const result = await extractBookings(TICKET_EMAIL, { ollama, passes: false });
+    expect(ollama).toHaveBeenCalledTimes(1);
+    expect(result.method).toBe('none');
+    expect(result.marker).not.toContain(' passes=');
+    const tour = await extractBookings(TOUR_EMAIL, { ollama: canned({ single: NONE }), passes: false });
+    expect(tour.method).toBe('template:tour');
+    expect(tour.bookings[0].booking.segments).toHaveLength(1);
+  });
+
+  it('a model error on the single question: no passes (the same model is down or slow)', async () => {
+    const ollama = vi.fn(async () => { throw new Error('down'); });
+    const result = await extractBookings(TICKET_EMAIL, { ollama });
+    expect(ollama).toHaveBeenCalledTimes(1);
+    expect(result.method).toBe('none');
+    expect(result.marker).not.toContain(' passes=');
+  });
+
+  it('emails that read today: the same model calls as before, no passes on the marker', async () => {
+    const aurigny = await extractBookings({ subject: 'Fwd: Your booking confirmation', text: fixture('aurigny-return.txt'), receivedAt: '2027-01-02T09:12:00Z' }, { ollama: noModel });
+    expect(aurigny.method).toBe('template:aurigny');
+    expect(noModel).not.toHaveBeenCalled();
+    expect(aurigny.marker).not.toContain(' passes=');
+
+    const text = 'Flight ZZ 411 from EDI to CPH on Fri 12 Mar 2027, departs 07:40, arrives 10:55.\nBooking reference: ZQ4KTM';
+    const reply = { bookings: [{ type: 'flight', title: 'Flight', segments: [{ kind: 'flight', start_local: '2027-03-12T07:40', end_local: '2027-03-12T10:55',
+      details: { flight_number: 'ZZ 411', departure_airport: 'EDI', arrival_airport: 'CPH' } }] }] };
+    const ollama = canned({ single: reply, flights: { legs: [LEG] } });
+    const good = await extractBookings({ subject: 'Fwd: flight', text, receivedAt: '2027-01-02T09:00:00Z' }, { ollama });
+    const old = await extractBookings({ subject: 'Fwd: flight', text, receivedAt: '2027-01-02T09:00:00Z' }, { ollama: canned({ single: reply }), passes: false });
+    expect(good.method).toBe('model');
+    expect(ollama).toHaveBeenCalledTimes(1);
+    expect(good.marker).not.toContain(' passes=');
+    expect(good.bookings).toEqual(old.bookings);
+    expect(good.marker).toBe(old.marker);
+  });
+
+  it('a read flight on a stand-in date: the flights pass fills the date alone, date-missing cleared', async () => {
+    const reply = { bookings: [{ type: 'flight', title: 'Flight', segments: [{ kind: 'flight', start_local: '07:40', end_local: '10:55',
+      details: { flight_number: 'ZZ411', departure_airport: 'EDI', arrival_airport: 'CPH' } }] }] };
+    // the pass gives the leg's date only
+    const ollama = canned({ single: reply, dates: {}, flights: { legs: [{ flight_number: 'ZZ 411', date: 'Fri 12 Mar 2027' }] } });
+    const result = await extractBookings(TICKET_EMAIL, { ollama });
+    const old = await extractBookings(TICKET_EMAIL, { ollama: canned({ single: reply, dates: {} }), passes: false });
+    // before: the received date stands in, flagged, and the draft is unfiled
+    expect(old.bookings[0].booking.segments[0].start_date).toBe('2027-01-02');
+    expect(old.bookings[0].flags.segments[0]).toContainEqual({ field: 'start_date', reason: 'date-missing' });
+    expect(old.bookings[0].unfiled).toBe(true);
+    expect(result.method).toBe('model');
+    const [{ booking, flags, unfiled }] = result.bookings;
+    valid(booking);
+    const before = old.bookings[0].booking.segments[0];
+    expect(booking.segments[0]).toEqual({ ...before, start_date: '2027-03-12', ...(before.end_date && { end_date: '2027-03-12' }) });
+    expect(flags.segments[0].some((f) => f.reason === 'date-missing')).toBe(false);
+    expect(unfiled).toBeUndefined();
+    expect(result.marker).toMatch(/ passes=flights filled=1 bookings=1 /);
+  });
+
+  it('a stand-in date drops the times (date-only): a pass with times fills the date and both times', async () => {
+    const reply = { bookings: [{ type: 'flight', title: 'Flight', segments: [{ kind: 'flight', start_local: '07:40', end_local: '10:55',
+      details: { flight_number: 'ZZ411', departure_airport: 'EDI', arrival_airport: 'CPH' } }] }] };
+    const result = await extractBookings(TICKET_EMAIL, { ollama: canned({ single: reply, dates: {}, flights: { legs: [LEG] } }) });
+    const [{ booking }] = result.bookings;
+    valid(booking);
+    expect(booking.segments[0]).toMatchObject({ start_date: '2027-03-12', start_time: '07:40', end_date: '2027-03-12', end_time: '10:55', end_tz: 'Europe/Copenhagen' });
+    expect(result.marker).toMatch(/ passes=flights filled=3 /);
+  });
+
+  it('a pass leg on another day than the read one: its times are not used', async () => {
+    const reply = { bookings: [{ type: 'flight', title: 'Flight', segments: [{ kind: 'flight', start_local: '2027-03-19',
+      details: { flight_number: 'ZZ 411', departure_airport: 'EDI', arrival_airport: 'CPH' } }] }] };
+    const text = `${TICKET_EMAIL.text}\nAlso printed: Fri 19 Mar 2027.`;
+    const result = await extractBookings({ ...TICKET_EMAIL, text }, { ollama: canned({ single: reply, flights: { legs: [LEG] } }) });
+    expect(result.bookings[0].booking.segments[0]).toMatchObject({ start_date: '2027-03-19', start_time: null });
+    expect(result.marker).toMatch(/ passes=flights filled=0 /);
+  });
+
+  it('a read flight with no times and an unprinted code: times and the printed code filled, the zone from the table', async () => {
+    const text = 'Flight ZZ 411 from EDI to Exampleville on Fri 12 Mar 2027, departs 07:40, arrives 10:55.';
+    const reply = { bookings: [{ type: 'flight', title: 'Flight', segments: [{ kind: 'flight', start_local: '2027-03-12',
+      start_place: { name: 'Inventedport' }, details: { flight_number: 'ZZ 411', arrival_airport: 'CPH' } }] }] };
+    const ollama = canned({ single: reply, flights: { legs: [{ ...LEG, to: 'Exampleville' }] } });
+    const result = await extractBookings({ subject: 'Fwd: flight', text, receivedAt: '2027-01-02T09:00:00Z' }, { ollama });
+    const [{ booking, flags }] = result.bookings;
+    valid(booking);
+    const [s] = booking.segments;
+    expect(s).toMatchObject({ start_date: '2027-03-12', start_time: '07:40', start_tz: 'Europe/London' });
+    expect(s.details.departure_airport).toBe('EDI');
+    expect(flags.segments[0].some((f) => f.field === 'start_tz')).toBe(false);
+    expect(result.marker).toMatch(/ passes=flights filled=\d+ /);
+    expect(Number(/ filled=(\d+)/.exec(result.marker)[1])).toBeGreaterThanOrEqual(2);
+  });
+
+  it('a flights pass that gives nothing: the booking is kept as read, filled=0', async () => {
+    const reply = { bookings: [{ type: 'flight', title: 'Flight', segments: [{ kind: 'flight', start_local: '2027-03-12',
+      details: { flight_number: 'ZZ 411', departure_airport: 'EDI', arrival_airport: 'CPH' } }] }] };
+    const result = await extractBookings(TICKET_EMAIL, { ollama: canned({ single: reply, flights: 'nothing' }) });
+    const old = await extractBookings(TICKET_EMAIL, { ollama: canned({ single: reply }), passes: false });
+    expect(result.bookings).toEqual(old.bookings);
+    expect(result.marker).toMatch(/ passes=flights filled=0 /);
+  });
+
+  it('a read tour with 1 segment on a 4-day PDF: replaced by the tour reader\'s', async () => {
+    const reply = { bookings: [{ type: 'tour', title: 'Sample Coast Explorer', segments: [{ kind: 'stay', start_local: '2031-03-03', end_local: '2031-03-07', start_place: { city: 'Sampleton' } }] }] };
+    const ollama = canned({ single: reply, day: (prompt) => DAYS[dayOf(prompt) - 1] });
+    const result = await extractBookings(TOUR_EMAIL, { ollama });
+    expect(result.method).toBe('model');
+    const [{ booking }] = result.bookings;
+    valid(booking);
+    expect(booking.type).toBe('tour');
+    expect(booking.segments).toHaveLength(4);
+    expect(result.marker).toMatch(/ passes=tour days=4 days_read=4 bookings=1 segments=4 /);
+  });
+
+  it('a tour reader that reads no town: the read tour is kept', async () => {
+    const reply = { bookings: [{ type: 'tour', title: 'Sample Coast Explorer', segments: [{ kind: 'stay', start_local: '2031-03-03', end_local: '2031-03-07', start_place: { city: 'Sampleton' } }] }] };
+    const result = await extractBookings(TOUR_EMAIL, { ollama: canned({ single: reply, day: 'no idea' }) });
+    expect(result.bookings[0].booking.segments).toHaveLength(1);
+    expect(result.marker).toMatch(/ passes=tour days=4 days_read=0 /);
+  });
+
+  it('more than 20 day chunks: 20 asked, the rest keep their heading as their day line', async () => {
+    const pages = [Array.from({ length: 22 }, (_, i) => [`DAY ${i + 1}`, `Night in Sampleton, day ${i + 1}.`]).flat()];
+    const email = { subject: 'Fwd: long tour', text: 'Trip: Sample Long Tour\nDates: 1 Mar 2031 - 23 Mar 2031', receivedAt: '2031-01-10T09:00:00Z', pdfs: [pdfResult(pages)] };
+    const ollama = canned({ single: NONE, day: { town: 'Sampleton', lines: ['Rest day'], travel: [] } });
+    const result = await extractBookings(email, { ollama });
+    expect(asked(ollama, 'day')).toHaveLength(20);
+    const [{ booking }] = result.bookings;
+    valid(booking);
+    expect(booking.days.find((d) => d.offset === 19).lines).toEqual(['Sampleton', 'Rest day']);
+    expect(booking.days.find((d) => d.offset === 20).lines).toEqual(['DAY 21']);
+    expect(booking.days.find((d) => d.offset === 21).lines).toEqual(['DAY 22']);
+    expect(result.marker).toMatch(/ passes=tour days=22 days_read=20 /);
+    expect(allLogs()).toMatch(/days_unread=2 reason=cap/);
+  });
+
+  it('the tour reader asks no new day question after 600 s in all (an injected clock)', async () => {
+    let clock = 0;
+    const answer = canned({ single: NONE, day: (prompt) => DAYS[dayOf(prompt) - 1] });
+    const ollama = vi.fn(async (prompt, opts) => {
+      if (questionOf(prompt) === 'day') clock += 250_000;
+      return answer(prompt, opts);
+    });
+    const result = await extractBookings(TOUR_EMAIL, { ollama, now: () => clock });
+    // 0 s, 250 s, 500 s: asked; at 750 s no more
+    expect(asked(ollama, 'day')).toHaveLength(3);
+    expect(result.marker).toMatch(/ passes=tour days=4 days_read=3 /);
+    expect(result.bookings[0].booking.days.find((d) => d.offset === 3).lines).toEqual(['DAY 4']);
+    expect(allLogs()).toMatch(/days_unread=1 reason=time/);
+  });
+
+  it('a tour PDF and an e-ticket: two bookings, tour first, the items pass skipped', async () => {
+    const email = { ...TOUR_EMAIL, text: `${TOUR_EMAIL.text}\nYour hotel check-in is on 3 Mar 2031.`, pdfs: [TOUR_PDF, TICKET] };
+    const ollama = canned({ single: NONE, day: (prompt) => DAYS[dayOf(prompt) - 1], flights: { legs: [LEG] }, items: { items: [STAY] } });
+    const result = await extractBookings(email, { ollama });
+    expect(result.bookings.map((b) => b.booking.type)).toEqual(['tour', 'flight']);
+    expect(asked(ollama, 'items')).toHaveLength(0);
+    expect(result.marker).toMatch(/ passes=tour,flights days=4 days_read=4 bookings=2 /);
+  });
+
+  it('an arrival-only leg from the flights pass: no throw, and anything saved is valid', async () => {
+    const ollama = canned({ single: NONE, dates: {}, flights: { legs: [{ flight_number: 'ZZ 411', to: 'CPH', arrives: '10:55' }] } });
+    const result = await extractBookings(TICKET_EMAIL, { ollama });
+    expect(result.bookings.length).toBeGreaterThan(0);
+    for (const { booking } of result.bookings) valid(booking);
+    expect(result.marker).toContain(' passes=flights');
+  });
+
+  it('a pass model error: logged as model-error, the plain draft kept', async () => {
+    const ollama = vi.fn(async (prompt) => {
+      if (questionOf(prompt) === 'flights') throw new Error('timeout');
+      return JSON.stringify(NONE);
+    });
+    const result = await extractBookings(TICKET_EMAIL, { ollama });
+    expect(result.method).toBe('none');
+    expect(allLogs()).toMatch(/pass=flights outcome=model-error legs=0 ms=\d+/);
+  });
+
+  it('no log line holds a made-up town, name, reference or flight number', async () => {
+    await extractBookings(TICKET_EMAIL, { ollama: canned({ single: NONE, flights: { legs: [LEG] } }) });
+    await extractBookings(TOUR_EMAIL, { ollama: canned({ single: NONE, day: (prompt) => DAYS[dayOf(prompt) - 1] }) });
+    await extractBookings(GUESTHOUSE, { ollama: canned({ single: NONE, items: { items: [STAY] } }) });
+    const logs = allLogs();
+    expect(logs).toMatch(/pass=flights outcome=ok legs=1 ms=\d+/);
+    expect(logs).toMatch(/pass=tour-day outcome=ok day=4 ms=\d+/);
+    expect(logs).toMatch(/pass=items outcome=ok items=1 ms=\d+/);
+    expect(logs).not.toMatch(/Sampleton|Exampleville|Testford|Lantern|ZZ ?411|ZQ4KTM|GH48213|ZZTOUR42|2027-03-12|2031-03-0/);
   });
 });

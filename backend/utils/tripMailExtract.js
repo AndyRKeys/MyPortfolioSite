@@ -14,9 +14,16 @@
  *      with its segments (a hotel and a car under two references are two
  *      bookings); one booking object, or one flat booking (one segment), is
  *      read too. Booking.com's printed fields win over its first segment;
- *   4. else a tour's trip name and dates as a `tour` booking with one
+ *   4. else (the model answered, but no booking) the focused passes (#776,
+ *      utils/tripMailPasses.js): the tour reader a day at a time, the flights
+ *      pass and the items pass, each only on its own signals (method passes);
+ *   5. else a tour's trip name and dates as a `tour` booking with one
  *      date-only stay, else type `other`, titled with the subject, at the
  *      received time, with the reference and forwarded sender the email prints.
+ * A model reading that holds a tour with fewer segments than the itinerary's
+ * days, or a flight leg with a stand-in date, no departure time or no code
+ * and a fallback zone, is improved by the same passes (the longer tour wins;
+ * only empty leg fields are filled).
  * Each segment is first read flat (its booking's fields with the segment's,
  * start_local as 'YYYY-MM-DD' or 'YYYY-MM-DDTHH:MM'), repaired and checked
  * as such, then split into the booking and its segment (bodyOf), and a
@@ -80,6 +87,7 @@ import {
 } from './tripMailText.js';
 import { pdfText } from './tripMailPdf.js';
 import { focusPdf } from './tripMailPdfFocus.js';
+import { runPasses, improveBookings } from './tripMailPasses.js';
 import {
   CreateBookingSchema, REVIEW_FLAGS_MAX, SEGMENTS_MAX, BOOKING_REVIEW_FIELDS, BOOKING_TYPES, SEGMENT_KINDS, flagFitsKind,
 } from '../middleware/validate.js';
@@ -2005,11 +2013,20 @@ export function noneBooking(subject, receivedAt) {
  * (default true): false gives the model each PDF whole (the benchmark's --no-focus).
  * A plain draft (method none) keeps what the model read that passes the
  * checks (keepSalvage), flagged model-unchecked. At most BOOKINGS_MAX bookings, the first.
- * @returns {Promise<{ method: 'schema'|'template:aurigny'|'template:booking'|'template:tour'|'model'|'none', bookings: { booking: object, flags: { booking: object[], segments: object[][] } }[], marker: string }>}
+ * passes (default true): the focused passes (utils/tripMailPasses.js) when
+ * the model answered but its reading needs them, their part of the marker
+ * ' passes=… filled=N days=N days_read=N' before the counts; false gives
+ * PR 1's reading exactly (the benchmark's --reader single). now (default
+ * Date.now): the tour reader's clock, for its 600 s limit.
+ * The ollama seam is ollama(prompt, { ctx }): ctx, when given, is that
+ * call's window (the day questions' 4096); the default passes it to
+ * askOllama as TRIPS_OLLAMA_CTX.
+ * @returns {Promise<{ method: 'schema'|'template:aurigny'|'template:booking'|'template:tour'|'model'|'passes'|'none', bookings: { booking: object, flags: { booking: object[], segments: object[][] } }[], marker: string }>}
  */
-export async function extractBookings({ subject, html, text, receivedAt, pdfs = [] } = {}, { ollama, env = process.env, focus = true } = {}) {
-  // the model call uses the same env as the budget
-  ollama ??= async (prompt) => (await askOllama(prompt, { env })).response;
+export async function extractBookings({ subject, html, text, receivedAt, pdfs = [] } = {}, { ollama, env = process.env, focus = true, passes = true, now = Date.now } = {}) {
+  // the model call uses the same env as the budget; a pass's own window (the
+  // day questions' num_ctx) overrides TRIPS_OLLAMA_CTX for that call only
+  ollama ??= async (prompt, { ctx } = {}) => (await askOllama(prompt, { env: ctx ? { ...env, TRIPS_OLLAMA_CTX: String(ctx) } : env })).response;
   const budget = emailBudget(env);
   const bodyText = emailTextFor({ html, text });
   // the checks' text: with PDFs, the body and every PDF whole (each already
@@ -2048,6 +2065,23 @@ export async function extractBookings({ subject, html, text, receivedAt, pdfs = 
   let marker;
   let none;
   const one = (booking, flags) => [{ booking, flags }];
+  // the focused passes (#776, utils/tripMailPasses.js): the model path's own checks read their answers
+  const passContext = {
+    subject, bodyText: seen, emailText, modelText, pdfs, receivedAt, budget, provider: senderProvider, ollama, now,
+    readBookings: async (value) => {
+      const read = await fromModelOutput(JSON.stringify(value), subject, emailText, receivedAt, { ollama, budget, modelText, sender });
+      return read.bookings ?? [];
+    },
+  };
+  // a bug in a pass never loses the draft: logged, and the reading goes on without it
+  const safely = async (run, fallback) => {
+    try {
+      return await run();
+    } catch (err) {
+      logger.warn(`${LOG} passes failed — err=${err?.name ?? 'Error'}`);
+      return fallback;
+    }
+  };
 
   if (isAurigny({ subject, text: seen, sender })) {
     const aurigny = fromAurigny(seen);
@@ -2103,21 +2137,39 @@ export async function extractBookings({ subject, html, text, receivedAt, pdfs = 
       result = { reason: `model-error err=${err?.name ?? 'Error'}` };
     }
     if (result.bookings) {
-      const { bookings, head } = result;
+      const { head } = result;
+      // a short tour or a flight leg with empty fields: the passes, filling only what's missing
+      const improved = passes
+        ? await safely(() => improveBookings(result.bookings, passContext), { bookings: result.bookings, note: '' })
+        : { bookings: result.bookings, note: '' };
+      const { bookings } = improved;
       // the first booking's type, then its earliest segment's reading;
       // airports_ignored: legs whose model code wasn't used (never the codes)
       const ignored = head.airportsIgnored?.length ? ` airports_ignored=${head.airportsIgnored.join(',')}` : '';
-      marker = `${LOG} method=model type=${bookings[0].booking.type}${airportNote(head.flat)}${ignored}${codesNote(head)}${readNote(head)}${repairNote(head)}${countNote(bookings, result)}${pdfNote}`;
+      marker = `${LOG} method=model type=${bookings[0].booking.type}${airportNote(head.flat)}${ignored}${codesNote(head)}${readNote(head)}${repairNote(head)}${improved.note}${countNote(bookings, result)}${pdfNote}`;
       logger.info(marker);
       return { method: 'model', bookings, marker };
     }
     const reason = result.fields ? `${result.reason} fields=${result.fields}` : result.reason;
     none = { reason, tail: repairNote(result), level: 'info', counts: result };
   }
+  // No booking read: the focused passes, unless the model itself failed (the
+  // passes ask the same model). None found: the tour fallback or plain draft as before.
+  let passNote = '';
+  if (passes && !modelError) {
+    const found = await safely(() => runPasses(passContext), { bookings: [], note: '' });
+    passNote = found.note;
+    if (found.bookings.length) {
+      const bookings = found.bookings.slice(0, BOOKINGS_MAX);
+      marker = `${LOG} method=passes type=${bookings[0].booking.type} model=${none.reason.split(' ')[0]}${passNote}${countNote(bookings, { bookingsCapped: found.bookings.length - bookings.length })}${pdfNote}`;
+      logger.info(marker);
+      return { method: 'passes', bookings, marker };
+    }
+  }
   const tour = fromTour(subject, emailText, senderProvider);
   if (tour) {
     const bookings = one(tour.booking, tour.flags);
-    marker = `${LOG} method=template:tour type=tour ref=${tour.ref} zones=${tour.zone},${tour.zone} model=${none.reason.split(' ')[0]}${countNote(bookings, none.counts)}${pdfNote}`;
+    marker = `${LOG} method=template:tour type=tour ref=${tour.ref} zones=${tour.zone},${tour.zone} model=${none.reason.split(' ')[0]}${passNote}${countNote(bookings, none.counts)}${pdfNote}`;
     logger.info(marker);
     return { method: 'template:tour', bookings, marker };
   }
@@ -2131,7 +2183,7 @@ export async function extractBookings({ subject, html, text, receivedAt, pdfs = 
   flags.booking.push(...kept.map((field) => ({ field, reason: 'model-unchecked' })));
   const bookings = one(booking, flags);
   const keptNote = kept.length ? ` kept=${kept.join(',')}${kept.includes('notes') ? ` kept_lines=${none.counts.salvage.lines}` : ''}` : '';
-  marker = `${LOG} method=none reason=${none.reason} ref=${ref}${none.tail}${keptNote}${countNote(bookings, none.counts)}${pdfNote}`;
+  marker = `${LOG} method=none reason=${none.reason} ref=${ref}${none.tail}${keptNote}${passNote}${countNote(bookings, none.counts)}${pdfNote}`;
   logger[none.level](marker);
   return { method: 'none', bookings, marker };
 }

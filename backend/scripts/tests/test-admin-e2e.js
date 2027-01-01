@@ -24,7 +24,8 @@
  *                 cleared with Looks right (the badge goes on Cancel), and fixed (I20 k); a
  *                 partly read email still saved, its guessed type and stand-in
  *                 date labelled in the form (I20 k2, #768); an email whose
- *                 booking is only in its PDF attachment (I20 o, #760); the
+ *                 booking is only in its PDF attachment (I20 o, #760); a tour
+ *                 itinerary PDF read a day at a time (I20 p, #776); the
  *                 Forwarded emails log, Read again and Check now (I20 l).
  *
  * Auth: mints a short-lived admin JWT from JWT_SECRET and injects it into
@@ -3650,6 +3651,12 @@ try {
   // The draft (dated 2096, where no trip is, so unfiled) has the PDF's
   // made-up flight number. `finally` deletes it and its log row by id, and
   // any draft left from its message.
+  // (p) A made-up tour itinerary PDF (#776): four OCR-style 'DAY N' lines and
+  // a printed range in the body (2096, so unfiled). The single question's
+  // fixed reply reads nothing, so the tour reader asks one question a day
+  // (each with num_ctx 4096); the canned day replies name three towns, so
+  // the draft is one tour with three stays, not the one-stay fallback.
+  // `finally` deletes it and its log row by id, and any draft left from its message.
   // (l) Forwarded emails on the Trips page: the log lists (j)'s email, Read
   // again on it shows Queued, and Check now answers with a result line. (j)'s
   // fake message carries an Outlook link, so its row has "Open email ↗" (new
@@ -3684,6 +3691,10 @@ try {
     const pdfMessageId = `<e2e-pdf-${runId}@e2e.invalid>`;
     let pdfDraftId = null;
     let pdfLogId = null;
+    // (p): a made-up tour itinerary in a made-up PDF attachment
+    const tourMessageId = `<e2e-tour-${runId}@e2e.invalid>`;
+    let tourDraftId = null;
+    let tourLogId = null;
     const MAIL_LINK = `https://outlook.live.com/owa/?ItemID=E2E-${runId}&exvsurl=1&viewmodel=ReadMessageItem`;
     const BAD_LINK = `https://e2e.invalid/owa/?ItemID=E2E-${runId}`;
     let unfiledId = null;
@@ -3995,6 +4006,36 @@ try {
         JSON.stringify({ imported: pdfRun.imported, outcome: pdfLog?.outcome, attachmentInPrompt: pdfPrompt.includes('=== Attachment 1'),
           type: pdfDraft?.type, flight: pdfDraft?.segments?.[0]?.details?.flight_number }));
 
+      // (p) A tour itinerary only in the PDF (#776): read a day at a time
+      const TOUR_TOWNS = ['Aaville', 'Aaville', 'Bbtown', 'Cctown'];
+      const tourPdf = e2ePdf(['E2E SAMPLE TOUR', 'DAY 1', 'Arrive in Aaville.', 'DAY 2', 'Walk around Aaville.',
+        'DAY 3', 'Drive to Bbtown.', 'DAY 4', 'Drive to Cctown.']);
+      const dayWindows = [];
+      const tourRun = await runTripMailCheck({
+        source: fakeMailSource([{ ...message, internetMessageId: tourMessageId, subject: 'E2E tour itinerary', html: null,
+          text: 'Trip: E2E Sample Tour\nDates: 3 Mar 2096 - 7 Mar 2096\nYour itinerary is attached.', webLink: BAD_LINK,
+          attachments: [{ name: 'e2e-tour.pdf', contentType: 'application/pdf', isInline: false, bytes: new Uint8Array(tourPdf) }] }]),
+        env: { DEPLOY_ENV: process.env.DEPLOY_ENV, TRIPS_ALLOWED_SENDERS: MAIL_SENDER },
+        send: async () => ({ status: 'skipped' }),
+        ollama: async (prompt, opts = {}) => {
+          if (!prompt.startsWith('You read one day')) return JSON.stringify({ bookings: [] });
+          dayWindows.push(opts.ctx);
+          const day = Number(/DAY (\d)/.exec(prompt.slice(prompt.indexOf('<<<EMAIL_START>>>')))?.[1] ?? 0);
+          const town = TOUR_TOWNS[day - 1];
+          return JSON.stringify(town ? { town, lines: [`Day in ${town}`], travel: [] } : {});
+        },
+      });
+      const tourLog = (await db.query('SELECT id, outcome, booking_id FROM trip_mail_log WHERE message_id = $1', [tourMessageId])).rows[0];
+      tourLogId = tourLog?.id ?? null;
+      tourDraftId = tourLog?.booking_id ?? null;
+      const tourDraft = (await api('GET', '/api/trips')).json?.drafts?.find((d) => d.id === tourDraftId);
+      const tourStays = (tourDraft?.segments ?? []).filter((s) => s.kind === 'stay').map((s) => [s.start_place?.name ?? null, s.start_date, s.end_date]);
+      interact('Trips mail I20 (p) — a tour itinerary PDF is read a day at a time: one tour draft with its three stays',
+        tourRun.imported === 1 && tourLog?.outcome === 'imported' && tourDraft?.type === 'tour'
+          && dayWindows.length === 4 && dayWindows.every((c) => c === 4096)
+          && JSON.stringify(tourStays) === JSON.stringify([['Hotel', '2096-03-03', '2096-03-05'], ['Hotel', '2096-03-05', '2096-03-06'], ['Hotel', '2096-03-06', '2096-03-07']]),
+        JSON.stringify({ imported: tourRun.imported, outcome: tourLog?.outcome, type: tourDraft?.type, dayWindows, stays: tourStays }));
+
       // (l) Forwarded emails: the log lists (j)'s email; Read again queues it (the
       // fake message isn't in the real mailbox, so the server's check leaves it
       // queued); Check now answers with a result line. Both run the server's
@@ -4076,15 +4117,18 @@ try {
         if (pdfDraftId) await api('DELETE', `/api/trips/bookings/${pdfDraftId}`);
       } catch {}
       try {
-        for (const id of [mailLogId, unfiledLogId, partlyLogId, pdfLogId].filter(Boolean)) {
+        if (tourDraftId) await api('DELETE', `/api/trips/bookings/${tourDraftId}`);
+      } catch {}
+      try {
+        for (const id of [mailLogId, unfiledLogId, partlyLogId, pdfLogId, tourLogId].filter(Boolean)) {
           if (!db) break;
           await db.query("DELETE FROM notification_sends WHERE kind = 'trip-mail' AND item_id = $1", [id]);
           await db.query('DELETE FROM trip_mail_log WHERE id = $1', [id]);
         }
       } catch {}
-      // (o)'s draft has a flight title, so the title sweep below misses it: by its message
+      // (o)'s and (p)'s drafts have flight and tour titles, so the title sweep below misses them: by their messages
       try {
-        if (db) await db.query("DELETE FROM trip_bookings WHERE source = 'email' AND status = 'draft' AND source_message_id = $1", [pdfMessageId]);
+        if (db) await db.query("DELETE FROM trip_bookings WHERE source = 'email' AND status = 'draft' AND source_message_id = ANY($1)", [[pdfMessageId, tourMessageId]]);
       } catch {}
       // A check that threw midway may leave E2E drafts unfiled (no id recorded):
       // sweep them by their title prefix, log rows (and their sends) first, as
