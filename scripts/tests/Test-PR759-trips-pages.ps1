@@ -82,7 +82,7 @@ function Invoke-Req([string]$Path, [string]$Method = 'GET', [switch]$NoAuth, [st
     }
 }
 
-function ConvertTo-CompactJson($value) { return ($value | ConvertConvertTo-CompactJson -Depth 10 -Compress) }
+function ConvertTo-CompactJson($value) { return ($value | ConvertTo-Json -Depth 10 -Compress) }
 
 $bookingTypes = @('flight', 'transport', 'stay', 'car', 'activity', 'tour', 'other')
 $someUuid = '00000000-0000-4000-8000-000000000759'
