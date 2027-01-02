@@ -10,7 +10,7 @@ import {
     LEAD_WINDOW_MIN, todayIn, buildMoments, tourDayInfo, activeTour, leadCard, countdownText, whenText, tripDay,
     laterToday, restRows, checkinOpensAt, checkinNote, findGaps, nightsBooked, glanceCounts, tripStatus, heroTrip,
     tripDayText, tripSummary, momentTime, momentTitle, leadLabel, checkinText, listGroups, statusText, listNext, listShape,
-    leadPlan, leadShape, listNeedsRefresh,
+    leadPlan, leadShape, listNeedsRefresh, momentUnderWay, untilText,
 } from '../../resources/js/admin/trips/plan.js';
 
 // Made-up bookings in the API's shape, as test-trips-format.mjs
@@ -185,8 +185,30 @@ test('leadCard (Ruling 23): a 3-day festival under way and a flight in 1 h: the 
     const flight = flightAt('2027-02-12T13:00:00Z');
     const plan = leadPlan({ trip: festivalTrip, bookings: [fest, flight], now, today: '2027-02-12', zone: LONDON });
     assert.deepEqual([plan.lead.kind, plan.lead.moment.booking], ['next', flight]);
-    const listed = [...plan.later, ...plan.rest.rows.map(r => r.moment)];
-    assert.ok(listed.some(m => m.booking === fest), 'the festival stays in Later today or the rest');
+    // The festival is the first row of Later today, under way ("Now · until Sun 14 Feb 18:00"), not a dated row in the rest
+    assert.equal(plan.later[0].booking, fest);
+    assert.equal(momentUnderWay(plan.later[0], now), true);
+    assert.equal(untilText(plan.later[0], '2027-02-12'), 'Sun 14 Feb 18:00');
+    assert.equal(plan.rest.rows.some(r => r.moment?.booking === fest), false);
+});
+
+test('untilText: the end time today, else its day too; a date-only end by its day', () => {
+    const m = over => ({ segment: { end_date: '2027-02-12', end_time: '18:00', ...over } });
+    assert.equal(untilText(m(), '2027-02-12'), '18:00');
+    assert.equal(untilText(m({ end_time: null }), '2027-02-12'), 'end of today');
+    assert.equal(untilText(m({ end_date: '2027-02-14', end_time: null }), '2027-02-12'), 'Sun 14 Feb');
+});
+
+test('leadCard (Ruling 23) edges: exactly 24 h under way is short; a flight exactly 180 min away is within the window', () => {
+    const now = at('2027-02-12T12:00:00Z');
+    const exactDay = londonActivity('2027-02-12', '10:00', '10:00', { end_date: '2027-02-13', end_utc: '2027-02-13T10:00:00Z' });
+    const dayAndAMinute = londonActivity('2027-02-12', '10:00', '10:01', { end_date: '2027-02-13', end_utc: '2027-02-13T10:01:00Z' });
+    const flight = flightAt('2027-02-12T13:00:00Z');
+    assert.equal(leadCard([exactDay, flight], now, '2027-02-12').lead.moment.booking, exactDay, 'exactly 24 h still leads');
+    assert.equal(leadCard([dayAndAMinute, flight], now, '2027-02-12').lead.moment.booking, flight, '24 h 1 min gives way');
+    const fest = festival();
+    assert.equal(leadCard([fest, flightAt('2027-02-12T15:00:00Z')], now, '2027-02-12').lead.kind, 'next', '180 min: the flight leads');
+    assert.equal(leadCard([fest, flightAt('2027-02-12T15:01:00Z')], now, '2027-02-12').lead.kind, 'now', '181 min: the festival is Now');
 });
 
 test('leadCard (Ruling 23): a 3-day festival under way with nothing within 3 h is Now', () => {
@@ -739,17 +761,22 @@ test('tripSummary: the wide header\'s days, bookings and zone; the phone\'s day 
         { wide: '1 day · 0 bookings', phone: 'Ended' });
 });
 
-test('listNeedsRefresh: only once a shown next segment is no longer what the server would pick', () => {
+test('listNeedsRefresh: why the list is asked again, once a shown next segment is no longer what the server would pick', () => {
     const seg2 = over => ({ kind: 'transport', start_time: '10:03', end_time: '12:18',
         start_utc: '2027-02-12T01:03:00Z', end_utc: '2027-02-12T03:18:00Z', ...over });
     const trips = n => [{ id: 'a', next_segment: null }, { id: 'b', next_segment: n }];
-    assert.equal(listNeedsRefresh(trips(seg2()), at('2027-02-12T01:00:00Z')), false, 'still to start');
-    assert.equal(listNeedsRefresh(trips(seg2()), at('2027-02-12T02:00:00Z')), false, 'under way, as the server sent it');
-    assert.equal(listNeedsRefresh(trips(seg2()), at('2027-02-12T03:18:00Z')), true, 'it ended');
-    assert.equal(listNeedsRefresh(trips(seg2({ kind: 'stay' })), at('2027-02-12T01:03:00Z')), true, 'a check-in passed');
-    assert.equal(listNeedsRefresh(trips(seg2({ end_time: null })), at('2027-02-12T02:00:00Z')), true, 'no timed end: never under way');
-    assert.equal(listNeedsRefresh(trips(seg2({ start_time: null })), at('2027-02-12T02:00:00Z')), true, 'a date-only start passed');
-    // A span under way for more than 24 h: something timed may come within 3 h, so it is asked again
-    assert.equal(listNeedsRefresh(trips(seg2({ end_utc: '2027-02-14T03:18:00Z' })), at('2027-02-12T02:00:00Z')), true);
-    assert.equal(listNeedsRefresh([], at('2027-02-12T02:00:00Z')), false);
+    assert.equal(listNeedsRefresh(trips(seg2()), at('2027-02-12T01:00:00Z')), null, 'still to start');
+    assert.equal(listNeedsRefresh(trips(seg2()), at('2027-02-12T02:00:00Z')), null, 'under way, as the server sent it');
+    assert.equal(listNeedsRefresh(trips(seg2()), at('2027-02-12T03:18:00Z')), 'passed', 'it ended');
+    assert.equal(listNeedsRefresh(trips(seg2({ kind: 'stay' })), at('2027-02-12T01:03:00Z')), 'passed', 'a check-in passed');
+    assert.equal(listNeedsRefresh(trips(seg2({ end_time: null })), at('2027-02-12T02:00:00Z')), 'passed', 'no timed end: never under way');
+    assert.equal(listNeedsRefresh(trips(seg2({ start_time: null })), at('2027-02-12T02:00:00Z')), 'passed', 'a date-only start passed');
+    // A span under way for more than 24 h: something timed may come within 3 h, so it is asked again, but rarely
+    const long = seg2({ end_utc: '2027-02-14T03:18:00Z' });
+    assert.equal(listNeedsRefresh(trips(long), at('2027-02-12T02:00:00Z')), 'long-span');
+    // Exactly 24 h is still short: as the server sent it
+    assert.equal(listNeedsRefresh(trips(seg2({ end_utc: '2027-02-13T01:03:00Z' })), at('2027-02-12T02:00:00Z')), null, 'exactly 24 h');
+    // A passed segment on another trip wins over a long span: ask soon
+    assert.equal(listNeedsRefresh([{ id: 'a', next_segment: long }, { id: 'b', next_segment: seg2() }], at('2027-02-12T03:18:00Z')), 'passed');
+    assert.equal(listNeedsRefresh([], at('2027-02-12T02:00:00Z')), null);
 });

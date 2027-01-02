@@ -5,12 +5,16 @@
 // Every text from a booking goes in through textContent, never as HTML.
 import { el } from '../../utils/dom.js';
 import { directionsLinks, placePoint, segmentRowTitle, shortDayLabel, typeGroup, typeInfo, zoneLabel } from './format.js';
-import { checkinText, countdownText, leadLabel, leadPlan, leadShape, momentKey, momentTime, momentTitle } from './plan.js';
+import { checkinText, countdownText, leadLabel, leadPlan, leadShape, momentKey, momentTime, momentTitle, momentUnderWay, untilText } from './plan.js';
 
 const COPIED_FOR_MS = 2000;
 // When Copy was last pressed: the clock leaves the lead alone while Copied or
 // Selected shows
 let copiedAt = -Infinity;
+// A selection or Copied holds back a changed lead for at most this long: a
+// selection left behind after a hand copy must not freeze a departed flight
+const HOLD_MAX_MS = 60 * 1000;
+let heldSince = null;
 
 // ── Parts
 
@@ -215,10 +219,13 @@ function rowButton(when, kind, title, sub, onClick, key) {
     return row;
 }
 
-function momentRow(m, { withDay, onDetails }) {
+// A moment's row. A span under way (one giving the lead way, Ruling 23) reads
+// "Now" and when it ends, not its start day and time.
+function momentRow(m, { withDay, onDetails, now, today }) {
     const time = momentTime(m) ?? 'All day';
     const sub = [placesText(m), !withDay && m.booking.reference ? `ref ${m.booking.reference}` : ''].filter(Boolean).join(' · ');
-    return rowButton(withDay ? [shortDayLabel(m.date), time] : [time], m.segment.kind, momentTitle(m), sub,
+    const when = momentUnderWay(m, now) ? ['Now', `until ${untilText(m, today)}`] : withDay ? [shortDayLabel(m.date), time] : [time];
+    return rowButton(when, m.segment.kind, momentTitle(m), sub,
         () => onDetails(m.booking, m.segment.id), `row|${momentKey(m)}`);
 }
 
@@ -261,11 +268,16 @@ function holdsOwnerState(container) {
     const selection = getSelection();
     const selecting = selection && !selection.isCollapsed && selection.rangeCount > 0
         && container.contains(selection.getRangeAt(0).commonAncestorContainer);
-    return Boolean(selecting) || Date.now() - copiedAt < COPIED_FOR_MS;
+    if (!selecting && Date.now() - copiedAt >= COPIED_FOR_MS) {
+        heldSince = null;
+        return false;
+    }
+    heldSince ??= Date.now();
+    return Date.now() - heldSince < HOLD_MAX_MS;
 }
 
 function build(plan, ctx) {
-    const { now, zone, onDetails, onAdd } = ctx;
+    const { now, zone, today, onDetails, onAdd } = ctx;
     const { lead, tourToday, nextTimed, later, rest, note } = plan;
     const updaters = [];
     const nodes = [];
@@ -284,17 +296,17 @@ function build(plan, ctx) {
     }
     if (tourToday) nodes.push(compactTour(tourToday));
     if (note) nodes.push(checkinBox(note, now, updaters));
-    if (later.length) nodes.push(sectionLabel('Later today'), rowList(later.map(m => momentRow(m, { withDay: false, onDetails }))));
+    if (later.length) nodes.push(sectionLabel('Later today'), rowList(later.map(m => momentRow(m, { withDay: false, onDetails, now, today }))));
 
     if (rest.rows.length || rest.after.length) {
         const section = el('section', { className: 'trip-rest' });
         if (rest.rows.length) {
             section.append(sectionLabel(rest.heading), rowList(rest.rows.map(row => (row.kind === 'tour-day'
                 ? tourDayItem(row, onDetails)
-                : momentRow(row.moment, { withDay: true, onDetails })))));
+                : momentRow(row.moment, { withDay: true, onDetails, now, today })))));
         }
         if (rest.after.length) {
-            section.append(sectionLabel('After the tour'), rowList(rest.after.map(m => momentRow(m, { withDay: true, onDetails }))));
+            section.append(sectionLabel('After the tour'), rowList(rest.after.map(m => momentRow(m, { withDay: true, onDetails, now, today }))));
         }
         nodes.push(section);
     }
@@ -309,7 +321,8 @@ function build(plan, ctx) {
 // While leadShape is the same, only the label, the Next timed countdown and
 // the check-in note change, in place; else the lead is rebuilt, with focus put
 // back on the same control if it is still there, but never while the owner is
-// selecting in it or Copied / Selected shows (the next tick tries again).
+// selecting in it or Copied / Selected shows (the next tick tries again), for
+// at most a minute: then the changed lead is drawn anyway.
 // Returns the view for the next call.
 export function renderLead(container, ctx, view = null) {
     const plan = leadPlan(ctx);
@@ -323,6 +336,7 @@ export function renderLead(container, ctx, view = null) {
     const focusKey = active && container.contains(active) ? active.dataset?.key ?? null : null;
     const { nodes, updaters } = build(plan, ctx);
     container.replaceChildren(...nodes);
+    heldSince = null;
     if (focusKey) [...container.querySelectorAll('[data-key]')].find(node => node.dataset.key === focusKey)?.focus({ preventScroll: true });
     return { shape, updaters };
 }

@@ -383,7 +383,7 @@ npx vitest run tests/utils/tripReminders.test.js        # expect: 21 passed
 # Accept refused (409 "Set the missing dates first") while a start or end date is flagged date-missing (#768 I2)
 # the list's type_counts and next_segment (#759): under way for 24 h or less first, then a timed start
 # within 3 h, then by start (a 4-day span under way gives way to a flight in 1 h), with end_utc
-npx vitest run --config vitest.db.config.js tests/db/trips.db.test.js            # expect: 58 passed
+npx vitest run --config vitest.db.config.js tests/db/trips.db.test.js            # expect: 60 passed
 # Real PostgreSQL: which zone wins, over segments (started, ended, first segment, default; drafts
 # never count); a date-only stay after a late landing, a date-only stay on an overnight flight's
 # landing day (one change, at landing), a date-only end ended at its 00:00, a tour crossing a zone
@@ -401,7 +401,7 @@ node --test scripts/tests/test-trips-format.mjs   # expect: pass 39, fail 0
 # countdowns ("in 7 days" a week less an hour ahead), check-in, gap and night rules, At a glance counts,
 # the list's hero trip; a span under way over 24 h gives way to a timed moment within 3 h; leadShape
 # (what the lead's layout depends on); the list's next segment never Now for a stay, and listNeedsRefresh
-node --test scripts/tests/test-trips-plan.mjs     # expect: pass 50, fail 0
+node --test scripts/tests/test-trips-plan.mjs     # expect: pass 52, fail 0
 # Lead times shown in hours or days and saved in minutes (PWA workflow)
 node --test scripts/tests/test-push-client.mjs    # expect: pass 8, fail 0
 # Mail check (part B), no DB: the Trips folder under Inbox (a quote doubled), paging, the message
@@ -807,7 +807,7 @@ node --test scripts/tests/test-trips-format.mjs       # expect: pass 39, fail 0
 
 # Trip pages' plan rules: lead card, Later today and the rest, check-in, gaps, At a glance (#759).
 # Needs Node 22 or later.
-node --test scripts/tests/test-trips-plan.mjs         # expect: pass 50, fail 0
+node --test scripts/tests/test-trips-plan.mjs         # expect: pass 52, fail 0
 
 # Markdown rendering in Chromium (#707): needs `npx playwright install chromium` in
 # backend/ and the repo served at NGINX_URL (the workflow uses python3 -m http.server).

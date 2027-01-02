@@ -959,6 +959,39 @@ describe('listTrips: type_counts and next_segment', () => {
     expect(next).toMatchObject({ booking_id: festivalId, kind: 'activity', end_utc: times.end_at.toISOString() });
   });
 
+  // The edges (Ruling 23): the 24 h cap is on the span's own length, so it is
+  // exact; the 3 h window moves with now() and times have minute precision, so
+  // it is checked a minute inside and a minute outside
+  it('a span of exactly 24 h under way is still short and beats a flight in 1 h; 24 h 1 min gives way', async () => {
+    const tz = 'Europe/London';
+    const span = async (name, lengthMin) => {
+      const tripId = await addTrip(name);
+      const from = localAt(-HOUR, 'UTC');
+      const startMs = Date.parse(`${from.date}T${from.time}:00Z`);
+      const end = new Date(startMs + lengthMin * 60 * 1000).toISOString();
+      const spanId = await addBooking({ tripId, type: 'activity', startDate: from.date, startTime: from.time, startTz: 'UTC',
+        endDate: end.slice(0, 10), endTime: end.slice(11, 16), endTz: 'UTC' });
+      const flightId = await addFlight(tripId, tz, HOUR, 2 * HOUR);
+      return { next: (await listed(tripId)).next_segment, spanId, flightId };
+    };
+    const exact = await span('Exactly a day', 24 * 60);
+    expect(exact.next.booking_id).toBe(exact.spanId);
+    const over = await span('A day and a minute', 24 * 60 + 1);
+    expect(over.next.booking_id).toBe(over.flightId);
+  });
+
+  it('a timed start 179 min away is inside the 3 h window; 182 min away is not', async () => {
+    const tz = 'Europe/London';
+    const inside = await addTrip('Inside the window');
+    await addFestival(inside, tz);
+    const soon = await addFlight(inside, tz, 179 * 60 * 1000, 240 * 60 * 1000);
+    expect((await listed(inside)).next_segment.booking_id).toBe(soon);
+    const outside = await addTrip('Outside the window');
+    const festivalId = await addFestival(outside, tz);
+    await addFlight(outside, tz, 182 * 60 * 1000, 240 * 60 * 1000);
+    expect((await listed(outside)).next_segment.booking_id).toBe(festivalId);
+  });
+
   it('across zones: Tokyo 09:00 local (00:00Z) is next ahead of London 08:00 local (08:00Z) the same date', async () => {
     const tripId = await addTrip('Zones');
     const date = localAt(30 * 24 * HOUR, 'UTC').date;   // a winter or summer date: Tokyo is always ahead of London

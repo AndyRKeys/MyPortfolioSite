@@ -4583,8 +4583,10 @@ fieldset.field-flagged {
     .trip-page .trip-head > #trip-edit { grid-column: 2; grid-row: 2 / span 3; align-self: end; margin-top: 0; }
     #trip-show-map { display: none; }
     .trip-columns { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 1.5rem; margin-top: 1rem; }
-    .trip-main { flex: 999 1 560px; min-width: 0; }
-    .trip-side { flex: 1 1 380px; min-width: 0; display: flex; flex-direction: column; gap: 0.75rem; }
+    /* Side by side from 824px of card (480 + 24 gap + 320): at 1280 the admin
+       layout gives the card 928px, too narrow for the old 560 + 380 (#759) */
+    .trip-main { flex: 999 1 480px; min-width: 0; }
+    .trip-side { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 0.75rem; }
     .trip-side .trip-map { margin-top: 0; }
     .trip-lead { margin-top: 0; margin-bottom: 1rem; }
     .trip-lead-time { font-size: 2rem; }

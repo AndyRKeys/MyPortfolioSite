@@ -19,6 +19,8 @@ const text = (tag, className, value) => el(tag, { className, textContent: value 
 const REFRESH_MS = 60 * 1000;
 // The list is fetched again at most this often (a shown next segment passed)
 const REFETCH_GAP_MS = 50 * 1000;
+// While only a long span under way is shown, the list is asked again this often
+const LONG_SPAN_REFETCH_GAP_MS = 15 * 60 * 1000;
 // Shown again after this long hidden, the list is fetched afresh
 const REFETCH_AFTER_HIDDEN_MS = 5 * 60 * 1000;
 
@@ -325,11 +327,13 @@ export function initTripsList() {
     // The clock: while the layout is the same, only the countdowns and the
     // hero's day move, in place, so focus stays put; else a full redraw. Once a
     // shown next segment has passed, the list is fetched again (the server
-    // would now pick another).
+    // would now pick another); a long span under way, every 15 min. Never
+    // while the tab is hidden: coming back after 5 min fetches anyway.
     function tickTrips() {
         if (!trips.length) return;
         const now = new Date();
-        if (listNeedsRefresh(trips, now)) refetchTrips();
+        const reason = document.visibilityState === 'hidden' ? null : listNeedsRefresh(trips, now);
+        if (reason) refetchTrips(reason === 'passed' ? REFETCH_GAP_MS : LONG_SPAN_REFETCH_GAP_MS);
         const zone = browserZone();
         const today = todayIn(zone, now);
         if (listShape(listGroups(trips, today), today) !== shape) { redrawKeepingFocus(); return; }
@@ -387,8 +391,8 @@ export function initTripsList() {
     // show (no error box over good ones); the drafts are redrawn only with no
     // Check form open and nothing in them focused.
     let lastRefetch = 0;
-    async function refetchTrips() {
-        if (Date.now() - lastRefetch < REFETCH_GAP_MS) return;
+    async function refetchTrips(gapMs = REFETCH_GAP_MS) {
+        if (Date.now() - lastRefetch < gapMs) return;
         lastRefetch = Date.now();
         try {
             const data = await tripsApi('GET', '');
