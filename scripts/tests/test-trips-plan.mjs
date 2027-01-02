@@ -238,6 +238,7 @@ test('countdownText: minutes, hours, this week and later', () => {
     const now = at('2027-03-16T08:00:00Z');   // a Tuesday
     assert.equal(countdownText(new Date(now.getTime() + 40 * MIN), now, LONDON), 'in 40 min');
     assert.equal(countdownText(new Date(now.getTime() + 100 * MIN), now, LONDON), 'in 1 h 40 min');
+    assert.equal(countdownText(new Date(now.getTime() + 120 * MIN), now, LONDON), 'in 2 h');
     assert.equal(countdownText(at('2027-03-17T10:03:00Z'), now, LONDON), 'Tomorrow 10:03');
     assert.equal(countdownText(at('2027-03-19T10:03:00Z'), now, LONDON), 'Fri 10:03');
     assert.equal(countdownText(new Date(now.getTime() + 23 * 24 * 60 * MIN), now, LONDON), 'in 23 days');
@@ -388,6 +389,13 @@ test('findGaps: drafts ignored, under one night no night rule, ended trips none'
     assert.deepEqual(findGaps({ start_date: '2027-02-08', end_date: '2027-02-08' }, [activity], gapNow, '2027-02-01'), []);
     assert.deepEqual(findGaps(gapTrip, [activity], at('2027-02-11T00:00:00Z'), '2027-02-11'), []);
     assert.deepEqual(findGaps(gapTrip, [], gapNow, '2027-02-01'), [{ kind: 'empty' }]);
+});
+
+test('findGaps: during a trip, a night before today is never a gap', () => {
+    const trip = { start_date: '2027-02-08', end_date: '2027-02-18' };
+    const stays = [stayOn('2027-02-08', '2027-02-09'), stayOn('2027-02-10', '2027-02-14'), stayOn('2027-02-15', '2027-02-18')];
+    assert.deepEqual(findGaps(trip, stays, at('2027-02-12T09:00:00Z'), '2027-02-12'), [{ kind: 'night', date: '2027-02-14' }]);
+    assert.deepEqual(findGaps(trip, stays, gapNow, '2027-02-01').map(g => g.date), ['2027-02-09', '2027-02-14'], 'before the trip: every night');
 });
 
 test('nightsBooked and findGaps on the Tokyo trip: one open night, the 11th', () => {

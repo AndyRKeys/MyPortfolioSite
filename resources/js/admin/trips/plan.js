@@ -157,12 +157,12 @@ export function leadCard(bookings, now, today) {
 
 // ── Countdown
 
-// "in 40 min", "in 1 h 40 min", "Tomorrow 10:03", "Fri 10:03", "in 23 days",
+// "in 40 min", "in 1 h 40 min" ("in 2 h" on the hour), "Tomorrow 10:03", "Fri 10:03", "in 23 days",
 // in the zone given
 export function countdownText(target, now, zone) {
     const minutes = Math.max(0, Math.round((target - now) / MIN_MS));
     if (minutes < 60) return `in ${minutes} min`;
-    if (minutes < 24 * 60) return `in ${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+    if (minutes < 24 * 60) return `in ${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ''}`;
     const days = daysBetween(todayIn(zone, now), todayIn(zone, target));
     if (minutes < 7 * 24 * 60) return `${days === 1 ? 'Tomorrow' : weekdayIn(zone, target)} ${clockIn(zone, target)}`;
     return `in ${days} days`;
@@ -317,14 +317,15 @@ export function nightsBooked(trip, bookings) {
     return { booked: nights.filter(n => covered.has(n)).length, total: nights.length };
 }
 
-// The gap notices: nights with no stay, then flights still to come with no
+// The gap notices: nights from today on with no stay, then flights still to come with no
 // seat (not a tour's). None once the trip has ended; one "empty" with no
 // confirmed bookings.
 export function findGaps(trip, bookings, now, today) {
     if (tripStatus(trip, today) === 'ended') return [];
     if (!confirmed(bookings).length) return [{ kind: 'empty' }];
     const { nights, covered } = tripNights(trip, bookings);
-    const gaps = nights.filter(n => !covered.has(n)).map(date => ({ kind: 'night', date }));
+    // A night before today is past, never a gap (before the trip every night is ahead)
+    const gaps = nights.filter(n => n >= today && !covered.has(n)).map(date => ({ kind: 'night', date }));
     for (const { booking, segment } of flightsAhead(bookings, now)) {
         if (booking.type !== 'tour' && !String(segment.details?.seat ?? '').trim()) gaps.push({ kind: 'seat', booking, segment });
     }
