@@ -8,7 +8,7 @@ import {
     outlookLink, OUTLOOK_HOSTS, segmentRowTitle, stayPlace, tourDayText,
     flagsForSegment, flagCount, shiftPreview, placeFromSegment, placeColumns, bookingChanges, linesFromText, daysFromTexts,
     mailBookingsText, MAIL_WAIT_TEXT, SEGMENT_KINDS, BOOKING_TYPES, shiftedText, routeLines, segmentError, endBeforeStart, same,
-    typeGroup, shortDayLabel, gapText, leadTimeText, glanceLines,
+    typeGroup, shortDayLabel, gapText, leadTimeText, glanceLines, typeCountParts, typeCountText,
 } from '../../resources/js/admin/trips/format.js';
 import { OUTLOOK_HOSTS as SERVER_OUTLOOK_HOSTS } from '../../backend/utils/tripMailLink.js';
 import { bookingDayNumber, bookingLastDate, buildDays, dayBoxes, nightsCovered } from '../../resources/js/admin/trips/days.js';
@@ -391,6 +391,19 @@ test('same: request values compared, null and undefined as one', () => {
 });
 
 // ── The trip page's lead card, gaps and At a glance (#759)
+
+test('typeCountParts and typeCountText: confirmed counts by type, in the editor\'s order, zeros skipped', () => {
+    const counts = { flight: 2, transport: 0, stay: 1, car: 0, activity: 0, tour: 1, other: 0 };
+    assert.deepEqual(typeCountParts(counts), [
+        { type: 'flight', n: 2, text: '2 Flight' },
+        { type: 'stay', n: 1, text: '1 Stay' },
+        { type: 'tour', n: 1, text: '1 Tour' },
+    ]);
+    assert.equal(typeCountText(counts), '2 Flight · 1 Stay · 1 Tour');
+    assert.equal(typeCountText({ car: 1, other: 3 }), '1 Car hire · 3 Other');
+    assert.deepEqual(typeCountParts({ flight: 0 }), []);
+    assert.equal(typeCountText(undefined), '');
+});
 
 test('typeGroup: blue for travel, orange for stays and tours, grey for the rest', () => {
     assert.deepEqual(['flight', 'transport', 'stay', 'tour', 'car', 'activity', 'other', 'nonsense', undefined].map(typeGroup),

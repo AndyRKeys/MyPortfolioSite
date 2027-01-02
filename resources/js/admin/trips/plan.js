@@ -433,3 +433,34 @@ export function heroTrip(trips, today) {
     if (inProgress.length) return inProgress.sort((a, b) => nextAt(a) - nextAt(b) || byStartDate(a, b))[0];
     return (trips ?? []).filter(t => tripStatus(t, today) === 'upcoming').sort(byStartDate)[0] ?? null;
 }
+
+const STATUS_TEXT = { 'in-progress': 'In progress', upcoming: 'Upcoming', ended: 'Ended' };
+
+// A trip card's status pill: "In progress", "Upcoming" or "Ended"
+export const statusText = status => STATUS_TEXT[status] ?? STATUS_TEXT.ended;
+
+// The trips list (#759): the hero (heroTrip), the other trips not over yet by
+// start date, and ended trips newest first
+export function listGroups(trips, today) {
+    const hero = heroTrip(trips, today);
+    const all = trips ?? [];
+    const coming = all.filter(t => t !== hero && tripStatus(t, today) !== 'ended').sort(byStartDate);
+    const past = all.filter(t => tripStatus(t, today) === 'ended')
+        .sort((a, b) => (b.end_date ?? '').localeCompare(a.end_date ?? '') || (b.start_date ?? '').localeCompare(a.start_date ?? ''));
+    return { hero, coming, past };
+}
+
+// A list card's next segment (the API's next_segment; no reference): its when
+// ("Next · in 1 h 40 min" in its own zone, "Now · until 12:18" under way,
+// "Next · Tomorrow" date-only against today in `zone`), its local time or
+// "All day", title, place and kind. With none: { empty } saying why.
+export function listNext(trip, now, zone) {
+    const next = trip.next_segment;
+    if (!next) return { empty: trip.booking_count > 0 ? 'Nothing else booked' : 'Nothing booked yet' };
+    const timed = Boolean(next.start_time);
+    const at = new Date(next.start_utc);
+    const when = timed && at <= now
+        ? `Now · until ${next.end_time ?? shortDayLabel(next.end_date ?? next.start_date)}`
+        : `Next · ${whenText({ timed, at, date: next.start_date }, now, timed ? next.start_tz : zone)}`;
+    return { when, time: timed ? next.start_time : 'All day', title: next.booking_title, place: next.start_place_name ?? null, kind: next.kind };
+}

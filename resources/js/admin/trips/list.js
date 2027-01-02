@@ -1,14 +1,22 @@
-// The Trips page (#731): drafts waiting to be checked, then the trips, and the
-// form for a new trip. Also the dashboard card's counts.
+// The Trips page (#731): drafts waiting to be checked, then the trips (#759:
+// the current or next trip as a hero, the rest to come as cards, past trips
+// folded), and the form for a new trip. Also the dashboard card's counts.
 import { el } from '../../utils/dom.js';
 import { todayIso } from '../auth.js';
 import { tripsApi, showError } from './api.js';
 import { buildBookingEditor } from './booking-editor.js';
 import { bookingLastDate } from './days.js';
-import { bookingCountText, dateRangeText, isUpcoming, shiftedText, tripCountText } from './format.js';
+import {
+    bookingCountText, browserZone, dateRangeText, shiftedText, tripCountText, typeCountParts, typeGroup, typeInfo,
+} from './format.js';
+import { listGroups, listNext, statusText, todayIn, tripDay, tripDayText, tripStatus } from './plan.js';
 import { buildDraftSummary } from './timeline.js';
 
 const byId = id => document.getElementById(id);
+const text = (tag, className, value) => el(tag, { className, textContent: value });
+
+// The countdowns are redrawn this often, and when the page is shown again
+const REFRESH_MS = 60 * 1000;
 
 export const tripUrl = id => `/admin/trip.html?id=${encodeURIComponent(id)}`;
 
@@ -54,6 +62,79 @@ export function buildTripFields(trip = {}) {
     };
 }
 
+// ── Trip cards (#759). Every trip's text goes in by textContent.
+
+// The trip's name, the card's one link; CSS stretches it over the card
+const tripLink = (trip, className) => el('a', { className, href: tripUrl(trip.id), textContent: trip.name });
+
+// The next segment box: its when, type label, time (or All day), title and
+// place; or "Nothing booked yet" / "Nothing else booked". Never a reference.
+function buildNextBox(trip, now, zone, className) {
+    const next = listNext(trip, now, zone);
+    const box = el('div', { className });
+    if (next.empty) {
+        box.append(text('p', 'trips-next-empty', next.empty));
+        return box;
+    }
+    const head = el('p', { className: 'trips-next-head' });
+    head.append(text('span', `trip-type-badge is-${typeGroup(next.kind)}`, typeInfo(next.kind).label),
+        text('span', 'trips-next-when', next.when));
+    const line = el('p', { className: 'trips-next-line' });
+    line.append(text('span', 'trips-next-time', next.time), ' ', text('span', 'trips-next-title', next.title));
+    box.append(head, line);
+    if (next.place) box.append(text('p', 'trips-next-place', next.place));
+    return box;
+}
+
+// The hero: name, Day N of M (or In N days) with a progress bar while under
+// way, the next segment, and "Open trip →"
+function fillHero(hero, trip, now, zone, today) {
+    const day = tripDay(trip, today);
+    const top = el('div', { className: 'trips-hero-top' });
+    top.append(tripLink(trip, 'trips-hero-name'), text('span', 'trips-hero-day', tripDayText(trip, today)));
+    const parts = [top];
+    if (day.kind === 'during') {
+        const bar = el('progress', { className: 'trips-hero-progress', max: String(day.m), value: String(day.n) });
+        bar.setAttribute('aria-label', `Day ${day.n} of ${day.m}`);
+        parts.push(bar);
+    }
+    const more = text('span', 'trips-hero-open', 'Open trip →');
+    more.setAttribute('aria-hidden', 'true');   // the name is the link
+    parts.push(buildNextBox(trip, now, zone, 'trips-hero-next'), more);
+    hero.replaceChildren(...parts);
+}
+
+// A card: name and status pill, dates, counts by type, drafts to check, the next segment
+function buildTripCard(trip, now, zone, today) {
+    const status = tripStatus(trip, today);
+    const card = el('li', { className: `trip-card is-${status}` });
+    const top = el('div', { className: 'trip-card-top' });
+    top.append(tripLink(trip, 'trip-card-name'), text('span', `trip-status is-${status}`, statusText(status)));
+    card.append(top, text('p', 'trip-card-dates', dateRangeText(trip.start_date, trip.end_date)));
+    const counts = typeCountParts(trip.type_counts);
+    if (counts.length) {
+        const list = el('ul', { className: 'trip-card-counts' });
+        list.setAttribute('aria-label', 'Bookings by type');
+        list.append(...counts.map(({ type, text: words }) => {
+            const item = el('li');
+            item.append(el('span', { className: `trip-dot is-${typeGroup(type)}`, 'aria-hidden': 'true' }), words);
+            return item;
+        }));
+        card.append(list);
+    }
+    if (trip.draft_count) card.append(text('p', 'trip-card-drafts', `${trip.draft_count} to check`));
+    card.append(buildNextBox(trip, now, zone, 'trip-card-next'));
+    return card;
+}
+
+// A past trip: its name and "14–18 Oct 2026 · 5 bookings"
+function buildPastRow(trip) {
+    const row = el('li', { className: 'trips-past-row' });
+    row.append(tripLink(trip, 'trips-past-name'),
+        text('span', 'trips-past-meta', `${dateRangeText(trip.start_date, trip.end_date)} · ${bookingCountText(trip)}`));
+    return row;
+}
+
 // ── Dashboard card
 
 // "2 upcoming · 1 to check"; the box keeps its description if the trips can't be loaded
@@ -73,7 +154,15 @@ export async function showTripCounts(box) {
 export function initTripsList() {
     const alertBox = byId('trips-alert');
     const status = byId('trips-status');
-    const list = byId('trip-list');
+    const message = byId('trips-message');
+    const nowSection = byId('trips-now');
+    const nowHeading = byId('trips-now-heading');
+    const hero = byId('trips-hero');
+    const comingSection = byId('trips-coming');
+    const grid = byId('trips-grid');
+    const past = byId('trips-past');
+    const pastSummary = byId('trips-past-summary');
+    const pastList = byId('trips-past-list');
     const draftSection = byId('trip-drafts');
     const draftList = byId('draft-list');
     const newForm = byId('new-trip');
@@ -213,11 +302,29 @@ export function initTripsList() {
 
     // ── Trips
 
-    function buildTripRow(trip) {
-        const row = el('li', { className: 'trip-row' });
-        row.append(el('a', { className: 'trip-row-name', href: tripUrl(trip.id), textContent: trip.name }),
-            el('span', { className: 'trip-row-meta', textContent: `${dateRangeText(trip.start_date, trip.end_date)} · ${bookingCountText(trip)}` }));
-        return row;
+    // Redrawn from the last load on the clock too, so the countdowns move
+    function renderTrips() {
+        if (!trips.length) {
+            message.replaceChildren(text('p', 'task-empty', 'No trips yet. Add your first one above.'));
+            nowSection.hidden = comingSection.hidden = past.hidden = true;
+            return;
+        }
+        const now = new Date();
+        const zone = browserZone();
+        const today = todayIn(zone, now);
+        const groups = listGroups(trips, today);
+        message.replaceChildren(...(groups.hero || groups.coming.length ? []
+            : [text('p', 'task-empty', 'No trips coming up. Add one above.')]));
+        nowSection.hidden = !groups.hero;
+        if (groups.hero) {
+            nowHeading.textContent = tripStatus(groups.hero, today) === 'in-progress' ? 'Now' : 'Next trip';
+            fillHero(hero, groups.hero, now, zone, today);
+        }
+        comingSection.hidden = !groups.coming.length;
+        grid.replaceChildren(...groups.coming.map(t => buildTripCard(t, now, zone, today)));
+        past.hidden = !groups.past.length;
+        pastSummary.textContent = `Past trips (${groups.past.length})`;
+        pastList.replaceChildren(...groups.past.map(buildPastRow));
     }
 
     function render() {
@@ -225,18 +332,7 @@ export function initTripsList() {
         if (editor && !drafts.some(d => d.id === editor.bookingId)) editor = null;
         draftSection.hidden = !drafts.length;
         draftList.replaceChildren(...drafts.map(buildDraftRow));
-        const today = todayIso();
-        const groups = [
-            ['Now and upcoming', trips.filter(t => isUpcoming(t, today))],
-            ['Past', trips.filter(t => !isUpcoming(t, today))],
-        ].filter(([, shown]) => shown.length);
-        const nodes = groups.flatMap(([heading, shown]) => {
-            const ul = el('ul', { className: 'trip-list' });
-            ul.append(...shown.map(buildTripRow));
-            return [el('h3', { className: 'task-group', textContent: heading }), ul];
-        });
-        if (!nodes.length) nodes.push(el('p', { className: 'task-empty', textContent: 'No trips yet. Add your first one above.' }));
-        list.replaceChildren(...nodes);
+        renderTrips();
     }
 
     async function load() {
@@ -252,7 +348,10 @@ export function initTripsList() {
             const again = el('button', { type: 'button', className: 'btn-secondary', textContent: 'Try again' });
             again.addEventListener('click', load);
             box.append("Couldn't load your trips. ", reason, again);
-            list.replaceChildren(box);
+            // Nothing stale stays on show, and the clock doesn't redraw it
+            trips = [];
+            nowSection.hidden = comingSection.hidden = past.hidden = true;
+            message.replaceChildren(box);
             showError(reason, err, 'trip');
             return false;
         }
@@ -288,6 +387,11 @@ export function initTripsList() {
         }
     });
     newForm.addEventListener('reset', () => { forDraft = null; newNote.textContent = ''; fields.fill({}); });
+
+    setInterval(() => { if (trips.length) renderTrips(); }, REFRESH_MS);
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && trips.length) renderTrips();
+    });
 
     load();
     return { reload: load };

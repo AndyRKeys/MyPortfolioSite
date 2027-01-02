@@ -276,6 +276,17 @@ export function bookingCountText({ booking_count: confirmed = 0, draft_count: dr
     return parts.join(' · ');
 }
 
+// A trip card's confirmed counts by booking type (#759), in the editor's order,
+// zeros left out: [{ type, n, text: '2 Flight' }]
+export function typeCountParts(counts) {
+    return Object.keys(BOOKING_TYPES)
+        .filter(type => Number(counts?.[type]) > 0)
+        .map(type => ({ type, n: Number(counts[type]), text: `${Number(counts[type])} ${BOOKING_TYPES[type].label}` }));
+}
+
+// "2 Flight · 1 Tour"; '' with none
+export const typeCountText = counts => typeCountParts(counts).map(p => p.text).join(' · ');
+
 // The delete question names how many bookings go with the trip
 export function deleteTripQuestion(trip) {
     const n = (trip.booking_count || 0) + (trip.draft_count || 0);

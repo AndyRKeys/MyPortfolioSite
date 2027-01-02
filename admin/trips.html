@@ -38,7 +38,7 @@
 
     <main class="admin-page">
         <section class="sec-cont admin-panel">
-            <div class="admin-card workspace trips">
+            <div class="admin-card workspace trips trips-page">
                 <h2 class="admin-card-title">Trips</h2>
 
                 <form id="new-trip" novalidate>
@@ -73,7 +73,21 @@
                     <ul id="trip-mail-log" class="trip-mail-list"><li class="task-empty">Loading…</li></ul>
                 </details>
 
-                <div id="trip-list"><p class="task-empty">Loading…</p></div>
+                <div id="trip-list" class="trips-list">
+                    <div id="trips-message"><p class="task-empty">Loading…</p></div>
+                    <section id="trips-now" class="trips-now" aria-labelledby="trips-now-heading" hidden>
+                        <h3 id="trips-now-heading" class="task-group">Now</h3>
+                        <article id="trips-hero" class="trips-hero"></article>
+                    </section>
+                    <section id="trips-coming" aria-labelledby="trips-coming-heading" hidden>
+                        <h3 id="trips-coming-heading" class="task-group">Coming up</h3>
+                        <ul id="trips-grid" class="trips-grid"></ul>
+                    </section>
+                    <details id="trips-past" class="trips-past" hidden>
+                        <summary id="trips-past-summary">Past trips</summary>
+                        <ul id="trips-past-list" class="trips-past-list"></ul>
+                    </details>
+                </div>
             </div>
         </section>
     </main>

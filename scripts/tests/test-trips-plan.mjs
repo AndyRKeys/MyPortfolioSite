@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import {
     LEAD_WINDOW_MIN, todayIn, buildMoments, tourDayInfo, activeTour, leadCard, countdownText, whenText, tripDay,
     laterToday, restRows, checkinOpensAt, checkinNote, findGaps, nightsBooked, glanceCounts, tripStatus, heroTrip,
-    tripDayText, tripSummary, momentTime, momentTitle, leadLabel, checkinText,
+    tripDayText, tripSummary, momentTime, momentTitle, leadLabel, checkinText, listGroups, statusText, listNext,
 } from '../../resources/js/admin/trips/plan.js';
 
 // Made-up bookings in the API's shape, as test-trips-format.mjs
@@ -525,6 +525,56 @@ test('tripStatus and heroTrip: in progress first, the sooner next segment; else 
     assert.equal(heroTrip([past, later, soon], today, now), soon);
     assert.equal(heroTrip([past], today, now), null);
     assert.equal(heroTrip([], today, now), null);
+});
+
+test('listGroups: the hero apart, the rest to come by start, past trips newest first', () => {
+    const today = '2027-02-12';
+    const trip = (id, start, end, next) => ({ id, start_date: start, end_date: end, next_segment: next ? { start_utc: next } : null });
+    const now1 = trip('now1', '2027-02-10', '2027-02-15', '2027-02-12T10:00:00Z');
+    const now2 = trip('now2', '2027-02-01', '2027-02-20', null);
+    const soon = trip('soon', '2027-03-01', '2027-03-05');
+    const later = trip('later', '2027-04-01', '2027-04-05');
+    const old = trip('old', '2026-06-01', '2026-06-05');
+    const recent = trip('recent', '2027-01-01', '2027-01-05');
+    const yesterday = trip('yesterday', '2027-02-08', '2027-02-11');
+    const g = listGroups([later, old, now2, soon, recent, now1, yesterday], today);
+    assert.equal(g.hero, now1);
+    assert.deepEqual(g.coming.map(t => t.id), ['now2', 'soon', 'later']);
+    assert.deepEqual(g.past.map(t => t.id), ['yesterday', 'recent', 'old']);
+    // With nothing in progress, the next trip is the hero and leaves the grid
+    const h = listGroups([later, soon, old], today);
+    assert.equal(h.hero, soon);
+    assert.deepEqual(h.coming.map(t => t.id), ['later']);
+    assert.deepEqual(listGroups([old], today), { hero: null, coming: [], past: [old] });
+    assert.deepEqual(listGroups([], today), { hero: null, coming: [], past: [] });
+});
+
+test('statusText: the pill\'s words for each status', () => {
+    assert.deepEqual(['in-progress', 'upcoming', 'ended'].map(statusText), ['In progress', 'Upcoming', 'Ended']);
+});
+
+test('listNext: a timed next counts down in its zone; date-only reads All day; none says why', () => {
+    const next = over => ({ booking_id: 'b1', booking_type: 'transport', booking_title: 'Train to Kyoto', kind: 'transport',
+        start_date: '2027-02-12', start_time: '10:03', start_tz: TOKYO, end_date: '2027-02-12', end_time: '12:18', end_tz: TOKYO,
+        start_place_name: 'Tokyo Station', start_utc: '2027-02-12T01:03:00Z', ...over });
+    const trip = (n, over = {}) => ({ booking_count: 3, next_segment: n, ...over });
+    assert.deepEqual(listNext(trip(next()), at('2027-02-11T23:23:00Z'), LONDON),
+        { when: 'Next · in 1 h 40 min', time: '10:03', title: 'Train to Kyoto', place: 'Tokyo Station', kind: 'transport' });
+    // Under way: Now, until its end time
+    assert.equal(listNext(trip(next()), at('2027-02-12T02:00:00Z'), LONDON).when, 'Now · until 12:18');
+    // A week or more away
+    assert.equal(listNext(trip(next()), at('2027-01-20T01:03:00Z'), LONDON).when, 'Next · in 23 days');
+    // Date-only: no clock, no countdown; Today / Tomorrow / the day, against today in the zone given
+    const allDay = next({ kind: 'activity', booking_title: 'Museum day', start_time: null, start_place_name: null,
+        start_date: '2027-02-13', start_utc: '2027-02-12T15:00:00Z' });
+    assert.deepEqual(listNext(trip(allDay), at('2027-02-12T09:00:00Z'), LONDON),
+        { when: 'Next · Tomorrow', time: 'All day', title: 'Museum day', place: null, kind: 'activity' });
+    assert.equal(listNext(trip(allDay), at('2027-02-13T09:00:00Z'), LONDON).when, 'Next · Today');
+    assert.equal(listNext(trip(allDay), at('2027-02-01T09:00:00Z'), LONDON).when, 'Next · Sat 13 Feb');
+    // Nothing next: no confirmed bookings, or none left
+    assert.deepEqual(listNext(trip(null, { booking_count: 0 }), at('2027-02-12T09:00:00Z'), LONDON), { empty: 'Nothing booked yet' });
+    assert.deepEqual(listNext(trip(null), at('2027-02-12T09:00:00Z'), LONDON), { empty: 'Nothing else booked' });
+    assert.deepEqual(listNext({ next_segment: null }, at('2027-02-12T09:00:00Z'), LONDON), { empty: 'Nothing booked yet' });
 });
 
 test('todayIn: the date in the zone given', () => {
