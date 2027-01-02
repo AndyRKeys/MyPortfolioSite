@@ -156,7 +156,7 @@ Within option 1, the layout approach is my call:
 
 In order, the first rule that applies:
 
-1. **Under way:** a timed moment with a span has started and not ended. It shows as a next card labelled **Now**, with "until 12:18".
+1. **Under way:** a timed moment with a span has started and not ended. It shows as a next card labelled **Now**, with "until 12:18". *(Ruling 23, 2027-01-02.)* A span under way for more than 24 hours comes after rule 2 instead: a timed moment within 3 hours leads (on a tour day too, with the compact tour block), the span stays in the rows, and it leads as Now only when nothing timed is that close.
 2. **Within 3 hours:** the next timed moment starts within 3 hours (`LEAD_WINDOW_MIN = 180` in `plan.js`). It shows as a next card, "Next · in 1 h 10 min".
 3. **Tour day:** today falls inside a confirmed booking that has day lines (a tour, or any booking with `days`), by `bookingDayNumber(booking, today)`. It shows as a tour day card (artboard A). With two such bookings (rare), the one with a stay covering tonight wins, then the earlier start.
 4. **Otherwise** the next moment, timed or date-only, shows as a next card. A date-only moment reads "Today", "Tomorrow" or "Fri 14 Mar", with "All day" in place of times.
@@ -180,7 +180,7 @@ With no stay tonight, the town line is left out and the day's lines lead. A "Nex
 - under an hour: "in 40 min";
 - under a day: "in 1 h 40 min";
 - under a week: "Tomorrow 10:03" or "Fri 10:03";
-- later: "in 23 days".
+- later: "in 23 days" (and "in 7 days" a week less an hour ahead, which is today's weekday again).
 
 The page works out the lead card again every minute while open, and on `visibilitychange` (my call).
 
@@ -254,7 +254,9 @@ Reuses `directionsLinks`, which gives `geo:` and OpenStreetMap links, never Goog
   - starts after now (a date-only start counts from the start of its local date, in its zone); or
   - is a flight, transport, activity or other segment under way (a timed start ≤ now < a timed end).
 
-  It returns the booking's `id`, `type` and `title`, and the segment's `kind`, `start_date`, `start_time`, `start_tz`, `end_date`, `end_time`, `end_tz` and `start_place_name`. Check-out and drop-off are not considered on the list (my call: the list is a summary, and the trip page has the full rule).
+  One under way for 24 hours or less comes first, then a timed start within 3 hours, then the rest by start (Ruling 23, as rule 1 above).
+
+  It returns the booking's `id`, `type` and `title`, and the segment's `kind`, `start_date`, `start_time`, `start_tz`, `end_date`, `end_time`, `end_tz`, `start_place_name`, `start_utc` and `end_utc` (the instants; `end_utc` null with no end). The list fetches it again once a shown one has passed; until then it never reads "Now" for a stay or car hire, nor after its end. Check-out and drop-off are not considered on the list (my call: the list is a summary, and the trip page has the full rule).
 
 The reference is not sent in the list, only on the trip page. Both fields are additive, and existing keys don't change. `booking_count` and `draft_count` stay.
 
@@ -275,7 +277,7 @@ A row shows its **segment's** kind. A booking card, such as a draft or a list co
 ### Observability
 
 - **Server:** no new log lines beyond the existing `[trips]` request lines. The list query's failure path is the existing `list` failure log.
-- **Client:** a failure to load settings for At a glance, or a refused clipboard, shows on the page. It goes to the existing client error reporting only as a kind (`trips-glance-settings`, `trips-copy-refused`), never with trip data.
+- **Client:** a failure to load settings for At a glance, or a refused clipboard, shows on the page. It goes to the existing client error reporting only as a kind (`trips-glance-settings`, `trips-copy-refused`), never with trip data. So does a failed background fetch (`trip-refresh` on the trip page, which also says so in its status line; `trips-list-refresh` on the list, which keeps its cards).
 
 ### Tests
 
