@@ -1,6 +1,6 @@
 # Trips pages: design refresh (#759)
 
-**Status:** approved by the owner, 2026-12-27. **Segments pass, 2027-01-02: awaiting the owner's approval.**
+**Status:** approved by the owner, 2026-12-27. **Segments pass approved by the owner, 2027-01-02.**
 **Builds on:** `dev` after #768 (trip → booking → segment, `2026-12-31-trip-segments-design.md`), #760 and #776 (PDFs and focused passes) and #772 (trips model settings). Part A (#756) was never merged alone; it reached `dev` inside #764.
 **Mockups (approved by the owner, "All of these look great"):** the Design canvas "Trips pages design ideas" (owner's private artifact). Four artboards from 2026-12-27 (phone trip page, phone trips list, desktop trip page, desktop trips list), plus two added on 2027-01-02 for tour days: **A** (a tour day with nothing timed soon) and **B** (a tour day with a timed leg coming up). All six use made-up sample data.
 
