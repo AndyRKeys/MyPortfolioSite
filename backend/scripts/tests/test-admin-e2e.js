@@ -3758,9 +3758,12 @@ try {
       const copied = await qPage.evaluate(() => ({
         selected: getSelection().toString().trim(),
         button: document.querySelector('#trip-lead .trip-copy')?.textContent ?? null,
+        // The aria-label hides the button's words, so a polite status announces them
+        said: document.querySelector('#trip-lead .trip-copy-status[role="status"]')?.textContent ?? null,
       }));
-      interact('Trips I20 (q) — a refused clipboard selects the reference text, with no console error',
-        copied.selected === Q_REF && copied.button === 'Selected' && qErrors.length === errorsBeforeCopy,
+      interact('Trips I20 (q) — a refused clipboard selects the reference text, announced, with no console error',
+        copied.selected === Q_REF && copied.button === 'Selected' && /selected/i.test(copied.said ?? '')
+          && qErrors.length === errorsBeforeCopy,
         JSON.stringify({ ...copied, newErrors: qErrors.slice(errorsBeforeCopy) }));
 
       // The map, and Leaflet with it, load only after Show map

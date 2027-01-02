@@ -16,6 +16,9 @@ import { buildBookingRow, buildDraftSummary, buildTimeline } from './timeline.js
 const byId = id => document.getElementById(id);
 const TRIPS_URL = '/admin/trips.html';
 const REFRESH_MS = 60 * 1000;
+// Shown again after this long hidden, the trip is fetched afresh (if no form is open)
+const REFETCH_AFTER_HIDDEN_MS = 5 * 60 * 1000;
+const REFRESH_FAILED = "Couldn't refresh this trip, so it shows what was loaded before.";
 // The phone layout is below this width (styles.css uses the same 700px)
 const WIDE = '(min-width: 700px)';
 
@@ -47,6 +50,7 @@ export function initTrip() {
     let bookings = [];
     let editor = null;   // the one open booking form: { root, bookingId, isDirty, settled, focus }
     let settings = null;   // the push settings (reminder and check-in lead times); null until read, or if they can't be
+    let leadView = null;   // what renderLead drew, so the clock can update it in place
 
     function clearMessages() {
         alertBox.textContent = '';
@@ -89,19 +93,21 @@ export function initTrip() {
 
     // The parts that follow the clock: the day count, the lead, gaps and At a
     // glance. "Today" is the date in the browser's zone, worked out each time.
-    function renderPlan() {
+    // fresh: new data, so the lead is drawn afresh; else (the clock) its texts
+    // are updated in place while its layout is the same.
+    function renderPlan({ fresh = false } = {}) {
         const now = new Date();
         const zone = browserZone();
         const today = todayIn(zone, now);
         const summary = tripSummary(trip, bookings, today, now);
         summaryWide.textContent = ` · ${summary.wide}`;
         summaryPhone.textContent = summary.phone;
-        renderLead(leadBox, {
+        leadView = renderLead(leadBox, {
             trip, bookings, now, today, zone,
             leadMin: settings?.tripCheckinLeadMin,
             onDetails: (booking, at) => open(booking, 'edit', at),
             onAdd: startNewBooking,
-        });
+        }, fresh ? null : leadView);
         renderGaps(gapsBox, findGaps(trip, bookings, now, today));
         renderGlance(glanceBox, { trip, bookings, now, today, settings });
     }
@@ -113,7 +119,7 @@ export function initTrip() {
         noteBox.textContent = trip.note || '';
         noteBox.hidden = !trip.note;
         page.classList.add('has-trip');
-        renderPlan();
+        renderPlan({ fresh: true });
 
         const shown = confirmed();
         const nodes = buildTimeline(shown, rowFor);
@@ -156,6 +162,23 @@ export function initTrip() {
         } catch (err) {
             showLoadError(err);
             return false;
+        }
+    }
+
+    // Back on the page after a while: fetch again, but never over an open form,
+    // and a failure keeps what is shown (with a status line), not the load error
+    async function refresh() {
+        if (editor || !editArea.hidden) return;
+        try {
+            const fetched = await tripsApi('GET', `/${encodeURIComponent(id)}`);
+            if (editor || !editArea.hidden) return;   // a form opened while it was fetched: next time
+            ({ trip, bookings } = fetched);
+            if (status.textContent === REFRESH_FAILED) status.textContent = '';
+            render();
+        } catch (err) {
+            status.textContent = REFRESH_FAILED;
+            console.warn(`[trips] trip-refresh — couldn't fetch the trip again (status ${err.status ?? 'unknown'})`);
+            renderPlan();
         }
     }
 
@@ -301,8 +324,14 @@ export function initTrip() {
     // ── The clock, the settings and the map
 
     setInterval(() => { if (trip) renderPlan(); }, REFRESH_MS);
+    let hiddenAt = null;
     document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible' && trip) renderPlan();
+        if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+        if (!trip) return;
+        const away = hiddenAt === null ? 0 : Date.now() - hiddenAt;
+        hiddenAt = null;
+        if (away > REFETCH_AFTER_HIDDEN_MS && !editor && editArea.hidden) refresh();
+        else renderPlan();
     });
 
     // Read once; At a glance leaves the reminders line out if they can't be read

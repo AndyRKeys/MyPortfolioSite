@@ -9,7 +9,7 @@ import { bookingLastDate } from './days.js';
 import {
     bookingCountText, browserZone, dateRangeText, shiftedText, tripCountText, typeCountParts, typeGroup, typeInfo,
 } from './format.js';
-import { listGroups, listNext, listShape, statusText, todayIn, tripDay, tripDayText, tripStatus } from './plan.js';
+import { listGroups, listNeedsRefresh, listNext, listShape, statusText, todayIn, tripDay, tripDayText, tripStatus } from './plan.js';
 import { buildDraftSummary } from './timeline.js';
 
 const byId = id => document.getElementById(id);
@@ -17,6 +17,10 @@ const text = (tag, className, value) => el(tag, { className, textContent: value 
 
 // The countdowns are redrawn this often, and when the page is shown again
 const REFRESH_MS = 60 * 1000;
+// The list is fetched again at most this often (a shown next segment passed)
+const REFETCH_GAP_MS = 50 * 1000;
+// Shown again after this long hidden, the list is fetched afresh
+const REFETCH_AFTER_HIDDEN_MS = 5 * 60 * 1000;
 
 export const tripUrl = id => `/admin/trip.html?id=${encodeURIComponent(id)}`;
 
@@ -319,10 +323,13 @@ export function initTripsList() {
     let updaters = [];     // what the clock updates in place
 
     // The clock: while the layout is the same, only the countdowns and the
-    // hero's day move, in place, so focus stays put; else a full redraw
+    // hero's day move, in place, so focus stays put; else a full redraw. Once a
+    // shown next segment has passed, the list is fetched again (the server
+    // would now pick another).
     function tickTrips() {
         if (!trips.length) return;
         const now = new Date();
+        if (listNeedsRefresh(trips, now)) refetchTrips();
         const zone = browserZone();
         const today = todayIn(zone, now);
         if (listShape(listGroups(trips, today), today) !== shape) { redrawKeepingFocus(); return; }
@@ -374,6 +381,27 @@ export function initTripsList() {
         past.hidden = !groups.past.length;
         pastSummary.textContent = `Past trips (${groups.past.length})`;
         pastList.replaceChildren(...groups.past.map(buildPastRow));
+    }
+
+    // Fetch the list again in the background. A failure keeps the cards on
+    // show (no error box over good ones); the drafts are redrawn only with no
+    // Check form open and nothing in them focused.
+    let lastRefetch = 0;
+    async function refetchTrips() {
+        if (Date.now() - lastRefetch < REFETCH_GAP_MS) return;
+        lastRefetch = Date.now();
+        try {
+            const data = await tripsApi('GET', '');
+            trips = data.trips;
+            if (!editor && !draftList.contains(document.activeElement)) {
+                drafts = data.drafts;
+                draftSection.hidden = !drafts.length;
+                draftList.replaceChildren(...drafts.map(buildDraftRow));
+            }
+            redrawKeepingFocus();
+        } catch (err) {
+            console.warn(`[trips] trips-list-refresh — couldn't fetch the trips again (status ${err.status ?? 'unknown'})`);
+        }
     }
 
     function render() {
@@ -438,8 +466,13 @@ export function initTripsList() {
     newForm.addEventListener('reset', () => { forDraft = null; newNote.textContent = ''; fields.fill({}); });
 
     setInterval(tickTrips, REFRESH_MS);
+    let hiddenAt = null;
     document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') tickTrips();
+        if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+        const away = hiddenAt === null ? 0 : Date.now() - hiddenAt;
+        hiddenAt = null;
+        if (away > REFETCH_AFTER_HIDDEN_MS && trips.length) refetchTrips();
+        tickTrips();
     });
 
     load();

@@ -5,11 +5,12 @@
 // Every text from a booking goes in through textContent, never as HTML.
 import { el } from '../../utils/dom.js';
 import { directionsLinks, placePoint, segmentRowTitle, shortDayLabel, typeGroup, typeInfo, zoneLabel } from './format.js';
-import {
-    buildMoments, checkinNote, checkinText, countdownText, laterToday, leadCard, leadLabel, momentTime, momentTitle, restRows,
-} from './plan.js';
+import { checkinText, countdownText, leadLabel, leadPlan, leadShape, momentKey, momentTime, momentTitle } from './plan.js';
 
 const COPIED_FOR_MS = 2000;
+// When Copy was last pressed: the clock leaves the lead alone while Copied or
+// Selected shows
+let copiedAt = -Infinity;
 
 // ── Parts
 
@@ -32,16 +33,23 @@ function cardHead(icon, kindText, title) {
 
 // The reference with Copy. A refused clipboard selects the text so it can be
 // copied by hand; the report carries the kind only, never the reference.
-function referenceBox(reference, label) {
+function referenceBox(reference, label, bookingId) {
     const box = el('div', { className: 'trip-ref' });
     const words = el('div', { className: 'trip-ref-words' });
     const value = text('span', 'trip-copy-ref', reference);
     words.append(text('span', 'trip-ref-label', label), value);
     const copy = el('button', { type: 'button', className: 'trip-copy', textContent: 'Copy' });
     copy.setAttribute('aria-label', `Copy the ${label.toLowerCase()}`);
-    const flash = words => {
-        copy.textContent = words;
-        setTimeout(() => { copy.textContent = 'Copy'; }, COPIED_FOR_MS);
+    copy.dataset.key = `copy|${bookingId}`;
+    // The aria-label hides the button's own words, so a polite status says them
+    const said = el('span', { className: 'trip-copy-status', role: 'status', 'aria-live': 'polite' });
+    let timer = null;
+    const flash = state => {
+        clearTimeout(timer);
+        copiedAt = Date.now();
+        copy.textContent = state;
+        said.textContent = state === 'Copied' ? `${label} copied` : `${label} selected, ready to copy`;
+        timer = setTimeout(() => { copy.textContent = 'Copy'; said.textContent = ''; }, COPIED_FOR_MS);
     };
     copy.addEventListener('click', async () => {
         try {
@@ -54,16 +62,16 @@ function referenceBox(reference, label) {
             flash('Selected');
         }
     });
-    box.append(words, copy);
+    box.append(words, copy, said);
     return box;
 }
 
 // The filled button (a geo: link, the phone's map app), shown only with a
 // map point, and the outlined Details button
-function cardActions(point, goText, onDetails) {
+function cardActions(point, goText, onDetails, key) {
     const actions = el('div', { className: 'trip-lead-actions' });
-    if (point) actions.append(el('a', { className: 'trip-lead-go', href: directionsLinks(point)[0].href, textContent: goText }));
-    const details = el('button', { type: 'button', className: 'trip-lead-details', textContent: 'Details' });
+    if (point) actions.append(el('a', { className: 'trip-lead-go', href: directionsLinks(point)[0].href, textContent: goText, 'data-key': `go|${key}` }));
+    const details = el('button', { type: 'button', className: 'trip-lead-details', textContent: 'Details', 'data-key': `details|${key}` });
     details.addEventListener('click', onDetails);
     actions.append(details);
     return actions;
@@ -124,9 +132,9 @@ function nextCard(m, onDetails) {
         for (const chip of chips) list.append(text('li', 'trip-chip', chip));
         card.append(list);
     }
-    if (booking.reference) card.append(referenceBox(booking.reference, m.inTour ? 'Tour reference' : 'Reference'));
+    if (booking.reference) card.append(referenceBox(booking.reference, m.inTour ? 'Tour reference' : 'Reference', booking.id));
     // A check-out or drop-off points to where the stay or car hire started (the hotel, the desk)
-    card.append(cardActions(placePoint(segment, 'start'), 'Directions', () => onDetails(booking, segment.id)));
+    card.append(cardActions(placePoint(segment, 'start'), 'Directions', () => onDetails(booking, segment.id), momentKey(m)));
     return card;
 }
 
@@ -140,19 +148,27 @@ function tourCard(info, onDetails) {
     if (info.town) card.append(text('p', 'trip-lead-town', info.town));
     if (info.hotel) card.append(text('p', 'trip-lead-tonight', `Tonight: ${info.hotel}`));
     if (info.lines.length) card.append(linesList(info.lines, 'trip-lead-lines'));
-    if (booking.reference) card.append(referenceBox(booking.reference, booking.type === 'tour' ? 'Tour reference' : 'Reference'));
-    card.append(cardActions(info.stay ? placePoint(info.stay, 'start') : null, 'To the hotel', () => onDetails(booking, 'days')));
+    if (booking.reference) card.append(referenceBox(booking.reference, booking.type === 'tour' ? 'Tour reference' : 'Reference', booking.id));
+    card.append(cardActions(info.stay ? placePoint(info.stay, 'start') : null, 'To the hotel', () => onDetails(booking, 'days'),
+        `tour|${booking.id}`));
     return card;
 }
 
-function nextTimedLine(m, now, onDetails) {
-    const line = el('button', { type: 'button', className: 'trip-next-timed' });
+// updaters: the countdown is updated in place on the clock ("in 2 days" only; a weekday form is hidden)
+function nextTimedLine(m, now, onDetails, updaters) {
+    const line = el('button', { type: 'button', className: 'trip-next-timed', 'data-key': `next-timed|${momentKey(m)}` });
     const words = el('span', { className: 'trip-row-words' });
     words.append(text('span', 'trip-next-timed-label', `Next timed · ${shortDayLabel(m.date)} ${momentTime(m)}`),
         text('span', 'trip-row-title', momentTitle(m)));
-    line.append(dot(m.segment.kind), words);
-    const countdown = countdownText(m.at, now, m.tz);
-    if (countdown.startsWith('in ')) line.append(text('span', 'trip-next-timed-in', countdown));
+    const countdown = text('span', 'trip-next-timed-in', '');
+    const setCountdown = (at) => {
+        const when = countdownText(m.at, at, m.tz);
+        countdown.textContent = when.startsWith('in ') ? when : '';
+        countdown.hidden = !countdown.textContent;
+    };
+    setCountdown(now);
+    updaters.push((plan, { now: at }) => setCountdown(at));
+    line.append(dot(m.segment.kind), words, countdown);
     line.addEventListener('click', () => onDetails(m.booking, m.segment.id));
     return line;
 }
@@ -168,16 +184,17 @@ function compactTour(info) {
     return box;
 }
 
-function checkinBox(note, now) {
+function checkinBox(note, now, updaters) {
     const box = el('div', { className: 'trip-checkin', role: 'note' });
-    box.append(el('span', { className: 'trip-checkin-icon', 'aria-hidden': 'true', textContent: '⏰' }),
-        text('p', '', checkinText(note, now)));
+    const words = text('p', '', checkinText(note, now));
+    updaters.push((plan, { now: at }) => { if (plan.note) words.textContent = checkinText(plan.note, at); });
+    box.append(el('span', { className: 'trip-checkin-icon', 'aria-hidden': 'true', textContent: '⏰' }), words);
     return box;
 }
 
 function noneCard(onAdd) {
     const card = el('div', { className: 'trip-lead-card is-none' });
-    const add = el('button', { type: 'button', className: 'btn-primary', textContent: 'Add booking' });
+    const add = el('button', { type: 'button', className: 'btn-primary', textContent: 'Add booking', 'data-key': 'add' });
     add.addEventListener('click', onAdd);
     card.append(text('p', 'trip-lead-none', 'Nothing else booked on this trip'), add);
     return card;
@@ -185,9 +202,9 @@ function noneCard(onAdd) {
 
 // ── Rows: each a button that opens the editor (the timeline is hidden on the phone)
 
-// when: [first line, second line] beside the dot
-function rowButton(when, kind, title, sub, onClick) {
-    const row = el('button', { type: 'button', className: 'trip-row-button' });
+// when: [first line, second line] beside the dot; key: what focus comes back to after a redraw
+function rowButton(when, kind, title, sub, onClick, key) {
+    const row = el('button', { type: 'button', className: 'trip-row-button', 'data-key': key });
     const whenBox = el('span', { className: 'trip-row-when' });
     for (const part of when.filter(Boolean)) whenBox.append(text('span', '', part));
     const words = el('span', { className: 'trip-row-words' });
@@ -202,19 +219,20 @@ function momentRow(m, { withDay, onDetails }) {
     const time = momentTime(m) ?? 'All day';
     const sub = [placesText(m), !withDay && m.booking.reference ? `ref ${m.booking.reference}` : ''].filter(Boolean).join(' · ');
     return rowButton(withDay ? [shortDayLabel(m.date), time] : [time], m.segment.kind, momentTitle(m), sub,
-        () => onDetails(m.booking, m.segment.id));
+        () => onDetails(m.booking, m.segment.id), `row|${momentKey(m)}`);
 }
 
 // A tour day: the day itself (opens Days), then that day's moments, each its own button
 function tourDayItem(row, onDetails) {
     const item = el('li', { className: 'trip-rest-day' });
     item.append(rowButton([`Day ${row.day}`, shortDayLabel(row.date)], row.booking.type, row.town ?? row.booking.title,
-        row.hotel ?? row.firstLine, () => onDetails(row.booking, 'days')));
+        row.hotel ?? row.firstLine, () => onDetails(row.booking, 'days'), `day|${row.booking.id}|${row.date}`));
     if (row.items.length) {
         const list = el('ul', { className: 'trip-rest-items' });
         for (const m of row.items) {
             const li = el('li');
-            li.append(rowButton([momentTime(m) ?? 'All day'], m.segment.kind, momentTitle(m), '', () => onDetails(m.booking, m.segment.id)));
+            li.append(rowButton([momentTime(m) ?? 'All day'], m.segment.kind, momentTitle(m), '', () => onDetails(m.booking, m.segment.id),
+                `row|${momentKey(m)}`));
             list.append(li);
         }
         item.append(list);
@@ -237,30 +255,35 @@ function rowList(items) {
 
 // ── The lead, drawn
 
-// trip: its dates (Later today only while it is under way); now: a Date;
-// today: 'YYYY-MM-DD' in `zone`, the browser's; leadMin: the check-in lead
-// time from Settings (undefined: 24 h). onDetails(booking, at) opens the
-// editor at a segment id or 'days'; onAdd starts a new booking.
-export function renderLead(container, { trip, bookings, now, today, zone, leadMin, onDetails, onAdd }) {
-    const { lead, tourToday, nextTimed } = leadCard(bookings, now, today);
-    const moments = buildMoments(bookings);
-    const later = laterToday(trip, moments, lead, now, today, zone);
-    const rest = restRows(bookings, moments, lead, later, now, today);
-    const note = checkinNote(bookings, now, leadMin);
+// A selection (a hand copy under way) inside the lead, or Copied / Selected
+// still showing: the clock waits rather than rebuild under the owner's hands
+function holdsOwnerState(container) {
+    const selection = getSelection();
+    const selecting = selection && !selection.isCollapsed && selection.rangeCount > 0
+        && container.contains(selection.getRangeAt(0).commonAncestorContainer);
+    return Boolean(selecting) || Date.now() - copiedAt < COPIED_FOR_MS;
+}
 
+function build(plan, ctx) {
+    const { now, zone, onDetails, onAdd } = ctx;
+    const { lead, tourToday, nextTimed, later, rest, note } = plan;
+    const updaters = [];
     const nodes = [];
-    const label = leadLabel(lead, now, zone);
-    if (label) nodes.push(sectionLabel(label));
+    if (lead.kind !== 'none') {
+        const label = sectionLabel(leadLabel(lead, now, zone));
+        updaters.push((p, c) => { label.textContent = leadLabel(p.lead, c.now, c.zone); });
+        nodes.push(label);
+    }
     if (lead.kind === 'tour') {
         nodes.push(tourCard(lead.info, onDetails));
-        if (nextTimed) nodes.push(nextTimedLine(nextTimed, now, onDetails));
+        if (nextTimed) nodes.push(nextTimedLine(nextTimed, now, onDetails, updaters));
     } else if (lead.kind === 'none') {
         nodes.push(noneCard(onAdd));
     } else {
         nodes.push(nextCard(lead.moment, onDetails));
     }
     if (tourToday) nodes.push(compactTour(tourToday));
-    if (note) nodes.push(checkinBox(note, now));
+    if (note) nodes.push(checkinBox(note, now, updaters));
     if (later.length) nodes.push(sectionLabel('Later today'), rowList(later.map(m => momentRow(m, { withDay: false, onDetails }))));
 
     if (rest.rows.length || rest.after.length) {
@@ -275,5 +298,31 @@ export function renderLead(container, { trip, bookings, now, today, zone, leadMi
         }
         nodes.push(section);
     }
+    return { nodes, updaters };
+}
+
+// ctx: trip (its dates: Later today only while it is under way); bookings;
+// now, a Date; today, 'YYYY-MM-DD' in `zone`, the browser's; leadMin, the
+// check-in lead time from Settings (undefined: 24 h); onDetails(booking, at)
+// opens the editor at a segment id or 'days'; onAdd starts a new booking.
+// view: what the last call returned, or null to draw afresh (fresh data).
+// While leadShape is the same, only the label, the Next timed countdown and
+// the check-in note change, in place; else the lead is rebuilt, with focus put
+// back on the same control if it is still there, but never while the owner is
+// selecting in it or Copied / Selected shows (the next tick tries again).
+// Returns the view for the next call.
+export function renderLead(container, ctx, view = null) {
+    const plan = leadPlan(ctx);
+    const shape = leadShape(plan);
+    if (view && view.shape === shape) {
+        view.updaters.forEach(update => update(plan, ctx));
+        return view;
+    }
+    if (view && holdsOwnerState(container)) return view;
+    const active = document.activeElement;
+    const focusKey = active && container.contains(active) ? active.dataset?.key ?? null : null;
+    const { nodes, updaters } = build(plan, ctx);
     container.replaceChildren(...nodes);
+    if (focusKey) [...container.querySelectorAll('[data-key]')].find(node => node.dataset.key === focusKey)?.focus({ preventScroll: true });
+    return { shape, updaters };
 }

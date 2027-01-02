@@ -66,7 +66,7 @@ function localToInstant(local, zone) {
 // ── Moments
 
 // A moment's identity, the same across lists built separately
-const momentKey = m => `${m.booking.id}|${m.segment.id}|${m.role}`;
+export const momentKey = m => `${m.booking.id}|${m.segment.id}|${m.role}`;
 
 // Under way: a timed span that has started and not ended
 const isUnderWay = (m, now) => m.role === 'span' && m.timed && m.until && m.at <= now && now < m.until;
