@@ -394,6 +394,10 @@ npx vitest run --config vitest.db.config.js tests/db/tripZone.db.test.js        
 npx vitest run --config vitest.db.config.js tests/db/tripReminders.db.test.js    # expect: 48 passed
 # Trip pages' text, local times and timeline grouping (Workspace workflow, Node 22 or later)
 node --test scripts/tests/test-trips-format.mjs   # expect: pass 33, fail 0
+# Trip pages' plan rules (#759): moments, the lead card's five rules and the 3-hour window, never Now
+# for a stay or car hire, a phone in another zone, Later today and the rest (tour days as rows),
+# countdowns, check-in, gap and night rules, At a glance counts and the list's hero trip
+node --test scripts/tests/test-trips-plan.mjs     # expect: pass 31, fail 0
 # Lead times shown in hours or days and saved in minutes (PWA workflow)
 node --test scripts/tests/test-push-client.mjs    # expect: pass 8, fail 0
 # Mail check (part B), no DB: the Trips folder under Inbox (a quote doubled), paging, the message
@@ -794,6 +798,10 @@ node --test scripts/tests/test-workspace-format.mjs   # expect: pass 14, fail 0
 
 # Trip pages' text and timeline grouping (#731). Needs Node 22 or later.
 node --test scripts/tests/test-trips-format.mjs       # expect: pass 33, fail 0
+
+# Trip pages' plan rules: lead card, Later today and the rest, check-in, gaps, At a glance (#759).
+# Needs Node 22 or later.
+node --test scripts/tests/test-trips-plan.mjs         # expect: pass 31, fail 0
 
 # Markdown rendering in Chromium (#707): needs `npx playwright install chromium` in
 # backend/ and the repo served at NGINX_URL (the workflow uses python3 -m http.server).

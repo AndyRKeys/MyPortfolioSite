@@ -47,6 +47,8 @@ jobs:
         run: node --test scripts/tests/test-workspace-format.mjs
       - name: Trip timeline and text in the browser code (#731)
         run: node --test scripts/tests/test-trips-format.mjs
+      - name: Trip plan rules in the browser code (#759)
+        run: node --test scripts/tests/test-trips-plan.mjs
       # Notes and blog Markdown, rendered in Chromium and compared with the
       # recorded output (backend/tests/e2e/markdown-render.expected.json).
       # localhost so the page is a secure context, as on the real https site.
