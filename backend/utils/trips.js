@@ -37,9 +37,12 @@ const SELECT_TRIP = `SELECT ${TRIP_COLUMNS} FROM trips t`;
 // - type_counts: bookings by type (types with none are added by listTrips);
 // - next_segment: the first segment still to start (a date-only start counts
 //   from 00:00 local), or a flight, transport, activity or other segment under
-//   way between a timed start and a timed end; an under-way one comes first.
-//   Stays and cars under way (check-out, drop-off) are left to the trip page.
-//   start_utc is its start instant, so the page counts down without zone math.
+//   way between a timed start and a timed end. Order: one under way for 24 h
+//   or less; then a timed start within 3 hours; then by start, so a longer one
+//   under way (a 3-day festival) comes next only when nothing timed is that
+//   close (Ruling 23, as the trip page's lead card). Stays and cars under way
+//   (check-out, drop-off) are left to the trip page. start_utc and end_utc
+//   (null with no end) are its instants, so the page counts down without zone math.
 //   Never the reference, notes or an address.
 const SELECT_TRIP_LIST = `
   SELECT ${TRIP_COLUMNS},
@@ -54,14 +57,18 @@ const SELECT_TRIP_LIST = `
              'start_date', to_char(s.start_date, 'YYYY-MM-DD'), 'start_time', to_char(s.start_time, 'HH24:MI'), 'start_tz', s.start_tz,
              'end_date', to_char(s.end_date, 'YYYY-MM-DD'), 'end_time', to_char(s.end_time, 'HH24:MI'), 'end_tz', s.end_tz,
              'start_place_name', s.start_place_name,
-             'start_utc', to_char(st.start_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) AS next_segment
+             'start_utc', to_char(st.start_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+             'end_utc', to_char(st.end_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) AS next_segment
     FROM trip_bookings b
     JOIN trip_segments s ON s.booking_id = b.id
     JOIN trip_segment_times st ON st.segment_id = s.id
     CROSS JOIN LATERAL (SELECT s.kind IN ('flight', 'transport', 'activity', 'other') AND st.start_timed AND st.end_timed
                                AND st.start_at <= now() AND st.end_at > now() AS under_way) u
     WHERE b.trip_id = t.id AND b.status = 'confirmed' AND (st.start_at > now() OR u.under_way)
-    ORDER BY u.under_way DESC, st.start_at, b.created_at, s.position, b.id
+    ORDER BY CASE WHEN u.under_way AND st.end_at - st.start_at <= interval '24 hours' THEN 0
+                  WHEN st.start_timed AND st.start_at > now() AND st.start_at <= now() + interval '180 minutes' THEN 1
+                  ELSE 2 END,
+             st.start_at, b.created_at, s.position, b.id
     LIMIT 1
   ) ns ON true`;
 

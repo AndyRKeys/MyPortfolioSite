@@ -912,12 +912,51 @@ describe('listTrips: type_counts and next_segment', () => {
     const flightId = await addBooking({ tripId, type: 'flight', title: 'Out', startDate: off.date, startTime: off.time, startTz: tz,
       endDate: land.date, endTime: land.time, endTz: tz });
     await pool.query("UPDATE trip_segments SET start_place_name = 'Gatwick' WHERE booking_id = $1", [flightId]);
-    const startUtc = (await pool.query('SELECT start_at FROM trip_segment_times WHERE booking_id = $1', [flightId])).rows[0].start_at;
+    const times = (await pool.query('SELECT start_at, end_at FROM trip_segment_times WHERE booking_id = $1', [flightId])).rows[0];
     expect((await listed(tripId)).next_segment).toEqual({
       booking_id: flightId, booking_type: 'flight', booking_title: 'Out', kind: 'flight',
       start_date: off.date, start_time: off.time, start_tz: tz, end_date: land.date, end_time: land.time, end_tz: tz,
-      start_place_name: 'Gatwick', start_utc: startUtc.toISOString(),
+      start_place_name: 'Gatwick', start_utc: times.start_at.toISOString(), end_utc: times.end_at.toISOString(),
     });
+  });
+
+  // A long span (Ruling 23): a 4-day activity started 2 days ago, so it always
+  // starts before the others and only the ordering rule can put them first
+  const addFestival = (tripId, tz) => {
+    const [from, to] = [localAt(-48 * HOUR, tz), localAt(48 * HOUR, tz)];
+    return addBooking({ tripId, type: 'activity', title: 'Festival', startDate: from.date, startTime: from.time, startTz: tz,
+      endDate: to.date, endTime: to.time, endTz: tz });
+  };
+  const addFlight = (tripId, tz, fromMs, toMs) => {
+    const [off, land] = [localAt(fromMs, tz), localAt(toMs, tz)];
+    return addBooking({ tripId, type: 'flight', startDate: off.date, startTime: off.time, startTz: tz,
+      endDate: land.date, endTime: land.time, endTz: tz });
+  };
+
+  it('an under-way flight (24 h or less) comes before a longer span under way that started earlier', async () => {
+    const tripId = await addTrip('Two under way');
+    const tz = 'Europe/London';
+    await addFestival(tripId, tz);
+    const flightId = await addFlight(tripId, tz, -HOUR, HOUR);
+    expect((await listed(tripId)).next_segment).toMatchObject({ booking_id: flightId, kind: 'flight' });
+  });
+
+  it('a span under way for more than 24 h gives way to a timed start within 3 h (Ruling 23)', async () => {
+    const tripId = await addTrip('Festival and flight');
+    const tz = 'Europe/London';
+    await addFestival(tripId, tz);
+    const flightId = await addFlight(tripId, tz, HOUR, 3 * HOUR);
+    expect((await listed(tripId)).next_segment).toMatchObject({ booking_id: flightId, kind: 'flight' });
+  });
+
+  it('a span under way for more than 24 h is next when nothing timed starts within 3 h, with its end_utc', async () => {
+    const tripId = await addTrip('Festival first');
+    const tz = 'Europe/London';
+    const festivalId = await addFestival(tripId, tz);
+    await addFlight(tripId, tz, 4 * HOUR, 6 * HOUR);
+    const next = (await listed(tripId)).next_segment;
+    const times = (await pool.query('SELECT end_at FROM trip_segment_times WHERE booking_id = $1', [festivalId])).rows[0];
+    expect(next).toMatchObject({ booking_id: festivalId, kind: 'activity', end_utc: times.end_at.toISOString() });
   });
 
   it('across zones: Tokyo 09:00 local (00:00Z) is next ahead of London 08:00 local (08:00Z) the same date', async () => {
@@ -939,6 +978,9 @@ describe('listTrips: type_counts and next_segment', () => {
     const stay = await addBooking({ tripId, type: 'stay', startDate: tomorrow, startTime: null, startTz: tz,
       endDate: later.date, endTz: tz });
     expect((await listed(tripId)).next_segment).toMatchObject({ booking_id: stay, start_date: tomorrow, start_time: null, kind: 'stay' });
+    const noEnd = await addTrip('No end');
+    await addBooking({ tripId: noEnd, type: 'activity', startDate: tomorrow, startTime: '10:00', startTz: tz });
+    expect((await listed(noEnd)).next_segment.end_utc).toBeNull();
   });
 
   it('a stay under way over several nights is never next, not even its check-out', async () => {
