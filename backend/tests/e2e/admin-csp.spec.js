@@ -19,7 +19,8 @@
  *   3. Nominatim reverse geocode — the same fetch the travel page makes
  *   4. Trips pages (#731) — the list, and a throwaway trip with a booking
  *      placed at both ends so its map loads OpenStreetMap tiles (img-src)
- *      and draws its markers and route line
+ *      and draws its markers and route line; then the same trip at 390px
+ *      (#759), where the map loads only after Show map is clicked
  *
  * Outside services: CSP is checked when the request is made, so a slow or
  * failing Nominatim or tile server doesn't hide a violation and only warns.
@@ -134,6 +135,21 @@ test('4 — Trips list and a trip with its map have no CSP violations', async ({
       await page.waitForTimeout(500);
       seen.push(...await firstPartyViolations(page));
     }
+
+    // The phone (#759): below 700px the map, Leaflet and the tiles load only
+    // after Show map, so the same page at 390px is opened afresh and the map
+    // asked for. Leaflet's tile images are made by the vendored script
+    // whatever the tile server answers, so here their absence fails.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`/admin/trip.html?id=${tripId}`, { waitUntil: 'load', timeout: 30_000 });
+    const showMap = page.locator('#trip-show-map');
+    await expect(showMap, 'Show map is offered on the phone').toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('#trip-map'), 'the map is hidden until Show map').toBeHidden();
+    await showMap.click();
+    await expect(page.locator('#trip-map'), 'Show map shows the map').toBeVisible({ timeout: 15_000 });
+    await page.locator('#trip-map .leaflet-tile').first().waitFor({ state: 'attached', timeout: 15_000 });
+    await page.waitForTimeout(500);
+    seen.push(...await firstPartyViolations(page));
     testInfo.annotations.push({ type: 'interactions', description: '1' });
     testInfo.annotations.push({ type: 'violations', description: String(seen.length) });
     printViolations('Trips pages', seen);

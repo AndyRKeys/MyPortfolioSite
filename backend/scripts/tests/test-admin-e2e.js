@@ -26,6 +26,11 @@
  *                 date labelled in the form (I20 k2, #768); an email whose
  *                 booking is only in its PDF attachment (I20 o, #760); a tour
  *                 itinerary PDF read a day at a time (I20 p, #776); the
+ *                 refreshed trip page and list at phone and planning widths:
+ *                 the lead card with Copy (and its refused-clipboard
+ *                 fallback) and Directions, Show map, the gaps, At a glance,
+ *                 a transport booking's coach and seat, the list's cards
+ *                 (I20 q, #759); the
  *                 Forwarded emails log, Read again and Check now (I20 l);
  *                 Settings → Trips email reading: change the model timeout,
  *                 save, reload, reset to the .env defaults (I21, #772; real
@@ -96,6 +101,9 @@ const TEST_REMINDER_ROUTINE = `${TEST_PREFIX} Reminder routine`;
 const TEST_TRIP_PREFIX = 'E2E trip ';
 const TEST_TRIP = `${TEST_TRIP_PREFIX}I20`;
 const TEST_TRIP_HOSTILE = '<img src=x onerror=window.__i20=1>';
+// A 1×1 transparent PNG: the trip blocks answer every map tile with it, so
+// they never depend on or send anything to OpenStreetMap
+const BLANK_TILE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
 
 // No userId: audit_log.user_id must match a real user, so audit rows record
 // `sub` as the actor instead, and the Activity page names it (#683)
@@ -3144,8 +3152,6 @@ try {
     let realFlightLead = null;
     let changedLead = false;
     let tripId = null;
-    // A 1×1 transparent PNG
-    const BLANK_TILE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
     const PLACES = {
       'Heathrow Airport, London': { display_name: 'Heathrow Airport, London, England', lat: '51.4700', lon: '-0.4543' },
       'JFK Airport, New York': { display_name: 'John F. Kennedy International Airport, New York, United States', lat: '40.6413', lon: '-73.7781' },
@@ -3539,7 +3545,7 @@ try {
       // expected 404 Chrome would log as a console error and (i) would count
       const after = await api('GET', '/api/trips');
       const gone = { stillListed: (after.json?.trips || []).some(t => t.id === tripId), status: after.status };
-      const listed = await tripPage.$$eval('#trip-list .trip-row-name', as => as.map(a => a.textContent));
+      const listed = await tripPage.$$eval('#trip-list a[href^="/admin/trip.html?id="]', as => as.map(a => a.textContent));
       interact('Trips I20 (g) — the delete question names the trip and its 4 bookings',
         dialogs.length === 1 && dialogs[0].includes(`"${TEST_TRIP}"`) && dialogs[0].includes('4 bookings'), JSON.stringify(dialogs));
       interact('Trips I20 (g) — the trip is deleted and gone from the Trips page',
@@ -3617,6 +3623,238 @@ try {
         if (tripId) await api('DELETE', `/api/trips/${tripId}`);
       } catch {}
       await tripPage.close().catch(() => {});
+    }
+  }
+
+  // ── I20 (q) (#759): the refreshed trip page and Trips list ──────────────────
+  // Its own trip "E2E trip I20 q", 10–14 May 2099, deleted at the end (checked
+  // by listing, never a GET that would 404) and in `finally`. Made up, through
+  // the API: a flight 10 May 21:00 London → 11 May 08:00 Tokyo with a
+  // reference and no seat; a stay 11–12 May; a tour 12–14 May with day lines,
+  // one date-only stay 12–13 May and a date-only farewell on the 14th. The
+  // night of 13 May is left open. Then a transport booking with coach and seat
+  // is added through the form. Tiles are answered here, as in I20.
+  //   Phone (390 × 844): the lead card comes first, with Copy and a geo:
+  //   Directions link; a refused clipboard selects the reference (no console
+  //   error); the map (and Leaflet) load only after Show map.
+  //   Planning (1280 × 900): map beside the timeline, the gap notices, At a
+  //   glance, "Coach 7 · Seat 12A" on the timeline, the list card's pill and counts.
+  console.log('\n🧭 I20 (q) — Trips pages: phone lead, gaps, At a glance, list cards');
+  {
+    const qPage = await browser.newPage();
+    const qErrors = [];
+    const Q_TRIP = `${TEST_TRIP_PREFIX}I20 q`;
+    const Q_FLIGHT = 'E2E flight to Tokyo';
+    const Q_REF = 'E2EQ759';
+    const Q_COACH = 'E2E coach to the lakes';
+    const PHONE = { width: 390, height: 844 };
+    const WIDE = { width: 1280, height: 900 };
+    let qTripId = null;
+    const api = (method, path, body) => qPage.evaluate(async ({ method, path, body, token }) => {
+      const res = await fetch(path, {
+        method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      let json = null;
+      try { json = await res.json(); } catch {}
+      return { status: res.status, json };
+    }, { method, path, body, token: testToken });
+    const setField = (scope, name, value) => qPage.$eval(`${scope} [name="${name}"]`, (input, v) => {
+      input.value = v;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }, value);
+    const openTrip = async () => {
+      await qPage.goto(`${baseUrl}/admin/trip.html?id=${qTripId}`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await qPage.waitForSelector('#trip-lead .trip-lead-card', { timeout: 10000 });
+    };
+    // Shown: not hidden by the attribute or by CSS, and with a size
+    const isShown = sel => qPage.$eval(sel, (node) => !node.hidden && getComputedStyle(node).display !== 'none' && node.getClientRects().length > 0);
+    try {
+      await qPage.setRequestInterception(true);
+      qPage.on('request', (req) => {
+        const url = new URL(req.url());
+        if (url.pathname === '/api/debug/errors') return req.respond({ status: 204, body: '' });
+        if (url.hostname.endsWith('.tile.openstreetmap.org')) return req.respond({ status: 200, contentType: 'image/png', body: BLANK_TILE });
+        req.continue();
+      });
+      qPage.on('console', (msg) => { if (msg.type() === 'error') qErrors.push(msg.text()); });
+      qPage.on('pageerror', (err) => qErrors.push(err.message));
+      qPage.on('dialog', async (d) => { qErrors.push(`unexpected dialog: ${d.message()}`); await d.dismiss(); });
+
+      // The trip and its first three bookings, through the API
+      await qPage.setViewport(PHONE);
+      await qPage.goto(`${baseUrl}/admin/trips.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      const past = await qPage.$eval('#trips-past', d => ({ tag: d.tagName, open: d.open }));
+      interact('Trips I20 (q) — on the phone, past trips are a folded <details>',
+        past.tag === 'DETAILS' && past.open === false, JSON.stringify(past));
+      const made = await api('POST', '/api/trips', { name: Q_TRIP, start_date: '2099-05-10', end_date: '2099-05-14' });
+      if (made.status !== 201) throw new Error(`creating the trip failed: HTTP ${made.status}`);
+      qTripId = made.json.id;
+      const tokyo = 'Asia/Tokyo';
+      const bookings = [
+        {
+          type: 'flight', title: Q_FLIGHT, reference: Q_REF,
+          segments: [{
+            kind: 'flight', start_date: '2099-05-10', start_time: '21:00', start_tz: 'Europe/London',
+            end_date: '2099-05-11', end_time: '08:00', end_tz: tokyo,
+            start_place: { name: 'E2E Airport, London', lat: 51.47, lng: -0.4543 },
+            end_place: { name: 'E2E Airport, Tokyo', lat: 35.5494, lng: 139.7798 },
+            details: { flight_number: 'E2E759' },
+          }],
+        },
+        {
+          type: 'stay', title: 'E2E hotel in Tokyo',
+          segments: [{
+            kind: 'stay', start_date: '2099-05-11', start_time: '15:00', start_tz: tokyo,
+            end_date: '2099-05-12', end_time: '10:00', end_tz: tokyo,
+            start_place: { name: 'E2E Hotel, Tokyo', lat: 35.6812, lng: 139.7671 },
+          }],
+        },
+        {
+          type: 'tour', title: 'E2E lakes tour',
+          days: [{ offset: 0, lines: ['Meet the group'] }, { offset: 1, lines: ['E2E lake walk'] }, { offset: 2, lines: ['Farewell lunch'] }],
+          segments: [
+            { kind: 'stay', start_date: '2099-05-12', start_tz: tokyo, end_date: '2099-05-13', end_tz: tokyo, start_place: { name: 'E2E Inn', city: 'E2E Town' } },
+            { kind: 'activity', start_date: '2099-05-14', start_tz: tokyo, start_place: { name: 'E2E farewell lunch' } },
+          ],
+        },
+      ];
+      for (const booking of bookings) {
+        const added = await api('POST', `/api/trips/${qTripId}/bookings`, booking);
+        if (added.status !== 201) throw new Error(`adding the ${booking.type} booking failed: HTTP ${added.status} ${JSON.stringify(added.json)}`);
+      }
+
+      // Phone: the lead card first, with the reference's Copy and a geo: Directions link
+      await openTrip();
+      const phone = await qPage.evaluate(() => {
+        const top = sel => document.querySelector(sel)?.getBoundingClientRect().top ?? null;
+        const lead = document.getElementById('trip-lead');
+        return {
+          leadTop: top('#trip-lead'), actionsTop: top('.trip-page > .trip-actions'), gapsTop: top('#trip-gaps'),
+          firstIsCard: lead.querySelector('.trip-lead-card') === lead.querySelector('.trip-lead-card, .trip-rest'),
+          ref: lead.querySelector('.trip-lead-card .trip-copy-ref')?.textContent ?? null,
+          copy: lead.querySelector('.trip-lead-card .trip-copy')?.textContent ?? null,
+          go: lead.querySelector('.trip-lead-card a.trip-lead-go')?.getAttribute('href') ?? null,
+          title: lead.querySelector('.trip-lead-card .trip-lead-title')?.textContent ?? null,
+          leaflet: typeof window.L,
+        };
+      });
+      interact('Trips I20 (q) — phone: the lead card (the flight) is first, above the buttons and gaps, with Copy and a geo: Directions link',
+        phone.leadTop !== null && phone.leadTop < phone.actionsTop && phone.leadTop < phone.gapsTop && phone.firstIsCard
+          && phone.title === Q_FLIGHT && phone.ref === Q_REF && phone.copy === 'Copy' && /^geo:/.test(phone.go || ''),
+        JSON.stringify(phone));
+
+      // A refused clipboard: the reference is selected to copy by hand, and nothing is logged as an error
+      await qPage.evaluate(() => {
+        const refuse = () => Promise.reject(new DOMException('Refused by the test', 'NotAllowedError'));
+        if (navigator.clipboard) Object.defineProperty(navigator.clipboard, 'writeText', { value: refuse, configurable: true });
+        else Object.defineProperty(navigator, 'clipboard', { value: { writeText: refuse }, configurable: true });
+        getSelection().removeAllRanges();
+      });
+      const errorsBeforeCopy = qErrors.length;
+      await clickCentred(qPage, '#trip-lead .trip-lead-card .trip-copy');
+      await qPage.waitForFunction(() => document.querySelector('#trip-lead .trip-copy')?.textContent === 'Selected', { timeout: 5000 }).catch(() => {});
+      const copied = await qPage.evaluate(() => ({
+        selected: getSelection().toString().trim(),
+        button: document.querySelector('#trip-lead .trip-copy')?.textContent ?? null,
+      }));
+      interact('Trips I20 (q) — a refused clipboard selects the reference text, with no console error',
+        copied.selected === Q_REF && copied.button === 'Selected' && qErrors.length === errorsBeforeCopy,
+        JSON.stringify({ ...copied, newErrors: qErrors.slice(errorsBeforeCopy) }));
+
+      // The map, and Leaflet with it, load only after Show map
+      const before = { map: await isShown('#trip-map'), button: await isShown('#trip-show-map'), leaflet: phone.leaflet };
+      await clickCentred(qPage, '#trip-show-map');
+      await qPage.waitForSelector('#trip-map .leaflet-tile', { timeout: 10000 });
+      const after = {
+        map: await isShown('#trip-map'),
+        expanded: await qPage.$eval('#trip-show-map', b => b.getAttribute('aria-expanded')),
+        label: await qPage.$eval('#trip-show-map', b => b.textContent),
+      };
+      interact('Trips I20 (q) — phone: the map is hidden (Leaflet not loaded) until Show map, then shown with its tiles',
+        !before.map && before.button && before.leaflet === 'undefined' && after.map && after.expanded === 'true' && after.label === 'Hide map',
+        JSON.stringify({ before, after }));
+
+      // Planning width: the map beside the timeline, the gaps, At a glance
+      await qPage.setViewport(WIDE);
+      await openTrip();
+      await qPage.waitForSelector('#trip-map .leaflet-tile', { timeout: 10000 });
+      const layout = await qPage.evaluate(() => {
+        const map = document.getElementById('trip-map').getBoundingClientRect();
+        const timeline = document.getElementById('trip-timeline').getBoundingClientRect();
+        return { mapLeft: map.left, mapWidth: map.width, timelineRight: timeline.right, timelineWidth: timeline.width };
+      });
+      interact('Trips I20 (q) — planning: the map sits to the right of the timeline',
+        layout.mapWidth > 0 && layout.timelineWidth > 0 && layout.mapLeft >= layout.timelineRight, JSON.stringify(layout));
+      const gaps = await qPage.$$eval('#trip-gaps li', lis => lis.map(li => li.textContent));
+      interact('Trips I20 (q) — the gaps name the open night of Wed 13 May and the flight with no seat',
+        await isShown('#trip-gaps') && gaps.includes('No stay booked for the night of Wed 13 May')
+          && gaps.some(g => g.endsWith('has no seat yet') && g.startsWith(Q_FLIGHT)) && gaps.length === 2,
+        JSON.stringify(gaps));
+      const glance = await qPage.$$eval('#trip-glance .trip-glance-item', items => items.map(i => i.textContent));
+      interact('Trips I20 (q) — At a glance shows "Nights booked: 3 of 4"',
+        await isShown('#trip-glance') && glance.includes('Nights booked: 3 of 4'), JSON.stringify(glance));
+
+      // A transport booking through the form: its coach and seat show on the timeline
+      await clickCentred(qPage, '#add-booking');
+      await qPage.waitForSelector('#new-booking-area .trip-editor form', { timeout: 5000 });
+      const scope = '#new-booking-area';
+      const first = `${scope} .trip-segment:nth-child(1)`;
+      await setField(scope, 'type', 'transport');
+      await setField(scope, 'title', Q_COACH);
+      await setField(first, 'start_date', '2099-05-13');
+      await setField(first, 'start_time', '09:00');
+      await setField(first, 'start_tz', tokyo);
+      await setField(first, 'end_date', '2099-05-13');
+      await setField(first, 'end_time', '11:00');
+      await setField(first, 'end_tz', tokyo);
+      await setField(first, 'detail_coach', '7');
+      await setField(first, 'detail_seat', '12A');
+      const created = qPage.waitForResponse((r) => r.request().method() === 'POST' && /\/api\/trips\/[^/]+\/bookings$/.test(new URL(r.url()).pathname), { timeout: 10000 });
+      await clickCentred(qPage, `${scope} form > .task-actions button[type=submit]`);
+      const createdRes = await created;
+      const coach = createdRes.status() === 201 ? await createdRes.json() : null;
+      await qPage.waitForFunction(() => [...document.querySelectorAll('#trip-timeline .trip-booking-meta')].some(p => p.textContent === 'Coach 7 · Seat 12A'), { timeout: 10000 }).catch(() => {});
+      const metas = await qPage.$$eval('#trip-timeline .trip-booking-meta', ps => ps.map(p => p.textContent));
+      interact('Trips I20 (q) — a transport booking saves coach 7 and seat 12A, and the timeline shows "Coach 7 · Seat 12A"',
+        createdRes.status() === 201 && coach?.segments?.[0]?.details?.coach === '7' && coach?.segments?.[0]?.details?.seat === '12A'
+          && metas.includes('Coach 7 · Seat 12A'),
+        JSON.stringify({ status: createdRes.status(), details: coach?.segments?.[0]?.details, metas }));
+
+      // The Trips list: the trip's card with its pill and its counts by type
+      await qPage.goto(`${baseUrl}/admin/trips.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      const tripCard = await qPage.evaluate((name) => {
+        const card = [...document.querySelectorAll('#trips-grid .trip-card')].find(c => c.querySelector('.trip-card-name')?.textContent === name);
+        if (!card) return null;
+        return {
+          shown: getComputedStyle(card).display !== 'none',
+          status: card.querySelector('.trip-status')?.textContent ?? null,
+          counts: [...card.querySelectorAll('.trip-card-counts li')].map(li => li.textContent),
+        };
+      }, Q_TRIP);
+      interact('Trips I20 (q) — the list card shows "Upcoming" and its counts by type',
+        tripCard?.shown === true && tripCard.status === 'Upcoming'
+          && JSON.stringify(tripCard.counts) === JSON.stringify(['1 Flight', '1 Transport', '1 Stay', '1 Tour']),
+        JSON.stringify(tripCard));
+
+      // Deleted, and gone from the list (checked by listing)
+      const del = await api('DELETE', `/api/trips/${qTripId}`);
+      const listedAfter = await api('GET', '/api/trips');
+      const stillListed = (listedAfter.json?.trips || []).some(t => t.id === qTripId);
+      interact('Trips I20 (q) — its trip is deleted and no longer listed',
+        del.status < 300 && listedAfter.status === 200 && !stillListed, JSON.stringify({ deleted: del.status, listed: listedAfter.status, stillListed }));
+      if (listedAfter.status === 200 && !stillListed) qTripId = null;
+
+      const realErrors = qErrors.filter((e) => !e.includes('zlib'));
+      interact('Trips I20 (q) — no console errors on these pages', realErrors.length === 0, realErrors.join('; '));
+    } catch (e) {
+      interact('Trips (I20 q)', false, e.message);
+    } finally {
+      try {
+        if (qTripId) await api('DELETE', `/api/trips/${qTripId}`);
+      } catch {}
+      await qPage.close().catch(() => {});
     }
   }
 
@@ -3863,7 +4101,6 @@ try {
       window.__mailStatusObserver.observe(line, { childList: true, characterData: true, subtree: true });
     });
     const mailStatusSeen = () => mailPage.evaluate(() => window.__mailStatusSeen);
-    const BLANK_TILE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
     let mailTripId = null;
     let mailLogId = null;
     let db = null;
