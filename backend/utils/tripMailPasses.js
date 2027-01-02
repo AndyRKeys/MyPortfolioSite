@@ -367,8 +367,8 @@ function fillSegment(original, originalFlags, leg, emailText, layout = false) {
   let filled = 0;
 
   // an empty airport code the pass gives, printed and in the table (a block leg's is read at that
-  // end, printed there or named in its column: layout); that end's zone from the table, its zone
-  // flag (a fallback's too) dropped; and an empty city a block leg's route prints
+  // end, printed there or named in its column: layout); that end's zone from the table when it has
+  // none or the fallback (its zone flags then dropped); and an empty city a block leg's route prints
   let arrivalTz = lookupAirport(segment.details?.arrival_airport)?.tz ?? null;
   for (const [end, key] of AIRPORT_ENDS) {
     const city = layout ? leg[`${end}_place`]?.city : null;
@@ -382,10 +382,15 @@ function fillSegment(original, originalFlags, leg, emailText, layout = false) {
     if (!airport) continue;
     segment.details = { ...segment.details, [key]: code };
     drop((f) => f.field === `details.${key}`);
+    // a block leg's code from the city's only airport or a short name is a guess, flagged as the model path flags it
+    if (layout && ['city', 'alias'].includes(leg.details?.[`${key}_from`])) flags.push({ field: `details.${key}`, reason: 'code-from-city' });
     if (end === 'end') arrivalTz = airport.tz;
-    if (end === 'start' || segment.end_date != null) {
-      segment[`${end}_tz`] = airport.tz;
-      drop((f) => f.field === `${end}_tz` && ZONE_FLAGS.has(f.reason));
+    // the zone only where there is none or it is the fallback: a zone read from the email stays
+    const tzField = `${end}_tz`;
+    const replaceable = segment[tzField] == null || hasFlag(flags, tzField, ZONE_REASONS.fallback);
+    if ((end === 'start' || segment.end_date != null) && replaceable) {
+      segment[tzField] = airport.tz;
+      drop((f) => f.field === tzField && ZONE_FLAGS.has(f.reason));
     }
     filled += 1;
   }
@@ -461,8 +466,8 @@ function placeMoved(segments, movedList) {
  * pass's legs (matched by flight number, spaces and case ignored): a
  * stand-in date (its date-missing flag cleared), the departure and arrival
  * times, and an empty airport code printed in emailText and in the airport
- * table (that end's zone then from the table, its zone flag cleared, a
- * zone-fallback too). A leg in layoutLegs (the flight blocks') gives its
+ * table (that end's zone then from the table when it had none or the
+ * fallback, its zone flag cleared; a zone read otherwise stays). A leg in layoutLegs (the flight blocks') gives its
  * code unprinted (the block reader may read it from an airport's name in
  * that end's column) and an empty place city from its route. A
  * segment whose filled form fails the schema, or ends before it starts,

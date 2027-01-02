@@ -50,11 +50,15 @@
  * A place's name is the route's text, or the code the block prints next to
  * it ('Sampleton (ZQA)'), as a model would name it. Each end's airport
  * (departure_airport, arrival_airport) is, in order: a code printed at that
- * end; the end's own text naming an airport; an airport's name (or code) in
- * that end's column on the lines below (a terminal after it left out); else
+ * end; the end's own text naming an airport; an airport named on the lines
+ * below, in a row labelled for that end (Departure/From, Arrival/To) or in
+ * that end's column (a terminal after it left out), and, when the table
+ * knows the end's city, only one of that city's airports (endAirports); else
  * the city's only airport. A city with several airports and none named gets
  * no code (one is never guessed): its zone then comes from the city when its
- * airports share one. from_city / to_city are the route's city text, trimmed.
+ * airports share one. <key>_from says where each code came from (printed,
+ * name, alias, city: the last two are flagged code-from-city). from_city /
+ * to_city are the route's city text, trimmed.
  *
  * Pure functions, no model and no logging (PDF text is never logged).
  */
@@ -62,7 +66,7 @@ import { printedDates, parseClockTime } from './tripMailDates.js';
 import { isFlightNumber } from './tripMailFields.js';
 import { pdfBlocks, isKeptBlock, isDayBlock } from './tripMailPdfFocus.js';
 import { printedDateOf } from './tripMailPassFlights.js';
-import { lookupAirport, isAirportCity, airportCodeForName, airportCodeForAlias, airportCodeForCity } from './airports.js';
+import { lookupAirport, isAirportCity, airportCodeForName, airportCodeForAlias, airportCodeForCity, airportCodesForCity } from './airports.js';
 
 const ARROW_RE = /✈\uFE0F?|→/u;
 const ROUTE_RE = /^(.*?\p{L}.*?)\s*(✈\uFE0F?|→)\s*(.*?\p{L}.*?)$/u;
@@ -201,10 +205,35 @@ function isAirportEnd(side, index, texts) {
   });
 }
 
+/**
+ * The one airport a route end (index 0 from, 1 to) resolves to, as isAirportEnd finds it: a code
+ * printed with it, its own name, that end's column of a two-column line, else its city's only
+ * airport; null when it can't be told. Used only to reject a route whose ends are one airport
+ * (Task 7's rule, unchanged); the leg's own codes come from endAirports.
+ */
+function endCode(side, index, texts) {
+  const city = (CODED_RE.exec(side)?.[1] ?? side).trim();
+  const code = placeOf(side, texts.join('\n'));
+  if (/^[A-Z]{3}$/.test(code) && lookupAirport(code)) return code;
+  const own = airportCodeOfText(side, null);
+  if (own) return own;
+  for (const line of texts) {
+    const cells = cellsOf(line);
+    const found = cells.length === 2 ? airportCodeOfText(cells[index], city) : null;
+    if (found) return found;
+  }
+  return airportCodeForCity(city);
+}
+
+// ── Each end's airport for the leg
+
 // A column cell without a terminal after the airport's name ('Narita International Airport
 // Terminal 2', 'Linate Airport, T1'): the name alone is what the table knows
-const TERMINAL_TAIL_RE = /[\s,]+(?:[Tt]erminal|TERMINAL|[Tt]erm\.?|T)\s*[A-Z0-9]{1,2}\s*$/u;
+const TERMINAL_TAIL_RE = /[\s,]+(?:(?:[Tt]erminal|TERMINAL|[Tt]erm\.?)\s*[A-Z0-9]{1,2}|T\s*(?:\d{1,2}|[A-Z]\d))\s*$/u;
 const withoutTerminal = (cell) => cell.replace(TERMINAL_TAIL_RE, '').trim();
+// A row labelled for one end, whatever its column ('Departure  Sampleton Airport', 'To: ZQB')
+const START_LABEL_RE = /^\s*(?:dep(?:art(?:s|ure|ing)?)?|from|origin)(?![\p{L}])\s*:?\s*/iu;
+const END_LABEL_RE = /^\s*(?:arr(?:ive|ives|ival|iving)?|to|destination)(?![\p{L}])\s*:?\s*/iu;
 
 // An end's city as the route line prints it, a code printed with it left out; null for a bare code
 function cityOf(side) {
@@ -212,42 +241,82 @@ function cityOf(side) {
   return city && !/^[A-Z]{3}$/.test(city) ? city : null;
 }
 
-// The airports one line's columns name, as [from, to] (null where none): a two-column line
-// cell by cell; a line of more cells (names with their terminals) when exactly two of its cells
-// name an airport, the first the departure's, the second the arrival's
-function columnCodes(line, cities) {
-  const cells = cellsOf(line).map(withoutTerminal);
-  if (cells.length === 2) return cells.map((cell, i) => airportCodeOfText(cell, cities[i]));
-  if (cells.length < 2) return [null, null];
-  const named = cells.filter((cell) => cities.some((city) => airportCodeOfText(cell, city)));
-  if (named.length !== 2) return [null, null];
-  return named.map((cell, i) => airportCodeOfText(cell, cities[i]));
+// A text's airport with where it came from: { code, from: printed|name|alias }, else null
+function airportOfText(textValue, city) {
+  const t = textValue.trim();
+  if (/^[A-Z]{3}$/.test(t) && lookupAirport(t)) return { code: t, from: 'printed' };
+  const coded = /[([]\s*([A-Z]{3})\s*[)\]]/.exec(t);
+  if (coded && lookupAirport(coded[1])) return { code: coded[1], from: 'printed' };
+  const named = airportCodeForName(t, city);
+  if (named) return { code: named, from: 'name' };
+  const alias = airportCodeForAlias(t);
+  return alias ? { code: alias, from: 'alias' } : null;
 }
 
 /**
- * The one airport each route end resolves to, as [from, to] (null where it
- * can't be told), in order: a code printed at that end ('Sampleton (ZQA)',
- * or the end a code itself); the end's own text naming an airport
- * ('London Heathrow'); an airport's name (or a code) in that end's column on
- * the lines below (with the end's city in front if need be: 'Heathrow' under
- * London); else the city's only airport. A city with several airports and no
- * airport named is null: one of them is never guessed.
+ * Each route end's airport for the leg, as [{ code, from }] (code null when
+ * it can't be told; from printed, name, alias or city), in order:
+ *   1. a code printed at that end ('Sampleton (ZQA)', or the end a code);
+ *   2. the end's own text naming an airport ('London Heathrow');
+ *   3. an airport named (or coded) on the lines below: a row labelled
+ *      Departure/From for the start and Arrival/To for the end, whatever its
+ *      column; an unlabelled row by its columns (a two-column line cell by
+ *      cell; a wider one when exactly two cells name airports). When the
+ *      table knows an end's city, that end takes only one of the city's own
+ *      airports: a name belonging to the other end's city goes to that end,
+ *      one belonging to neither is ignored. An end whose city the table
+ *      doesn't know (a made-up one) takes its column's airport, but never the
+ *      airport the other end already has;
+ *   4. else the city's only airport (from city).
+ * A city with several airports and none named gets no code: never a guess.
  */
-function endCodes(route, texts) {
+function endAirports(route, texts) {
   const sides = [route.from, route.to];
   const cities = sides.map((side) => (CODED_RE.exec(side)?.[1] ?? side).trim());
+  const known = cities.map((city) => (isAirportCity(city) ? airportCodesForCity(city) : null));
   const sectionText = texts.join('\n');
-  const codes = sides.map((side) => {
-    const code = placeOf(side, sectionText);
-    if (/^[A-Z]{3}$/.test(code) && lookupAirport(code)) return code;
-    return airportCodeOfText(side, null);
+  const ends = sides.map((side) => {
+    const printed = placeOf(side, sectionText);
+    if (/^[A-Z]{3}$/.test(printed) && lookupAirport(printed)) return { code: printed, from: 'printed' };
+    return airportOfText(side, null) ?? { code: null, from: null };
   });
+  const fits = (i, found) => !known[i] || known[i].has(found.code);
+  const give = (i, found) => {
+    if (!found || ends[i].code || !fits(i, found)) return;
+    if (!known[i] && ends[1 - i].code === found.code) return;
+    ends[i] = found;
+  };
+  // an unlabelled cell's airport: a known city's own airport goes to that end (both, as placed);
+  // else, by its place, to an end whose city the table doesn't know
+  const place = (found, at) => {
+    if (!found) return;
+    const owners = [0, 1].filter((i) => known[i]?.has(found.code));
+    if (owners.length === 1) give(owners[0], found);
+    else if (owners.length === 2 || !known[at]) give(at, found);
+  };
   for (const line of texts.slice(1)) {
-    if (codes.every(Boolean)) break;
-    const found = columnCodes(line, cities);
-    found.forEach((code, i) => { codes[i] ??= code; });
+    if (ends.every((e) => e.code)) break;
+    const label = START_LABEL_RE.test(line) ? 0 : END_LABEL_RE.test(line) ? 1 : -1;
+    if (label >= 0) {
+      const rest = line.replace(label === 0 ? START_LABEL_RE : END_LABEL_RE, '');
+      const found = cellsOf(rest).map(withoutTerminal).map((cell) => airportOfText(cell, cities[label])).find((f) => f && fits(label, f));
+      give(label, found);
+      continue;
+    }
+    const cells = cellsOf(line).map(withoutTerminal);
+    if (cells.length === 2) {
+      cells.forEach((cell, i) => place(airportOfText(cell, cities[i]), i));
+      continue;
+    }
+    if (cells.length < 2) continue;
+    const named = cells.map((cell) => [0, 1].map((i) => airportOfText(cell, cities[i])).find(Boolean)).filter(Boolean);
+    if (named.length === 2) named.forEach((found, i) => place(found, i));
   }
-  return codes.map((code, i) => code ?? airportCodeForCity(cities[i]));
+  return ends.map((e, i) => {
+    if (e.code) return e;
+    const only = airportCodeForCity(cities[i]);
+    return only ? { code: only, from: 'city' } : { code: null, from: null };
+  });
 }
 
 // One section (a route line to the next): its leg, or null when it isn't read whole
@@ -266,8 +335,8 @@ function legOf(texts, { text, receivedAt }) {
   // both ends airports: a transfer to a hotel or resort is never a flight
   if (!isAirportEnd(route.from, 0, texts) || !isAirportEnd(route.to, 1, texts)) return null;
   // and two airports: a route whose ends are the same airport (an inter-terminal transfer) is none
-  const [fromCode, toCode] = endCodes(route, texts);
-  if (fromCode && fromCode === toCode) return null;
+  const fromCode = endCode(route.from, 0, texts);
+  if (fromCode && fromCode === endCode(route.to, 1, texts)) return null;
   // a flight's context, by structure only: a plane route, a table header whose first column is
   // Flight, or a flight number labelled directly; and no transfer, car hire, train or stay word
   const header = texts.some((t) => {
@@ -288,8 +357,9 @@ function legOf(texts, { text, receivedAt }) {
     departs: times[0][0],
     arrives: times[0][1],
   };
-  if (fromCode) leg.departure_airport = fromCode;
-  if (toCode) leg.arrival_airport = toCode;
+  const [dep, arr] = endAirports(route, texts);
+  if (dep.code) Object.assign(leg, { departure_airport: dep.code, departure_airport_from: dep.from });
+  if (arr.code) Object.assign(leg, { arrival_airport: arr.code, arrival_airport_from: arr.from });
   const [fromCity, toCity] = [cityOf(route.from), cityOf(route.to)];
   if (fromCity) leg.from_city = fromCity;
   if (toCity) leg.to_city = toCity;

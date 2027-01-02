@@ -112,4 +112,26 @@ describe('fillFlights', () => {
     expect(bookings[0].flags.segments[0]).not.toContainEqual(FALLBACK);
     expect(bookings[0].flags.segments[0]).toContainEqual({ field: 'start_date', reason: 'layout-read' });
   });
+  it('a block leg\'s code fills only an empty or fallback zone; a zone read from the email stays', () => {
+    const blockLeg = { kind: 'flight', start_local: '2031-01-13T08:05', details: { flight_number: 'XQ 481', departure_airport: 'MXP', departure_airport_from: 'name' } };
+    // no code and an offset zone read from the email (so a gap only by its missing time)
+    const offset = { ...seg('XQ 481', '2031-01-13', null, undefined, 'NRT'), start_tz: 'Etc/GMT-1' };
+    delete offset.details.departure_airport;
+    const kept = fillFlights([entry([offset], [[{ field: 'start_tz', reason: 'zone-offset' }]])], [blockLeg], '', new Set([blockLeg]));
+    const [s] = kept.bookings[0].booking.segments;
+    expect(s.details.departure_airport).toBe('MXP');
+    expect(s.start_tz).toBe('Etc/GMT-1');
+    expect(kept.bookings[0].flags.segments[0]).toContainEqual({ field: 'start_tz', reason: 'zone-offset' });
+  });
+
+  it('a block leg\'s code from the city\'s only airport or a short name is flagged code-from-city when filled', () => {
+    const blockLeg = { kind: 'flight', start_local: '2031-01-13T08:05', details: { flight_number: 'XQ 481', departure_airport: 'DBV', departure_airport_from: 'city' } };
+    const model = seg('XQ 481', '2031-01-13', '08:05', undefined, 'DMK');
+    delete model.details.departure_airport;
+    const { bookings } = fillFlights([entry([model], [[{ field: 'start_tz', reason: 'zone-fallback' }]])], [blockLeg], '', new Set([blockLeg]));
+    const [s] = bookings[0].booking.segments;
+    expect(s.details).toEqual({ flight_number: 'XQ 481', departure_airport: 'DBV', arrival_airport: 'DMK' });
+    expect(s.start_tz).toBe('Europe/Zagreb');
+    expect(bookings[0].flags.segments[0]).toContainEqual({ field: 'details.departure_airport', reason: 'code-from-city' });
+  });
 });

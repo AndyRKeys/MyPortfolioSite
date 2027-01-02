@@ -918,10 +918,15 @@ function reconcileCodes(b, subject, emailText, blockRead = false) {
   const details = { ...(b.details ?? {}) };
   // a flight block's leg (utils/tripMailFlightBlocks.js) already chose each end's airport, at that
   // end or in its column, or none (a city with several): kept as read, never an email code (codes=blocks)
+  // a code from the city's only airport or a short name (Heathrow) is a guess, flagged
+  // code-from-city as on the model path
   if (blockRead) {
-    for (const [, key] of AIRPORT_LEGS) {
+    for (const [leg, key] of AIRPORT_LEGS) {
       const code = lookupAirport(details[key]) ? airportCode(details[key]) : null;
+      const from = details[`${key}_from`];
+      delete details[`${key}_from`];
       if (code) details[key] = code; else delete details[key];
+      if (code && (from === 'city' || from === 'alias')) result.fromCity.push(leg);
       result.sources.push(code ? 'blocks' : 'none');
     }
     if (b.details !== undefined || Object.keys(details).length) b.details = details;

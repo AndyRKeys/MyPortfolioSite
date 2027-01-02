@@ -419,6 +419,24 @@ export function isAirportCity(city) {
   return queryKeys(city, null).some((key) => byCityAnywhere.has(key) || ISLAND_AIRPORTS.has(key));
 }
 
+/**
+ * The codes of every airport the table places in a city, anywhere (one or
+ * several; an island's name gives its airport), matched as isAirportCity
+ * matches. Empty for a city the table doesn't know. Lets a flight block's
+ * column name be checked against its end's city (#776).
+ */
+export function airportCodesForCity(city) {
+  const out = new Set();
+  if (typeof city !== 'string' || !city.trim()) return out;
+  const { byCityAnywhere } = nameIndex();
+  for (const key of queryKeys(city, null)) {
+    const island = islandAirport(key, null);
+    if (island) out.add(island);
+    for (const code of byCityAnywhere.get(key) ?? []) out.add(code);
+  }
+  return out;
+}
+
 // A few airports people call by a short or local name (round 7), keys as
 // fullKey gives them: 'Heathrow Airport' is 'heathrow'
 const AIRPORT_ALIASES = new Map([

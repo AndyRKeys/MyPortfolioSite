@@ -51,7 +51,8 @@ describe('flightBlockLegs', () => {
   it('the column layout: one leg with its number, cities, date and times, each end\'s airport from its column', () => {
     expect(read([NOTICES, flightBlock()])).toEqual([
       { flight_number: 'ZZ 123', from: 'Sampleton', to: 'Exampleville', date: '2031-01-13', departs: '08:05', arrives: '09:20',
-        departure_airport: 'JFK', arrival_airport: 'ORD', from_city: 'Sampleton', to_city: 'Exampleville' },
+        departure_airport: 'JFK', departure_airport_from: 'printed', arrival_airport: 'ORD', arrival_airport_from: 'printed',
+        from_city: 'Sampleton', to_city: 'Exampleville' },
     ]);
   });
 
@@ -274,7 +275,8 @@ describe('flightBlockLegs', () => {
     expect(read([[line('Sampleton ✈ Exampleville', true), 'Flight  Date  Seat', 'ZZ 123  Mon, 13 Jan 2031  14A',
       'Boarding 07:35  Gate closes 07:50', 'Departs  Arrives', '08:05  09:20', 'JFK  ORD']])).toEqual([
       { flight_number: 'ZZ 123', from: 'Sampleton', to: 'Exampleville', date: '2031-01-13', departs: '08:05', arrives: '09:20',
-        departure_airport: 'JFK', arrival_airport: 'ORD', from_city: 'Sampleton', to_city: 'Exampleville' },
+        departure_airport: 'JFK', departure_airport_from: 'printed', arrival_airport: 'ORD', arrival_airport_from: 'printed',
+        from_city: 'Sampleton', to_city: 'Exampleville' },
     ]);
   });
 
@@ -311,7 +313,7 @@ describe('flightBlockLegs', () => {
   it('both cities with several airports, their names printed below in the columns: each end\'s code and city', () => {
     expect(read([NOTICES, hubBlock()])).toEqual([{
       flight_number: 'XQ 481', from: 'Milan', to: 'Tokyo', date: '2031-01-13', departs: '08:05', arrives: '09:20',
-      departure_airport: 'MXP', arrival_airport: 'NRT', from_city: 'Milan', to_city: 'Tokyo',
+      departure_airport: 'MXP', departure_airport_from: 'name', arrival_airport: 'NRT', arrival_airport_from: 'name', from_city: 'Milan', to_city: 'Tokyo',
     }]);
     // two cells, the names alone: the same codes
     const two = read([hubBlock({ airports: 'Malpensa International Airport  Narita International Airport' })])[0];
@@ -330,13 +332,60 @@ describe('flightBlockLegs', () => {
     expect(leg.arrival_airport).toBeUndefined();
   });
 
+  // fix round 1: a name is checked against its end's city; labelled rows read by their label
+  const withRows = (rows, over = {}) => {
+    const block = hubBlock({ airports: rows[0], ...over });
+    const at = block.indexOf(rows[0]);
+    return [...block.slice(0, at + 1), ...rows.slice(1), ...block.slice(at + 1)];
+  };
+  const codes = (leg) => [leg.departure_airport, leg.arrival_airport];
+
+  it('labelled rows (Departure / Arrival) give each end its own airport, whatever the column', () => {
+    const [leg] = read([withRows(['Departure  Malpensa International Airport', 'Arrival  Narita International Airport'])]);
+    expect(codes(leg)).toEqual(['MXP', 'NRT']);
+    const [other] = read([withRows(['Departure  London Heathrow Terminal 5', 'Arrival  JFK Terminal 4'],
+      { route: 'London ✈ New York', cities: 'London  New York' })]);
+    expect(codes(other)).toEqual(['LHR', 'JFK']);
+    expect([other.from_city, other.to_city]).toEqual(['London', 'New York']);
+  });
+
+  it('swapped columns: each name goes to the end whose city owns it', () => {
+    const [leg] = read([hubBlock({ airports: 'Narita International Airport  Malpensa International Airport' })]);
+    expect(codes(leg)).toEqual(['MXP', 'NRT']);
+  });
+
+  it('a row naming one airport: it goes to its own city\'s end; the other end keeps only its city', () => {
+    const [leg] = read([hubBlock({ airports: 'Narita International Airport  Terminal 2' })]);
+    expect(codes(leg)).toEqual([undefined, 'NRT']);
+    expect(leg.from_city).toBe('Milan');
+  });
+
+  it('a name belonging to neither city is ignored, never given to an end', () => {
+    const [leg] = read([hubBlock({ airports: 'John F Kennedy International Airport  Terminal 2' })]);
+    expect(codes(leg)).toEqual([undefined, undefined]);
+    expect([leg.from_city, leg.to_city]).toEqual(['Milan', 'Tokyo']);
+  });
+
+  it('made-up cities keep the column rule, but one airport is never given to both ends', () => {
+    // made-up cities: the departure row's JFK, never the arrival row's JFK again; the next column row's does
+    const block = flightBlock({ airports: 'Departure  JFK' });
+    const at = block.indexOf('Departure  JFK');
+    const [leg] = read([[...block.slice(0, at + 1), 'Arrival  JFK', 'ORD  LGA', ...block.slice(at + 1)]]);
+    expect(codes(leg)).toEqual(['JFK', 'LGA']);
+  });
+
+  it('where each code came from: the city\'s only airport and a short name are marked', () => {
+    const [leg] = read([withRows(['Arrival  Don Muang'], { route: 'Dubrovnik ✈ Bangkok', cities: 'Dubrovnik  Bangkok' })]);
+    expect(leg).toMatchObject({ departure_airport: 'DBV', departure_airport_from: 'city', arrival_airport: 'DMK', arrival_airport_from: 'alias' });
+  });
+
   it('flightsValue for block legs: the codes, the airports as places and the cities', () => {
     const pdf = pdfResult([hubBlock({ route: 'Tokyo ✈ Milan', cities: 'Tokyo  Milan', airports: 'Terminal 2  Linate Airport' })]);
     const legs = flightBlockLegs(pdfBlocks(pdf), { text: pdfText(pdf), receivedAt: RECEIVED });
     const [segment] = flightsValue(JSON.stringify({ legs }), { text: pdfText(pdf), receivedAt: RECEIVED, fromBlocks: true }).value.bookings[0].segments;
     expect(segment.start_place).toEqual({ name: 'Tokyo', city: 'Tokyo' });
     expect(segment.end_place).toEqual({ name: 'LIN', city: 'Milan' });
-    expect(segment.details).toEqual({ flight_number: 'XQ 481', arrival_airport: 'LIN' });
+    expect(segment.details).toEqual({ flight_number: 'XQ 481', arrival_airport: 'LIN', arrival_airport_from: 'name' });
     // a model's answer never brings its own airport or city fields in
     const [model] = flightsValue(JSON.stringify({ legs }), { text: pdfText(pdf), receivedAt: RECEIVED }).value.bookings[0].segments;
     expect(model.end_place).toEqual({ name: 'Milan' });

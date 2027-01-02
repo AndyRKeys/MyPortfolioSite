@@ -34,6 +34,7 @@ import { emailBlock } from './tripMailText.js';
 const CODE_RE = /^[A-Z]{3}$/;
 const PLACE_MAX = 200;
 const CITY_MAX = 100;
+const BLOCK_CODE_FROM = new Set(['printed', 'name', 'alias', 'city']);
 
 export const FLIGHTS_QUESTION = `You list the flight legs in a travel confirmation email. Reply with a single JSON object and nothing else.
 
@@ -130,6 +131,9 @@ function segmentOf(leg, text, printed, receivedAt, fromBlocks) {
     if (!name && !code) continue;
     segment[`${end}_place`] = { name: code ?? name, ...(city && { city }) };
     if (code) details[key] = code;
+    // where a block leg's code came from (printed, name, alias, city): the checks flag a guessed one
+    const from = fromBlocks && code && code === textOf(leg[key]) ? textOf(leg[`${key}_from`]) : '';
+    if (BLOCK_CODE_FROM.has(from)) details[`${key}_from`] = from;
   }
   segment.details = details;
   return segment;
@@ -141,8 +145,9 @@ function segmentOf(leg, text, printed, receivedAt, fromBlocks) {
  * the model read; receivedAt gives the year of a date printed without one.
  * fromBlocks: the legs are utils/tripMailFlightBlocks.js's, so each end's
  * departure_airport / arrival_airport (the airport it resolved, the place
- * then named by its code) and from_city / to_city (the route's city text,
- * the place's city) are read too; a model's answer never brings them in.
+ * then named by its code, with details.<key>_from: printed, name, alias or
+ * city) and from_city / to_city (the route's city text, the place's city)
+ * are read too; a model's answer never brings them in.
  */
 export function flightsValue(raw, { text, receivedAt, fromBlocks = false } = {}) {
   let parsed;

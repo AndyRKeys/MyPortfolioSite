@@ -3312,9 +3312,21 @@ describe('focused passes', () => {
     expect([s.details.departure_airport, s.details.arrival_airport]).toEqual(['MXP', 'NRT']);
     expect([s.start_tz, s.end_tz]).toEqual(['Europe/Rome', 'Asia/Tokyo']);
     expect([s.start_place.city, s.end_place.city]).toEqual(['Milan', 'Tokyo']);
-    expect(flags.segments[0].some((f) => f.reason === 'zone-fallback')).toBe(false);
+    expect(flags.segments[0].some((f) => f.reason === 'zone-fallback' || f.reason === 'code-from-city')).toBe(false);
     expect(flags.segments[0]).toContainEqual({ field: 'start_date', reason: 'layout-read' });
     expect(allLogs()).not.toMatch(/Milan|Tokyo|MXP|NRT|XQ ?481/);
+  });
+
+  it('a column e-ticket whose codes are the city\'s only airport and a short name: both flagged code-from-city', async () => {
+    const pdf = hubTicket('Dubrovnik ✈ Bangkok', 'Dubrovnik  Bangkok', 'Arrival  Don Muang');
+    const result = await extractBookings(hubEmail(pdf), { ollama: canned({ single: NONE, flights: { legs: [] } }) });
+    const [{ booking, flags }] = result.bookings;
+    valid(booking);
+    const [s] = booking.segments;
+    expect([s.details.departure_airport, s.details.arrival_airport]).toEqual(['DBV', 'DMK']);
+    expect(Object.keys(s.details)).not.toContain('departure_airport_from');
+    expect(flags.segments[0]).toContainEqual({ field: 'details.departure_airport', reason: 'code-from-city' });
+    expect(flags.segments[0]).toContainEqual({ field: 'details.arrival_airport', reason: 'code-from-city' });
   });
 
   it('a column e-ticket naming no airport for a city with several: no code, the city kept, its zone when they share one', async () => {
