@@ -68,8 +68,16 @@ function localToInstant(local, zone) {
 // A moment's identity, the same across lists built separately
 const momentKey = m => `${m.booking.id}|${m.segment.id}|${m.role}`;
 
-// Still to come: a timed moment after now; a date-only one until its date ends
-const isAhead = (m, now) => (m.timed ? m.at > now : m.at.getTime() + DAY_MS > now.getTime());
+// Under way: a timed span that has started and not ended
+const isUnderWay = (m, now) => m.role === 'span' && m.timed && m.until && m.at <= now && now < m.until;
+
+// A span under way longer than this gives the lead to a timed moment within
+// LEAD_WINDOW_MIN (Ruling 23: a 3-day festival never hides an imminent flight)
+const LONG_SPAN_MS = DAY_MS;
+const isLongSpan = m => m.until - m.at > LONG_SPAN_MS;
+
+// Still to come: a timed moment after now, or under way; a date-only one until its date ends
+const isAhead = (m, now) => (m.timed ? m.at > now || isUnderWay(m, now) : m.at.getTime() + DAY_MS > now.getTime());
 
 function moment(booking, segment, role, side) {
     const timed = Boolean(segment[`${side}_time`]);
@@ -136,16 +144,19 @@ export function activeTour(bookings, date) {
 // ── The lead card
 
 // The spec's five rules in order: under way (Now); a timed moment within
-// LEAD_WINDOW_MIN; today's tour day; the next moment, timed or date-only; none
+// LEAD_WINDOW_MIN; today's tour day; the next moment, timed or date-only; none.
+// A span under way for more than 24 h comes after rule 2 (Ruling 23).
 export function leadCard(bookings, now, today) {
     const moments = buildMoments(bookings);
     const nextTimed = moments.find(m => m.timed && m.at > now) ?? null;
     const tourInfo = tourDayInfo(activeTour(bookings, today), today);
-    const underWay = moments.find(m => m.role === 'span' && m.timed && m.until && m.at <= now && now < m.until);
+    const underWay = moments.filter(m => isUnderWay(m, now));
+    const shortUnderWay = underWay.find(m => !isLongSpan(m));
 
     let lead;
-    if (underWay) lead = { kind: 'now', moment: underWay };
+    if (shortUnderWay) lead = { kind: 'now', moment: shortUnderWay };
     else if (nextTimed && nextTimed.at - now <= LEAD_WINDOW_MIN * MIN_MS) lead = { kind: 'next', moment: nextTimed };
+    else if (underWay.length) lead = { kind: 'now', moment: underWay[0] };
     else if (tourInfo) lead = { kind: 'tour', info: tourInfo };
     else {
         const next = moments.find(m => isAhead(m, now));
@@ -164,7 +175,8 @@ export function countdownText(target, now, zone) {
     if (minutes < 60) return `in ${minutes} min`;
     if (minutes < 24 * 60) return `in ${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ''}`;
     const days = daysBetween(todayIn(zone, now), todayIn(zone, target));
-    if (minutes < 7 * 24 * 60) return `${days === 1 ? 'Tomorrow' : weekdayIn(zone, target)} ${clockIn(zone, target)}`;
+    // A week on, less an hour, is today's weekday again: "in 7 days", never "Fri 10:03" on a Friday
+    if (minutes < 7 * 24 * 60 && days < 7) return `${days === 1 ? 'Tomorrow' : weekdayIn(zone, target)} ${clockIn(zone, target)}`;
     return `in ${days} days`;
 }
 
@@ -247,9 +259,9 @@ export function checkinText(note, now) {
     const title = segmentRowTitle(note.booking, note.segment);
     if (note.open) return `Check-in is open for ${title}.`;
     const zone = note.segment.start_tz;
-    const when = countdownText(note.opensAt, now, zone);
     const label = zoneLabel(zone, note.opensAt);
-    // "in 9 h 55 min" names the clock too; "Sun 06:55" already has it
+    // "in 9 h 55 min" names the clock too; "Sun 06:55" already has it. Mid-sentence, "tomorrow"
+    const when = countdownText(note.opensAt, now, zone).replace(/^Tomorrow/, 'tomorrow');
     return `Check-in for ${title} opens ${when}${when.startsWith('in ') ? `, at ${clockIn(zone, note.opensAt)}` : ''} ${label}.`;
 }
 
@@ -321,6 +333,38 @@ export function restRows(bookings, moments, lead, later, now, today) {
     // The tour's own items first (a stable sort keeps time order in each group)
     for (const row of dayRows.values()) row.items.sort((a, b) => Number(a.booking !== row.booking) - Number(b.booking !== row.booking));
     return { heading: active ? 'Rest of the tour' : 'Rest of the trip', rows, after };
+}
+
+// ── The whole lead, and what its layout depends on
+
+// Everything the lead area draws: the lead card, the compact tour block, the
+// check-in note, Later today and the rest. zone is the browser's; leadMin the
+// check-in lead time from Settings (undefined: 24 h).
+export function leadPlan({ trip, bookings, now, today, zone, leadMin }) {
+    const { lead, tourToday, nextTimed } = leadCard(bookings, now, today);
+    const moments = buildMoments(bookings);
+    const later = laterToday(trip, moments, lead, now, today, zone);
+    const rest = restRows(bookings, moments, lead, later, now, today);
+    return { lead, tourToday, nextTimed, moments, later, rest, note: checkinNote(bookings, now, leadMin) };
+}
+
+// What the lead area's layout depends on: which moment or tour day leads,
+// the compact block, the Next timed line, the check-in note, the rows. While it
+// stays the same, the clock only updates the label, countdown and check-in
+// texts in place, so focus, a selection and Copied stay put.
+export function leadShape(plan) {
+    const { lead, tourToday, nextTimed, later, rest, note } = plan;
+    const leadKey = lead.kind === 'tour' ? `${lead.info.booking.id}|${lead.info.day}` : lead.moment ? momentKey(lead.moment) : null;
+    return JSON.stringify([
+        lead.kind, leadKey,
+        tourToday ? [tourToday.booking.id, tourToday.day] : null,
+        lead.kind === 'tour' && nextTimed ? momentKey(nextTimed) : null,
+        note ? [note.booking.id, note.segment.id] : null,
+        later.map(momentKey),
+        rest.heading,
+        rest.rows.map(row => (row.kind === 'tour-day' ? [row.booking.id, row.date, row.items.map(momentKey)] : momentKey(row.moment))),
+        rest.after.map(momentKey),
+    ]);
 }
 
 // ── Check-in
@@ -453,19 +497,41 @@ export function listGroups(trips, today) {
     return { hero, coming, cards, past };
 }
 
+const SPAN_KINDS = new Set(['flight', 'transport', 'activity', 'other']);
+
+// Under way as the list's SQL has it: a flight, transport, activity or other
+// segment between a timed start and a timed end
+const listUnderWay = (next, now) => SPAN_KINDS.has(next.kind) && Boolean(next.start_time && next.end_time && next.end_utc)
+    && Date.parse(next.start_utc) <= now.getTime() && now.getTime() < Date.parse(next.end_utc);
+
 // A list card's next segment (the API's next_segment; no reference): its when
 // ("Next · in 1 h 40 min" in its own zone, "Now · until 12:18" under way,
 // "Next · Tomorrow" date-only against today in `zone`), its local time or
-// "All day", title, place and kind. With none: { empty } saying why.
+// "All day", title, place and kind. With none: { empty } saying why. Until the
+// list is fetched again (listNeedsRefresh), a passed one reads "Started · 15:00"
+// or "Ended · 12:18": a stay or car hire is never "Now" (anti-goal).
 export function listNext(trip, now, zone) {
     const next = trip.next_segment;
     if (!next) return { empty: trip.booking_count > 0 ? 'Nothing else booked' : 'Nothing booked yet' };
     const timed = Boolean(next.start_time);
     const at = new Date(next.start_utc);
-    const when = timed && at <= now
-        ? `Now · until ${next.end_time ?? shortDayLabel(next.end_date ?? next.start_date)}`
-        : `Next · ${whenText({ timed, at, date: next.start_date }, now, timed ? next.start_tz : zone)}`;
+    let when;
+    if (!timed || at > now) when = `Next · ${whenText({ timed, at, date: next.start_date }, now, timed ? next.start_tz : zone)}`;
+    else if (listUnderWay(next, now)) when = `Now · until ${next.end_time}`;
+    else if (SPAN_KINDS.has(next.kind) && next.end_time && next.end_utc && Date.parse(next.end_utc) <= now.getTime()) when = `Ended · ${next.end_time}`;
+    else when = `Started · ${next.start_time}`;
     return { when, time: timed ? next.start_time : 'All day', title: next.booking_title, place: next.start_place_name ?? null, kind: next.kind };
+}
+
+// Whether the list should be fetched again: a shown next segment has passed
+// (the server would now pick another), or a span under way for more than 24 h
+// is shown (a timed segment coming within 3 h would now come first, Ruling 23)
+export function listNeedsRefresh(trips, now) {
+    return (trips ?? []).some(({ next_segment: next }) => {
+        if (!next || Date.parse(next.start_utc) > now.getTime()) return false;
+        if (!listUnderWay(next, now)) return true;
+        return Date.parse(next.end_utc) - Date.parse(next.start_utc) > LONG_SPAN_MS;
+    });
 }
 
 // What the list's layout depends on (which trip is the hero, the cards with

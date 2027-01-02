@@ -10,6 +10,7 @@ import {
     LEAD_WINDOW_MIN, todayIn, buildMoments, tourDayInfo, activeTour, leadCard, countdownText, whenText, tripDay,
     laterToday, restRows, checkinOpensAt, checkinNote, findGaps, nightsBooked, glanceCounts, tripStatus, heroTrip,
     tripDayText, tripSummary, momentTime, momentTitle, leadLabel, checkinText, listGroups, statusText, listNext, listShape,
+    leadPlan, leadShape, listNeedsRefresh,
 } from '../../resources/js/admin/trips/plan.js';
 
 // Made-up bookings in the API's shape, as test-trips-format.mjs
@@ -174,6 +175,56 @@ test('leadCard: a 5-night stay and a 3-day car hire picked up yesterday are neve
     }
 });
 
+// Ruling 23: a span under way for more than 24 h leads only when nothing timed starts within 3 h
+const festival = () => londonActivity('2027-02-11', '10:00', '18:00', { end_date: '2027-02-14', end_utc: '2027-02-14T18:00:00Z' });
+const festivalTrip = { start_date: '2027-02-10', end_date: '2027-02-16' };
+
+test('leadCard (Ruling 23): a 3-day festival under way and a flight in 1 h: the flight leads, the festival is still listed', () => {
+    const now = at('2027-02-12T12:00:00Z');
+    const fest = festival();
+    const flight = flightAt('2027-02-12T13:00:00Z');
+    const plan = leadPlan({ trip: festivalTrip, bookings: [fest, flight], now, today: '2027-02-12', zone: LONDON });
+    assert.deepEqual([plan.lead.kind, plan.lead.moment.booking], ['next', flight]);
+    const listed = [...plan.later, ...plan.rest.rows.map(r => r.moment)];
+    assert.ok(listed.some(m => m.booking === fest), 'the festival stays in Later today or the rest');
+});
+
+test('leadCard (Ruling 23): a 3-day festival under way with nothing within 3 h is Now', () => {
+    const now = at('2027-02-12T12:00:00Z');
+    const fest = festival();
+    const { lead } = leadCard([fest, flightAt('2027-02-12T15:01:00Z')], now, '2027-02-12');
+    assert.deepEqual([lead.kind, lead.moment.booking], ['now', fest]);
+    assert.equal(leadCard([fest], now, '2027-02-12').lead.kind, 'now');
+});
+
+test('leadCard (Ruling 23): a span of 24 h or less under way still beats a flight in 1 h', () => {
+    const now = at('2027-02-12T12:00:00Z');
+    const day = londonActivity('2027-02-12', '10:00', '18:00', { end_date: '2027-02-13', end_utc: '2027-02-13T10:00:00Z' });
+    const { lead } = leadCard([day, flightAt('2027-02-12T13:00:00Z')], now, '2027-02-12');
+    assert.deepEqual([lead.kind, lead.moment.booking], ['now', day]);
+});
+
+test('leadCard (Ruling 23): on a tour day a long span under way gives way to a flight within 3 h, with the compact tour block', () => {
+    const now = at('2027-04-14T08:00:00Z');
+    const long = londonActivity('2027-04-13', '09:00', '18:00', { end_date: '2027-04-16', end_utc: '2027-04-16T17:00:00Z' });
+    const soon = flightAt('2027-04-14T10:00:00Z');
+    const r = leadCard([tour, long, soon], now, '2027-04-14');
+    assert.deepEqual([r.lead.kind, r.lead.moment.booking], ['next', soon]);
+    assert.equal(r.tourToday.day, 6);
+});
+
+test('leadPlan and leadShape: the same a minute on; a new lead or a new row changes it; clock text is not in it', () => {
+    const bookings = [londonActivity('2027-02-12', '15:00', '16:00'), londonActivity('2027-02-12', '18:00', '19:00')];
+    const shape = iso => leadShape(leadPlan({ trip: festivalTrip, bookings, now: at(iso), today: '2027-02-12', zone: LONDON }));
+    assert.equal(shape('2027-02-12T09:00:00Z'), shape('2027-02-12T09:01:00Z'), 'only the countdown moved');
+    assert.equal(shape('2027-02-12T12:10:00Z'), shape('2027-02-12T12:11:00Z'));
+    assert.notEqual(shape('2027-02-12T14:59:00Z'), shape('2027-02-12T15:00:00Z'), 'Next becomes Now');
+    assert.notEqual(shape('2027-02-12T15:59:00Z'), shape('2027-02-12T16:00:00Z'), 'it ends; the 18:00 one leads');
+    const plan = leadPlan({ trip: festivalTrip, bookings, now: at('2027-02-12T09:00:00Z'), today: '2027-02-12', zone: LONDON });
+    assert.deepEqual(Object.keys(plan).sort(), ['later', 'lead', 'moments', 'nextTimed', 'note', 'rest', 'tourToday']);
+    assert.equal(leadShape(plan).includes('in '), false);
+});
+
 test('leadCard (Review Focus 5): a timed pick-up and a date-only drop-off are never Now', () => {
     const car = bk({ type: 'car' }, [seg({ kind: 'car', start_date: '2027-02-12', start_time: '09:00', start_utc: '2027-02-12T09:00:00Z',
         end_date: '2027-02-14', end_tz: LONDON, end_utc: '2027-02-14T00:00:00Z' })]);
@@ -244,6 +295,9 @@ test('countdownText: minutes, hours, this week and later', () => {
     assert.equal(countdownText(at('2027-03-19T10:03:00Z'), now, LONDON), 'Fri 10:03');
     assert.equal(countdownText(new Date(now.getTime() + 23 * 24 * 60 * MIN), now, LONDON), 'in 23 days');
     assert.equal(countdownText(at('2027-03-17T10:03:00Z'), now, TOKYO), 'Tomorrow 19:03', 'the day and clock of the zone given');
+    // 7 days less an hour: next Tuesday, never "Tue 07:00" on a Tuesday
+    assert.equal(countdownText(at('2027-03-23T07:00:00Z'), now, LONDON), 'in 7 days');
+    assert.equal(countdownText(at('2027-03-22T07:00:00Z'), now, LONDON), 'Mon 07:00');
 });
 
 test('whenText: date-only moments read Today, Tomorrow or the short day; timed ones count down', () => {
@@ -573,12 +627,21 @@ test('statusText: the pill\'s words for each status', () => {
 test('listNext: a timed next counts down in its zone; date-only reads All day; none says why', () => {
     const next = over => ({ booking_id: 'b1', booking_type: 'transport', booking_title: 'Train to Kyoto', kind: 'transport',
         start_date: '2027-02-12', start_time: '10:03', start_tz: TOKYO, end_date: '2027-02-12', end_time: '12:18', end_tz: TOKYO,
-        start_place_name: 'Tokyo Station', start_utc: '2027-02-12T01:03:00Z', ...over });
+        start_place_name: 'Tokyo Station', start_utc: '2027-02-12T01:03:00Z', end_utc: '2027-02-12T03:18:00Z', ...over });
     const trip = (n, over = {}) => ({ booking_count: 3, next_segment: n, ...over });
     assert.deepEqual(listNext(trip(next()), at('2027-02-11T23:23:00Z'), LONDON),
         { when: 'Next · in 1 h 40 min', time: '10:03', title: 'Train to Kyoto', place: 'Tokyo Station', kind: 'transport' });
     // Under way: Now, until its end time
     assert.equal(listNext(trip(next()), at('2027-02-12T02:00:00Z'), LONDON).when, 'Now · until 12:18');
+    // Its end passed (the list not fetched again yet): never still Now
+    assert.equal(listNext(trip(next()), at('2027-02-12T03:30:00Z'), LONDON).when, 'Ended · 12:18');
+    // A stay or car whose start passed is never Now (anti-goal); a span with no end is not under way
+    const checkin = next({ kind: 'stay', booking_type: 'stay', start_time: '15:00', start_utc: '2027-02-12T06:00:00Z',
+        end_date: '2027-02-15', end_time: '11:00', end_utc: '2027-02-15T02:00:00Z' });
+    assert.equal(listNext(trip(checkin), at('2027-02-12T07:00:00Z'), LONDON).when, 'Started · 15:00');
+    assert.equal(listNext(trip(next({ kind: 'car', booking_type: 'car' })), at('2027-02-12T02:00:00Z'), LONDON).when, 'Started · 10:03');
+    assert.equal(listNext(trip(next({ end_time: null, end_date: null, end_utc: null })), at('2027-02-12T02:00:00Z'), LONDON).when,
+        'Started · 10:03');
     // A week or more away
     assert.equal(listNext(trip(next()), at('2027-01-20T01:03:00Z'), LONDON).when, 'Next · in 23 days');
     // Date-only: no clock, no countdown; Today / Tomorrow / the day, against today in the zone given
@@ -654,7 +717,7 @@ test('checkinText: open, or when it opens with the departure zone named', () => 
         start_tz: TOKYO, start_utc: '2027-03-21T21:55:00Z' })]);
     const text = now => checkinText(checkinNote([home], now, 1440), now);
     assert.equal(text(at('2027-03-16T08:00:00Z')), 'Check-in for Flight home opens Sun 06:55 Tokyo GMT+9.');
-    assert.equal(text(at('2027-03-19T20:00:00Z')), 'Check-in for Flight home opens Tomorrow 06:55 Tokyo GMT+9.');
+    assert.equal(text(at('2027-03-19T20:00:00Z')), 'Check-in for Flight home opens tomorrow 06:55 Tokyo GMT+9.');
     assert.equal(text(at('2027-03-20T12:00:00Z')), 'Check-in for Flight home opens in 9 h 55 min, at 06:55 Tokyo GMT+9.');
     assert.equal(text(at('2027-03-21T12:00:00Z')), 'Check-in is open for Flight home.');
 });
@@ -674,4 +737,19 @@ test('tripSummary: the wide header\'s days, bookings and zone; the phone\'s day 
         { wide: '11 days · 1 booking · Tokyo GMT+9', phone: 'In 3 days · Times in Tokyo GMT+9' });
     assert.deepEqual(tripSummary({ start_date: '2027-02-08', end_date: '2027-02-08' }, [draft], '2027-02-09', at('2027-02-09T12:00:00Z')),
         { wide: '1 day · 0 bookings', phone: 'Ended' });
+});
+
+test('listNeedsRefresh: only once a shown next segment is no longer what the server would pick', () => {
+    const seg2 = over => ({ kind: 'transport', start_time: '10:03', end_time: '12:18',
+        start_utc: '2027-02-12T01:03:00Z', end_utc: '2027-02-12T03:18:00Z', ...over });
+    const trips = n => [{ id: 'a', next_segment: null }, { id: 'b', next_segment: n }];
+    assert.equal(listNeedsRefresh(trips(seg2()), at('2027-02-12T01:00:00Z')), false, 'still to start');
+    assert.equal(listNeedsRefresh(trips(seg2()), at('2027-02-12T02:00:00Z')), false, 'under way, as the server sent it');
+    assert.equal(listNeedsRefresh(trips(seg2()), at('2027-02-12T03:18:00Z')), true, 'it ended');
+    assert.equal(listNeedsRefresh(trips(seg2({ kind: 'stay' })), at('2027-02-12T01:03:00Z')), true, 'a check-in passed');
+    assert.equal(listNeedsRefresh(trips(seg2({ end_time: null })), at('2027-02-12T02:00:00Z')), true, 'no timed end: never under way');
+    assert.equal(listNeedsRefresh(trips(seg2({ start_time: null })), at('2027-02-12T02:00:00Z')), true, 'a date-only start passed');
+    // A span under way for more than 24 h: something timed may come within 3 h, so it is asked again
+    assert.equal(listNeedsRefresh(trips(seg2({ end_utc: '2027-02-14T03:18:00Z' })), at('2027-02-12T02:00:00Z')), true);
+    assert.equal(listNeedsRefresh([], at('2027-02-12T02:00:00Z')), false);
 });
