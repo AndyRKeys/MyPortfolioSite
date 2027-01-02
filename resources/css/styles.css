@@ -4154,12 +4154,20 @@ a.travel-card:visited {
 .trips-past-name { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; overflow-wrap: anywhere; }
 .trips-past-meta { font-size: 0.85rem; color: var(--color-text-secondary); }
 
+/* The hero is the phone's; at 700px up its trip is a card in the grid. Each is
+   display: none at the other width, so it is never there twice, not even to a
+   screen reader. */
 @media (max-width: 699.98px) {
     .trips-grid { grid-template-columns: 1fr; }
+    .trip-card.is-hero,
+    .trips-wide-only,
+    .trips-coming.has-only-hero { display: none; }
 }
 
 @media (min-width: 700px) {
     .admin-card.trips-page { max-width: 1200px; }
+    .trips-now,
+    .trips-phone-only { display: none; }
 }
 
 /* Drafts to check */

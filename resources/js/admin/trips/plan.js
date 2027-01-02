@@ -439,15 +439,18 @@ const STATUS_TEXT = { 'in-progress': 'In progress', upcoming: 'Upcoming', ended:
 // A trip card's status pill: "In progress", "Upcoming" or "Ended"
 export const statusText = status => STATUS_TEXT[status] ?? STATUS_TEXT.ended;
 
-// The trips list (#759): the hero (heroTrip), the other trips not over yet by
-// start date, and ended trips newest first
+// The trips list (#759): the hero (heroTrip, phone only), the other trips not
+// over yet by start date (the phone's Coming up), every trip not over yet by
+// start date, the hero included (the wide grid's cards), and ended trips
+// newest first
 export function listGroups(trips, today) {
     const hero = heroTrip(trips, today);
     const all = trips ?? [];
-    const coming = all.filter(t => t !== hero && tripStatus(t, today) !== 'ended').sort(byStartDate);
+    const cards = all.filter(t => tripStatus(t, today) !== 'ended').sort(byStartDate);
+    const coming = cards.filter(t => t !== hero);
     const past = all.filter(t => tripStatus(t, today) === 'ended')
         .sort((a, b) => (b.end_date ?? '').localeCompare(a.end_date ?? '') || (b.start_date ?? '').localeCompare(a.start_date ?? ''));
-    return { hero, coming, past };
+    return { hero, coming, cards, past };
 }
 
 // A list card's next segment (the API's next_segment; no reference): its when

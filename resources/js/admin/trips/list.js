@@ -320,8 +320,15 @@ export function initTripsList() {
             nowHeading.textContent = tripStatus(groups.hero, today) === 'in-progress' ? 'Now' : 'Next trip';
             fillHero(hero, groups.hero, now, zone, today);
         }
-        comingSection.hidden = !groups.coming.length;
-        grid.replaceChildren(...groups.coming.map(t => buildTripCard(t, now, zone, today)));
+        // One set of cards for both widths: the hero's card is marked, and CSS
+        // hides it below 700px (the hero stands in) and the hero at 700px up
+        comingSection.hidden = !groups.cards.length;
+        comingSection.classList.toggle('has-only-hero', !groups.coming.length);
+        grid.replaceChildren(...groups.cards.map((t) => {
+            const card = buildTripCard(t, now, zone, today);
+            card.classList.toggle('is-hero', t === groups.hero);
+            return card;
+        }));
         past.hidden = !groups.past.length;
         pastSummary.textContent = `Past trips (${groups.past.length})`;
         pastList.replaceChildren(...groups.past.map(buildPastRow));

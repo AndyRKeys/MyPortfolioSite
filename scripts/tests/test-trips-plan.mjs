@@ -541,12 +541,15 @@ test('listGroups: the hero apart, the rest to come by start, past trips newest f
     assert.equal(g.hero, now1);
     assert.deepEqual(g.coming.map(t => t.id), ['now2', 'soon', 'later']);
     assert.deepEqual(g.past.map(t => t.id), ['yesterday', 'recent', 'old']);
+    // The wide grid's cards: the hero with the rest, by start date
+    assert.deepEqual(g.cards.map(t => t.id), ['now2', 'now1', 'soon', 'later']);
     // With nothing in progress, the next trip is the hero and leaves the grid
     const h = listGroups([later, soon, old], today);
     assert.equal(h.hero, soon);
     assert.deepEqual(h.coming.map(t => t.id), ['later']);
-    assert.deepEqual(listGroups([old], today), { hero: null, coming: [], past: [old] });
-    assert.deepEqual(listGroups([], today), { hero: null, coming: [], past: [] });
+    assert.deepEqual(h.cards.map(t => t.id), ['soon', 'later']);
+    assert.deepEqual(listGroups([old], today), { hero: null, coming: [], cards: [], past: [old] });
+    assert.deepEqual(listGroups([], today), { hero: null, coming: [], cards: [], past: [] });
 });
 
 test('statusText: the pill\'s words for each status', () => {
