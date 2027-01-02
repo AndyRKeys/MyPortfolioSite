@@ -195,11 +195,15 @@ export function tripDayText(trip, today) {
 
 // The header's summary (the dates are drawn beside it): wide "11 days · 9
 // bookings · Tokyo GMT+9", phone "Day 5 of 11 · Times in Tokyo GMT+9". The zone
-// is that of the trip's first confirmed segment, left out with none.
-export function tripSummary(trip, bookings, today) {
-    const first = confirmed(bookings).flatMap(b => b.segments ?? [])
-        .sort((a, b) => Date.parse(a.start_utc) - Date.parse(b.start_utc))[0];
-    const zone = first?.start_tz ? zoneLabel(first.start_tz, first.start_utc) : null;
+// is the one the owner is in now: the end zone (else the start zone) of the
+// latest confirmed segment started by now; before any has started, the first
+// one's start zone; left out with none.
+export function tripSummary(trip, bookings, today, now) {
+    const segments = confirmed(bookings).flatMap(b => b.segments ?? [])
+        .sort((a, b) => Date.parse(a.start_utc) - Date.parse(b.start_utc));
+    const started = segments.filter(s => Date.parse(s.start_utc) <= now.getTime()).at(-1);
+    const tz = started ? started.end_tz ?? started.start_tz : segments[0]?.start_tz;
+    const zone = tz ? zoneLabel(tz, now) : null;
     const days = daysBetween(trip.start_date, trip.end_date) + 1;
     const count = confirmed(bookings).length;
     const wide = [`${days} day${days === 1 ? '' : 's'}`, `${count} booking${count === 1 ? '' : 's'}`, zone].filter(Boolean);

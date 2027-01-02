@@ -93,7 +93,7 @@ export function initTrip() {
         const now = new Date();
         const zone = browserZone();
         const today = todayIn(zone, now);
-        const summary = tripSummary(trip, bookings, today);
+        const summary = tripSummary(trip, bookings, today, now);
         summaryWide.textContent = ` · ${summary.wide}`;
         summaryPhone.textContent = summary.phone;
         renderLead(leadBox, {

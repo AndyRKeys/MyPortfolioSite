@@ -592,13 +592,19 @@ test('checkinText: open, or when it opens with the departure zone named', () => 
     assert.equal(text(at('2027-03-21T12:00:00Z')), 'Check-in is open for Flight home.');
 });
 
-test('tripSummary: the wide header\'s days, bookings and zone; the phone\'s day and zone', () => {
-    // The first confirmed segment is the London departure; a draft never counts
+test('tripSummary: the wide header\'s days, bookings and zone; the phone\'s day and zone, the zone the owner is in now', () => {
     const draft = bk({ status: 'draft' }, [seg({ start_date: '2027-02-08', start_tz: TOKYO, start_utc: '2027-02-07T15:00:00Z' })]);
-    assert.deepEqual(tripSummary(tokyoTrip, [trains, tokyoFlights, draft, shinjuku, kansaiTour], '2027-02-12'),
-        { wide: '11 days · 4 bookings · London GMT', phone: 'Day 5 of 11 · Times in London GMT' });
-    assert.deepEqual(tripSummary(tokyoTrip, [shinjuku], '2027-02-05'),
+    const all = [trains, tokyoFlights, draft, shinjuku, kansaiTour];
+    // Day 5, after landing at Haneda: the last segment started is a Tokyo train
+    assert.deepEqual(tripSummary(tokyoTrip, all, '2027-02-12', at('2027-02-12T03:00:00Z')),
+        { wide: '11 days · 4 bookings · Tokyo GMT+9', phone: 'Day 5 of 11 · Times in Tokyo GMT+9' });
+    // Under way on the outbound flight: its end zone
+    assert.equal(tripSummary(tokyoTrip, all, '2027-02-09', at('2027-02-09T01:00:00Z')).phone, 'Day 2 of 11 · Times in Tokyo GMT+9');
+    // Before the outbound flight departs: its start zone, London (a draft never counts)
+    assert.deepEqual(tripSummary(tokyoTrip, all, '2027-02-05', at('2027-02-05T12:00:00Z')),
+        { wide: '11 days · 4 bookings · London GMT', phone: 'In 3 days · Times in London GMT' });
+    assert.deepEqual(tripSummary(tokyoTrip, [shinjuku], '2027-02-05', at('2027-02-05T12:00:00Z')),
         { wide: '11 days · 1 booking · Tokyo GMT+9', phone: 'In 3 days · Times in Tokyo GMT+9' });
-    assert.deepEqual(tripSummary({ start_date: '2027-02-08', end_date: '2027-02-08' }, [draft], '2027-02-09'),
+    assert.deepEqual(tripSummary({ start_date: '2027-02-08', end_date: '2027-02-08' }, [draft], '2027-02-09', at('2027-02-09T12:00:00Z')),
         { wide: '1 day · 0 bookings', phone: 'Ended' });
 });
