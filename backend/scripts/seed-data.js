@@ -919,7 +919,7 @@ export const TRIP_SAMPLES = [
           { kind: 'stay',
             start: { day: 1, time: '18:00', tz: 'Asia/Tokyo',
               place: { name: 'Shinjuku', address: 'Nishi-Shinjuku, Shinjuku City, Tokyo, Japan', lat: 35.6896, lng: 139.6922 } },
-            end:   { day: 4, time: '10:00', tz: 'Asia/Tokyo' },
+            end:   { day: 3, time: '10:00', tz: 'Asia/Tokyo' },   // a night short, so night 3 shows a gap (#759)
             details: { room_type: 'Twin room' } },
         ] },
       { type: 'activity', title: 'Sensō-ji and Asakusa', reference: 'SAMPLE7',
@@ -991,7 +991,8 @@ export const TRIP_SAMPLES = [
         segments: [
           { kind: 'transport',
             start: { day: 10, time: '07:45', tz: 'Asia/Tokyo', place: { name: 'Shin-Osaka Station', lat: 34.7334, lng: 135.5001 } },
-            end:   { day: 10, time: '08:40', tz: 'Asia/Tokyo', place: { name: 'Kansai International (KIX)', lat: 34.4320, lng: 135.2304 } } },
+            end:   { day: 10, time: '08:40', tz: 'Asia/Tokyo', place: { name: 'Kansai International (KIX)', lat: 34.4320, lng: 135.2304 } },
+            details: { seat: '12A', coach: '7' } },
         ] },
     ],
   },

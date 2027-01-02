@@ -246,6 +246,22 @@ describe('reads are never cached', () => {
     expect(res.headers['cache-control']).toBe('no-store');
   });
 
+  // #759: the list's two added fields reach the page as the query gives them
+  it('GET /trips passes type_counts and next_segment through unchanged', async () => {
+    const typeCounts = { flight: 2, transport: 1, stay: 1, car: 0, activity: 0, tour: 0, other: 0 };
+    const nextSegment = {
+      booking_id: ID, booking_type: 'flight', booking_title: 'LHR to JFK', kind: 'flight',
+      start_date: '2027-06-01', start_time: '22:00', start_tz: 'Europe/London',
+      end_date: '2027-06-02', end_time: '01:10', end_tz: 'America/New_York',
+      start_place_name: 'Heathrow', start_utc: '2027-06-01T21:00:00Z',
+    };
+    const row = { id: TRIP_ID, ...TRIP, note: null, booking_count: 4, draft_count: 0, type_counts: typeCounts, next_segment: nextSegment };
+    mockQuery.mockImplementation(async (sql) => (String(sql).includes('FROM trips t') ? { rows: [row] } : { rows: [] }));
+    const res = await call('get', '/trips');
+    expect(res.status).toBe(200);
+    expect(res.body.trips).toEqual([row]);
+  });
+
   it('GET /trips/:id', async () => {
     const res = await call('get', `/trips/${ID}`);
     expect(res.headers['cache-control']).toBe('no-store');

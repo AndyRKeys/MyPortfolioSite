@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   CreateTripSchema, UpdateTripSchema,
   CreateBookingSchema, UpdateBookingSchema, ShiftBookingSchema, SegmentSchema, SegmentUpdateSchema,
-  SegmentDetailsSchemas, DaysSchema, BOOKING_TYPES, SEGMENT_KINDS,
+  SegmentDetailsSchemas, DaysSchema, BOOKING_TYPES, SEGMENT_KINDS, flagFitsKind,
 } from '../../middleware/validate.js';
 import {
   TRIPS_RATE_WINDOW_MS, TRIPS_RATE_LIMIT, TRIP_TITLE_MAX, TRIP_NOTES_MAX,
@@ -282,6 +282,28 @@ describe('SegmentDetailsSchemas', () => {
   it('strips every key for kinds without details', () => {
     expect(SegmentDetailsSchemas.other.parse({ seat: '1A' })).toEqual({});
     expect(SegmentDetailsSchemas.car.parse({ pickup_instructions: 'Desk 4', x: 1 })).toEqual({ pickup_instructions: 'Desk 4' });
+  });
+
+  // #759: a train or coach ticket's seat and coach
+  it('a transport segment keeps seat and coach, and strips unknown keys', () => {
+    expect(SegmentDetailsSchemas.transport.parse({ seat: '12A', coach: '7' })).toEqual({ seat: '12A', coach: '7' });
+    expect(SegmentDetailsSchemas.transport.parse({ seat: '12A', platform: '11' })).toEqual({ seat: '12A' });
+    expect(SegmentDetailsSchemas.transport.parse({})).toEqual({});
+  });
+
+  it.each(['seat', 'coach'])('a transport %s over 200 characters is refused', (key) => {
+    expect(SegmentDetailsSchemas.transport.safeParse({ [key]: 'x'.repeat(200) }).success).toBe(true);
+    expect(SegmentDetailsSchemas.transport.safeParse({ [key]: 'x'.repeat(201) }).success).toBe(false);
+  });
+
+  it('a stay segment still strips seat and coach', () => {
+    expect(SegmentDetailsSchemas.stay.parse({ seat: '12A', coach: '7', room_type: 'Twin' })).toEqual({ room_type: 'Twin' });
+  });
+
+  it('the transport seat and coach can carry review flags', () => {
+    expect(flagFitsKind('details.coach', 'transport')).toBe(true);
+    expect(flagFitsKind('details.seat', 'transport')).toBe(true);
+    expect(flagFitsKind('details.coach', 'flight')).toBe(false);
   });
 });
 

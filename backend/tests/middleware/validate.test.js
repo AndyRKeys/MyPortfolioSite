@@ -268,10 +268,10 @@ describe('review flags (#731, migration 014; split by #768)', () => {
     expect([...BOOKING_REVIEW_FIELDS]).toEqual(['type', 'title', 'provider', 'reference', 'notes', 'days']);
     for (const field of ['start_date', 'start_time', 'start_tz', 'end_date', 'end_time', 'end_tz', 'start_place', 'end_place',
       'details.airline', 'details.flight_number', 'details.seat', 'details.terminal', 'details.checkin_opens',
-      'details.departure_airport', 'details.arrival_airport', 'details.fare', 'details.room_type', 'details.pickup_instructions']) {
+      'details.departure_airport', 'details.arrival_airport', 'details.fare', 'details.room_type', 'details.pickup_instructions', 'details.coach']) {
       expect(SEGMENT_REVIEW_FIELDS.has(field), field).toBe(true);
     }
-    expect(SEGMENT_REVIEW_FIELDS.size).toBe(18);
+    expect(SEGMENT_REVIEW_FIELDS.size).toBe(19);
   });
 
   it('accepts every known reason and deduplicates by field and reason', () => {
