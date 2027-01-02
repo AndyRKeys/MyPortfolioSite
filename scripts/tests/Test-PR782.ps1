@@ -25,8 +25,8 @@
     It prints status codes, counts and the made-up test values only: never a
     trip name, title, reference or place from the owner's own trips.
 
-        .\scripts\tests\Test-PR759-trips-pages.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure
-        .\scripts\tests\Test-PR759-trips-pages.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure -Token $token
+        .\scripts\tests\Test-PR782.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure
+        .\scripts\tests\Test-PR782.ps1 -BaseUrl https://dev.andykeys.me:3001 -Insecure -Token $token
 
 .PARAMETER BaseUrl
     Base URL of the site (no trailing slash).
