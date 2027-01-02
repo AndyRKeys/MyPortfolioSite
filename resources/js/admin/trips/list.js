@@ -1,14 +1,28 @@
-// The Trips page (#731): drafts waiting to be checked, then the trips, and the
-// form for a new trip. Also the dashboard card's counts.
+// The Trips page (#731): drafts waiting to be checked, then the trips (#759:
+// the current or next trip as a hero, the rest to come as cards, past trips
+// folded), and the form for a new trip. Also the dashboard card's counts.
 import { el } from '../../utils/dom.js';
 import { todayIso } from '../auth.js';
 import { tripsApi, showError } from './api.js';
 import { buildBookingEditor } from './booking-editor.js';
 import { bookingLastDate } from './days.js';
-import { bookingCountText, dateRangeText, isUpcoming, shiftedText, tripCountText } from './format.js';
+import {
+    bookingCountText, browserZone, dateRangeText, shiftedText, tripCountText, typeCountParts, typeGroup, typeInfo,
+} from './format.js';
+import { listGroups, listNeedsRefresh, listNext, listShape, statusText, todayIn, tripDay, tripDayText, tripStatus } from './plan.js';
 import { buildDraftSummary } from './timeline.js';
 
 const byId = id => document.getElementById(id);
+const text = (tag, className, value) => el(tag, { className, textContent: value });
+
+// The countdowns are redrawn this often, and when the page is shown again
+const REFRESH_MS = 60 * 1000;
+// The list is fetched again at most this often (a shown next segment passed)
+const REFETCH_GAP_MS = 50 * 1000;
+// While only a long span under way is shown, the list is asked again this often
+const LONG_SPAN_REFETCH_GAP_MS = 15 * 60 * 1000;
+// Shown again after this long hidden, the list is fetched afresh
+const REFETCH_AFTER_HIDDEN_MS = 5 * 60 * 1000;
 
 export const tripUrl = id => `/admin/trip.html?id=${encodeURIComponent(id)}`;
 
@@ -54,6 +68,92 @@ export function buildTripFields(trip = {}) {
     };
 }
 
+// ── Trip cards (#759). Every trip's text goes in by textContent.
+
+// The trip's name, the card's one link; CSS stretches it over the card
+const tripLink = (trip, className) => el('a', { className, href: tripUrl(trip.id), textContent: trip.name });
+
+// The next segment box: its when, type label, time (or All day), title and
+// place; or "Nothing booked yet" / "Nothing else booked". Never a reference.
+// `updaters` collects what the clock changes in place: the when text
+function buildNextBox(trip, now, zone, className, updaters) {
+    const next = listNext(trip, now, zone);
+    const box = el('div', { className });
+    if (next.empty) {
+        box.append(text('p', 'trips-next-empty', next.empty));
+        return box;
+    }
+    const head = el('p', { className: 'trips-next-head' });
+    const when = text('span', 'trips-next-when', next.when);
+    head.append(text('span', `trip-type-badge is-${typeGroup(next.kind)}`, typeInfo(next.kind).label), when);
+    updaters.push((at, zoneNow) => { when.textContent = listNext(trip, at, zoneNow).when; });
+    const line = el('p', { className: 'trips-next-line' });
+    line.append(text('span', 'trips-next-time', next.time), ' ', text('span', 'trips-next-title', next.title));
+    box.append(head, line);
+    if (next.place) box.append(text('p', 'trips-next-place', next.place));
+    return box;
+}
+
+// The hero: name, Day N of M (or In N days) with a progress bar while under
+// way, the next segment, and "Open trip →"
+function fillHero(hero, trip, now, zone, today, updaters) {
+    const day = tripDay(trip, today);
+    const top = el('div', { className: 'trips-hero-top' });
+    const dayText = text('span', 'trips-hero-day', tripDayText(trip, today));
+    top.append(tripLink(trip, 'trips-hero-name'), dayText);
+    const parts = [top];
+    let bar = null;
+    if (day.kind === 'during') {
+        bar = el('progress', { className: 'trips-hero-progress', max: String(day.m), value: String(day.n) });
+        bar.setAttribute('aria-label', `Day ${day.n} of ${day.m}`);
+        parts.push(bar);
+    }
+    // While the shape holds, the trip stays under way (or still to come): only N moves
+    updaters.push((at, zoneNow, todayNow) => {
+        dayText.textContent = tripDayText(trip, todayNow);
+        const d = tripDay(trip, todayNow);
+        if (bar && d.kind === 'during') {
+            bar.value = d.n;
+            bar.setAttribute('aria-label', `Day ${d.n} of ${d.m}`);
+        }
+    });
+    const more = text('span', 'trips-hero-open', 'Open trip →');
+    more.setAttribute('aria-hidden', 'true');   // the name is the link
+    parts.push(buildNextBox(trip, now, zone, 'trips-hero-next', updaters), more);
+    hero.replaceChildren(...parts);
+}
+
+// A card: name and status pill, dates, counts by type, drafts to check, the next segment
+function buildTripCard(trip, now, zone, today, updaters) {
+    const status = tripStatus(trip, today);
+    const card = el('li', { className: `trip-card is-${status}` });
+    const top = el('div', { className: 'trip-card-top' });
+    top.append(tripLink(trip, 'trip-card-name'), text('span', `trip-status is-${status}`, statusText(status)));
+    card.append(top, text('p', 'trip-card-dates', dateRangeText(trip.start_date, trip.end_date)));
+    const counts = typeCountParts(trip.type_counts);
+    if (counts.length) {
+        const list = el('ul', { className: 'trip-card-counts' });
+        list.setAttribute('aria-label', 'Bookings by type');
+        list.append(...counts.map(({ type, text: words }) => {
+            const item = el('li');
+            item.append(el('span', { className: `trip-dot is-${typeGroup(type)}`, 'aria-hidden': 'true' }), words);
+            return item;
+        }));
+        card.append(list);
+    }
+    if (trip.draft_count) card.append(text('p', 'trip-card-drafts', `${trip.draft_count} to check`));
+    card.append(buildNextBox(trip, now, zone, 'trip-card-next', updaters));
+    return card;
+}
+
+// A past trip: its name and "14–18 Oct 2026 · 5 bookings"
+function buildPastRow(trip) {
+    const row = el('li', { className: 'trips-past-row' });
+    row.append(tripLink(trip, 'trips-past-name'),
+        text('span', 'trips-past-meta', `${dateRangeText(trip.start_date, trip.end_date)} · ${bookingCountText(trip)}`));
+    return row;
+}
+
 // ── Dashboard card
 
 // "2 upcoming · 1 to check"; the box keeps its description if the trips can't be loaded
@@ -73,7 +173,15 @@ export async function showTripCounts(box) {
 export function initTripsList() {
     const alertBox = byId('trips-alert');
     const status = byId('trips-status');
-    const list = byId('trip-list');
+    const message = byId('trips-message');
+    const nowSection = byId('trips-now');
+    const nowHeading = byId('trips-now-heading');
+    const hero = byId('trips-hero');
+    const comingSection = byId('trips-coming');
+    const grid = byId('trips-grid');
+    const past = byId('trips-past');
+    const pastSummary = byId('trips-past-summary');
+    const pastList = byId('trips-past-list');
     const draftSection = byId('trip-drafts');
     const draftList = byId('draft-list');
     const newForm = byId('new-trip');
@@ -213,11 +321,91 @@ export function initTripsList() {
 
     // ── Trips
 
-    function buildTripRow(trip) {
-        const row = el('li', { className: 'trip-row' });
-        row.append(el('a', { className: 'trip-row-name', href: tripUrl(trip.id), textContent: trip.name }),
-            el('span', { className: 'trip-row-meta', textContent: `${dateRangeText(trip.start_date, trip.end_date)} · ${bookingCountText(trip)}` }));
-        return row;
+    let shape = null;      // listShape of what is drawn
+    let updaters = [];     // what the clock updates in place
+
+    // The clock: while the layout is the same, only the countdowns and the
+    // hero's day move, in place, so focus stays put; else a full redraw. Once a
+    // shown next segment has passed, the list is fetched again (the server
+    // would now pick another); a long span under way, every 15 min. Never
+    // while the tab is hidden: coming back after 5 min fetches anyway.
+    function tickTrips() {
+        if (!trips.length) return;
+        const now = new Date();
+        const reason = document.visibilityState === 'hidden' ? null : listNeedsRefresh(trips, now);
+        if (reason) refetchTrips(reason === 'passed' ? REFETCH_GAP_MS : LONG_SPAN_REFETCH_GAP_MS);
+        const zone = browserZone();
+        const today = todayIn(zone, now);
+        if (listShape(listGroups(trips, today), today) !== shape) { redrawKeepingFocus(); return; }
+        updaters.forEach(update => update(now, zone, today));
+    }
+
+    // A full redraw on the clock (a trip started or ended) puts focus back on
+    // the same trip's link of the same kind, if it is still there
+    function redrawKeepingFocus() {
+        const active = document.activeElement;
+        const was = active?.tagName === 'A' && byId('trip-list').contains(active)
+            ? { href: active.getAttribute('href'), className: active.className } : null;
+        renderTrips();
+        if (!was) return;
+        const again = [...byId('trip-list').querySelectorAll('a')]
+            .find(a => a.getAttribute('href') === was.href && a.className === was.className);
+        again?.focus({ preventScroll: true });
+    }
+
+    function renderTrips() {
+        shape = null;
+        updaters = [];
+        if (!trips.length) {
+            message.replaceChildren(text('p', 'task-empty', 'No trips yet. Add your first one above.'));
+            nowSection.hidden = comingSection.hidden = past.hidden = true;
+            return;
+        }
+        const now = new Date();
+        const zone = browserZone();
+        const today = todayIn(zone, now);
+        const groups = listGroups(trips, today);
+        shape = listShape(groups, today);
+        message.replaceChildren(...(groups.hero || groups.coming.length ? []
+            : [text('p', 'task-empty', 'No trips coming up. Add one above.')]));
+        nowSection.hidden = !groups.hero;
+        if (groups.hero) {
+            nowHeading.textContent = tripStatus(groups.hero, today) === 'in-progress' ? 'Now' : 'Next trip';
+            fillHero(hero, groups.hero, now, zone, today, updaters);
+        }
+        // One set of cards for both widths: the hero's card is marked, and CSS
+        // hides it below 700px (the hero stands in) and the hero at 700px up
+        comingSection.hidden = !groups.cards.length;
+        comingSection.classList.toggle('has-only-hero', !groups.coming.length);
+        grid.replaceChildren(...groups.cards.map((t) => {
+            const card = buildTripCard(t, now, zone, today, updaters);
+            card.classList.toggle('is-hero', t === groups.hero);
+            return card;
+        }));
+        past.hidden = !groups.past.length;
+        pastSummary.textContent = `Past trips (${groups.past.length})`;
+        pastList.replaceChildren(...groups.past.map(buildPastRow));
+    }
+
+    // Fetch the list again in the background. A failure keeps the cards on
+    // show (no error box over good ones); the drafts are redrawn only with no
+    // Check form open and nothing in them focused.
+    let lastRefetch = 0;
+    async function refetchTrips(gapMs = REFETCH_GAP_MS) {
+        if (Date.now() - lastRefetch < gapMs) return;
+        lastRefetch = Date.now();
+        try {
+            const data = await tripsApi('GET', '');
+            trips = data.trips;
+            if (!editor && !draftList.contains(document.activeElement)) {
+                drafts = data.drafts;
+                draftSection.hidden = !drafts.length;
+                draftList.replaceChildren(...drafts.map(buildDraftRow));
+            }
+            redrawKeepingFocus();
+        } catch (err) {
+            console.warn(`[trips] trips-list-refresh — couldn't fetch the trips again (status ${err.status ?? 'unknown'})`);
+        }
     }
 
     function render() {
@@ -225,18 +413,7 @@ export function initTripsList() {
         if (editor && !drafts.some(d => d.id === editor.bookingId)) editor = null;
         draftSection.hidden = !drafts.length;
         draftList.replaceChildren(...drafts.map(buildDraftRow));
-        const today = todayIso();
-        const groups = [
-            ['Now and upcoming', trips.filter(t => isUpcoming(t, today))],
-            ['Past', trips.filter(t => !isUpcoming(t, today))],
-        ].filter(([, shown]) => shown.length);
-        const nodes = groups.flatMap(([heading, shown]) => {
-            const ul = el('ul', { className: 'trip-list' });
-            ul.append(...shown.map(buildTripRow));
-            return [el('h3', { className: 'task-group', textContent: heading }), ul];
-        });
-        if (!nodes.length) nodes.push(el('p', { className: 'task-empty', textContent: 'No trips yet. Add your first one above.' }));
-        list.replaceChildren(...nodes);
+        renderTrips();
     }
 
     async function load() {
@@ -252,7 +429,10 @@ export function initTripsList() {
             const again = el('button', { type: 'button', className: 'btn-secondary', textContent: 'Try again' });
             again.addEventListener('click', load);
             box.append("Couldn't load your trips. ", reason, again);
-            list.replaceChildren(box);
+            // Nothing stale stays on show, and the clock doesn't redraw it
+            trips = [];
+            nowSection.hidden = comingSection.hidden = past.hidden = true;
+            message.replaceChildren(box);
             showError(reason, err, 'trip');
             return false;
         }
@@ -288,6 +468,16 @@ export function initTripsList() {
         }
     });
     newForm.addEventListener('reset', () => { forDraft = null; newNote.textContent = ''; fields.fill({}); });
+
+    setInterval(tickTrips, REFRESH_MS);
+    let hiddenAt = null;
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+        const away = hiddenAt === null ? 0 : Date.now() - hiddenAt;
+        hiddenAt = null;
+        if (away > REFETCH_AFTER_HIDDEN_MS && trips.length) refetchTrips();
+        tickTrips();
+    });
 
     load();
     return { reload: load };

@@ -13,6 +13,7 @@
  * - The local-time-plus-zone to UTC conversion the reminder code relies on.
  * - The /trips API (Task 3): trip order, deleting a trip with its bookings,
  *   accepting a draft, PATCH on a trip.
+ * - The trips list's type_counts and next_segment (#759), from now().
  * - Trip segments (#768, migration 016): the queries in utils/trips.js read
  *   and write bookings with their segments (insert, read back in order, the
  *   real-time end check, the segment-list replace, Shift dates, matchTrip on
@@ -42,11 +43,11 @@ async function addTrip(name = 'Lisbon', start = '2027-05-01', end = '2027-05-07'
 // A booking row and one segment, straight into the tables
 async function addBooking({ tripId = null, type = 'flight', kind = type === 'tour' ? 'stay' : type, status = 'confirmed',
   source = 'manual', messageId = null, startDate = '2027-05-01', startTime = '09:30', startTz = 'Europe/London',
-  endDate = null, endTime = null, endTz = null } = {}) {
+  endDate = null, endTime = null, endTz = null, title = 'Booking' } = {}) {
   const { rows } = await pool.query(
     `INSERT INTO trip_bookings (trip_id, type, status, title, source, source_message_id)
-     VALUES ($1, $2, $3, 'Booking', $4, $5) RETURNING id`,
-    [tripId, type, status, source, messageId]);
+     VALUES ($1, $2, $3, $6, $4, $5) RETURNING id`,
+    [tripId, type, status, source, messageId, title]);
   await pool.query(
     `INSERT INTO trip_segments (booking_id, position, kind, start_date, start_time, start_tz, end_date, end_time, end_tz)
      VALUES ($1, 0, $2, $3, $4, $5, $6, $7, $8)`,
@@ -873,5 +874,181 @@ describe('/trips booking routes', () => {
     expect((await auditRows()).filter((r) => r.action === 'trips.booking.shift'))
       .toEqual([{ action: 'trips.booking.shift', entity_type: 'trip_booking', entity_id: id, detail: { actor: 'db-test', days: 3 } }]);
     expect((await api('post', '/trips/bookings/99999999-9999-4999-8999-999999999999/shift').send({ days: 1 })).status).toBe(404);
+  });
+});
+
+// ── The trips list's type counts and next segment (#759)
+describe('listTrips: type_counts and next_segment', () => {
+  beforeEach(resetWorkspace);
+
+  const HOUR = 60 * 60 * 1000;
+  // The local date and HH:MM in a zone, `ms` from now (seconds dropped)
+  const localAt = (ms, tz) => {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(new Date(Date.now() + ms)).map((p) => [p.type, p.value]));
+    return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
+  };
+  const listed = async (tripId) => (await listTrips(pool)).find((t) => t.id === tripId);
+
+  it('type_counts counts confirmed bookings by type, tour included; a draft adds nothing', async () => {
+    const tripId = await addTrip('Counts');
+    for (const type of ['flight', 'flight', 'stay', 'tour', 'car']) await addBooking({ tripId, type });
+    await addBooking({ tripId, type: 'flight', status: 'draft' });
+    expect((await listed(tripId)).type_counts).toEqual({ flight: 2, transport: 0, stay: 1, car: 1, activity: 0, tour: 1, other: 0 });
+  });
+
+  it('type_counts is all zeros for a trip with no bookings', async () => {
+    const tripId = await addTrip('Empty');
+    expect((await listed(tripId)).type_counts).toEqual({ flight: 0, transport: 0, stay: 0, car: 0, activity: 0, tour: 0, other: 0 });
+    expect((await listed(tripId)).next_segment).toBeNull();
+  });
+
+  it('an under-way flight comes before a stay check-in in 2 h', async () => {
+    const tripId = await addTrip('Under way');
+    const tz = 'Europe/London';
+    const [off, land, checkin] = [localAt(-HOUR, tz), localAt(HOUR, tz), localAt(2 * HOUR, tz)];
+    await addBooking({ tripId, type: 'stay', startDate: checkin.date, startTime: checkin.time, startTz: tz });
+    const flightId = await addBooking({ tripId, type: 'flight', title: 'Out', startDate: off.date, startTime: off.time, startTz: tz,
+      endDate: land.date, endTime: land.time, endTz: tz });
+    await pool.query("UPDATE trip_segments SET start_place_name = 'Gatwick' WHERE booking_id = $1", [flightId]);
+    const times = (await pool.query('SELECT start_at, end_at FROM trip_segment_times WHERE booking_id = $1', [flightId])).rows[0];
+    expect((await listed(tripId)).next_segment).toEqual({
+      booking_id: flightId, booking_type: 'flight', booking_title: 'Out', kind: 'flight',
+      start_date: off.date, start_time: off.time, start_tz: tz, end_date: land.date, end_time: land.time, end_tz: tz,
+      start_place_name: 'Gatwick', start_utc: times.start_at.toISOString(), end_utc: times.end_at.toISOString(),
+    });
+  });
+
+  // A long span (Ruling 23): a 4-day activity started 2 days ago, so it always
+  // starts before the others and only the ordering rule can put them first
+  const addFestival = (tripId, tz) => {
+    const [from, to] = [localAt(-48 * HOUR, tz), localAt(48 * HOUR, tz)];
+    return addBooking({ tripId, type: 'activity', title: 'Festival', startDate: from.date, startTime: from.time, startTz: tz,
+      endDate: to.date, endTime: to.time, endTz: tz });
+  };
+  const addFlight = (tripId, tz, fromMs, toMs) => {
+    const [off, land] = [localAt(fromMs, tz), localAt(toMs, tz)];
+    return addBooking({ tripId, type: 'flight', startDate: off.date, startTime: off.time, startTz: tz,
+      endDate: land.date, endTime: land.time, endTz: tz });
+  };
+
+  it('an under-way flight (24 h or less) comes before a longer span under way that started earlier', async () => {
+    const tripId = await addTrip('Two under way');
+    const tz = 'Europe/London';
+    await addFestival(tripId, tz);
+    const flightId = await addFlight(tripId, tz, -HOUR, HOUR);
+    expect((await listed(tripId)).next_segment).toMatchObject({ booking_id: flightId, kind: 'flight' });
+  });
+
+  it('a span under way for more than 24 h gives way to a timed start within 3 h (Ruling 23)', async () => {
+    const tripId = await addTrip('Festival and flight');
+    const tz = 'Europe/London';
+    await addFestival(tripId, tz);
+    const flightId = await addFlight(tripId, tz, HOUR, 3 * HOUR);
+    expect((await listed(tripId)).next_segment).toMatchObject({ booking_id: flightId, kind: 'flight' });
+  });
+
+  it('a span under way for more than 24 h is next when nothing timed starts within 3 h, with its end_utc', async () => {
+    const tripId = await addTrip('Festival first');
+    const tz = 'Europe/London';
+    const festivalId = await addFestival(tripId, tz);
+    await addFlight(tripId, tz, 4 * HOUR, 6 * HOUR);
+    const next = (await listed(tripId)).next_segment;
+    const times = (await pool.query('SELECT end_at FROM trip_segment_times WHERE booking_id = $1', [festivalId])).rows[0];
+    expect(next).toMatchObject({ booking_id: festivalId, kind: 'activity', end_utc: times.end_at.toISOString() });
+  });
+
+  // The edges (Ruling 23): the 24 h cap is on the span's own length, so it is
+  // exact; the 3 h window moves with now() and times have minute precision, so
+  // it is checked a minute inside and a minute outside
+  it('a span of exactly 24 h under way is still short and beats a flight in 1 h; 24 h 1 min gives way', async () => {
+    const tz = 'Europe/London';
+    const span = async (name, lengthMin) => {
+      const tripId = await addTrip(name);
+      const from = localAt(-HOUR, 'UTC');
+      const startMs = Date.parse(`${from.date}T${from.time}:00Z`);
+      const end = new Date(startMs + lengthMin * 60 * 1000).toISOString();
+      const spanId = await addBooking({ tripId, type: 'activity', startDate: from.date, startTime: from.time, startTz: 'UTC',
+        endDate: end.slice(0, 10), endTime: end.slice(11, 16), endTz: 'UTC' });
+      const flightId = await addFlight(tripId, tz, HOUR, 2 * HOUR);
+      return { next: (await listed(tripId)).next_segment, spanId, flightId };
+    };
+    const exact = await span('Exactly a day', 24 * 60);
+    expect(exact.next.booking_id).toBe(exact.spanId);
+    const over = await span('A day and a minute', 24 * 60 + 1);
+    expect(over.next.booking_id).toBe(over.flightId);
+  });
+
+  it('a timed start 179 min away is inside the 3 h window; 182 min away is not', async () => {
+    const tz = 'Europe/London';
+    const inside = await addTrip('Inside the window');
+    await addFestival(inside, tz);
+    const soon = await addFlight(inside, tz, 179 * 60 * 1000, 240 * 60 * 1000);
+    expect((await listed(inside)).next_segment.booking_id).toBe(soon);
+    const outside = await addTrip('Outside the window');
+    const festivalId = await addFestival(outside, tz);
+    await addFlight(outside, tz, 182 * 60 * 1000, 240 * 60 * 1000);
+    expect((await listed(outside)).next_segment.booking_id).toBe(festivalId);
+  });
+
+  it('across zones: Tokyo 09:00 local (00:00Z) is next ahead of London 08:00 local (08:00Z) the same date', async () => {
+    const tripId = await addTrip('Zones');
+    const date = localAt(30 * 24 * HOUR, 'UTC').date;   // a winter or summer date: Tokyo is always ahead of London
+    const london = await addBooking({ tripId, type: 'activity', startDate: date, startTime: '08:00', startTz: 'Europe/London' });
+    const tokyo = await addBooking({ tripId, type: 'activity', startDate: date, startTime: '09:00', startTz: 'Asia/Tokyo' });
+    const next = (await listed(tripId)).next_segment;
+    expect(next).toMatchObject({ booking_id: tokyo, start_time: '09:00', start_tz: 'Asia/Tokyo' });
+    expect(next.booking_id).not.toBe(london);
+  });
+
+  it('a date-only stay starting tomorrow is next when nothing timed is sooner, with start_time null', async () => {
+    const tripId = await addTrip('Date only');
+    const tz = 'Asia/Tokyo';
+    const tomorrow = localAt(24 * HOUR, tz).date;
+    const later = localAt(72 * HOUR, tz);
+    await addBooking({ tripId, type: 'activity', startDate: later.date, startTime: later.time, startTz: tz });
+    const stay = await addBooking({ tripId, type: 'stay', startDate: tomorrow, startTime: null, startTz: tz,
+      endDate: later.date, endTz: tz });
+    expect((await listed(tripId)).next_segment).toMatchObject({ booking_id: stay, start_date: tomorrow, start_time: null, kind: 'stay' });
+    const noEnd = await addTrip('No end');
+    await addBooking({ tripId: noEnd, type: 'activity', startDate: tomorrow, startTime: '10:00', startTz: tz });
+    expect((await listed(noEnd)).next_segment.end_utc).toBeNull();
+  });
+
+  it('a stay under way over several nights is never next, not even its check-out', async () => {
+    const tripId = await addTrip('Stay under way');
+    const tz = 'Europe/Paris';
+    const [checkin, checkout] = [localAt(-48 * HOUR, tz), localAt(24 * HOUR, tz)];
+    await addBooking({ tripId, type: 'stay', startDate: checkin.date, startTime: checkin.time, startTz: tz,
+      endDate: checkout.date, endTime: checkout.time, endTz: tz });
+    expect((await listed(tripId)).next_segment).toBeNull();
+  });
+
+  it('is null when every segment has ended', async () => {
+    const tripId = await addTrip('Over');
+    const tz = 'Europe/London';
+    const [start, end] = [localAt(-3 * HOUR, tz), localAt(-HOUR, tz)];
+    await addBooking({ tripId, type: 'flight', startDate: start.date, startTime: start.time, startTz: tz,
+      endDate: end.date, endTime: end.time, endTz: tz });
+    expect((await listed(tripId)).next_segment).toBeNull();
+  });
+
+  it('is null when only drafts are ahead', async () => {
+    const tripId = await addTrip('Drafts');
+    const soon = localAt(2 * HOUR, 'Europe/London');
+    await addBooking({ tripId, type: 'flight', status: 'draft', startDate: soon.date, startTime: soon.time });
+    expect((await listed(tripId)).next_segment).toBeNull();
+  });
+
+  it('no trip row carries a reference, notes or an address', async () => {
+    const tripId = await addTrip('Private');
+    const soon = localAt(2 * HOUR, 'Europe/London');
+    const id = await addBooking({ tripId, type: 'activity', startDate: soon.date, startTime: soon.time });
+    await pool.query("UPDATE trip_bookings SET reference = 'REF123', notes = 'private' WHERE id = $1", [id]);
+    await pool.query("UPDATE trip_segments SET start_address = '1 Made-up St', end_address = '2 Made-up St' WHERE booking_id = $1", [id]);
+    const text = JSON.stringify(await listTrips(pool));
+    for (const key of ['reference', 'notes', 'start_address', 'end_address']) expect(text).not.toContain(`"${key}"`);
+    expect(text).not.toContain('REF123');
   });
 });

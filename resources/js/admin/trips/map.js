@@ -1,5 +1,6 @@
-// The trip's places on a map (#731): vendored Leaflet (loaded by trip.html)
-// and OpenStreetMap tiles, as the travel page uses. One marker per segment
+// The trip's places on a map (#731): vendored Leaflet and OpenStreetMap
+// tiles, as the travel page uses. Leaflet and the tiles load only when the map
+// is first drawn (#759: at load on a wide screen, after Show map on a phone). One marker per segment
 // place, start and end (#768), coloured by the segment's kind (the
 // .trip-marker classes in styles.css). Each segment with both a start and an
 // end point gets a dashed line from one to the other (routeLines); separate
@@ -44,20 +45,38 @@ function placesOf(bookings) {
     return places;
 }
 
-// Returns { show(bookings) }. The container is hidden while no segment has a place.
+const LEAFLET_DIR = '/resources/vendor/leaflet@1.9.4';
+let leafletLoad = null;
+
+// Adds Leaflet's stylesheet and script to the page once; resolves when both have loaded
+function loadLeaflet() {
+    if (window.L) return Promise.resolve();
+    leafletLoad ??= Promise.all([
+        [el('link', { rel: 'stylesheet', href: `${LEAFLET_DIR}/leaflet.css` }), 'leaflet.css'],
+        [el('script', { src: `${LEAFLET_DIR}/leaflet.js` }), 'leaflet.js'],
+    ].map(([node, name]) => new Promise((resolve, reject) => {
+        node.addEventListener('load', resolve);
+        node.addEventListener('error', () => reject(new Error(`${name} failed to load`)));
+        document.head.append(node);
+    })));
+    return leafletLoad;
+}
+
+// Returns { show(bookings), activate() }. show keeps the bookings and tells
+// whether any segment has a place (the container is hidden while none has);
+// nothing is drawn until activate(), which loads Leaflet on its first call and
+// redraws the map's size on later ones (after it was hidden and shown again);
+// it resolves false when Leaflet couldn't load.
 export function createTripMap(container) {
-    if (!window.L) {
-        container.hidden = true;
-        console.warn('[trips] Leaflet did not load — the map is hidden');
-        return { show() {} };
-    }
+    let bookings = [];
+    let active = false;
+    let failed = false;
     let map = null;
     let layer = null;
     let shownKey = '';   // what is drawn now: redrawing the same places would undo a pan or zoom
 
-    function show(bookings) {
+    function draw() {
         const placed = placesOf(bookings);
-        container.hidden = !placed.length;
         const key = JSON.stringify(placed.map(p => [p.segment.id, p.which, p.title, p.segment.kind,
             p.segment[`${p.which}_date`], p.segment[`${p.which}_time`], p.segment[`${p.which}_place_name`], p.at]));
         if (!placed.length) { shownKey = ''; return; }
@@ -81,5 +100,31 @@ export function createTripMap(container) {
         map.fitBounds(placed.map(p => p.at), { padding: [30, 30], maxZoom: MAX_ZOOM });
     }
 
-    return { show };
+    function show(next) {
+        bookings = next;
+        const hasPlaces = !failed && placesOf(bookings).length > 0;
+        container.hidden = !hasPlaces;
+        if (active && window.L) draw();
+        return hasPlaces;
+    }
+
+    async function activate() {
+        if (active) {
+            map?.invalidateSize();
+            return !failed;
+        }
+        active = true;
+        try {
+            await loadLeaflet();
+        } catch (err) {
+            failed = true;
+            container.hidden = true;
+            console.warn(`[trips] Leaflet did not load — the map is hidden (${err.message})`);
+            return false;
+        }
+        draw();
+        return true;
+    }
+
+    return { show, activate };
 }

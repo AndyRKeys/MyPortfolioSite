@@ -8,6 +8,7 @@ import {
     outlookLink, OUTLOOK_HOSTS, segmentRowTitle, stayPlace, tourDayText,
     flagsForSegment, flagCount, shiftPreview, placeFromSegment, placeColumns, bookingChanges, linesFromText, daysFromTexts,
     mailBookingsText, MAIL_WAIT_TEXT, SEGMENT_KINDS, BOOKING_TYPES, shiftedText, routeLines, segmentError, endBeforeStart, same,
+    typeGroup, shortDayLabel, gapText, leadTimeText, glanceLines, typeCountParts, typeCountText,
 } from '../../resources/js/admin/trips/format.js';
 import { OUTLOOK_HOSTS as SERVER_OUTLOOK_HOSTS } from '../../backend/utils/tripMailLink.js';
 import { bookingDayNumber, bookingLastDate, buildDays, dayBoxes, nightsCovered } from '../../resources/js/admin/trips/days.js';
@@ -387,4 +388,71 @@ test('same: request values compared, null and undefined as one', () => {
     assert.equal(same({ a: [1] }, { a: [1] }), true);
     assert.equal(same(null, undefined), true);
     assert.equal(same('a', 'b'), false);
+});
+
+// ── The trip page's lead card, gaps and At a glance (#759)
+
+test('typeCountParts and typeCountText: confirmed counts by type, in the editor\'s order, zeros skipped', () => {
+    const counts = { flight: 2, transport: 0, stay: 1, car: 0, activity: 0, tour: 1, other: 0 };
+    assert.deepEqual(typeCountParts(counts), [
+        { type: 'flight', n: 2, text: '2 Flight' },
+        { type: 'stay', n: 1, text: '1 Stay' },
+        { type: 'tour', n: 1, text: '1 Tour' },
+    ]);
+    assert.equal(typeCountText(counts), '2 Flight · 1 Stay · 1 Tour');
+    assert.equal(typeCountText({ car: 1, other: 3 }), '1 Car hire · 3 Other');
+    assert.deepEqual(typeCountParts({ flight: 0 }), []);
+    assert.equal(typeCountText(undefined), '');
+});
+
+test('typeGroup: blue for travel, orange for stays and tours, grey for the rest', () => {
+    assert.deepEqual(['flight', 'transport', 'stay', 'tour', 'car', 'activity', 'other', 'nonsense', undefined].map(typeGroup),
+        ['travel', 'travel', 'stay', 'stay', 'other', 'other', 'other', 'other', 'other']);
+});
+
+test('shortDayLabel: weekday, day and month without the year', () => {
+    assert.equal(shortDayLabel('2099-05-13'), 'Wed 13 May');
+    assert.equal(shortDayLabel('2027-02-11'), 'Thu 11 Feb');
+});
+
+test('gapText: each notice as one sentence', () => {
+    assert.equal(gapText({ kind: 'night', date: '2027-02-11' }), 'No stay booked for the night of Thu 11 Feb');
+    assert.equal(gapText({ kind: 'empty' }), 'Nothing booked yet');
+    const one = seg({ kind: 'flight', details: { departure_airport: 'LHR', arrival_airport: 'HND' } });
+    const single = bk({ type: 'flight', title: 'Flight home' }, [one]);
+    assert.equal(gapText({ kind: 'seat', booking: single, segment: single.segments[0] }), 'Flight home has no seat yet');
+    const legs = bk({ type: 'flight', title: 'Flights out' }, [
+        seg({ kind: 'flight', details: { departure_airport: 'LHR', arrival_airport: 'DOH' } }),
+        seg({ kind: 'flight', details: { departure_airport: 'DOH', arrival_airport: 'HND' } }),
+    ]);
+    assert.equal(gapText({ kind: 'seat', booking: legs, segment: legs.segments[1] }), 'Flights out · DOH → HND has no seat yet');
+    // A flight beside a transfer: one flight segment, so no leg
+    const mixed = bk({ type: 'flight', title: 'Flight and transfer' }, [one, seg({ kind: 'transport' })]);
+    assert.equal(gapText({ kind: 'seat', booking: mixed, segment: mixed.segments[0] }), 'Flight and transfer has no seat yet');
+});
+
+test('leadTimeText: minutes, hours and whole days', () => {
+    assert.deepEqual([5, 45, 60, 90, 180, 1440, 2880, 1500, 10080].map(leadTimeText),
+        ['5 min', '45 min', '1 h', '1 h 30 min', '3 h', '1 day', '2 days', '25 h', '7 days']);
+});
+
+test('glanceLines: counts as label and value, the tour, the reminders when known', () => {
+    const tour = bk({ type: 'tour', title: 'Highlands' }, [seg({ start_date: '2027-04-09' }), seg({ start_date: '2027-04-12', end_date: '2027-04-21' })]);
+    const counts = { flights: 3, checkinOpen: 1, nights: { booked: 9, total: 10 }, transport: 2, tour: { booking: tour, day: 6, of: 13 } };
+    const settings = { tripFlightLeadMin: 180, tripOtherLeadMin: 60, tripCheckinLeadMin: 1440 };
+    const text = lines => lines.map(l => `${l.label}: ${l.value}`);
+    assert.deepEqual(text(glanceLines(counts, settings)), [
+        'Flights: 3 · check-in open for 1',
+        'Nights booked: 9 of 10',
+        'Transport: 2',
+        'Tour: Highlands · day 6 of 13',
+        'Reminders: 3 h before flights · 1 h before others · check-in 1 day before',
+    ]);
+    // Settings unread: no reminders line; a tour not under way shows its dates
+    assert.deepEqual(text(glanceLines({ ...counts, checkinOpen: 0, transport: 0, tour: { booking: tour } }, null)), [
+        'Flights: 3',
+        'Nights booked: 9 of 10',
+        'Tour: 9–21 Apr 2027',
+    ]);
+    assert.deepEqual(glanceLines({ flights: 0, checkinOpen: 0, nights: { booked: 0, total: 0 }, transport: 0, tour: null }, null), []);
 });

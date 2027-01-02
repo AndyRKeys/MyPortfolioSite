@@ -1,15 +1,26 @@
-// One trip (#731): its dates and note, the timeline of confirmed bookings, the
-// map, and its drafts to check and accept. ?id=<trip id>
+// One trip (#731): its dates and note, the lead card (#759: what's next, or
+// today's tour day), gaps in the plan, the timeline of confirmed bookings, the
+// map with At a glance, and its drafts to check and accept. ?id=<trip id>
 import { el } from '../../utils/dom.js';
+import { apiRequest } from '../api-request.js';
 import { tripsApi, showError } from './api.js';
 import { buildBookingEditor } from './booking-editor.js';
-import { dateRangeText, deleteTripQuestion, shiftedText } from './format.js';
+import { browserZone, dateRangeText, deleteTripQuestion, shiftedText } from './format.js';
+import { renderGaps, renderGlance } from './glance.js';
 import { buildTripFields } from './list.js';
 import { createTripMap } from './map.js';
+import { renderLead } from './next-card.js';
+import { findGaps, todayIn, tripSummary } from './plan.js';
 import { buildBookingRow, buildDraftSummary, buildTimeline } from './timeline.js';
 
 const byId = id => document.getElementById(id);
 const TRIPS_URL = '/admin/trips.html';
+const REFRESH_MS = 60 * 1000;
+// Shown again after this long hidden, the trip is fetched afresh (if no form is open)
+const REFETCH_AFTER_HIDDEN_MS = 5 * 60 * 1000;
+const REFRESH_FAILED = "Couldn't refresh this trip, so it shows what was loaded before.";
+// The phone layout is below this width (styles.css uses the same 700px)
+const WIDE = '(min-width: 700px)';
 
 export function initTrip() {
     const id = new URLSearchParams(location.search).get('id');
@@ -18,6 +29,8 @@ export function initTrip() {
     const nameBox = byId('trip-name');
     const datesBox = byId('trip-dates');
     const noteBox = byId('trip-note');
+    const summaryWide = byId('trip-day').querySelector('.trip-summary-wide');
+    const summaryPhone = byId('trip-day').querySelector('.trip-summary-phone');
     const editButton = byId('trip-edit');
     const editArea = byId('trip-edit-area');
     const addButton = byId('add-booking');
@@ -25,11 +38,19 @@ export function initTrip() {
     const timeline = byId('trip-timeline');
     const draftSection = byId('trip-draft-section');
     const draftList = byId('trip-draft-list');
-    const map = createTripMap(byId('trip-map'));
+    const leadBox = byId('trip-lead');
+    const gapsBox = byId('trip-gaps');
+    const glanceBox = byId('trip-glance');
+    const mapBox = byId('trip-map');
+    const showMapButton = byId('trip-show-map');
+    const map = createTripMap(mapBox);
+    const page = leadBox.closest('.trip-page');   // .has-trip: the phone hides the timeline (the lead and its rows stand in)
 
     let trip = null;
     let bookings = [];
     let editor = null;   // the one open booking form: { root, bookingId, isDirty, settled, focus }
+    let settings = null;   // the push settings (reminder and check-in lead times); null until read, or if they can't be
+    let leadView = null;   // what renderLead drew, so the clock can update it in place
 
     function clearMessages() {
         alertBox.textContent = '';
@@ -70,12 +91,35 @@ export function initTrip() {
         return row;
     }
 
+    // The parts that follow the clock: the day count, the lead, gaps and At a
+    // glance. "Today" is the date in the browser's zone, worked out each time.
+    // fresh: new data, so the lead is drawn afresh; else (the clock) its texts
+    // are updated in place while its layout is the same.
+    function renderPlan({ fresh = false } = {}) {
+        const now = new Date();
+        const zone = browserZone();
+        const today = todayIn(zone, now);
+        const summary = tripSummary(trip, bookings, today, now);
+        summaryWide.textContent = ` · ${summary.wide}`;
+        summaryPhone.textContent = summary.phone;
+        leadView = renderLead(leadBox, {
+            trip, bookings, now, today, zone,
+            leadMin: settings?.tripCheckinLeadMin,
+            onDetails: (booking, at) => open(booking, 'edit', at),
+            onAdd: startNewBooking,
+        }, fresh ? null : leadView);
+        renderGaps(gapsBox, findGaps(trip, bookings, now, today));
+        renderGlance(glanceBox, { trip, bookings, now, today, settings });
+    }
+
     function render() {
         document.title = `${trip.name} | Trips | Admin | AK Portfolio`;
         nameBox.textContent = trip.name;
         datesBox.textContent = dateRangeText(trip.start_date, trip.end_date);
         noteBox.textContent = trip.note || '';
         noteBox.hidden = !trip.note;
+        page.classList.add('has-trip');
+        renderPlan({ fresh: true });
 
         const shown = confirmed();
         const nodes = buildTimeline(shown, rowFor);
@@ -87,7 +131,9 @@ export function initTrip() {
         }
         if (!shown.length) nodes.push(el('p', { className: 'task-empty', textContent: 'No bookings yet. Add the first one above.' }));
         timeline.replaceChildren(...nodes);
-        map.show(shown);
+        // On the phone the timeline is hidden, except while it holds the open form
+        timeline.classList.toggle('is-editing', Boolean(editor) && timeline.contains(editor.root));
+        showMapButton.hidden = !map.show(shown);
 
         draftSection.hidden = !drafts().length;
         draftList.replaceChildren(...drafts().map(buildDraftRow));
@@ -99,6 +145,7 @@ export function initTrip() {
         const again = el('button', { type: 'button', className: 'btn-secondary', textContent: 'Try again' });
         again.addEventListener('click', load);
         box.append("Couldn't load this trip. ", reason, again);
+        page.classList.remove('has-trip');   // the timeline holds the message, so the phone shows it
         timeline.replaceChildren(box);
         showError(reason, err, 'trip');
         if (err.status === 404) {
@@ -115,6 +162,23 @@ export function initTrip() {
         } catch (err) {
             showLoadError(err);
             return false;
+        }
+    }
+
+    // Back on the page after a while: fetch again, but never over an open form,
+    // and a failure keeps what is shown (with a status line), not the load error
+    async function refresh() {
+        if (editor || !editArea.hidden) return;
+        try {
+            const fetched = await tripsApi('GET', `/${encodeURIComponent(id)}`);
+            if (editor || !editArea.hidden) return;   // a form opened while it was fetched: next time
+            ({ trip, bookings } = fetched);
+            if (status.textContent === REFRESH_FAILED) status.textContent = '';
+            render();
+        } catch (err) {
+            status.textContent = REFRESH_FAILED;
+            console.warn(`[trips] trip-refresh — couldn't fetch the trip again (status ${err.status ?? 'unknown'})`);
+            renderPlan();
         }
     }
 
@@ -166,7 +230,7 @@ export function initTrip() {
         status.textContent = shiftedText(saved.title, days);
     }
 
-    addButton.addEventListener('click', async () => {
+    async function startNewBooking() {
         if (!trip) return;   // still loading
         await editor?.settled();
         if (!mayClose()) return;
@@ -181,7 +245,9 @@ export function initTrip() {
         addButton.hidden = true;
         render();
         editor.focus();
-    });
+    }
+
+    addButton.addEventListener('click', startNewBooking);
 
     async function deleteDraft(draft, button) {
         if (!confirm(`Delete "${draft.title}"? This can't be undone.`)) return;
@@ -253,6 +319,39 @@ export function initTrip() {
                 showError(message, err, 'trip');
             }
         });
+    });
+
+    // ── The clock, the settings and the map
+
+    setInterval(() => { if (trip) renderPlan(); }, REFRESH_MS);
+    let hiddenAt = null;
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+        if (!trip) return;
+        const away = hiddenAt === null ? 0 : Date.now() - hiddenAt;
+        hiddenAt = null;
+        if (away > REFETCH_AFTER_HIDDEN_MS && !editor && editArea.hidden) refresh();
+        else renderPlan();
+    });
+
+    // Read once; At a glance leaves the reminders line out if they can't be read
+    apiRequest('/push', 'GET', '/settings')
+        .then((read) => { settings = read; })
+        .catch((err) => {
+            console.warn(`[trips] trips-glance-settings — couldn't read the reminder settings (status ${err.status ?? 'unknown'})`);
+        })
+        .finally(() => { if (trip) renderPlan(); });
+
+    // The map draws at load on a wide screen; on a phone only after Show map
+    const wide = matchMedia(WIDE);
+    if (wide.matches) map.activate();
+    wide.addEventListener('change', (event) => { if (event.matches) map.activate(); });
+    showMapButton.addEventListener('click', async () => {
+        const showing = !mapBox.classList.contains('is-shown');
+        mapBox.classList.toggle('is-shown', showing);
+        showMapButton.setAttribute('aria-expanded', String(showing));
+        showMapButton.textContent = showing ? 'Hide map' : 'Show map';
+        if (showing && !(await map.activate())) showMapButton.hidden = true;
     });
 
     load();

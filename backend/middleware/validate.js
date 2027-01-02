@@ -321,6 +321,7 @@ const flightDetails = z.object({
   fare:              text.trim().max(60, 'Must be 60 characters or fewer').optional(),   // the fare type or cabin ("Economy Smart")
 });
 const stayDetails = z.object({ room_type: detailText });
+const transportDetails = z.object({ seat: detailText, coach: detailText });   // a train or coach ticket (#759)
 const carDetails = z.object({ pickup_instructions: text.trim().max(2000, 'Must be 2,000 characters or fewer').optional() });
 
 // The booking type labels and colours the booking (#768); the segment kind
@@ -330,7 +331,7 @@ export const SEGMENT_KINDS = ['flight', 'transport', 'stay', 'car', 'activity', 
 
 export const SegmentDetailsSchemas = {
   flight:    flightDetails,
-  transport: z.object({}),
+  transport: transportDetails,
   stay:      stayDetails,
   car:       carDetails,
   activity:  z.object({}),
@@ -338,7 +339,7 @@ export const SegmentDetailsSchemas = {
 };
 
 // Every known details key, for the review fields
-const anySegmentDetails = flightDetails.extend(stayDetails.shape).extend(carDetails.shape);
+const anySegmentDetails = flightDetails.extend(stayDetails.shape).extend(carDetails.shape).extend(transportDetails.shape);
 
 const placeText = text.trim().max(100, 'Must be 100 characters or fewer').nullable().optional();
 const place = z.object({

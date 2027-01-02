@@ -6,8 +6,8 @@
 import { el } from '../../utils/dom.js';
 import { bookingDayNumber, bookingLastDate, buildDays } from './days.js';
 import {
-    dayLabel, directionsLinks, flagBadgeText, localDate, localTime, placePoint, segmentRowTitle, stayPlace, tourDayText, typeInfo,
-    zoneLabel,
+    dayLabel, directionsLinks, flagBadgeText, localDate, localTime, placePoint, segmentRowTitle, stayPlace, tourDayText, typeGroup,
+    typeInfo, zoneLabel,
 } from './format.js';
 
 // ── Parts
@@ -29,7 +29,12 @@ function flagBadge(booking) {
     return badge;
 }
 
-// "Airline · BA123 · Seat 12A …": the segment's details, then the booking's provider and reference
+// The kind's label on its colour (#759): blue travel, orange stays and tours, grey the rest
+function typeBadge(kind) {
+    return text('p', `trip-booking-type trip-type-badge is-${typeGroup(kind)}`, typeInfo(kind).label);
+}
+
+// "Airline · BA123 · Seat 12A …", "Coach 7 · Seat 12A": the segment's details, then the booking's provider and reference
 function metaParts(booking, segment) {
     const d = segment.details || {};
     const parts = [];
@@ -39,6 +44,10 @@ function metaParts(booking, segment) {
         if (d.terminal) parts.push(`Terminal ${d.terminal}`);
         if (d.seat) parts.push(`Seat ${d.seat}`);
         if (d.checkin_opens) parts.push(`Check-in opens ${dayLabel(localDate(d.checkin_opens))} ${localTime(d.checkin_opens)}`);
+    }
+    if (segment.kind === 'transport') {
+        if (d.coach) parts.push(`Coach ${d.coach}`);
+        if (d.seat) parts.push(`Seat ${d.seat}`);
     }
     if (segment.kind === 'stay' && d.room_type) parts.push(d.room_type);
     if (booking.provider) parts.push(booking.provider);
@@ -111,7 +120,7 @@ function buildSegmentRow(booking, segment, { prevZone, onEdit }) {
     const heading = el('h4', { className: 'trip-booking-heading' });
     heading.append(el('span', { className: 'trip-type-icon', 'aria-hidden': 'true', textContent: info.icon }),
         text('span', 'trip-booking-title', title));
-    body.append(heading, text('p', 'trip-booking-type', info.label));
+    body.append(heading, typeBadge(segment.kind));
     const badge = flagBadge(booking);
     if (badge) body.append(badge);
     const end = segment.end_date ? buildEnd(segment, info) : null;
@@ -137,6 +146,7 @@ function buildSegmentRow(booking, segment, { prevZone, onEdit }) {
 function buildStayBlock(booking, { segment, tourDay, lines, date }, { onEdit }) {
     const block = el('li', { className: 'trip-stay' });
     const title = segmentRowTitle(booking, segment);
+    if (!tourDay) block.append(typeBadge('stay'));   // a tour day names its tour in words below
     if (tourDay) block.append(text('p', 'trip-stay-tour', tourDayText(booking, tourDay)));
     const { town, hotel } = stayPlace(segment);
     // Not a tour day: the booking's title names the block (beside a town, or as the stay itself)

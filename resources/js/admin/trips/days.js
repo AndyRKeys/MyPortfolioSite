@@ -13,7 +13,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // ── Local dates
 
 // Whole days from date a to date b, counted in UTC so no zone or DST change gets in the way
-function daysBetween(a, b) {
+export function daysBetween(a, b) {
     return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / DAY_MS);
 }
 
@@ -57,7 +57,7 @@ export function dayBoxes(span, days) {
 // ── Days
 
 // A booking's day lines are shown when it is a tour or has lines at all
-const hasDayLines = booking => booking.type === 'tour' || (booking.days ?? []).some(d => d.lines?.length);
+export const hasDayLines = booking => booking.type === 'tour' || (booking.days ?? []).some(d => d.lines?.length);
 
 const byStart = (a, b) => (a.segment.start_utc < b.segment.start_utc ? -1 : a.segment.start_utc > b.segment.start_utc ? 1 : 0);
 

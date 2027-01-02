@@ -10,7 +10,7 @@
 import { pool } from '../db/pool.js';
 import { ukDate } from './ukDate.js';
 import {
-  BookingReviewFlagsSchema, SegmentReviewFlagsSchema, SegmentDetailsSchemas, BOOKING_REVIEW_FIELDS, flagFitsKind,
+  BookingReviewFlagsSchema, SegmentReviewFlagsSchema, SegmentDetailsSchemas, BOOKING_REVIEW_FIELDS, BOOKING_TYPES, flagFitsKind,
 } from '../middleware/validate.js';
 
 // ── Errors
@@ -26,24 +26,66 @@ export class TripRequestError extends Error {
 
 // ── Trips
 
-const SELECT_TRIP = `
-  SELECT t.id, t.name, to_char(t.start_date, 'YYYY-MM-DD') AS start_date, to_char(t.end_date, 'YYYY-MM-DD') AS end_date,
-         t.note, t.created_at, t.updated_at,
-         (SELECT count(*)::int FROM trip_bookings b WHERE b.trip_id = t.id AND b.status = 'confirmed') AS booking_count,
-         (SELECT count(*)::int FROM trip_bookings b WHERE b.trip_id = t.id AND b.status = 'draft') AS draft_count
-  FROM trips t`;
+const TRIP_COLUMNS = `
+  t.id, t.name, to_char(t.start_date, 'YYYY-MM-DD') AS start_date, to_char(t.end_date, 'YYYY-MM-DD') AS end_date,
+  t.note, t.created_at, t.updated_at,
+  (SELECT count(*)::int FROM trip_bookings b WHERE b.trip_id = t.id AND b.status = 'confirmed') AS booking_count,
+  (SELECT count(*)::int FROM trip_bookings b WHERE b.trip_id = t.id AND b.status = 'draft') AS draft_count`;
+const SELECT_TRIP = `SELECT ${TRIP_COLUMNS} FROM trips t`;
+
+// The list's extra fields (#759), confirmed bookings only:
+// - type_counts: bookings by type (types with none are added by listTrips);
+// - next_segment: the first segment still to start (a date-only start counts
+//   from 00:00 local), or a flight, transport, activity or other segment under
+//   way between a timed start and a timed end. Order: one under way for 24 h
+//   or less; then a timed start within 3 hours; then by start, so a longer one
+//   under way (a 3-day festival) comes next only when nothing timed is that
+//   close (Ruling 23, as the trip page's lead card). Stays and cars under way
+//   (check-out, drop-off) are left to the trip page. start_utc and end_utc
+//   (null with no end) are its instants, so the page counts down without zone math.
+//   Never the reference, notes or an address.
+const SELECT_TRIP_LIST = `
+  SELECT ${TRIP_COLUMNS},
+         (SELECT json_object_agg(c.type, c.n) FROM (
+            SELECT b.type, count(*)::int AS n FROM trip_bookings b
+            WHERE b.trip_id = t.id AND b.status = 'confirmed' GROUP BY b.type) c) AS type_counts,
+         ns.next_segment
+  FROM trips t
+  LEFT JOIN LATERAL (
+    SELECT json_build_object(
+             'booking_id', b.id, 'booking_type', b.type, 'booking_title', b.title, 'kind', s.kind,
+             'start_date', to_char(s.start_date, 'YYYY-MM-DD'), 'start_time', to_char(s.start_time, 'HH24:MI'), 'start_tz', s.start_tz,
+             'end_date', to_char(s.end_date, 'YYYY-MM-DD'), 'end_time', to_char(s.end_time, 'HH24:MI'), 'end_tz', s.end_tz,
+             'start_place_name', s.start_place_name,
+             'start_utc', to_char(st.start_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+             'end_utc', to_char(st.end_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) AS next_segment
+    FROM trip_bookings b
+    JOIN trip_segments s ON s.booking_id = b.id
+    JOIN trip_segment_times st ON st.segment_id = s.id
+    CROSS JOIN LATERAL (SELECT s.kind IN ('flight', 'transport', 'activity', 'other') AND st.start_timed AND st.end_timed
+                               AND st.start_at <= now() AND st.end_at > now() AS under_way) u
+    WHERE b.trip_id = t.id AND b.status = 'confirmed' AND (st.start_at > now() OR u.under_way)
+    ORDER BY CASE WHEN u.under_way AND st.end_at - st.start_at <= interval '24 hours' THEN 0
+                  WHEN st.start_timed AND st.start_at > now() AND st.start_at <= now() + interval '180 minutes' THEN 1
+                  ELSE 2 END,
+             st.start_at, b.created_at, s.position, b.id
+    LIMIT 1
+  ) ns ON true`;
+
+const NO_TYPES = Object.fromEntries(BOOKING_TYPES.map((type) => [type, 0]));
 
 // Current and upcoming trips (ending today or later) by start date, then past
-// trips newest first. today: YYYY-MM-DD, the UK date by default.
+// trips newest first, each with type_counts and next_segment. today:
+// YYYY-MM-DD, the UK date by default.
 export async function listTrips(db = pool, { today = ukDate() } = {}) {
   const { rows } = await db.query(
-    `${SELECT_TRIP}
+    `${SELECT_TRIP_LIST}
      ORDER BY t.end_date < $1::date,
               CASE WHEN t.end_date >= $1::date THEN t.start_date END ASC,
               t.start_date DESC, t.created_at, t.id`,
     [today],
   );
-  return rows;
+  return rows.map((row) => ({ ...row, type_counts: { ...NO_TYPES, ...row.type_counts }, next_segment: row.next_segment ?? null }));
 }
 
 export async function getTripRow(id, db = pool) {

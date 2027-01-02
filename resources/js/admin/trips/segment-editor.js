@@ -21,6 +21,7 @@ const DETAIL_FIELDS = {
     flight: [['airline', 'Airline'], ['flight_number', 'Flight number'], ['terminal', 'Terminal'], ['seat', 'Seat'], ['fare', 'Fare', 'fare'],
         ['departure_airport', 'Departure airport code (like LHR)', 'code'], ['arrival_airport', 'Arrival airport code', 'code'],
         ['checkin_opens', 'Check-in opens (departure time zone)', 'datetime']],
+    transport: [['coach', 'Coach'], ['seat', 'Seat']],   // a train or coach ticket (#759)
     stay: [['room_type', 'Room type']],
     car: [['pickup_instructions', 'Pick-up instructions', 'textarea']],
 };

@@ -21,6 +21,11 @@ export const BOOKING_TYPES = {
 
 export const typeInfo = type => BOOKING_TYPES[type] || BOOKING_TYPES.other;
 
+// A type's badge colour (#759): blue for travel, orange for stays and tours,
+// grey for the rest (--trip-travel, --trip-stay, --trip-other in styles.css)
+const TYPE_GROUPS = { flight: 'travel', transport: 'travel', stay: 'stay', tour: 'stay' };
+export const typeGroup = type => TYPE_GROUPS[type] || 'other';
+
 // A segment's kinds: every booking type but tour (a tour stop is a stay), as
 // SEGMENT_KINDS in backend/middleware/validate.js
 export const SEGMENT_KINDS = Object.keys(BOOKING_TYPES).filter(type => type !== 'tour');
@@ -37,6 +42,11 @@ export function addDays(date, days) {
 // "Sun 14 Mar 2027"
 export function dayLabel(date) {
     return `${WEEKDAY.format(asDate(date))} ${FULL_DAY.format(asDate(date))}`;
+}
+
+// "Sun 14 Mar", for dates near enough that the year goes without saying
+export function shortDayLabel(date) {
+    return `${WEEKDAY.format(asDate(date))} ${DAY_MONTH.format(asDate(date))}`;
 }
 
 // "14 Mar 2027", "14–20 Mar 2027", "28 Mar – 3 Apr 2027", "30 Dec 2027 – 2 Jan 2028"
@@ -204,6 +214,51 @@ export function segmentRowTitle(booking, segment) {
     return (booking.segments?.length ?? 1) > 1 ? `${booking.title} · ${segmentLabel(segment)}` : booking.title;
 }
 
+// ── Gaps and At a glance (#759; the rules are plan.js)
+
+// One gap notice (findGaps) as a sentence. A booking with several flight
+// segments names the leg with no seat.
+export function gapText(gap) {
+    if (gap.kind === 'night') return `No stay booked for the night of ${shortDayLabel(gap.date)}`;
+    if (gap.kind === 'seat') {
+        const flights = (gap.booking.segments ?? []).filter(s => s.kind === 'flight').length;
+        return `${gap.booking.title}${flights > 1 ? ` · ${segmentLabel(gap.segment)}` : ''} has no seat yet`;
+    }
+    return 'Nothing booked yet';
+}
+
+// A reminder lead time: "45 min", "1 h 30 min", "1 day" (whole days only)
+export function leadTimeText(minutes) {
+    if (minutes < 60) return `${minutes} min`;
+    if (minutes % 1440 === 0) return plural(minutes / 1440, 'day');
+    return `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ''}`;
+}
+
+// The At a glance box as { label, value } lines, from glanceCounts (plan.js)
+// and the push settings (null when they couldn't be read: no reminders line)
+export function glanceLines(counts, settings) {
+    const lines = [];
+    if (counts.flights) {
+        lines.push({ label: 'Flights', value: `${counts.flights}${counts.checkinOpen ? ` · check-in open for ${counts.checkinOpen}` : ''}` });
+    }
+    if (counts.nights.total) lines.push({ label: 'Nights booked', value: `${counts.nights.booked} of ${counts.nights.total}` });
+    if (counts.transport) lines.push({ label: 'Transport', value: String(counts.transport) });
+    const tour = counts.tour;
+    if (tour?.day) lines.push({ label: 'Tour', value: `${tour.booking.title} · day ${tour.day} of ${tour.of}` });
+    else if (tour) {
+        const span = bookingSpan(tour.booking);
+        if (span) lines.push({ label: 'Tour', value: dateRangeText(span.first, span.last) });
+    }
+    if (settings) {
+        lines.push({
+            label: 'Reminders',
+            value: `${leadTimeText(settings.tripFlightLeadMin)} before flights · ${leadTimeText(settings.tripOtherLeadMin)} before others`
+                + ` · check-in ${leadTimeText(settings.tripCheckinLeadMin)} before`,
+        });
+    }
+    return lines;
+}
+
 // ── Counts
 
 // Trips not over yet: ending today or later. today: YYYY-MM-DD
@@ -220,6 +275,17 @@ export function bookingCountText({ booking_count: confirmed = 0, draft_count: dr
     if (drafts) parts.push(`${drafts} to check`);
     return parts.join(' · ');
 }
+
+// A trip card's confirmed counts by booking type (#759), in the editor's order,
+// zeros left out: [{ type, n, text: '2 Flight' }]
+export function typeCountParts(counts) {
+    return Object.keys(BOOKING_TYPES)
+        .filter(type => Number(counts?.[type]) > 0)
+        .map(type => ({ type, n: Number(counts[type]), text: `${Number(counts[type])} ${BOOKING_TYPES[type].label}` }));
+}
+
+// "2 Flight · 1 Tour"; '' with none
+export const typeCountText = counts => typeCountParts(counts).map(p => p.text).join(' · ');
 
 // The delete question names how many bookings go with the trip
 export function deleteTripQuestion(trip) {

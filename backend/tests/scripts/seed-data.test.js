@@ -13,6 +13,7 @@ import {
   CreateBookingSchema, SegmentDetailsSchemas, BookingReviewFlagsSchema, SegmentReviewFlagsSchema, flagFitsKind,
 } from '../../middleware/validate.js';
 import { ukDate } from '../../utils/ukDate.js';
+import { nightsCovered } from '../../utils/tripSegments.js';
 
 // Whole days from today's UK date to a YYYY-MM-DD date (negative = past)
 const daysBetween = (from, to) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
@@ -194,6 +195,30 @@ describe('sample trips', () => {
       expect(SegmentReviewFlagsSchema.parse(flags)).toEqual(flags);
       for (const f of flags) expect(flagFitsKind(f.field, draft.segments[i].kind), f.field).toBe(true);
     });
+  });
+
+  // #759: the Tokyo sample shows the transport seat and coach, and one gap notice
+  it('the airport train has a seat and coach', () => {
+    const train = futureBookings.find((b) => b.title === 'Airport train to Kansai');
+    expect(train.segments[0]).toMatchObject({ kind: 'transport', details: { seat: '12A', coach: '7' } });
+  });
+
+  it('the Shinjuku hotel ends on day 3, leaving night 3 as the one uncovered night', () => {
+    const { start_date: tripStart, end_date: tripEnd } = future.body;
+    const shinjuku = futureBookings.find((b) => b.title === 'Hotel in Shinjuku');
+    expect(daysBetween(tripStart, shinjuku.segments[0].end_date)).toBe(3);
+    // The spec's night rule: a confirmed stay's nightsCovered, or a flight or
+    // transport under way over the night (its start date <= night < its end date)
+    const confirmed = futureBookings.filter((b) => !future.sample.bookings.find((s) => s.title === b.title).draft);
+    const segments = confirmed.flatMap((b) => b.segments);
+    const covered = (night) => segments.some((s) => (s.kind === 'stay' && nightsCovered(s).includes(night))
+      || (['flight', 'transport'].includes(s.kind) && s.end_date && s.start_date <= night && night < s.end_date));
+    const uncovered = [];
+    for (let i = 0; i < daysBetween(tripStart, tripEnd); i++) {
+      const night = new Date(Date.parse(`${tripStart}T00:00:00Z`) + i * 86_400_000).toISOString().slice(0, 10);
+      if (!covered(night)) uncovered.push(i);
+    }
+    expect(uncovered).toEqual([3]);
   });
 
   it('bookings use obviously fake references', () => {
