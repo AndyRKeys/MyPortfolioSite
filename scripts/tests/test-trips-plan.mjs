@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import {
     LEAD_WINDOW_MIN, todayIn, buildMoments, tourDayInfo, activeTour, leadCard, countdownText, whenText, tripDay,
     laterToday, restRows, checkinOpensAt, checkinNote, findGaps, nightsBooked, glanceCounts, tripStatus, heroTrip,
-    tripDayText, momentTime, momentTitle, leadLabel, checkinText,
+    tripDayText, tripSummary, momentTime, momentTitle, leadLabel, checkinText,
 } from '../../resources/js/admin/trips/plan.js';
 
 // Made-up bookings in the API's shape, as test-trips-format.mjs
@@ -590,4 +590,15 @@ test('checkinText: open, or when it opens with the departure zone named', () => 
     assert.equal(text(at('2027-03-19T20:00:00Z')), 'Check-in for Flight home opens Tomorrow 06:55 Tokyo GMT+9.');
     assert.equal(text(at('2027-03-20T12:00:00Z')), 'Check-in for Flight home opens in 9 h 55 min, at 06:55 Tokyo GMT+9.');
     assert.equal(text(at('2027-03-21T12:00:00Z')), 'Check-in is open for Flight home.');
+});
+
+test('tripSummary: the wide header\'s days, bookings and zone; the phone\'s day and zone', () => {
+    // The first confirmed segment is the London departure; a draft never counts
+    const draft = bk({ status: 'draft' }, [seg({ start_date: '2027-02-08', start_tz: TOKYO, start_utc: '2027-02-07T15:00:00Z' })]);
+    assert.deepEqual(tripSummary(tokyoTrip, [trains, tokyoFlights, draft, shinjuku, kansaiTour], '2027-02-12'),
+        { wide: '11 days · 4 bookings · London GMT', phone: 'Day 5 of 11 · Times in London GMT' });
+    assert.deepEqual(tripSummary(tokyoTrip, [shinjuku], '2027-02-05'),
+        { wide: '11 days · 1 booking · Tokyo GMT+9', phone: 'In 3 days · Times in Tokyo GMT+9' });
+    assert.deepEqual(tripSummary({ start_date: '2027-02-08', end_date: '2027-02-08' }, [draft], '2027-02-09'),
+        { wide: '1 day · 0 bookings', phone: 'Ended' });
 });

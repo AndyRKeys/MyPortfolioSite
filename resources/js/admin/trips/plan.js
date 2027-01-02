@@ -193,6 +193,19 @@ export function tripDayText(trip, today) {
     return d.kind === 'before' ? `In ${d.days} day${d.days === 1 ? '' : 's'}` : 'Ended';
 }
 
+// The header's summary (the dates are drawn beside it): wide "11 days · 9
+// bookings · Tokyo GMT+9", phone "Day 5 of 11 · Times in Tokyo GMT+9". The zone
+// is that of the trip's first confirmed segment, left out with none.
+export function tripSummary(trip, bookings, today) {
+    const first = confirmed(bookings).flatMap(b => b.segments ?? [])
+        .sort((a, b) => Date.parse(a.start_utc) - Date.parse(b.start_utc))[0];
+    const zone = first?.start_tz ? zoneLabel(first.start_tz, first.start_utc) : null;
+    const days = daysBetween(trip.start_date, trip.end_date) + 1;
+    const count = confirmed(bookings).length;
+    const wide = [`${days} day${days === 1 ? '' : 's'}`, `${count} booking${count === 1 ? '' : 's'}`, zone].filter(Boolean);
+    return { wide: wide.join(' · '), phone: [tripDayText(trip, today), zone && `Times in ${zone}`].filter(Boolean).join(' · ') };
+}
+
 export function tripStatus(trip, today) {
     if (today < trip.start_date) return 'upcoming';
     return today > trip.end_date ? 'ended' : 'in-progress';

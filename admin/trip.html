@@ -43,8 +43,8 @@
                 <div class="trip-head">
                     <p class="trip-back"><a href="/admin/trips.html">← All trips</a></p>
                     <h2 id="trip-name" class="admin-card-title">Loading…</h2>
-                    <p id="trip-dates" class="trip-dates"></p>
-                    <p id="trip-day" class="trip-day-count"></p>
+                    <!-- Wide: "<dates> · 11 days · 9 bookings · <zone>"; phone: the dates, then "Day 5 of 11 · Times in <zone>" -->
+                    <p class="trip-summary"><span id="trip-dates" class="trip-dates"></span><span id="trip-day" class="trip-day-count"><span class="trip-summary-wide"></span><span class="trip-summary-phone"></span></span></p>
                     <p id="trip-note" class="trip-note" hidden></p>
                     <button type="button" id="trip-edit" class="btn-secondary">Edit trip</button>
                 </div>
@@ -69,6 +69,11 @@
                     </div>
                     <div class="trip-side">
                         <div id="trip-map" class="trip-map" role="region" aria-label="Map of this trip's places" hidden></div>
+                        <ul class="trip-map-legend" aria-label="Map key">
+                            <li><span class="trip-dot is-travel" aria-hidden="true"></span>Flights and trains</li>
+                            <li><span class="trip-dot is-stay" aria-hidden="true"></span>Stays</li>
+                            <li><span class="trip-dot is-other" aria-hidden="true"></span>Activities</li>
+                        </ul>
                         <section id="trip-glance" class="trip-glance" aria-label="At a glance" hidden></section>
                     </div>
                 </div>

@@ -10,7 +10,7 @@ import { renderGaps, renderGlance } from './glance.js';
 import { buildTripFields } from './list.js';
 import { createTripMap } from './map.js';
 import { renderLead } from './next-card.js';
-import { findGaps, todayIn, tripDayText } from './plan.js';
+import { findGaps, todayIn, tripSummary } from './plan.js';
 import { buildBookingRow, buildDraftSummary, buildTimeline } from './timeline.js';
 
 const byId = id => document.getElementById(id);
@@ -26,7 +26,8 @@ export function initTrip() {
     const nameBox = byId('trip-name');
     const datesBox = byId('trip-dates');
     const noteBox = byId('trip-note');
-    const dayBox = byId('trip-day');
+    const summaryWide = byId('trip-day').querySelector('.trip-summary-wide');
+    const summaryPhone = byId('trip-day').querySelector('.trip-summary-phone');
     const editButton = byId('trip-edit');
     const editArea = byId('trip-edit-area');
     const addButton = byId('add-booking');
@@ -92,7 +93,9 @@ export function initTrip() {
         const now = new Date();
         const zone = browserZone();
         const today = todayIn(zone, now);
-        dayBox.textContent = tripDayText(trip, today);
+        const summary = tripSummary(trip, bookings, today);
+        summaryWide.textContent = ` · ${summary.wide}`;
+        summaryPhone.textContent = summary.phone;
         renderLead(leadBox, {
             trip, bookings, now, today, zone,
             leadMin: settings?.tripCheckinLeadMin,

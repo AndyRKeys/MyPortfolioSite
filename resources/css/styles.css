@@ -4219,19 +4219,24 @@ fieldset.field-flagged {
 /* The map */
 .trip-map { height: 340px; margin-top: 1.5rem; border: 1px solid var(--color-border); border-radius: var(--radius-md); z-index: 0; }
 .trip-map-popup { display: grid; gap: 0.15rem; overflow-wrap: anywhere; }
-/* A dot per segment place, coloured by its kind (#768); the map tiles are light in either theme */
-.trip-marker { border: 2px solid #ffffff; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45); background: #4b5563; }
-.trip-marker.is-flight { background: #0369a1; }
-.trip-marker.is-transport { background: #7c3aed; }
-.trip-marker.is-stay { background: #b45309; }
-.trip-marker.is-car { background: #15803d; }
-.trip-marker.is-activity { background: #be123c; }
+/* A dot per segment place, coloured by its kind (#768; by the key's three groups since #759); the map tiles are light in either theme */
+.trip-marker { border: 2px solid #ffffff; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45); background: var(--trip-other); }
+/* The map key's colours (#759): travel, stays, the rest */
+.trip-marker.is-flight,
+.trip-marker.is-transport { background: var(--trip-travel); }
+.trip-marker.is-stay { background: var(--trip-stay); }
 
 /* ── The trip page's lead, gaps and At a glance (#759)
    Phone (below 700px): the lead first and large, the timeline hidden (its rows
    are buttons in the lead), the map behind Show map. Wide: the gaps, then the
    timeline (with the lead over it) beside the map and At a glance. */
-.trip-day-count { margin: 0; font-size: 0.9rem; color: var(--color-text-secondary); }
+.trip-summary { margin: 0; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+.trip-summary .trip-dates { margin: 0; }
+.trip-summary-phone { display: none; }
+/* The map key (wide only): the same colours as the markers and badges */
+.trip-map-legend { list-style: none; display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; margin: 0; padding: 0 0.25rem; font-size: 0.85rem; color: var(--color-text-secondary); }
+.trip-map-legend li { display: flex; align-items: center; gap: 0.4rem; }
+.trip-map[hidden] + .trip-map-legend { display: none; }
 .trip-type-badge {
     justify-self: start;
     padding: 0.1rem 0.5rem;
@@ -4434,9 +4439,12 @@ fieldset.field-flagged {
     .trip-head .trip-back { margin: 0; }
     .trip-head .trip-back a { color: #cfe8f7; }
     .trip-head .admin-card-title { padding: 0; border: 0; font-size: 1.6rem; font-weight: 700; color: #ffffff; }
-    .trip-head .trip-dates,
-    .trip-head .trip-day-count,
+    .trip-head .trip-summary,
     .trip-head .trip-note { color: #d4d4d4; }
+    .trip-summary .trip-dates,
+    .trip-summary-phone { display: block; }
+    .trip-summary-wide,
+    .trip-map-legend { display: none; }
     .workspace .trip-head .btn-secondary { border-color: #d4d4d4; background: transparent; color: #ffffff; }
     .trip-page > .trip-head,
     .trip-page > #trip-edit-area,
