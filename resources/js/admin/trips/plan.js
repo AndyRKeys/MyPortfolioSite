@@ -467,3 +467,14 @@ export function listNext(trip, now, zone) {
         : `Next · ${whenText({ timed, at, date: next.start_date }, now, timed ? next.start_tz : zone)}`;
     return { when, time: timed ? next.start_time : 'All day', title: next.booking_title, place: next.start_place_name ?? null, kind: next.kind };
 }
+
+// What the list's layout depends on (which trip is the hero, the cards with
+// their status pills, the past trips): while it stays the same, the clock
+// only updates text in place, so focus and the page stay put
+export function listShape(groups, today) {
+    return JSON.stringify([
+        groups.hero?.id ?? null,
+        groups.cards.map(t => [t.id, tripStatus(t, today)]),
+        groups.past.map(t => t.id),
+    ]);
+}

@@ -9,7 +9,7 @@ import { bookingLastDate } from './days.js';
 import {
     bookingCountText, browserZone, dateRangeText, shiftedText, tripCountText, typeCountParts, typeGroup, typeInfo,
 } from './format.js';
-import { listGroups, listNext, statusText, todayIn, tripDay, tripDayText, tripStatus } from './plan.js';
+import { listGroups, listNext, listShape, statusText, todayIn, tripDay, tripDayText, tripStatus } from './plan.js';
 import { buildDraftSummary } from './timeline.js';
 
 const byId = id => document.getElementById(id);
@@ -69,7 +69,8 @@ const tripLink = (trip, className) => el('a', { className, href: tripUrl(trip.id
 
 // The next segment box: its when, type label, time (or All day), title and
 // place; or "Nothing booked yet" / "Nothing else booked". Never a reference.
-function buildNextBox(trip, now, zone, className) {
+// `updaters` collects what the clock changes in place: the when text
+function buildNextBox(trip, now, zone, className, updaters) {
     const next = listNext(trip, now, zone);
     const box = el('div', { className });
     if (next.empty) {
@@ -77,8 +78,9 @@ function buildNextBox(trip, now, zone, className) {
         return box;
     }
     const head = el('p', { className: 'trips-next-head' });
-    head.append(text('span', `trip-type-badge is-${typeGroup(next.kind)}`, typeInfo(next.kind).label),
-        text('span', 'trips-next-when', next.when));
+    const when = text('span', 'trips-next-when', next.when);
+    head.append(text('span', `trip-type-badge is-${typeGroup(next.kind)}`, typeInfo(next.kind).label), when);
+    updaters.push((at, zoneNow) => { when.textContent = listNext(trip, at, zoneNow).when; });
     const line = el('p', { className: 'trips-next-line' });
     line.append(text('span', 'trips-next-time', next.time), ' ', text('span', 'trips-next-title', next.title));
     box.append(head, line);
@@ -88,24 +90,35 @@ function buildNextBox(trip, now, zone, className) {
 
 // The hero: name, Day N of M (or In N days) with a progress bar while under
 // way, the next segment, and "Open trip →"
-function fillHero(hero, trip, now, zone, today) {
+function fillHero(hero, trip, now, zone, today, updaters) {
     const day = tripDay(trip, today);
     const top = el('div', { className: 'trips-hero-top' });
-    top.append(tripLink(trip, 'trips-hero-name'), text('span', 'trips-hero-day', tripDayText(trip, today)));
+    const dayText = text('span', 'trips-hero-day', tripDayText(trip, today));
+    top.append(tripLink(trip, 'trips-hero-name'), dayText);
     const parts = [top];
+    let bar = null;
     if (day.kind === 'during') {
-        const bar = el('progress', { className: 'trips-hero-progress', max: String(day.m), value: String(day.n) });
+        bar = el('progress', { className: 'trips-hero-progress', max: String(day.m), value: String(day.n) });
         bar.setAttribute('aria-label', `Day ${day.n} of ${day.m}`);
         parts.push(bar);
     }
+    // While the shape holds, the trip stays under way (or still to come): only N moves
+    updaters.push((at, zoneNow, todayNow) => {
+        dayText.textContent = tripDayText(trip, todayNow);
+        const d = tripDay(trip, todayNow);
+        if (bar && d.kind === 'during') {
+            bar.value = d.n;
+            bar.setAttribute('aria-label', `Day ${d.n} of ${d.m}`);
+        }
+    });
     const more = text('span', 'trips-hero-open', 'Open trip →');
     more.setAttribute('aria-hidden', 'true');   // the name is the link
-    parts.push(buildNextBox(trip, now, zone, 'trips-hero-next'), more);
+    parts.push(buildNextBox(trip, now, zone, 'trips-hero-next', updaters), more);
     hero.replaceChildren(...parts);
 }
 
 // A card: name and status pill, dates, counts by type, drafts to check, the next segment
-function buildTripCard(trip, now, zone, today) {
+function buildTripCard(trip, now, zone, today, updaters) {
     const status = tripStatus(trip, today);
     const card = el('li', { className: `trip-card is-${status}` });
     const top = el('div', { className: 'trip-card-top' });
@@ -123,7 +136,7 @@ function buildTripCard(trip, now, zone, today) {
         card.append(list);
     }
     if (trip.draft_count) card.append(text('p', 'trip-card-drafts', `${trip.draft_count} to check`));
-    card.append(buildNextBox(trip, now, zone, 'trip-card-next'));
+    card.append(buildNextBox(trip, now, zone, 'trip-card-next', updaters));
     return card;
 }
 
@@ -302,8 +315,36 @@ export function initTripsList() {
 
     // ── Trips
 
-    // Redrawn from the last load on the clock too, so the countdowns move
+    let shape = null;      // listShape of what is drawn
+    let updaters = [];     // what the clock updates in place
+
+    // The clock: while the layout is the same, only the countdowns and the
+    // hero's day move, in place, so focus stays put; else a full redraw
+    function tickTrips() {
+        if (!trips.length) return;
+        const now = new Date();
+        const zone = browserZone();
+        const today = todayIn(zone, now);
+        if (listShape(listGroups(trips, today), today) !== shape) { redrawKeepingFocus(); return; }
+        updaters.forEach(update => update(now, zone, today));
+    }
+
+    // A full redraw on the clock (a trip started or ended) puts focus back on
+    // the same trip's link of the same kind, if it is still there
+    function redrawKeepingFocus() {
+        const active = document.activeElement;
+        const was = active?.tagName === 'A' && byId('trip-list').contains(active)
+            ? { href: active.getAttribute('href'), className: active.className } : null;
+        renderTrips();
+        if (!was) return;
+        const again = [...byId('trip-list').querySelectorAll('a')]
+            .find(a => a.getAttribute('href') === was.href && a.className === was.className);
+        again?.focus({ preventScroll: true });
+    }
+
     function renderTrips() {
+        shape = null;
+        updaters = [];
         if (!trips.length) {
             message.replaceChildren(text('p', 'task-empty', 'No trips yet. Add your first one above.'));
             nowSection.hidden = comingSection.hidden = past.hidden = true;
@@ -313,19 +354,20 @@ export function initTripsList() {
         const zone = browserZone();
         const today = todayIn(zone, now);
         const groups = listGroups(trips, today);
+        shape = listShape(groups, today);
         message.replaceChildren(...(groups.hero || groups.coming.length ? []
             : [text('p', 'task-empty', 'No trips coming up. Add one above.')]));
         nowSection.hidden = !groups.hero;
         if (groups.hero) {
             nowHeading.textContent = tripStatus(groups.hero, today) === 'in-progress' ? 'Now' : 'Next trip';
-            fillHero(hero, groups.hero, now, zone, today);
+            fillHero(hero, groups.hero, now, zone, today, updaters);
         }
         // One set of cards for both widths: the hero's card is marked, and CSS
         // hides it below 700px (the hero stands in) and the hero at 700px up
         comingSection.hidden = !groups.cards.length;
         comingSection.classList.toggle('has-only-hero', !groups.coming.length);
         grid.replaceChildren(...groups.cards.map((t) => {
-            const card = buildTripCard(t, now, zone, today);
+            const card = buildTripCard(t, now, zone, today, updaters);
             card.classList.toggle('is-hero', t === groups.hero);
             return card;
         }));
@@ -395,9 +437,9 @@ export function initTripsList() {
     });
     newForm.addEventListener('reset', () => { forDraft = null; newNote.textContent = ''; fields.fill({}); });
 
-    setInterval(() => { if (trips.length) renderTrips(); }, REFRESH_MS);
+    setInterval(tickTrips, REFRESH_MS);
     document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible' && trips.length) renderTrips();
+        if (document.visibilityState === 'visible') tickTrips();
     });
 
     load();

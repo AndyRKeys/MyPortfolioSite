@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import {
     LEAD_WINDOW_MIN, todayIn, buildMoments, tourDayInfo, activeTour, leadCard, countdownText, whenText, tripDay,
     laterToday, restRows, checkinOpensAt, checkinNote, findGaps, nightsBooked, glanceCounts, tripStatus, heroTrip,
-    tripDayText, tripSummary, momentTime, momentTitle, leadLabel, checkinText, listGroups, statusText, listNext,
+    tripDayText, tripSummary, momentTime, momentTitle, leadLabel, checkinText, listGroups, statusText, listNext, listShape,
 } from '../../resources/js/admin/trips/plan.js';
 
 // Made-up bookings in the API's shape, as test-trips-format.mjs
@@ -550,6 +550,20 @@ test('listGroups: the hero apart, the rest to come by start, past trips newest f
     assert.deepEqual(h.cards.map(t => t.id), ['soon', 'later']);
     assert.deepEqual(listGroups([old], today), { hero: null, coming: [], cards: [], past: [old] });
     assert.deepEqual(listGroups([], today), { hero: null, coming: [], cards: [], past: [] });
+});
+
+test('listShape: the same through a day; changes when a trip starts or ends, or the hero moves', () => {
+    const trip = (id, start, end, next) => ({ id, start_date: start, end_date: end, next_segment: next ? { start_utc: next } : null });
+    const a = trip('a', '2027-02-10', '2027-02-15', '2027-02-12T10:00:00Z');
+    const b = trip('b', '2027-02-13', '2027-02-20');
+    const c = trip('c', '2027-01-01', '2027-01-05');
+    const trips = [a, b, c];
+    const on = today => listShape(listGroups(trips, today), today);
+    assert.equal(on('2027-02-12'), on('2027-02-12'));
+    assert.notEqual(on('2027-02-12'), on('2027-02-13'));   // b starts: its pill changes
+    assert.notEqual(on('2027-02-15'), on('2027-02-16'));   // a ends: hero and past change
+    // Day 2 to day 3 of a, nothing else moving: the same shape (its text is updated in place)
+    assert.equal(on('2027-02-11'), on('2027-02-12'));
 });
 
 test('statusText: the pill\'s words for each status', () => {
