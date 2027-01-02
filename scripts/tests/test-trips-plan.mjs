@@ -315,7 +315,9 @@ test('restRows during a tour: a row per remaining day, a car hire in its day, th
     const car = bk({ type: 'car', title: 'Car for a day' }, [seg({ kind: 'car', start_date: '2027-04-15', start_time: '09:00',
         start_utc: '2027-04-15T08:00:00Z', end_date: '2027-04-15', end_time: '18:00', end_tz: LONDON, end_utc: '2027-04-15T17:00:00Z' })]);
     const home = flightAt('2027-04-22T10:00:00Z', { start_date: '2027-04-22', start_time: '11:00' });
-    const bookings = [tour, car, home];
+    const museum = bk({ type: 'activity', title: 'Museum' }, [seg({ kind: 'activity', start_date: '2027-04-16', start_time: '09:00',
+        start_utc: '2027-04-16T08:00:00Z' })]);
+    const bookings = [tour, car, home, museum];
     const now = at('2027-04-14T08:00:00Z');
     const today = '2027-04-14';
     const moments = buildMoments(bookings);
@@ -330,9 +332,63 @@ test('restRows during a tour: a row per remaining day, a car hire in its day, th
     const day7 = rest.rows[0];
     assert.deepEqual([day7.date, day7.town, day7.hotel, day7.firstLine], ['2027-04-15', 'Riverton', 'Hotel Example', null]);
     assert.deepEqual(day7.items.map(m => [m.booking.id, m.role]), [[car.id, 'start'], [car.id, 'end']]);
-    assert.deepEqual(rest.rows[1].items.map(m => m.segment.kind), ['transport'], 'the tour\'s own travel sits in its day');
+    assert.deepEqual(rest.rows[1].items.map(m => m.booking.id), [tour.id, museum.id],
+        'the tour\'s own travel (22:00) first, then a separate booking (09:00)');
     assert.equal(rest.rows[6].firstLine, 'Farewell breakfast');
     assert.deepEqual(rest.after.map(m => m.booking), [home]);
+});
+
+test('laterToday and restRows: a date-only moment today is in Later today under a timed lead, never repeated', () => {
+    const trip = { start_date: '2027-03-01', end_date: '2027-03-05' };
+    const flight = flightAt('2027-03-02T10:00:00Z');
+    const market = bk({ type: 'activity', title: 'Market' }, [seg({ kind: 'activity', start_date: '2027-03-02', start_utc: '2027-03-02T00:00:00Z' })]);
+    const bookings = [flight, market];
+    const now = at('2027-03-02T08:00:00Z');
+    const today = '2027-03-02';
+    const moments = buildMoments(bookings);
+    const { lead } = leadCard(bookings, now, today);
+    assert.equal(lead.moment.booking, flight);
+    const later = laterToday(trip, moments, lead, now, today, LONDON);
+    assert.deepEqual(later.map(m => m.booking), [market]);
+    const rest = restRows(bookings, moments, lead, later, now, today);
+    assert.deepEqual(rest.rows, []);
+});
+
+test('restRows during a tour: the tour\'s own date-only item today is never a plain row', () => {
+    const today = '2027-04-21';   // day 13: the date-only farewell
+    const now = at('2027-04-21T08:00:00Z');
+    const onward = flightAt('2027-04-21T09:00:00Z');
+    for (const bookings of [[tour], [tour, onward]]) {
+        const moments = buildMoments(bookings);
+        const { lead } = leadCard(bookings, now, today);
+        const later = laterToday(tourTrip, moments, lead, now, today, LONDON);
+        assert.deepEqual(later.map(m => m.segment), [tour.segments[3]], lead.kind);
+        for (const l of [later, []]) {
+            const rest = restRows(bookings, moments, lead, l, now, today);
+            assert.equal(rest.heading, 'Rest of the tour');
+            assert.equal(rest.rows.some(r => r.kind === 'moment' && r.moment.booking === tour), false, lead.kind);
+        }
+    }
+});
+
+test('restRows with two tours to come: only the next one gets day rows', () => {
+    const trip = { start_date: '2027-03-01', end_date: '2027-03-20' };
+    const tourOf = (title, from, to) => bk({ type: 'tour', title }, [
+        seg({ kind: 'activity', start_date: from, start_utc: `${from}T00:00:00Z` }),
+        seg({ kind: 'activity', start_date: to, start_utc: `${to}T00:00:00Z` }),
+    ]);
+    const second = tourOf('Second tour', '2027-03-14', '2027-03-15');
+    const first = tourOf('First tour', '2027-03-10', '2027-03-12');
+    const bookings = [second, first];
+    const now = at('2027-03-02T08:00:00Z');
+    const today = '2027-03-02';
+    const moments = buildMoments(bookings);
+    const { lead } = leadCard(bookings, now, today);
+    const rest = restRows(bookings, moments, lead, laterToday(trip, moments, lead, now, today, LONDON), now, today);
+    assert.equal(rest.heading, 'Rest of the trip');
+    assert.deepEqual(rest.rows.map(r => r.kind === 'tour-day' ? `${r.booking.title} ${r.date}` : `moment ${r.moment.booking.title} ${r.moment.date}`), [
+        'First tour 2027-03-10', 'First tour 2027-03-11', 'First tour 2027-03-12', 'moment Second tour 2027-03-14', 'moment Second tour 2027-03-15',
+    ], 'the second tour\'s moments stay plain rows');
 });
 
 test('restRows before a tour: its days are rows under Rest of the trip', () => {
@@ -416,7 +472,7 @@ test('checkinOpensAt: checkin_opens in the departure zone, else departure minus 
     assert.deepEqual(checkinOpensAt(tokyo, 1440), at('2027-03-20T01:00:00Z'));
     const summer = { ...s, details: { checkin_opens: '2027-04-20T10:00' } };
     assert.deepEqual(checkinOpensAt(summer, 1440), at('2027-04-20T09:00:00Z'), 'London summer time');
-    for (const bad of ['2027-03-20 10:00', '2027-02-30T10:00', '2027-03-20T24:00', 'soon']) {
+    for (const bad of ['2027-03-20 10:00', '2027-02-30T10:00', '2027-03-20T24:00', '2027-02-32T10:00', '2027-13-01T10:00', '2027-00-10T10:00', 'soon']) {
         assert.deepEqual(checkinOpensAt({ ...s, details: { checkin_opens: bad } }, 1440), at('2027-03-20T08:00:00Z'), bad);
     }
 });

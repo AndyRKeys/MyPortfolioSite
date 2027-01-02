@@ -194,14 +194,16 @@ export function tripStatus(trip, today) {
 // ── Later today and the rest
 
 // Today's moments after the lead (after now for a tour lead), only while the
-// trip is under way. A timed moment is today when its instant falls on today
+// trip is under way. A date-only moment dated today sorts at 00:00, before a
+// timed lead, so it is kept whatever its place. A timed moment is today when its instant falls on today
 // in the zone; a date-only one when its own date is today (it has no instant).
 export function laterToday(trip, moments, lead, now, today, zone) {
     if (tripDay(trip, today).kind !== 'during') return [];
     let after;
     if (lead.kind === 'now' || lead.kind === 'next') {
         const key = momentKey(lead.moment);
-        after = moments.slice(moments.findIndex(m => momentKey(m) === key) + 1);
+        const i = moments.findIndex(m => momentKey(m) === key);
+        after = moments.filter((m, j) => j > i || (j !== i && !m.timed && m.date === today));
     } else if (lead.kind === 'tour') after = moments;
     else return [];
     return after.filter(m => isAhead(m, now) && (m.timed ? todayIn(zone, m.at) === today : m.date === today));
@@ -213,23 +215,26 @@ const tourDayRow = (booking, date) => {
 };
 
 // The rest of the trip, after the lead and Later today. A tour still to come
-// or under way shows as a row per remaining day, holding every moment on that
-// date. During a tour (today inside it) the heading is "Rest of the tour",
-// its days start tomorrow (today is the tour card or the compact block) and
-// the moments after its last day are in `after`.
+// or under way (the one under way, else the next to start; any other tour's
+// moments stay plain rows) shows as a row per remaining day, holding every
+// moment on that date: the tour's own first, then other bookings', each in
+// time order. During a tour (today inside it) the heading is "Rest of the
+// tour", its days start tomorrow (today is the tour card or the compact
+// block, so the tour's own items today are left out) and the moments after
+// its last day are in `after`.
 export function restRows(bookings, moments, lead, later, now, today) {
     const skip = new Set([lead.moment, ...later].filter(Boolean).map(momentKey));
-    const remaining = moments.filter(m => isAhead(m, now) && !skip.has(momentKey(m)));
     const active = activeTour(bookings, today);
-    const tours = active ? [active]
-        : confirmed(bookings).filter(b => hasDayLines(b) && (bookingLastDate(b) ?? '') >= today).sort(byStartDate);
+    const remaining = moments.filter(m => isAhead(m, now) && !skip.has(momentKey(m))
+        && !(active && m.booking === active && m.date <= today));
+    const tour = active
+        ?? confirmed(bookings).filter(b => hasDayLines(b) && (bookingLastDate(b) ?? '') >= today).sort(byStartDate)[0];
+    const span = tour ? bookingSpan(tour) : null;
 
     const dayRows = new Map();
-    for (const tour of tours) {
-        const span = bookingSpan(tour);
-        if (!span) continue;
+    if (span) {
         for (let date = tour === active ? addDays(today, 1) : span.first; date <= span.last; date = addDays(date, 1)) {
-            if (!dayRows.has(date)) dayRows.set(date, tourDayRow(tour, date));
+            dayRows.set(date, tourDayRow(tour, date));
         }
     }
 
@@ -251,13 +256,19 @@ export function restRows(bookings, moments, lead, later, now, today) {
         else rows.push({ kind: 'moment', moment: m });
     }
     flush('9999-12-31', true);
+    // The tour's own items first (a stable sort keeps time order in each group)
+    for (const row of dayRows.values()) row.items.sort((a, b) => Number(a.booking !== row.booking) - Number(b.booking !== row.booking));
     return { heading: active ? 'Rest of the tour' : 'Rest of the trip', rows, after };
 }
 
 // ── Check-in
 
 const LOCAL_MINUTE = /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$/;
-const realLocal = v => typeof v === 'string' && LOCAL_MINUTE.test(v) && new Date(`${v}:00Z`).toISOString().startsWith(v);
+function realLocal(v) {
+    if (typeof v !== 'string' || !LOCAL_MINUTE.test(v)) return false;
+    const date = new Date(`${v}:00Z`);
+    return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(v);   // 30 Feb rolls over, month 13 is invalid
+}
 
 // When a flight segment's check-in opens: details.checkin_opens (local time in
 // the departure zone) when valid, else departure minus leadMin (default 24 h)
