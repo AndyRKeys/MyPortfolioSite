@@ -6,7 +6,7 @@
 // Only confirmed bookings count. Every comparison with now uses a segment's
 // start_utc / end_utc (an untimed side is 00:00 local on its date). now is a
 // Date, zone an IANA zone, today a 'YYYY-MM-DD' date in the browser's zone.
-import { addDays, bookingSpan, dayLabel, stayPlace } from './format.js';
+import { addDays, bookingSpan, segmentRowTitle, shortDayLabel, stayPlace, typeInfo, zoneLabel } from './format.js';
 import { bookingDayNumber, bookingLastDate, daysBetween, hasDayLines, nightsCovered } from './days.js';
 
 // A timed moment takes the lead within this many minutes of its start
@@ -174,7 +174,7 @@ export function whenText(m, now, zone) {
     const today = todayIn(zone, now);
     if (m.date === today) return 'Today';
     if (m.date === addDays(today, 1)) return 'Tomorrow';
-    return dayLabel(m.date).replace(/ \d{4}$/, '');
+    return shortDayLabel(m.date);
 }
 
 // ── Trip days
@@ -186,9 +186,54 @@ export function tripDay(trip, today) {
     return { kind: 'during', n: daysBetween(trip.start_date, today) + 1, m: daysBetween(trip.start_date, trip.end_date) + 1 };
 }
 
+// The trip page header's "Day 5 of 11", "In 3 days" or "Ended"
+export function tripDayText(trip, today) {
+    const d = tripDay(trip, today);
+    if (d.kind === 'during') return `Day ${d.n} of ${d.m}`;
+    return d.kind === 'before' ? `In ${d.days} day${d.days === 1 ? '' : 's'}` : 'Ended';
+}
+
 export function tripStatus(trip, today) {
     if (today < trip.start_date) return 'upcoming';
     return today > trip.end_date ? 'ended' : 'in-progress';
+}
+
+// ── Words for the lead card and its rows
+
+const sideOf = m => (m.role === 'end' ? 'end' : 'start');
+
+// A moment's local clock time in its own zone, or null for a date-only one
+export const momentTime = m => m.segment[`${sideOf(m)}_time`] ?? null;
+
+// "Check-in: Hotel", "Drop-off: Car hire" for a stay or car's two moments;
+// a span by its segment's row title
+export function momentTitle(m) {
+    const title = segmentRowTitle(m.booking, m.segment);
+    if (m.role === 'span') return title;
+    const info = typeInfo(m.segment.kind);
+    return `${m.role === 'start' ? info.start : info.end}: ${title}`;
+}
+
+// The line over the lead card: "Now · until 12:18", "Next · in 1 h 10 min",
+// "Today · Tour day 6 of 13"; null with nothing left. A timed moment's when is
+// in its own zone (its clock), a date-only one's against today in `zone`.
+export function leadLabel(lead, now, zone) {
+    if (lead.kind === 'tour') return `Today · Tour day ${lead.info.day} of ${lead.info.of}`;
+    if (lead.kind === 'none') return null;
+    const m = lead.moment;
+    if (lead.kind === 'now') return `Now · until ${m.segment.end_time ?? shortDayLabel(m.segment.end_date)}`;
+    return `Next · ${whenText(m, now, m.timed ? m.tz : zone)}`;
+}
+
+// The check-in note (checkinNote) as a sentence, the clock in the departure zone
+export function checkinText(note, now) {
+    const title = segmentRowTitle(note.booking, note.segment);
+    if (note.open) return `Check-in is open for ${title}.`;
+    const zone = note.segment.start_tz;
+    const when = countdownText(note.opensAt, now, zone);
+    const label = zoneLabel(zone, note.opensAt);
+    // "in 9 h 55 min" names the clock too; "Sun 06:55" already has it
+    return `Check-in for ${title} opens ${when}${when.startsWith('in ') ? `, at ${clockIn(zone, note.opensAt)}` : ''} ${label}.`;
 }
 
 // ── Later today and the rest

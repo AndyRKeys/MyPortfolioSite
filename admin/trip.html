@@ -15,9 +15,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <!-- Leaflet for the trip map (#731) -->
-    <link rel="stylesheet" href="/resources/vendor/leaflet@1.9.4/leaflet.css" />
-    <script src="/resources/vendor/leaflet@1.9.4/leaflet.js"></script>
+    <!-- Leaflet for the trip map (#731) is added by map.js when the map is first drawn (#759) -->
 </head>
 <body>
     <header>
@@ -41,11 +39,12 @@
 
     <main class="admin-page">
         <section class="sec-cont admin-panel">
-            <div class="admin-card workspace trips">
-                <p class="trip-back"><a href="/admin/trips.html">← All trips</a></p>
+            <div class="admin-card workspace trips trip-page">
                 <div class="trip-head">
+                    <p class="trip-back"><a href="/admin/trips.html">← All trips</a></p>
                     <h2 id="trip-name" class="admin-card-title">Loading…</h2>
                     <p id="trip-dates" class="trip-dates"></p>
+                    <p id="trip-day" class="trip-day-count"></p>
                     <p id="trip-note" class="trip-note" hidden></p>
                     <button type="button" id="trip-edit" class="btn-secondary">Edit trip</button>
                 </div>
@@ -54,14 +53,25 @@
                 <p id="trip-alert" class="form-error" role="alert"></p>
                 <p id="trip-status" class="form-status" role="status"></p>
 
+                <!-- Phone (below 700px): the lead first, then the buttons, then the gaps. Wide: the gaps, then the columns. -->
+                <ul id="trip-gaps" class="trip-gaps" aria-label="Gaps in the plan" hidden></ul>
+
                 <div class="trip-actions">
+                    <button type="button" id="trip-show-map" class="btn-secondary" aria-controls="trip-map" aria-expanded="false" hidden>Show map</button>
                     <button type="button" id="add-booking" class="btn-primary">Add booking</button>
                 </div>
                 <div id="new-booking-area"></div>
 
-                <div id="trip-timeline" class="trip-timeline"><p class="task-empty">Loading…</p></div>
-
-                <div id="trip-map" class="trip-map" role="region" aria-label="Map of this trip's places" hidden></div>
+                <div class="trip-columns">
+                    <div class="trip-main">
+                        <div id="trip-lead" class="trip-lead"></div>
+                        <div id="trip-timeline" class="trip-timeline"><p class="task-empty">Loading…</p></div>
+                    </div>
+                    <div class="trip-side">
+                        <div id="trip-map" class="trip-map" role="region" aria-label="Map of this trip's places" hidden></div>
+                        <section id="trip-glance" class="trip-glance" aria-label="At a glance" hidden></section>
+                    </div>
+                </div>
 
                 <section id="trip-draft-section" class="trip-drafts" aria-labelledby="trip-draft-heading" hidden>
                     <h3 id="trip-draft-heading" class="task-group">To check</h3>

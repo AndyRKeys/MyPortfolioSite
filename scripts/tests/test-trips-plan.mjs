@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import {
     LEAD_WINDOW_MIN, todayIn, buildMoments, tourDayInfo, activeTour, leadCard, countdownText, whenText, tripDay,
     laterToday, restRows, checkinOpensAt, checkinNote, findGaps, nightsBooked, glanceCounts, tripStatus, heroTrip,
+    tripDayText, momentTime, momentTitle, leadLabel, checkinText,
 } from '../../resources/js/admin/trips/plan.js';
 
 // Made-up bookings in the API's shape, as test-trips-format.mjs
@@ -531,4 +532,62 @@ test('todayIn: the date in the zone given', () => {
     assert.equal(todayIn(LONDON, now), '2027-02-11');
     assert.equal(todayIn(TOKYO, now), '2027-02-12');
     assert.equal(todayIn('America/Los_Angeles', at('2027-02-12T05:00:00Z')), '2027-02-11');
+});
+
+// ── Words for the lead card and its rows (#759)
+
+test('tripDayText: Day N of M during, In N days before, Ended after', () => {
+    assert.equal(tripDayText(tokyoTrip, '2027-02-12'), 'Day 5 of 11');
+    assert.equal(tripDayText(tokyoTrip, '2027-02-05'), 'In 3 days');
+    assert.equal(tripDayText(tokyoTrip, '2027-02-07'), 'In 1 day');
+    assert.equal(tripDayText(tokyoTrip, '2027-02-19'), 'Ended');
+});
+
+test('momentTime and momentTitle: a stay\'s check-in and check-out, a span by its row title', () => {
+    const [checkIn, checkOut] = buildMoments([shinjuku]);
+    assert.equal(momentTime(checkIn), '15:00');
+    assert.equal(momentTime(checkOut), '11:00');
+    assert.equal(momentTitle(checkIn), 'Check-in: Hotel in Shinjuku');
+    assert.equal(momentTitle(checkOut), 'Check-out: Hotel in Shinjuku');
+    const [leg] = buildMoments([trains]);
+    assert.equal(momentTitle(leg), 'Trains · part 1');
+    assert.equal(momentTime(leg), '19:30');
+    const [farewell] = buildMoments([bk({ type: 'activity', title: 'Farewell' }, [seg({ kind: 'activity', start_date: '2027-04-21' })])]);
+    assert.equal(momentTime(farewell), null);
+    assert.equal(momentTitle(farewell), 'Farewell');
+});
+
+test('leadLabel: Now until its end, Next with its when in its own zone, the tour day, none', () => {
+    const activity = londonActivity('2027-02-12', '10:00', '13:00');
+    const nowCard = leadCard([activity], at('2027-02-12T11:00:00Z'), '2027-02-12');
+    assert.equal(leadLabel(nowCard.lead, at('2027-02-12T11:00:00Z'), LONDON), 'Now · until 13:00');
+    const next = leadCard([activity], at('2027-02-12T08:20:00Z'), '2027-02-12');
+    assert.equal(leadLabel(next.lead, at('2027-02-12T08:20:00Z'), LONDON), 'Next · in 1 h 40 min');
+    // Three days ahead: the weekday and clock of the Tokyo departure, whatever the browser's zone
+    const tokyoNow = at('2027-02-14T12:00:00Z');
+    const kyoto = bk({ type: 'transport', title: 'Train' }, [seg({ kind: 'transport', start_date: '2027-02-17', start_time: '10:03',
+        start_tz: TOKYO, start_utc: '2027-02-17T01:03:00Z' })]);
+    assert.equal(leadLabel(leadCard([kyoto], tokyoNow, '2027-02-14').lead, tokyoNow, LONDON), 'Next · Wed 10:03');
+    const dateOnly = bk({ type: 'activity' }, [seg({ kind: 'activity', start_date: '2027-02-13', start_utc: '2027-02-13T00:00:00Z' })]);
+    const tomorrow = at('2027-02-12T12:00:00Z');
+    assert.equal(leadLabel(leadCard([dateOnly], tomorrow, '2027-02-12').lead, tomorrow, LONDON), 'Next · Tomorrow');
+    // A date-only end under way: until its end date
+    const overnight = londonActivity('2027-02-12', '10:00', '13:00', { end_date: '2027-02-14', end_time: null, end_utc: '2027-02-14T00:00:00Z' });
+    const during = at('2027-02-13T09:00:00Z');
+    assert.equal(leadLabel(leadCard([overnight], during, '2027-02-13').lead, during, LONDON), 'Now · until Sun 14 Feb');
+    const day6 = leadCard([tour], at('2027-04-14T12:00:00Z'), '2027-04-14');
+    assert.equal(day6.lead.kind, 'tour');
+    assert.equal(leadLabel(day6.lead, at('2027-04-14T12:00:00Z'), LONDON), 'Today · Tour day 6 of 13');
+    assert.equal(leadLabel({ kind: 'none' }, tomorrow, LONDON), null);
+});
+
+test('checkinText: open, or when it opens with the departure zone named', () => {
+    // Departs Mon 22 Mar 06:55 Tokyo; check-in opens 24 h before, Sun 21 Mar 06:55 Tokyo
+    const home = bk({ type: 'flight', title: 'Flight home' }, [seg({ kind: 'flight', start_date: '2027-03-22', start_time: '06:55',
+        start_tz: TOKYO, start_utc: '2027-03-21T21:55:00Z' })]);
+    const text = now => checkinText(checkinNote([home], now, 1440), now);
+    assert.equal(text(at('2027-03-16T08:00:00Z')), 'Check-in for Flight home opens Sun 06:55 Tokyo GMT+9.');
+    assert.equal(text(at('2027-03-19T20:00:00Z')), 'Check-in for Flight home opens Tomorrow 06:55 Tokyo GMT+9.');
+    assert.equal(text(at('2027-03-20T12:00:00Z')), 'Check-in for Flight home opens in 9 h 55 min, at 06:55 Tokyo GMT+9.');
+    assert.equal(text(at('2027-03-21T12:00:00Z')), 'Check-in is open for Flight home.');
 });
