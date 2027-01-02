@@ -214,6 +214,12 @@ The one sample list is `backend/scripts/seed-data.js`. The page, `seed-dev-data.
 
 ---
 
+## Trips model settings (#772)
+
+The trips model (`TRIPS_OLLAMA_MODEL`, `_THINK`, `_TIMEOUT_MS`, `_CTX` in `.env`) can be changed on **Settings → Trips email reading** with no `.env` edit or redeploy: saved in dev's database (prod has its own), used from the next mail check, and by the benchmark, the redacted viewer and the deploy's model smoke check. The `.env` values are only the defaults; **Reset to .env defaults** goes back to them. Handy for trying a model or window with `trip-mail-bench.js` (`docs/RUNBOOK.md` §16).
+
+---
+
 ## Useful commands
 
 ```bash

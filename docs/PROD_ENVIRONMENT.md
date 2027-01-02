@@ -60,6 +60,8 @@ See `.env.example` for the full reference. Important values to set correctly:
 - `RCLONE_REMOTE` / `RCLONE_BUCKET` — if using offsite backups.
 - `DEPLOY_REPORT_EMAIL` — the deploy report email after every deploy (#689): `all` (default) | `failures` | `off`. Keep `all` on prod: the email after a clean prod deploy is the mail delivery check. See `docs/RUNBOOK.md` → The deploy report email.
 
+Settings that live in the database, not `.env`: a few admin Settings cards save values that win over their `.env` starting value (the nightly AI drafts switch, #605; the trips model settings `TRIPS_OLLAMA_MODEL`/`_THINK`/`_TIMEOUT_MS`/`_CTX` on **Settings → Trips email reading**, #772). Prod's database has its own values, separate from dev's; editing those `.env` values changes nothing once a value is saved on the card (use its **Reset to .env defaults**). See `docs/RUNBOOK.md` §16.
+
 The prod deploy script validates required variables (including length and obvious placeholders) before starting containers.
 
 ---

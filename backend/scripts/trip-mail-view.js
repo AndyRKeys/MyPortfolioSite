@@ -31,7 +31,10 @@
 // An attachment fetch failure prints its code only and the body still shows.
 // --extract also runs the real extractBookings (the local model, never
 // Anthropic) and prints the model's reasoning (TRIPS_OLLAMA_THINK=on only),
-// its raw reply (and the time-only leg dates question's, #768), the email's
+// its raw reply, each labelled by the question it answers (single question,
+// leg dates question #768, flights pass, items pass, day N #776; a model
+// error shown by kind in its place; day questions sent at their own
+// num_ctx as in the mail check), the email's
 // airport-code candidates, each booking (with its segments) and its review
 // flags, and the extract log marker; with --pdf it is given the PDFs too.
 //
@@ -51,10 +54,15 @@ import { readPdfs, pdfText } from '../utils/tripMailPdf.js';
 import { readerText } from '../utils/tripMailText.js';
 import { focusPdf } from '../utils/tripMailPdfFocus.js';
 import { emailAirportCodes } from '../utils/tripMailAirports.js';
+import { LEG_DATES_INSTRUCTIONS } from '../utils/tripMailLegDates.js';
+import { FLIGHTS_QUESTION } from '../utils/tripMailPassFlights.js';
+import { ITEMS_QUESTION } from '../utils/tripMailPassItems.js';
+import { DAY_QUESTION } from '../utils/tripMailTour.js';
 import {
   extractBookings, askOllama, emailTextFor, scrubMarkers, ollamaSettings, emailBudget,
 } from '../utils/tripMailExtract.js';
 // Dev only (DEPLOY_ENV=dev, never a prod database or NODE_ENV=production)
+import { readTripsModelSettings, tripsModelEnv } from '../utils/tripsModelSettings.js';
 import { isDev, refusedLine, safeCode, errorSummary } from './devOnly.js';
 
 export const CUT_LINE = '--- model reads up to here ---';
@@ -168,6 +176,7 @@ export async function runView(opts) {
 async function view({
   argv, env = process.env, db, fetchMessage = graphFetchMessage, extract = extractBookings, ask = askOllama,
   fetchPdfs = fetchPdfAttachments, readPdfsImpl = readPdfs, print = console.log, printError,
+  readModelEnv = async (d, e) => tripsModelEnv(e, await readTripsModelSettings(d, e)),
 }) {
   if (!isDev(env)) {
     printError(refusedLine('trip-mail-view', env));
@@ -180,6 +189,9 @@ async function view({
   }
   // The only way anything reaches the screen: redacted
   const out = (s = '') => print(redactText(s));
+  // the model settings as the mail check reads them: the Settings page's, else TRIPS_OLLAMA_* (#772);
+  // a database error ends the run like any other (exit 1, its name and code only)
+  env = await readModelEnv(db, env);
 
   const { rows } = await db.query('SELECT message_id, outcome FROM trip_mail_log WHERE id = $1', [args.id]);
   if (!rows.length) {
@@ -260,17 +272,29 @@ async function view({
 
   const { model, think, timeoutMs, ctx } = ollamaSettings(env);
   out('');
-  out(`== Extract (model=${model} think=${think ? 'on' : 'off'} timeout_ms=${timeoutMs} ctx=${ctx})`);
-  // the model may be asked twice: the booking, then time-only legs' dates (#768)
-  const replies = [];
-  let modelError = null;
-  const ollama = async (prompt) => {
+  out(`== Extract (model=${model} think=${think ? 'on' : 'off'} timeout_ms=${timeoutMs} ctx=${ctx} settings=${env.TRIPS_OLLAMA_SETTINGS === 'saved' ? 'saved' : 'env'})`);
+  // the model may be asked several times: the single question, time-only
+  // legs' dates (#768), then the focused passes (#776); each call is kept in
+  // order with the question it answers, a model error in its place (the
+  // passes carry on after a single-question error)
+  const calls = [];
+  let dayN = 0;
+  const questionOf = (prompt) => {
+    if (prompt.startsWith(LEG_DATES_INSTRUCTIONS)) return 'leg dates question';
+    if (prompt.startsWith(FLIGHTS_QUESTION)) return 'flights pass';
+    if (prompt.startsWith(ITEMS_QUESTION)) return 'items pass';
+    if (prompt.startsWith(DAY_QUESTION)) return `day ${++dayN}`;
+    return 'single question';
+  };
+  // a pass's own window (the day questions' num_ctx) for that call only, as the mail check and the bench
+  const ollama = async (prompt, { ctx: callCtx } = {}) => {
+    const call = { question: questionOf(prompt) };
+    calls.push(call);
     try {
-      const reply = await ask(prompt, { env });
-      replies.push(reply);
-      return reply.response;
+      call.reply = await ask(prompt, { env: callCtx ? { ...env, TRIPS_OLLAMA_CTX: String(callCtx) } : env });
+      return call.reply.response;
     } catch (err) {
-      modelError = err?.name ?? 'Error';
+      call.error = err?.name ?? 'Error';
       throw err;
     }
   };
@@ -278,19 +302,15 @@ async function view({
   if (args.pdf) email.pdfs = pdfs;
   const result = await extract(email, { ollama, env });
 
-  const tagFor = (i) => (i ? ' (leg dates question)' : '');
-  for (const [i, reply] of replies.entries()) {
-    if (reply.thinking) {
-      out(`== Model reasoning${tagFor(i)}`);
+  for (const { question, reply, error } of calls) {
+    if (reply?.thinking) {
+      out(`== Model reasoning (${question})`);
       out(reply.thinking);
     }
-    out(`== Model raw reply${tagFor(i)}`);
-    out(reply.response);
+    out(`== Model raw reply (${question})`);
+    out(error ? `(no reply: model error: ${error})` : reply.response);
   }
-  if (modelError) {
-    out(`== Model raw reply${tagFor(replies.length)}`);
-    out(`(no reply: model error: ${modelError})`);
-  } else if (!replies.length) {
+  if (!calls.length) {
     out('== Model raw reply');
     out(`(not asked: method=${result.method})`);
   }

@@ -207,7 +207,100 @@ Each pass fills only what's still missing and every answer is checked before use
 
 **The switch:** PR 2 ships behind the benchmark: `--reader multipass` must score higher than `current` overall on the key (including the e-ticket and the corrected tour) before the mail check uses it. Cost: each pass is one more model call, about 6 s normally; 20–40 s per email is acceptable for a background check, and the smoke budget rises to match.
 
-**Open for the addendum:** whether passes run for every email or only when the single question's reading fails checks; how many model calls a long tour may take (about 14 days plus the skeleton); whether the window from PR 1 changes.
+**Open for the addendum:** settled below (PR 2 addendum).
+
+## PR 2 addendum: after PR 1's benchmark (2027-01-01; approved by the owner with two changes: passes for stays, cars and activities too, and more time rather than less accuracy)
+
+**Status: built** on `feature/issue-776-focused-passes` (PR 2). Every part below is in the code; the benchmark's bar is checked on dev before merge. Where the build differs from this text, the build is what runs:
+
+- **When the passes run:** whenever the single question gives no booking, **including after a model error** (a timeout on the big question is what the small ones can survive), not only after a fallback. The first pass call that throws stops every remaining pass and day question for that email.
+- **Filling what's missing:** the flights pass runs on a read flight booking when a leg is on a stand-in date (`date-missing`), has no departure time, or has an empty code with a fallback zone. Nothing read is replaced.
+- **The tour reader on a read tour:** only when that tour has at most one segment or a segment on a stand-in date (not whenever it has fewer segments than the days); its booking replaces the read one when it has more segments.
+- **Several bookings from the passes:** none keeps the email's printed reference (whose it is can't be known).
+- **The items pass** doesn't run when the tour reader gave a booking.
+- **Day questions:** `num_ctx` 4096, at most 20, none started after 600 s; later days keep their `Day N` heading as the day line.
+- **Smoke:** cases `flight`, `hotel`, `e-ticket-pdf`, `tour-pdf`, `guesthouse`, with worst-case model calls 4/4/4/7/4 = 23; each email gets calls × the timeout + 45 s, the wrapper 23 × the timeout + 5 × 45 s + 30 s (1635 s at 60 s), at least 300 s.
+- **Modules:** `utils/tripMailPasses.js` (the runner), `tripMailPassFlights.js`, `tripMailPassItems.js`, `tripMailTour.js`; shared constants moved to `tripMailText.js`.
+- **nginx and the page:** as in Risks below, in all three templates, tested by `scripts/tests/test-nginx-versions.sh`.
+
+### What PR 1's numbers showed
+
+On dev, with the owner's three PDF emails corrected and accepted into the key (10 emails, window 8,192), the current reader scores **48.9%** of fields, at about 21 s per email, with the GPU only partly holding the model at that window (`gpu=partial`):
+
+- The 7 emails that already read well (Aurigny and Booking.com layouts, and two flight emails whose PDFs the model read, one with 4 legs) still score **98%**.
+- **The e-ticket:** its text is clean and its flight block reaches the model, but the single question still answers `{"bookings": []}`, scoring 0 of 20 fields.
+- **Both tours:** the single question answers nothing, and the tour fallback saves one undated stay. That's 1 of 9 segments (5 of 59 fields) for the text itinerary and 1 of 11 (4 of 70) for the OCR'd scan. The towns score 0 of 21.
+
+The small model can answer the full booking schema for a short email, but not for a long e-ticket or a 13-day itinerary. Small, focused questions are the fix, as #776 planned.
+
+### When the passes run
+
+The passes don't run for every email, only when the single question didn't read it, so the 98% emails are untouched and no slower:
+
+- **Flights pass:** when the single question (with the leg-dates follow-up) gives no booking, or only the plain or tour fallback, and the email or its PDFs hold a flight signal (a flight number in a kept block, or a route heading).
+- **Tour reader:** when the email's PDFs (or its body) hold 2 or more Day blocks (PR 1's blocks, including OCR'd `DAY N` lines). It replaces the one-stay tour fallback. It also runs when the single question did return a tour booking, if that booking has fewer segments than the itinerary has days with a town. The longest itinerary wins.
+- **Items pass** (stays, cars, activities): when the single question gives no booking, or only a fallback, and the text holds a stay, car or activity signal (check-in/check-out, pick-up/drop-off, a hotel, a lodging or rental word with a date).
+- **Filling what's missing:** the flights pass also runs when the single question did read a flight booking but a leg has no date, no departure time or an unprinted code. It fills only those empty fields, and only with values that pass the checks. Nothing the single question read well is replaced. The owner prefers more time to less accuracy.
+- More than one can run for one email (a tour PDF plus a flight e-ticket): each gives its own booking.
+
+### The flights pass
+
+- **One question**, on the body plus the PDFs' kept blocks, under the same budget: "List every flight leg. For each: flight number, where it leaves from and where it lands (as printed), its date as printed, departure time, arrival time." Six fields, one JSON list, nothing else.
+- **Checks in code, each value on its own:**
+  - the flight number by `isFlightNumber` and printed in the text;
+  - the times by `parseClockTime`;
+  - the date must be one the text prints (`printedDates`, the year from the text, else from the received date, flagged `date-check`);
+  - the places through the airport table (a printed code, else the airport's name, else the city's only airport, flagged `code-from-city`).
+
+  A value that fails is dropped, and the leg is kept if it still has a date.
+- **Built** into one flight booking with a segment per leg. The reference comes from `emailReference`, the provider from the sender rules, the title from `tripMailTitle` and the zones from the airport table, the same as today's model path. A leg's arrival after midnight moves to the next day; the existing span checks still refuse impossible legs.
+- **Added after the dev run (owner-approved, 2027-01-01): flight blocks read in code.** On dev, an airline e-ticket in a column layout still ended as a plain draft: its flight block reached the model whole, but the 3B model answered no legs to both questions. So when the flights answer gives no usable leg (`empty`, `not-json` or a model error; also with the passes stopped, as no model is asked), `utils/tripMailFlightBlocks.js` reads the PDFs' kept blocks in code: a route line with ✈ or →, one line of exactly two clock times, one flight number and a printed date make a leg (a later printed arrival date is honoured); anything that can't be paired gives none. The legs go through `flightsValue` and the model path's checks as a model answer, with no model call; gap filling uses them for a leg the answer lacks. Logs: ` source=model|blocks` on the flights debug line, ` flight_blocks=N` on the marker. Pass bookings with no tour on an email that reads as a tour today also get today's tour fallback draft beside them (` tour_fallback=1`), so a failed tour reader never loses it.
+### The items pass (stays, cars, activities)
+
+- **One question**, on the body plus the kept blocks: "List every hotel stay, car hire and booked activity. For each: its kind, its name (hotel, rental company or activity), the town, its start date and end date as printed, and a start and end time if printed." Seven fields.
+- **Checks in code:** the dates must be printed (`printedDates`, the same rules as flights); the times by `parseClockTime`; the name and town must appear in the text. A stay's end must be after its start; a reversed pair is dropped, not swapped.
+- **Built** as one booking per item (a stay, car or activity booking with one segment), the same as the single question's bookings, with the zone from the town, the reference by `emailReference` when one is printed near the item, and the title from `tripMailTitle`.
+- **Tested** with made-up emails (a guesthouse confirmation in prose with no fixed layout, a car hire with pick-up and drop-off times, an activity with a time). No email in today's key fails on these types, so the benchmark scores them once one reaches the key. It also checks that the pass never runs on, and never changes, the emails that already read.
+
+### The tour reader
+
+- **Chunks:** one per Day block (PR 1's `pdfBlocks`), in order, numbered by the printed day number. Duplicate or missing numbers are logged as counts.
+- **One small question per day:** "For this day: the town where the night is spent and its country, the hotel or lodging name if it is named, up to 4 short lines of what happens, the meals, and any travel (flight, boat, bus, train) with from, to and a time if printed."
+- **Checks:** the town and the hotel name must appear in that day's chunk (case-insensitive), or they are dropped. Lines are cut at 300 characters and at most 4 are kept. Travel is kept only if both its places appear in the chunk.
+- **The tour's dates:** the start date comes from a printed range in the body or PDF (`Dates: 30 Jan 2027 - 11 Feb 2027`, `Trip Date: Jan 15 - 27, 2027`, read in code by `tripMailDates`). Day 1 is the range start. The nights run to the range end, so the last town's stay ends on it. If no range is printed, the days stay relative on the received date, flagged `date-missing`, and the owner fixes it with Shift dates. If the day count and the range disagree by more than one day, the start is flagged `date-check`.
+- **Assembly:** one `tour` booking (#768):
+  - a `stay` segment per run of consecutive nights in one town, named by its hotel when named, else "Hotel";
+  - a date-only `flight` or `transport` segment per travel line;
+  - the day lines keyed by offset (town, then the activity lines, then meals);
+  - the zone from the town (airport table city), else the country, else the fallback, flagged.
+
+  The title is the tour's name (the PDF's first big heading, or `Trip:` / `Trip Name:`), and the provider follows the sender rules.
+- **Limits:** at most 20 day questions per email. Later days keep their day lines from the chunk text only (the heading line), with a count logged. Each day question is sent with `num_ctx` **4096**, since a day chunk is under 2,000 characters; the smaller window should fit the model fully on the 4 GB GPU, and the benchmark confirms it.
+
+### The window
+
+`TRIPS_OLLAMA_CTX` stays 8,192 for the single question and the flights pass. Day questions use 4,096 (above). The benchmark runs `--ctx 4096,8192` to compare.
+
+### Logging, benchmark, smoke
+
+- **Marker:** gains ` passes=flights,items,tour filled=N days=N days_read=N` (counts only). There's a debug line per pass: `[trips/mail] extract — pass=flights|items|tour-day outcome=ok|empty|not-json|model-error legs=N|items=N|day=N ms=N`.
+- **Benchmark:** gains `--reader single|multipass` (default `multipass`). `single` is PR 1's reader, for comparison.
+- **Smoke check:** gains a made-up `tour-pdf` case (4 invented days with an OCR-style `DAY N` layout, a printed date range, one boat) and a made-up `guesthouse` case (a stay in prose, no fixed layout). Its budget is raised to the extra calls: each email gets (2 + days) × the model timeout, and the wrapper total is recomputed.
+
+### The bar before merge
+
+- **Overall** on the dev key, at 8,192, must rise from **48.9%**.
+- **No email that scores 98–100% today may score lower.**
+- **The e-ticket:** at least 16 of its 20 fields.
+- **Each tour:** at least 75% of its segments, with the right towns.
+
+Reported in the PR as the benchmark's printed counts.
+
+### Risks
+
+- **Time per email:** a 13-day tour means about 14 model calls, roughly 40–90 s. The owner prefers accuracy to speed. The mail check runs in the background, so that's acceptable.
+- **The waiting page:** nginx gives up on a proxied request after 60 s (its default `proxy_read_timeout`), which cut Check now and Read again short on long reads. PR 2 adds a `location ^~ /api/trips/mail/` to the dev, prod and local nginx templates, with the same proxy settings as `/api/` and `proxy_read_timeout`/`proxy_send_timeout` of **900 s**. It is only for those routes; every other API keeps 60 s. The Trips page says "Checking… this can take a few minutes for PDFs and tours" while it waits. #769 (answer at once, report later) is then no longer needed for this; it stays open as a nicety.
+- **A day chunk can hold two towns** (a travel day). The night's town is asked for explicitly, and the day line keeps both.
 
 ## Risks
 

@@ -8,6 +8,17 @@
  *   POST /log/:id/reread      Read again: the row becomes `requeued` (its old
  *                             draft is kept), then the check runs; the check
  *                             reads it once more and adds a new draft
+ *   GET  /settings            the trips model settings (#772, the Settings
+ *                             page's "Trips email reading" card): model,
+ *                             think, timeout_ms, ctx, each one's source
+ *                             (saved|env), the .env defaults, the bounds and
+ *                             the models the host's Ollama lists (null with
+ *                             models_error while it's down; never a failure)
+ *   PUT  /settings            change any of them (null: back to its .env
+ *                             default); a changed model must be one Ollama
+ *                             lists (503 while Ollama is down; the other
+ *                             fields still save); audited with the values
+ *   DELETE /settings          Reset to .env defaults: clears all four
  * Check now has a tight run limit (6 a minute) and Read again a looser one of
  * its own (60 a minute: it only marks a row); both apply to the admin JWT too
  * (the default skip would exempt the only caller who gets past
@@ -32,6 +43,9 @@ import { logAudit } from '../utils/audit.js';
 import { logger } from '../utils/logger.js';
 import { requireUuid } from '../utils/uuid.js';
 import { runTripMailCheck, isTripMailCheckRunning } from '../utils/tripMailJob.js';
+import {
+  readTripsModelSettings, saveTripsModelSettings, validateTripsModelPatch, listOllamaModels, TRIPS_MODEL_BOUNDS,
+} from '../utils/tripsModelSettings.js';
 import {
   TRIPS_RATE_WINDOW_MS, TRIPS_RATE_LIMIT, TRIPS_MAIL_LOOKBACK_DAYS,
   TRIPS_MAIL_RUN_RATE_WINDOW_MS, TRIPS_MAIL_RUN_RATE_LIMIT, TRIPS_MAIL_LOG_MAX,
@@ -180,6 +194,101 @@ router.post('/log/:id/reread', tripsRateLimit, tripsMailRereadLimit, resolveUser
     res.json({ queued: true, ...countsOf(result) });
   } catch (err) {
     logger.error({ err: err?.message }, `${LOG} reread check failed — log=${id}`);
+    next(err);
+  }
+});
+
+// ── Model settings (#772)
+
+const SETTINGS_LOG = '[trips/model-settings]';
+// The API's names for the fields (snake_case, as the rest of this route) ↔ utils/tripsModelSettings.js
+const API_FIELDS = Object.freeze({ model: 'model', think: 'think', timeout_ms: 'timeoutMs', ctx: 'ctx' });
+const toApi = (obj) => Object.fromEntries(Object.entries(API_FIELDS).map(([api, f]) => [api, obj[f]]));
+
+// The models Ollama lists, or null when it isn't answering (logged once per request)
+async function modelsOrNull() {
+  try {
+    return await listOllamaModels(process.env);
+  } catch (err) {
+    logger.warn(`${SETTINGS_LOG} Ollama not answering — models=none reason=${err?.code ?? 'error'}`);
+    return null;
+  }
+}
+
+async function settingsBody(models) {
+  const s = await readTripsModelSettings(pool, process.env);
+  return {
+    ...toApi(s),
+    source: toApi(s.source),
+    defaults: toApi(s.defaults),
+    bounds: Object.fromEntries(Object.entries({ timeout_ms: 'timeoutMs', ctx: 'ctx' })
+      .map(([api, f]) => [api, { min: TRIPS_MODEL_BOUNDS[f][0], max: TRIPS_MODEL_BOUNDS[f][1] }])),
+    models,
+    ...(models === null && { models_error: 'unreachable' }),
+  };
+}
+
+router.get('/settings', tripsRateLimit, resolveUser, authenticate, noStore, async (req, res, next) => {
+  try {
+    res.json(await settingsBody(await modelsOrNull()));
+  } catch (err) {
+    logger.error({ err: { message: err?.message, code: err?.code } }, `${SETTINGS_LOG} could not read the settings`);
+    next(err);
+  }
+});
+
+router.put('/settings', tripsRateLimit, resolveUser, authenticate, noStore, async (req, res, next) => {
+  const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : null;
+  const unknown = body ? Object.keys(body).find((k) => !(k in API_FIELDS)) : null;
+  if (!body || unknown) {
+    return res.status(400).json({ error: unknown ? `Unknown setting: ${unknown.slice(0, 40)}` : 'Expected an object' });
+  }
+  const checked = validateTripsModelPatch(Object.fromEntries(Object.entries(body).map(([k, v]) => [API_FIELDS[k], v])));
+  if (!checked.ok) {
+    logger.info(`${SETTINGS_LOG} save refused — reason=invalid`);
+    return res.status(400).json({ error: checked.error.replace('timeoutMs', 'timeout_ms') });
+  }
+  const { patch } = checked;
+  try {
+    let models;
+    const current = await readTripsModelSettings(pool, process.env);
+    // A changed model must be one the host's Ollama lists, so a typo can't be saved
+    if (typeof patch.model === 'string' && patch.model !== current.model) {
+      models = await modelsOrNull();
+      if (models === null) {
+        logger.info(`${SETTINGS_LOG} save refused — reason=ollama-unreachable field=model`);
+        return res.status(503).json({ error: "Ollama isn't answering, so the model can't be checked. Save the other settings without changing the model, or try again once Ollama is back" });
+      }
+      if (!models.includes(patch.model)) {
+        logger.info(`${SETTINGS_LOG} save refused — reason=model-not-listed`);
+        return res.status(400).json({ error: "That model is not one the host's Ollama lists" });
+      }
+    }
+    await saveTripsModelSettings(pool, patch);
+    const changed = toApiPatch(patch);
+    logger.info(`${SETTINGS_LOG} saved by admin — fields=${Object.keys(changed).join(',')}`);
+    // values are not secret: the model's name, on/off and two numbers
+    await logAudit(req, 'trips.mail.settings', 'app_settings', null, { changed });
+    res.json(await settingsBody(models ?? await modelsOrNull()));
+  } catch (err) {
+    logger.error({ err: { message: err?.message, code: err?.code } }, `${SETTINGS_LOG} could not save the settings`);
+    next(err);
+  }
+});
+
+// The patch in the API's names, in its order ({ timeout_ms, ctx } …)
+function toApiPatch(patch) {
+  return Object.fromEntries(Object.entries(API_FIELDS).filter(([, f]) => f in patch).map(([api, f]) => [api, patch[f]]));
+}
+
+router.delete('/settings', tripsRateLimit, resolveUser, authenticate, noStore, async (req, res, next) => {
+  try {
+    await saveTripsModelSettings(pool, { model: null, think: null, timeoutMs: null, ctx: null });
+    logger.info(`${SETTINGS_LOG} reset to .env by admin`);
+    await logAudit(req, 'trips.mail.settings', 'app_settings', null, { reset: true });
+    res.json(await settingsBody(await modelsOrNull()));
+  } catch (err) {
+    logger.error({ err: { message: err?.message, code: err?.code } }, `${SETTINGS_LOG} could not reset the settings`);
     next(err);
   }
 });

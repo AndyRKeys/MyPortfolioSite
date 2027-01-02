@@ -169,6 +169,39 @@
                 </div>
                 <p id="push-test-result" class="push-test-result" role="status"></p>
             </div>
+
+            <div id="trips-model-card" class="admin-card">
+                <h2 class="admin-card-title">Trips email reading</h2>
+                <p class="admin-card-intro">The local model that reads forwarded booking emails. Each setting starts from the server's .env; a saved one is used from the next mail check, with no restart.</p>
+                <!-- admin/trips-model-settings.js: GET/PUT/DELETE /api/trips/mail/settings (#772) -->
+                <form id="trips-model-form">
+                    <div class="push-setting">
+                        <label for="trips-model-model">Model</label>
+                        <p class="hint" id="trips-model-model-hint">Loading…</p>
+                        <select id="trips-model-model" aria-describedby="trips-model-model-hint" disabled></select>
+                    </div>
+                    <div class="push-setting">
+                        <label for="trips-model-think">Thinking</label>
+                        <p class="hint" id="trips-model-think-hint"></p>
+                        <input type="checkbox" role="switch" class="push-switch" id="trips-model-think" aria-describedby="trips-model-think-hint" disabled>
+                    </div>
+                    <div class="push-setting">
+                        <label for="trips-model-timeout">Timeout (seconds per model call)</label>
+                        <p class="hint" id="trips-model-timeout-hint"></p>
+                        <input type="number" class="push-number" id="trips-model-timeout" min="10" max="600" step="1" inputmode="numeric" aria-describedby="trips-model-timeout-hint" disabled>
+                    </div>
+                    <div class="push-setting">
+                        <label for="trips-model-ctx">Context window (tokens)</label>
+                        <p class="hint" id="trips-model-ctx-hint"></p>
+                        <select id="trips-model-ctx" aria-describedby="trips-model-ctx-hint" disabled></select>
+                    </div>
+                    <div class="form-actions">
+                        <button type="submit" id="trips-model-save-btn" class="btn-primary" disabled>Save</button>
+                        <button type="button" id="trips-model-reset-btn" class="btn-secondary" disabled>Reset to .env defaults</button>
+                    </div>
+                    <p id="trips-model-message" class="admin-message" role="status"></p>
+                </form>
+            </div>
         </section>
     </main>
 

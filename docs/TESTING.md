@@ -161,10 +161,10 @@ The #642 smoke test is `scripts/tests/Test-PR643.ps1`; add `-Wake` to really que
 
 `scripts/tests/Test-PR662.ps1` (#654) checks the deployed route from Windows: `GET /api/ai-lab/github` is 401 without a login; with `-Token` it is 200 with `issues` and `pulls` arrays, a boolean `authenticated` and `Cache-Control: no-store`, and a second call straight after is `cached: true`. A 502 (GitHub unreachable or rate limited) is reported as a failure with the server's message. It only reads. Expect 6 passes with `-Token` (1 without).
 
-`scripts/tests/test-deploy-seed.sh` (#548, #616) checks that `deploy.sh --seed` is refused on prod, that seeding runs only after a clean deploy and never rolls one back, and that `seed-dev-data.sh` runs `node scripts/seed-dev.js` in the backend container (compose file and service from `.env` or the environment), passes its lines through to `run_dev_seed` and fails when it fails. What adding does (skipping what's there, the read-back, `is_sample`) is tested on real PostgreSQL in `backend/tests/db/devSeed.db.test.js`. It also runs `check_public_page_js` against stubbed Playwright output (#672): a clean run is `status=ok`; a run that hit Playwright's `Test timeout` with no failed page is `status=timeout` with a "timed out" warning, not "JS runtime errors detected"; a page that threw is still `status=failed`, even when the run also timed out. Since #726 the counts are Playwright's own summary for the whole set: a failure in another spec file (`pwa.spec.js`) with every page passing is `status=failed … failed=1` with the run's totals and a "test(s) failed, no page threw" warning; a timeout plus a real failure is `failed`, not `timeout`; colour codes don't change the counts; an error outside any test adds `errors=N`; and output with no Playwright summary adds `reason=no-playwright-summary`. Since #535 it also runs `test_error_logger_contracts` and `check_csp_violations` against stubbed output: each says `engine=playwright` and repeats `browsers=` from its summary line; a failed contract is `status=failed … failed=1` and only warns; a CSP violation is `status=failed` with `violations=N` and only warns; a page that never went network-idle is still `ok` with `navigation_errors=1`; a contracts run with no summary line is `failed` with zero counts. `check_admin_e2e_csp` is tested the same way, with `_do_rollback` and `ddie` stubbed: a clean scan is `ok` with `interactions=`, `violations=` and `browsers=`; a violation, a failed interaction with no violation, and a run with no summary line are `failed` and roll back; a run where every test skipped (no `JWT_SECRET`) is `ok` with `interactions=0` and `skipped=N`. It also runs `check_trip_model_smoke` (#731) with a fake `docker` on PATH: prod never runs it; dev runs `node scripts/tests/trip-model-smoke.js` in the backend container, a pass is `status=ok`, a miss is `status=warn` with a warning naming the fields, an unreachable Ollama is `status=skipped reason=unreachable` with a warning, a hung exec is `reason=timeout`, the exec's limit is 3 × (2 × `TRIPS_OLLAMA_TIMEOUT_MS` + 45 s) + 30 s with a 300 s floor (three emails, each of which may ask the model twice, #768, and the e-ticket's 15 s PDF read, #760; `_trip_smoke_budget_s`: 10 s gives the 300 floor, unset, 60 s, out of range and not a number give 525, 90 s gives 705, 300 s gives 1965, 600 s gives 3765; a fake `timeout` records the limit passed, and the timeout warning names it), a miss on the hyphenated `e-ticket-pdf` case is named in the warning (`e-ticket-pdf:pdf`), a crash (no status line, or an exit code other than 0, 1 or 2, even 0 with no status line) is `status=warn reason=crash exit=N`, `--skip-vitest` leaves it out, and the step always returns 0. Same workflow; it needs only bash.
+`scripts/tests/test-deploy-seed.sh` (#548, #616) checks that `deploy.sh --seed` is refused on prod, that seeding runs only after a clean deploy and never rolls one back, and that `seed-dev-data.sh` runs `node scripts/seed-dev.js` in the backend container (compose file and service from `.env` or the environment), passes its lines through to `run_dev_seed` and fails when it fails. What adding does (skipping what's there, the read-back, `is_sample`) is tested on real PostgreSQL in `backend/tests/db/devSeed.db.test.js`. It also runs `check_public_page_js` against stubbed Playwright output (#672): a clean run is `status=ok`; a run that hit Playwright's `Test timeout` with no failed page is `status=timeout` with a "timed out" warning, not "JS runtime errors detected"; a page that threw is still `status=failed`, even when the run also timed out. Since #726 the counts are Playwright's own summary for the whole set: a failure in another spec file (`pwa.spec.js`) with every page passing is `status=failed … failed=1` with the run's totals and a "test(s) failed, no page threw" warning; a timeout plus a real failure is `failed`, not `timeout`; colour codes don't change the counts; an error outside any test adds `errors=N`; and output with no Playwright summary adds `reason=no-playwright-summary`. Since #535 it also runs `test_error_logger_contracts` and `check_csp_violations` against stubbed output: each says `engine=playwright` and repeats `browsers=` from its summary line; a failed contract is `status=failed … failed=1` and only warns; a CSP violation is `status=failed` with `violations=N` and only warns; a page that never went network-idle is still `ok` with `navigation_errors=1`; a contracts run with no summary line is `failed` with zero counts. `check_admin_e2e_csp` is tested the same way, with `_do_rollback` and `ddie` stubbed: a clean scan is `ok` with `interactions=`, `violations=` and `browsers=`; a violation, a failed interaction with no violation, and a run with no summary line are `failed` and roll back; a run where every test skipped (no `JWT_SECRET`) is `ok` with `interactions=0` and `skipped=N`. It also runs `check_trip_model_smoke` (#731) with a fake `docker` on PATH: prod never runs it; dev runs `node scripts/tests/trip-model-smoke.js` in the backend container, a pass is `status=ok`, a miss is `status=warn` with a warning naming the fields, an unreachable Ollama is `status=skipped reason=unreachable` with a warning, a hung exec is `reason=timeout`, the exec's limit is the five cases' 23 worst-case model calls × `TRIPS_OLLAMA_TIMEOUT_MS` + 5 × 45 s + 30 s with a 300 s floor (#776: flight, hotel, e-ticket-pdf and guesthouse 4 calls each, tour-pdf 7; 45 s an email for slack and the 15 s PDF read, #760; `_trip_smoke_budget_s`: 10 s gives 485, above the floor, unset, 60 s, out of range and not a number give 1635, 90 s gives 2325, 300 s gives 7155, 600 s gives 14055; a fake `timeout` records the limit passed, and the timeout warning names it; #772: the limit follows the model timeout in force, asked of the backend first with `trip-model-smoke.js --timeout-ms` (a saved 300 s gives 7155 even with nothing in `.env`, a saved one wins over `.env`, the answer logged as `Trips model timeout in force: N ms (settings=…)`), and `.env`'s `TRIPS_OLLAMA_TIMEOUT_MS` when the answer is missing, junk or the call fails; prod and `--skip-vitest` ask nothing), a miss on the hyphenated `e-ticket-pdf` case is named in the warning (`e-ticket-pdf:pdf`), a crash (no status line, or an exit code other than 0, 1 or 2, even 0 with no status line) is `status=warn reason=crash exit=N`, `--skip-vitest` leaves it out, and the step always returns 0. Same workflow; it needs only bash.
 
 ```bash
-bash scripts/tests/test-deploy-seed.sh   # expect: Passed: 57  Failed: 0
+bash scripts/tests/test-deploy-seed.sh   # expect: Passed: 63  Failed: 0
 ```
 
 `scripts/tests/Test-PR677.ps1` (#615) checks the deployed routes from Windows: no token or a junk one is 401; with `-RunnerToken` (minted on the server with `docker compose exec -T backend node scripts/mint-test-token.js`, see the script's help) the posts and travel lists are 200 and `POST /api/posts` without a title is 400, while stats, deploy, `auth/me`, passkeys, Workspace, the activity log, CV history and AI Blog answer 403; with `-ExpectRunnerOff` (prod) the token gets 403 `not enabled`; with `-Token` the admin JWT still reads posts, stats and deploy status. It saves nothing. Expect 17 passes on dev with both tokens (3 with none).
@@ -280,10 +280,10 @@ bash scripts/tests/test-glances-setup.sh     # expect: Passed: 10  Failed: 0
 bash scripts/tests/test-debug-network.sh     # expect: Passed: 27  Failed: 0
 ```
 
-`scripts/tests/test-nginx-versions.sh` (#612) runs nginx with each of the three templates and checks that every page links to styles and scripts with a `?v=<commit>` version, so browsers fetch new ones after a deploy. For each template it also checks (#549) that `/manifest.webmanifest` is the right file for the site (prod: `manifest.webmanifest`, short name "Andy Keys"; dev and local: `manifest.dev.webmanifest`, "AK dev") and is served as `application/manifest+json` with `no-cache` and the security headers, and that `/sw.js` carries that template's deploy version in its first line (never `__DEPLOY_VERSION__`), as JavaScript, `no-cache`, with the security headers. For the prod template it also checks the `www` → `andykeys.me` redirect (#608): HTTPS and HTTP, path and query kept, one hop, security headers sent, and requests by IP still served. Same workflow; it needs `nginx`, `envsubst`, `openssl` and `curl`. Without nginx locally, run it in the prod image: `docker run --rm -v "$PWD":/repo -w /repo nginx:alpine sh -c 'apk add -q bash curl git openssl; git config --global --add safe.directory /repo; bash scripts/tests/test-nginx-versions.sh'`.
+`scripts/tests/test-nginx-versions.sh` (#612) runs nginx with each of the three templates and checks that every page links to styles and scripts with a `?v=<commit>` version, so browsers fetch new ones after a deploy. For each template it also checks (#549) that `/manifest.webmanifest` is the right file for the site (prod: `manifest.webmanifest`, short name "Andy Keys"; dev and local: `manifest.dev.webmanifest`, "AK dev") and is served as `application/manifest+json` with `no-cache` and the security headers, and that `/sw.js` carries that template's deploy version in its first line (never `__DEPLOY_VERSION__`), as JavaScript, `no-cache`, with the security headers. For each template it also checks (#776) that `location ^~ /api/trips/mail/` comes before `location ^~ /api/`, waits 900 s (`proxy_read_timeout` and `proxy_send_timeout`), is otherwise line for line the same as `/api/`, and that `/api/` sets no timeout of its own. For the prod template it also checks the `www` → `andykeys.me` redirect (#608): HTTPS and HTTP, path and query kept, one hop, security headers sent, and requests by IP still served. Same workflow; it needs `nginx`, `envsubst`, `openssl` and `curl`. Without nginx locally, run it in the prod image: `docker run --rm -v "$PWD":/repo -w /repo nginx:alpine sh -c 'apk add -q bash curl git openssl; git config --global --add safe.directory /repo; bash scripts/tests/test-nginx-versions.sh'`.
 
 ```bash
-bash scripts/tests/test-nginx-versions.sh   # expect: Passed: 26  Failed: 0
+bash scripts/tests/test-nginx-versions.sh   # expect: Passed: 38  Failed: 0
 ```
 
 ### Installable app tests (#549)
@@ -393,7 +393,7 @@ npx vitest run --config vitest.db.config.js tests/db/tripZone.db.test.js        
 # and one tour-day item (changeover night, last day, the zone you're in), trip-upcoming once per local date
 npx vitest run --config vitest.db.config.js tests/db/tripReminders.db.test.js    # expect: 48 passed
 # Trip pages' text, local times and timeline grouping (Workspace workflow, Node 22 or later)
-node --test scripts/tests/test-trips-format.mjs   # expect: pass 32, fail 0
+node --test scripts/tests/test-trips-format.mjs   # expect: pass 33, fail 0
 # Lead times shown in hours or days and saved in minutes (PWA workflow)
 node --test scripts/tests/test-push-client.mjs    # expect: pass 8, fail 0
 # Mail check (part B), no DB: the Trips folder under Inbox (a quote doubled), paging, the message
@@ -410,7 +410,9 @@ node --test scripts/tests/test-push-client.mjs    # expect: pass 8, fail 0
 # #760: a rejected sender's attachments never listed; an accepted email's PDFs read and passed to the
 # reader; no attachments → no fetch and no pdf line; a PDF that fails still leaves a draft; the pdf line's
 # counts (ocr_pages=N for pages read by OCR), never a name or text; fakeMailSource serves PDFs as Graph would
-npx vitest run tests/utils/tripMailJob.test.js          # expect: 50 passed
+# #772: the Settings page's saved model, window and timeout reach the model call (read once for the run),
+# the debug line says settings=saved; nothing saved → the .env values, settings=env
+npx vitest run tests/utils/tripMailJob.test.js          # expect: 54 passed
 # Real PostgreSQL, the test mail source: imported once across runs; a second database imports it
 # once too; a reset database re-reading 30 days doesn't duplicate; rejected senders logged, pushed
 # without the sender and never re-checked, one push per run with the count, the masked sender cut
@@ -442,6 +444,17 @@ npx vitest run --config vitest.db.config.js tests/db/tripMail.db.test.js        
 # (400, 404, 409 old, 409 queued, requeued with booking_id cleared and audited by id, 202 while running);
 # the log returns each row's web_link (never logged)
 npx vitest run tests/routes/tripsMail.test.js           # expect: 18 passed
+# The trips model settings (#772): tripsModelSettings (the .env values when nothing is saved, saved
+# values win field by field, a bad saved value → .env with one warning, the patch checks and bounds,
+# upsert and delete, the env overlay, a database error keeping .env, Ollama's /api/tags list);
+# GET/PUT/DELETE /trips/mail/settings, DB and Ollama faked: 401 without a login, the trips limit,
+# no-store, the state with sources, defaults, bounds and models, Ollama down → models null and still
+# 200, a changed model must be listed (400) and is refused while Ollama is down (503) while the other
+# fields save, invalid or unknown fields 400, null back to .env, Reset, audited trips.mail.settings
+npx vitest run tests/utils/tripsModelSettings.test.js tests/routes/tripsMailSettings.test.js   # expect: 66 passed
+# The same on real PostgreSQL: saved, read back, a null cleared; PUT then DELETE through the route,
+# every trips_ollama_* key cleared and nothing else, both audited
+npx vitest run --config vitest.db.config.js tests/db/tripsModelSettings.db.test.js   # expect: 2 passed
 # The same routes on real PostgreSQL: the 30-day window, order and booking join; Read again keeps
 # the old draft untouched; Check now runs the real check (not-configured here); web_link or null;
 # booking_count (migration 016) or null for a row read before it
@@ -503,7 +516,23 @@ npx vitest run --config vitest.db.config.js tests/db/tripsMail.db.test.js       
 # and counts it; fixed layouts read the body only (an Aurigny-looking PDF is not the Aurigny template); a
 # made-up two-leg e-ticket dated from its PDF, the same dates refused without it; the header's "PDF" never an
 # airport code; a PDF with no travel block goes in whole
-npx vitest run tests/utils/tripMailExtract.test.js      # expect: 351 passed
+# Focused passes (#776, utils/tripMailPasses.js, model injected): no booking from the single question (or a
+# model error) runs the tour reader on 2+ Day blocks, the flights pass on a flight signal and the items pass
+# on a stay/car/activity signal (not after a tour), in that order, method=passes with the marker's
+# passes=… days=N days_read=N; an email that reads calls the model exactly as before; gap filling: a short or
+# stand-in-dated tour re-read, a flight leg with a stand-in date, no departure time or no code and a fallback
+# zone filled (filled=N) and nothing read replaced; the first pass call that throws stops the rest; several
+# bookings keep no shared reference; day questions at num_ctx 4096, at most 20, none after 600 s; a pass
+# model error keeps the plain draft; passes: false is PR 1's reader; no log line holds a made-up value; a
+# flights answer with no legs on a column e-ticket read from its flight blocks (flight_blocks=1, source=blocks,
+# no extra model call), also for a leg to fill, after a flights model error and with the passes stopped
+# (outcome=stopped, no question); a model leg: no block reader; pass bookings with no tour on a tour-style
+# body get today's tour fallback beside them (tour_fallback=1, no shared reference), a read tour none; a
+# column e-ticket between cities with several airports: each end's code from the airport name in its column,
+# its city and zone, no zone-fallback, never a strong code printed elsewhere (flight blocks — … codes=2 cities=2);
+# no name: no code, the city kept; the city's only airport and a short name flagged code-from-city
+# #772: the debug line ends ctx=N settings=env|saved; the Settings page's values laid over env reach the call
+npx vitest run tests/utils/tripMailExtract.test.js      # expect: 395 passed
 # PDF lines (#760): pdfjs text items grouped into lines (one baseline, left to right, top to bottom),
 # table columns kept apart by a gap, spaces trimmed from an item kept; headings by size (1.25× the page's
 # body) or a short all-bold line; empty items ignored; pagesToText joins pages, cuts, skips empty pages;
@@ -520,8 +549,45 @@ npx vitest run tests/utils/tripMailText.test.js         # expect: 14 passed
 # stays in its block; a tour's Day N headings each start one), each signal kind on one line and its near
 # misses (Page 1, 10.15%, A320), an e-ticket keeps only its flight block (and a reference block), prose whole;
 # a tour's Day N blocks (2 or more, heading-marked) all kept, plain days too; a lone Day 1 heading not;
-# a Day N heading always starts a block, even under a title heading; a heading under Day N stays in it
-npx vitest run tests/utils/tripMailPdfFocus.test.js     # expect: 16 passed
+# a Day N heading always starts a block, even under a title heading; a heading under Day N stays in it;
+# isDayBlock (#776, the tour reader's chunks)
+npx vitest run tests/utils/tripMailPdfFocus.test.js     # expect: 17 passed
+# The flights pass (#776): the question (the email text within the budget, six fields per leg); each value
+# checked alone: a flight number of the right shape and printed, times by parseClockTime, a date the text
+# prints (the year from the text, else the received date), three capitals as codes; an arrival before the
+# departure the next day, unless a later arrival_date the text prints is given; a leg with no usable date or
+# time dropped; junk and non-JSON answers
+npx vitest run tests/utils/tripMailPassFlights.test.js  # expect: 29 passed
+# Flight blocks read in code (#776): a made-up column e-ticket gives its leg (number, places, date, times),
+# through flightsValue; a printed arrival date honoured; two blocks (or two routes in one block) two legs in
+# order; no flight number, not exactly two times, no printed date, a dash or two routes per number: no leg;
+# codes only printed next to the place; a number not printed whole dropped by flightsValue; the same leg once;
+# never a flight: a transfer voucher, car-hire vouchers, a train ticket, a hotel block, a tour day, an arrow with
+# flight only in prose, times with words on their line, a connection, transfers and car hire under a Flight
+# column or label, an airport-to-hotel route, an 'Airport transfer' title, ends with no airport, a bag-drop,
+# lounge or check-in table, times far from the number; still legs: a bag drop-off line, a boarding pass, a
+# three-flight summary, a city with several airports with its airport's name below, a Return flight heading;
+# each end's airport: a printed code, else a name in its column (terminals left out), else the city's only
+# airport, else none (a city with several and no name keeps only its city); from_city / to_city; flightsValue
+# reads those fields for block legs only; labelled Departure/Arrival rows by label, swapped columns and a
+# one-airport row by each name's own city, a name of neither city ignored, never one airport for both made-up
+# ends; where each code came from (city, alias)
+npx vitest run tests/utils/tripMailFlightBlocks.test.js # expect: 52 passed
+# The items pass (#776): stay, car and activity only; a printed start date needed, an unprinted end left
+# out; name and town kept only when printed; a stay's end not after its start dropped, never swapped;
+# an activity's end time on its start date; one booking per item in the single question's shape
+npx vitest run tests/utils/tripMailPassItems.test.js    # expect: 25 passed
+# Filling a read flight booking (#776): the legs keep the order read (a made-up same-day itinerary with
+# stand-in legs scores the same single and multipass); only a leg whose date was filled moves into place;
+# a block leg fills an empty code (named, not printed as a code), its zone and city, the zone-fallback dropped;
+# a zone read from the email (offset) kept; a city or short-name code flagged code-from-city
+npx vitest run tests/utils/tripMailPasses.test.js       # expect: 7 passed
+# The tour reader (#776): Day chunks from PDFs (headings or OCR'd DAY N lines), else the body, in reading
+# order; each day's answer checked against its chunk (town and lodging printed, 4 lines of 300 characters,
+# travel with both places printed); assembly: a stay per run of nights in one town, date-only travel
+# segments, day lines, dates from the printed range (none: the received date, date-missing; a mismatch of
+# more than a day: date-check), zones from town, else country, else fallback, flagged
+npx vitest run tests/utils/tripMailTour.test.js         # expect: 19 passed
 # OCR for scanned PDFs (#760 addendum): Tesseract TSV word rows (level 5, conf ≥ 0) become text items
 # that linesFromItems rebuilds into lines, the bigger word a heading; other rows and bad output dropped
 # ocrPages: a page whose render fails left empty and OCR going on, out of memory thrown on (memory),
@@ -593,13 +659,16 @@ npx vitest run tests/utils/tripMailGraph.test.js        # expect: 16 passed
 # #760 --pdf: pages, headings, [kept] after a travel block's first line and focus=K/N; Model text counts
 # are the focused text's; a focused PDF cut by the budget says so in a counts line, never a cut line inside it;
 # a PDF read by OCR has (scanned, OCR) in its attachment header
-npx vitest run tests/scripts/trip-mail-view.test.js     # expect: 33 passed
+# #772: the Settings page's saved model settings reach extract and the model, named in the header (settings=saved)
+npx vitest run tests/scripts/trip-mail-view.test.js     # expect: 36 passed
 # The benchmark (#760): matching (reference, then first date + type; segments by kind + date, then
 # order), per-field right/wrong/missing/extra (HH:MM:SS = HH:MM, absent on both not counted) and the
 # exact output lines; the script with DB, Graph, PDFs, extractor and Ollama injected: refused off dev
 # before any read, counts-only output with no made-up value leaking, --no-pdf, --no-focus, --ctx per window, GPU state;
-# an attachments failure scores the email on its body with pdf_fail=1, the error's text never printed
-npx vitest run tests/utils/tripMailBench.test.js tests/scripts/trip-mail-bench.test.js   # expect: 30 passed
+# an attachments failure scores the email on its body with pdf_fail=1, the error's text never printed;
+# --reader single|multipass (#776; default multipass, single passes passes: false, anything else a usage error)
+# #772: the Settings page's saved model settings reach the reader; --ctx still wins for the window
+npx vitest run tests/utils/tripMailBench.test.js tests/scripts/trip-mail-bench.test.js   # expect: 44 passed
 # The answer key on real PostgreSQL: confirmed email bookings with segments; drafts and manual ones never
 npx vitest run --config vitest.db.config.js tests/db/tripMailBench.db.test.js          # expect: 2 passed
 # Airport codes read from the email in code (PR #764): pairs (arrows, dashes, "to", "/", times beside
@@ -623,13 +692,19 @@ npx vitest run tests/utils/tripMailTitle.test.js        # expect: 51 passed
 # The Outlook link allow-list: the four hosts kept; http, other hosts, look-alikes, user, port, too long dropped
 npx vitest run tests/utils/tripMailLink.test.js         # expect: 17 passed
 # The model smoke check's pass/miss logic, lines and exit codes, with an injected extractor (no model);
-# round 6: the per-email limit is 2 × the model timeout + 45 s (165 s by default; #768: a second question
-# for time-only legs; #760: the PDF read) and the first line says it;
+# #776: each email's limit is its worst-case model calls × the model timeout + 45 s (flight, hotel,
+# e-ticket-pdf and guesthouse 4 calls, tour-pdf 7; the calls worked out from the emails' signals), and the
+# first line says the model timeout (timeout_ms=); the tour-pdf case (4 OCR-style DAY N days in a PDF, a
+# printed range, one boat) judged on its stay count and first town; the guesthouse case (a stay in prose);
+# method=passes counts as read, the tour fallback and plain draft as a miss on method;
 # a model that can't think still passes, with a "model can't think, retried without" note.
 # #760: the e-ticket-pdf case (body "Your e-ticket is attached."), its made-up PDF read by the real
 # reader into a kept travel block with the rules pages left out, its read PDFs passed to the extractor,
 # a PDF that doesn't read a miss on pdf with no model call, the flight number compared without spaces
-npx vitest run tests/scripts/trip-model-smoke.test.js   # expect: 20 passed
+# #772: --timeout-ms prints only timeout_ms=N settings=saved|env (the saved one, else .env, .env when the
+# database can't be read); a run uses the saved model, think and timeout (first line settings=saved), its env
+# reaching the reader and the probe
+npx vitest run tests/scripts/trip-model-smoke.test.js   # expect: 34 passed
 # Round 7 (deterministic reading): the Aurigny template (one-way, a return as one booking with a
 # segment per leg, terminal letter after the origin only, next-day arrival, Paris CDG, 2-digit years,
 # impossible dates, an unknown name or missing time line or one bad leg falling back to the model with
@@ -655,8 +730,9 @@ npx vitest run tests/utils/tripMailFields.test.js         # expect: 163 passed
 # a part-hour printed offset; six tour date-range styles (also across a year end); hostile input fast.
 # Batch review: a leg-like line that isn't a leg, or a header without route and times, is a miss
 # (never skipped); a leg over 6 hours (swapped times) is a miss; a labelled Dates/Travel dates/
-# Departure line wins over a range elsewhere; 28 Dec - 3 Jan 2028 starts in 2027
-npx vitest run tests/utils/tripMailTemplates.test.js      # expect: 30 passed
+# Departure line wins over a range elsewhere; 28 Dec - 3 Jan 2028 starts in 2027;
+# tourRange (#776): a printed range with no trip name dates the tour reader's days
+npx vitest run tests/utils/tripMailTemplates.test.js      # expect: 31 passed
 # Codes in columns ('LHR AUH' alone on a line; time line then code line, twice, per block), a bracket
 # straight after a word, and round 7's currencies (LAK, KHR, MMK…) never codes. Batch review: a
 # codes line pairs only beside a times or codes line (HOT TUB, SPA BAR banners don't), ranked
@@ -672,25 +748,33 @@ npx vitest run tests/utils/airportsRound7.test.js         # expect: 51 passed
 npx vitest run tests/utils/airports.test.js             # expect: 166 passed
 ```
 
-`tests/routes/push.test.js`, `tests/db/push.db.test.js` cover the nine trip settings (defaults on prod and dev, ranges, refusals); `tests/utils/reminders.test.js`, `remindersJob.test.js` and `tests/db/reminders.db.test.js` cover the morning summary and task reminders following the current zone, and the summary carrying the trip lines (a trip failure never costs the task summary); `tests/db/schema.db.test.js` covers migrations 011, 013, 014 and 015, and `tests/db/trips.db.test.js` migration 013 on a database at 012 (the unique dropped by name, the index, `requeued` allowed, then `schema.sql` re-applied) and migration 014 on a database at 013 (`review_flags` added, rows kept, `schema.sql` re-applied). `tests/middleware/validate.test.js` covers `BookingReviewFlagsSchema` and `SegmentReviewFlagsSchema` (each over its own fields, known reasons only, 64-character fields, at most 40, deduplicated), `flagFitsKind` and `clear_flags` (one to 40 items: a booking field, `<segment id>:<segment field>` or `*`); `tests/utils/tripSchemas.test.js` covers the segment request schemas (#768: 1–60 segments, date-only and `HH:MM` times, the end rules, per-kind details with `segments.<i>.details.<key>` paths, places with city and country, day lines, unique segment ids, Shift dates' −366…366). Admin E2E I20 (below) drives the Trips pages and the trip settings in a browser, and the admin CSP E2E's Interaction 4 checks the Trips pages and the trip map's tiles. For the mail check (part B), `tests/utils/dataRetention.test.js` and `tests/db/dataRetention.db.test.js` cover the 90-day `trip_mail_log` clean-up, `tests/utils/jobStatus.test.js` the Stats **Trips mail** row (ok, failed, token-refused, stale after 20 minutes, off when not configured), the `tripMailSender` and `tripMailExtract` tests the sender check and the reading of an email, and admin E2E **I20 (b)** saves a two-segment flight's airport codes upper-case with no lookup of their own and its **Fare** in `details.fare`, **I20 (d)**, **(m)** and **(n)** edit segments (a 400 on its card; add, move, delete), shift a booking's dates and show a tour's day lines (#768), **I20 (j)** shifts and accepts a two-segment emailed draft on dev, **I20 (o)** reads a booking that is only in a PDF attachment (#760), **I20 (k)** opens an unfiled one with **Check**, sees its review flag and clears it with **Looks right** (Cancel then shows no badge on the drafts list), and saves a fix, and **I20 (l)** uses **Forwarded emails**: the (j) row's **Open email ↗** (its Outlook link, new tab, `noopener noreferrer`), the (k) row with a non-Outlook link listed with none, Read again and Check now.
+`tests/routes/push.test.js`, `tests/db/push.db.test.js` cover the nine trip settings (defaults on prod and dev, ranges, refusals); `tests/utils/reminders.test.js`, `remindersJob.test.js` and `tests/db/reminders.db.test.js` cover the morning summary and task reminders following the current zone, and the summary carrying the trip lines (a trip failure never costs the task summary); `tests/db/schema.db.test.js` covers migrations 011, 013, 014 and 015, and `tests/db/trips.db.test.js` migration 013 on a database at 012 (the unique dropped by name, the index, `requeued` allowed, then `schema.sql` re-applied) and migration 014 on a database at 013 (`review_flags` added, rows kept, `schema.sql` re-applied). `tests/middleware/validate.test.js` covers `BookingReviewFlagsSchema` and `SegmentReviewFlagsSchema` (each over its own fields, known reasons only, 64-character fields, at most 40, deduplicated), `flagFitsKind` and `clear_flags` (one to 40 items: a booking field, `<segment id>:<segment field>` or `*`); `tests/utils/tripSchemas.test.js` covers the segment request schemas (#768: 1–60 segments, date-only and `HH:MM` times, the end rules, per-kind details with `segments.<i>.details.<key>` paths, places with city and country, day lines, unique segment ids, Shift dates' −366…366). Admin E2E I20 (below) drives the Trips pages and the trip settings in a browser, and the admin CSP E2E's Interaction 4 checks the Trips pages and the trip map's tiles. For the mail check (part B), `tests/utils/dataRetention.test.js` and `tests/db/dataRetention.db.test.js` cover the 90-day `trip_mail_log` clean-up, `tests/utils/jobStatus.test.js` the Stats **Trips mail** row (ok, failed, token-refused, stale after 20 minutes, off when not configured), the `tripMailSender` and `tripMailExtract` tests the sender check and the reading of an email, and admin E2E **I20 (b)** saves a two-segment flight's airport codes upper-case with no lookup of their own and its **Fare** in `details.fare`, **I20 (d)**, **(m)** and **(n)** edit segments (a 400 on its card; add, move, delete), shift a booking's dates and show a tour's day lines (#768), **I20 (j)** shifts and accepts a two-segment emailed draft on dev, **I20 (o)** reads a booking that is only in a PDF attachment (#760), **I20 (p)** reads a made-up tour itinerary PDF a day at a time (#776: four day questions, each at `num_ctx` 4096, give one tour draft with its three stays), **I20 (k)** opens an unfiled one with **Check**, sees its review flag and clears it with **Looks right** (Cancel then shows no badge on the drafts list), and saves a fix, and **I20 (l)** uses **Forwarded emails**: the (j) row's **Open email ↗** (its Outlook link, new tab, `noopener noreferrer`), the (k) row with a non-Outlook link listed with none, Read again and Check now (each showing "Checking… this can take a few minutes for PDFs and tours" while it waits, #776). Admin E2E **I21** (#772) opens **Settings → Trips email reading**: the card shows the settings in force (the timeout in seconds) with each field's source, a changed timeout sends only `{ timeout_ms }` and reads "Saved here", and **Reset to .env defaults** puts every field back to "From .env". The owner's saved settings are never touched: the save, a reload that keeps it, and the reset are real (mode `live`) only when the site reports `env` exactly `dev` and nothing is saved before the step; otherwise (something saved, prod, an unknown env) the card's PUT and DELETE are answered in the page (mode `in-page`), nothing is written and the reload is left out. Each I21 line names the mode that ran.
 
-**Trips model smoke check (#731).** `backend/scripts/tests/trip-model-smoke.js` asks the real local model (`TRIPS_OLLAMA_MODEL`, else `OLLAMA_MODEL`) to read three made-up emails through the real `extractBookings`, judging the first booking's first segment: a flight with printed airport codes, terminal and seat (type, reference, start date, both codes), a hotel with dates only (type, reference, date-only check-in and check-out: no time assumed, #768), and `e-ticket-pdf` (#760), whose body only says the e-ticket is attached: its PDF (built with `tests/helpers/makePdf.js`: a route heading, times, a ZZ flight number, dates, invented cities and airports, then two pages of rules) is read by the real sandboxed reader first, so the model is given its travel blocks (flight number and start date; `missing=pdf` when the PDF doesn't read). Twice the model timeout (`TRIPS_OLLAMA_TIMEOUT_MS`) + 45 s an email, 165 s by default; its first line says the model, think and that limit. It prints one line per email with field names only (`[trip-model-smoke] flight ok ms=9357`, `hotel miss ms=7143 missing=end`) and `status=ok|miss|unavailable`; exit 0 all pass, 1 a miss, 2 Ollama unreachable or the model not pulled. It is the only test that proves the model still reads email: the Vitest suites and the admin E2E use canned model replies. Dev deploys run it after their tests, warning only (`[deploy:trip-model-smoke]`; RUNBOOK §16 says what a warning means). By hand, inside the backend container on the server:
+**Trips model smoke check (#731).** `backend/scripts/tests/trip-model-smoke.js` asks the real local model (the settings in force: Settings → Trips email reading, else `TRIPS_OLLAMA_MODEL`, else `OLLAMA_MODEL`, #772) to read five made-up emails through the real `extractBookings` (with its focused passes, #776), judging the first booking's first segment: a flight with printed airport codes, terminal and seat (type, reference, start date, both codes), a hotel with dates only (type, reference, date-only check-in and check-out: no time assumed, #768), and `e-ticket-pdf` (#760), whose body only says the e-ticket is attached: its PDF (built with `tests/helpers/makePdf.js`: a route heading, times, a ZZ flight number, dates, invented cities and airports, then two pages of rules) is read by the real sandboxed reader first, so the model is given its travel blocks (flight number and start date; `missing=pdf` when the PDF doesn't read), `tour-pdf` (#776: 4 invented days in a made-up PDF, in an OCR-style plain `DAY N` layout, with a printed date range and one boat; type, stay count and first town), and `guesthouse` (#776: a stay written in prose, no fixed layout). Each email is allowed its worst-case model calls × the model timeout (`TRIPS_OLLAMA_TIMEOUT_MS`) + 45 s: 285 s by default for the 4-call cases, 465 s for the 7-call tour; its first line says the model, think and the model timeout (`timeout_ms=`). It prints one line per email with field names only (`[trip-model-smoke] flight ok ms=9357`, `hotel miss ms=7143 missing=end`) and `status=ok|miss|unavailable`; exit 0 all pass, 1 a miss, 2 Ollama unreachable or the model not pulled. It is the only test that proves the model still reads email: the Vitest suites and the admin E2E use canned model replies. Dev deploys run it after their tests, warning only (`[deploy:trip-model-smoke]`; RUNBOOK §16 says what a warning means). By hand, inside the backend container on the server:
 
 ```bash
-# Expect three "ok" lines and status=ok passed=3 total=3
+# Expect five "ok" lines and status=ok passed=5 total=5
 docker compose exec backend node scripts/tests/trip-model-smoke.js
 ```
 
-**Trip mail reader benchmark (#760).** `backend/scripts/trip-mail-bench.js` scores the real reader (real Ollama, real PDF reader) against the bookings the owner accepted from emails, re-reading each email through Graph. It is a measuring tool, not a pass/fail test, and runs by hand on **dev** only (refused elsewhere); it prints counts only. Use it before and after a change to the reader, a prompt, the model or `TRIPS_OLLAMA_CTX`, and compare the `overall` line (RUNBOOK §16 explains every line):
+**Trip mail reader benchmark (#760).** `backend/scripts/trip-mail-bench.js` scores the real reader (real Ollama, real PDF reader) against the bookings the owner accepted from emails, re-reading each email through Graph. It is a measuring tool, not a pass/fail test, and runs by hand on **dev** only (refused elsewhere); it prints counts only. Use it before and after a change to the reader, a prompt, the model or the window (Settings → Trips email reading, #772: it reads with the settings in force), and compare the `overall` line (RUNBOOK §16 explains every line):
 
 ```bash
 # One run at the current window; --ctx compares windows, --no-pdf reads bodies only, --no-focus gives the model each PDF whole
 cd ~/MyPortfolioSite-dev && docker compose exec backend node scripts/trip-mail-bench.js --ctx 4096,8192,16384
+# PR 1's reader without the focused passes (#776), to compare with the default --reader multipass
+cd ~/MyPortfolioSite-dev && docker compose exec backend node scripts/trip-mail-bench.js --reader single
+# One email in detail (N = its number in the run): field NAMES right/wrong/missing/extra per booking and segment pair, positions, flags, the marker's counts
+cd ~/MyPortfolioSite-dev && docker compose exec backend node scripts/trip-mail-bench.js --detail 2
 ```
+
+`--detail N` adds, after email N's line, `detail marker …` (the marker's count tokens only: `method`, `passes`, `filled`, `flight_blocks`, `dates_*`, `bookings`, `segments`), then one `detail booking p=1 k=1 right=… wrong=… missing=… extra=…` line per booking pair and one `detail booking p=1 k=1 segment p=2 k=1 right=… wrong=… missing=… extra=… flags=field:reason,…` line per segment pair (p = position in the reading, k = in the accepted booking, 1-based; `-` unmatched). Field names, positions, flag reasons and counts only, never a value, so it may be run like the rest of the benchmark. Use it to see which fields of one email a change broke, and whether legs were paired out of order (p ≠ k).
 
 Its logic is unit-tested (`tests/utils/tripMailBench.test.js`, `tests/scripts/trip-mail-bench.test.js`, `tests/db/tripMailBench.db.test.js` above).
 
-`scripts/tests/Test-PR777.ps1` (#760 PR 1) checks the mail check from Windows with `curl.exe` after the PDF reader landed: `POST /api/trips/mail/check-now` and `GET /api/trips/mail/log` are 401 without a login; with `-Token`, Check now runs the real check (200 with its counts, or 409 when a run is going; a 504 means nginx gave up while a scan was read, #769) and the log is 200 with every row carrying an outcome. The PDF reader, OCR and the window setting are checked on the server (the PR's test plan). It prints codes and counts only, never titles or senders. Expect `Passed: 2  Failed: 0` without `-Token`, `Passed: 4  Failed: 0` with it.
+`scripts/tests/Test-PR780.ps1` (#776 PR 2) checks the trips mail routes from Windows with `curl.exe` after the focused passes landed: `GET`, `PUT` and `DELETE /api/trips/mail/settings` and `POST /api/trips/mail/check-now` are 401 without a login; with `-Token`, `GET /api/trips/mail/settings` is 200, `no-store`, with `model`, `think`, `timeout_ms` and `ctx` and each one's `source` (`saved` or `env`), a `PUT` with `timeout_ms` 5000 or `ctx` 1000 is 400, and `GET /api/trips/mail/log` is 200 through nginx's trips mail block (the 900 s wait itself is checked on the server with the PR's test plan command). Without a login it also checks the Trips page loads `format.js` (via `admin-trips-page.js` and `mail-log.js`) with the new waiting text, and `/admin/settings.html` carries `trips-model-card` and `/resources/js/admin/trips-model-settings.js` is 200. It never changes the saved settings (no valid `PUT`, no `DELETE`) and does not run Check now; it prints codes and counts only. Expect `Passed: 10  Failed: 0` without `-Token`, `Passed: 17  Failed: 0` with it.
+
+`scripts/tests/Test-PR777.ps1` (#760 PR 1) checks the mail check from Windows with `curl.exe` after the PDF reader landed: `POST /api/trips/mail/check-now` and `GET /api/trips/mail/log` are 401 without a login; with `-Token`, Check now runs the real check (200 with its counts, or 409 when a run is going; a 504 means nginx gave up while a scan was read, #769; since #776 nginx waits 900 s on these routes) and the log is 200 with every row carrying an outcome. The PDF reader, OCR and the window setting are checked on the server (the PR's test plan). It prints codes and counts only, never titles or senders. Expect `Passed: 2  Failed: 0` without `-Token`, `Passed: 4  Failed: 0` with it.
 
 `scripts/tests/Test-PR764.ps1` (#731 part B) checks the mail check from Windows with `curl.exe`, read-only: `/api/stats/jobs` is 401 without a login; with `-Token`, the **Trips mail** row is present with a known state (`ok`, `fail`, `unknown` or `off`) and, once it has run, a last run under 20 minutes old (or Off with `mail-not-configured`), `/api/trips` is still `no-store` with its `drafts` list, every booking read (the drafts, else the first trip's bookings) carries `review_flags` as a list (counted; `[SKIP]` with no bookings), and `GET /api/push/settings` has `tripMail` as a boolean. For Forwarded emails (#763 pulled into #764): `POST /api/trips/mail/check-now` and `GET /api/trips/mail/log` are 401 without a login, and with `-Token` the log is 200, `no-store`, with a `log` list (counted by outcome). Check now and Read again run the real check, so they are tried on the Trips page, not by the script. It prints counts and states only, never titles or senders. Expect `Passed: 3  Failed: 0` without `-Token`, `Passed: 11  Failed: 0` with it (10 when there are no bookings to read).
 
@@ -709,7 +793,7 @@ bash scripts/tests/test-workspace-db.sh            # expect: 23 test files passe
 node --test scripts/tests/test-workspace-format.mjs   # expect: pass 14, fail 0
 
 # Trip pages' text and timeline grouping (#731). Needs Node 22 or later.
-node --test scripts/tests/test-trips-format.mjs       # expect: pass 32, fail 0
+node --test scripts/tests/test-trips-format.mjs       # expect: pass 33, fail 0
 
 # Markdown rendering in Chromium (#707): needs `npx playwright install chromium` in
 # backend/ and the repo served at NGINX_URL (the workflow uses python3 -m http.server).

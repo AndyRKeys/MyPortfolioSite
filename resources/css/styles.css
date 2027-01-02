@@ -592,6 +592,11 @@ ul.nav {
 .push-switch:checked::before { transform: translateX(1.25rem); }
 .push-switch:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 .push-switch:disabled { opacity: 0.6; cursor: progress; }
+
+/* ── Trips email reading card on Settings (#772): the push-setting rows, with selects */
+.push-setting select { grid-column: 2; grid-row: 1 / span 2; width: auto; max-width: 15rem; margin: 0; padding: 0.4rem 0.6rem; }
+.push-setting:has(+ .form-actions) { border-bottom: 0; }
+[data-theme="dark"] .push-setting select { color-scheme: dark; }
 /* Devices: details under the name, Remove on the right */
 .push-device-row { display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: 1.25rem; padding: 0.75rem 0; border-bottom: 1px solid var(--color-border); }
 .push-device-label { font-weight: 500; }

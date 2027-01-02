@@ -3,17 +3,27 @@
 // bookings the owner accepted and scores the reader against them as they are
 // now. Dev only, print only, counts only, inside the dev backend container:
 //
-//   docker compose exec backend node scripts/trip-mail-bench.js [--ctx 4096,8192,16384] [--no-pdf] [--no-focus] [--log <id>] [--reader current]
+//   docker compose exec backend node scripts/trip-mail-bench.js [--ctx 4096,8192,16384] [--no-pdf] [--no-focus] [--log <id>] [--reader single|multipass] [--detail N]
 //
 // The answer key (loadKey: KEY_SQL in utils/tripMailBench.js) is every
 // confirmed booking from an email in trip_mail_log, with its segments;
 // drafts and hand-entered bookings never. Each email is read through Graph
 // once (fetchMessage, then fetchPdfAttachments and readPdfs unless --no-pdf:
-// in memory only), then, for each --ctx value (default: TRIPS_OLLAMA_CTX), run
+// in memory only), then, for each --ctx value (default: the window in force, the
+// Settings page's else TRIPS_OLLAMA_CTX, #772), run
 // through the real extractBookings with TRIPS_OLLAMA_CTX set to it (the local
 // model, never Anthropic) and scored (utils/tripMailBench.js). The model is
 // given each PDF's travel blocks (utils/tripMailPdfFocus.js) as in the mail
-// check; --no-focus gives it each PDF whole, to compare. Nothing is
+// check; --no-focus gives it each PDF whole, to compare. --reader multipass
+// (the default) reads as the mail check does, with the focused passes
+// (#776, utils/tripMailPasses.js; a day question's own window reaches the
+// model for that call); --reader single is PR 1's reader (passes: false),
+// to compare. --detail N (the email's number in the run) adds, after that
+// email's line, its detail lines (detailLines in utils/tripMailBench.js): the
+// marker's count tokens (passes run, fields filled, flight blocks, dates
+// counted), then per booking and segment pair their positions, the scored
+// field NAMES right/wrong/missing/extra and the segment's review flags as
+// field:reason. Names, positions and counts only, never a value. Nothing is
 // saved: the filing code is never called.
 //
 // It prints counts only, the same whatever is in the mailbox: one line per
@@ -36,20 +46,21 @@ import {
   extractBookings, askOllama, ollamaSettings, OLLAMA_CTX_MIN, OLLAMA_CTX_MAX,
 } from '../utils/tripMailExtract.js';
 import { bookingsWithSegments } from '../utils/trips.js';
+import { readTripsModelEnv } from '../utils/tripsModelSettings.js';
 import {
-  KEY_SQL, groupKey, scoreEmail, emptyTotal, addScores, formatEmailLine, formatTotals,
+  KEY_SQL, groupKey, scoreEmail, emptyTotal, addScores, formatEmailLine, formatTotals, detailLines,
 } from '../utils/tripMailBench.js';
 // Dev only (DEPLOY_ENV=dev, never a prod database or NODE_ENV=production)
 import { isDev, refusedLine, errorSummary } from './devOnly.js';
 
 const SCRIPT = 'trip-mail-bench';
-const USAGE = `usage: node scripts/${SCRIPT}.js [--ctx N[,N…]] [--no-pdf] [--no-focus] [--log <trip_mail_log id>] [--reader current]`;
-const READERS = ['current'];   // PR 2 adds multipass
+const USAGE = `usage: node scripts/${SCRIPT}.js [--ctx N[,N…]] [--no-pdf] [--no-focus] [--log <trip_mail_log id>] [--reader single|multipass] [--detail N]`;
+const READERS = ['single', 'multipass'];
 const PS_TIMEOUT_MS = 5000;
 
-/** { ctx: number[] | null, pdf, focus, logId, reader } from the arguments, or { error }. */
+/** { ctx: number[] | null, pdf, focus, logId, reader, detail (an email number or null) } from the arguments, or { error }. */
 export function parseArgs(argv = []) {
-  const out = { ctx: null, pdf: true, focus: true, logId: null, reader: 'current' };
+  const out = { ctx: null, pdf: true, focus: true, logId: null, reader: 'multipass', detail: null };
   const bad = { error: USAGE };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -61,12 +72,15 @@ export function parseArgs(argv = []) {
       out.focus = false;
       continue;
     }
-    if (!['--ctx', '--log', '--reader'].includes(a) || i + 1 >= argv.length) return bad;
+    if (!['--ctx', '--log', '--reader', '--detail'].includes(a) || i + 1 >= argv.length) return bad;
     const v = argv[++i];
     if (a === '--ctx') {
       const values = v.split(',');
       if (!values.every((x) => /^\d+$/.test(x) && Number(x) >= OLLAMA_CTX_MIN && Number(x) <= OLLAMA_CTX_MAX)) return bad;
       out.ctx = values.map(Number);
+    } else if (a === '--detail') {
+      if (!/^[1-9]\d{0,3}$/.test(v)) return bad;
+      out.detail = Number(v);
     } else if (a === '--log') {
       if (!UUID_RE.test(v)) return bad;
       out.logId = v;
@@ -120,7 +134,7 @@ export async function runBench(opts) {
 async function bench({
   argv, env = process.env, db, fetchMessage = graphFetchMessage, fetchPdfs = fetchPdfAttachments,
   readPdfsImpl = readPdfs, extract = extractBookings, ask = askOllama, fetchImpl = globalThis.fetch,
-  now = () => performance.now(), print = console.log, printError,
+  now = () => performance.now(), print = console.log, printError, readModelEnv = readTripsModelEnv,
 }) {
   if (!isDev(env)) {
     printError(refusedLine(SCRIPT, env));
@@ -131,6 +145,8 @@ async function bench({
     printError(args.error);
     return 1;
   }
+  // the model settings as the mail check reads them: the Settings page's, else TRIPS_OLLAMA_* (#772)
+  env = await readModelEnv(db, env);
   const key = await loadKey(db, { logId: args.logId });
   if (!key.length) {
     printError(`[${SCRIPT}] no accepted email bookings to score`);
@@ -168,7 +184,8 @@ async function bench({
 
   for (const ctx of args.ctx ?? [ollamaSettings(env).ctx]) {
     const ctxEnv = { ...env, TRIPS_OLLAMA_CTX: String(ctx) };
-    const ollama = async (prompt) => (await ask(prompt, { env: ctxEnv })).response;
+    // a pass's own window (the day questions' num_ctx) for that call only, as extractBookings' default
+    const ollama = async (prompt, { ctx: callCtx } = {}) => (await ask(prompt, { env: callCtx ? { ...ctxEnv, TRIPS_OLLAMA_CTX: String(callCtx) } : ctxEnv })).response;
     const total = emptyTotal();
     let seconds = 0;
     let scored = 0;
@@ -178,7 +195,7 @@ async function bench({
         const loaded = await load(entry);
         if (loaded.error) throw loaded.error;
         const started = now();
-        const result = await extract(loaded.email, { ollama, env: ctxEnv, focus: args.focus });
+        const result = await extract(loaded.email, { ollama, env: ctxEnv, focus: args.focus, passes: args.reader === 'multipass' });
         const took = (now() - started) / 1000;
         const predicted = (result.bookings ?? []).map((b) => b.booking);
         const score = scoreEmail(predicted, entry.bookings);
@@ -188,6 +205,7 @@ async function bench({
         print(formatEmailLine(n, {
           method: result.method, pdfs: loaded.email.pdfs.length, pdfFail: loaded.pdfFail, score, seconds: took,
         }));
+        if (args.detail === n) for (const line of detailLines(result.bookings ?? [], entry.bookings, result.marker)) print(line);
       } catch (err) {
         failed = true;
         printError(`#${n} failed — ${errorSummary(err)}`);

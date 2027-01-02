@@ -41,6 +41,26 @@ server {
     # Any location below that sets its own add_header must re-include this
     # snippet: nginx inherits add_header only when a level defines none (#564).
 
+    # Trips mail (#776): Check now and Read again read PDFs and tours with several
+    # model questions and can take minutes, so these routes wait up to 900 s for
+    # the backend (nginx's default is 60 s). Otherwise a copy of /api/ below, which
+    # keeps the default; keep the two in step.
+    location ^~ /api/trips/mail/ {
+        resolver 127.0.0.11 valid=30s;
+        set $backend ${BACKEND_HOST};
+        rewrite ^/api/(.*)$ /$1 break;
+        proxy_pass http://$backend:${APP_PORT};
+        proxy_http_version 1.1;
+        proxy_buffering off;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_pass_header X-Request-Id;
+        proxy_read_timeout 900s;
+        proxy_send_timeout 900s;
+    }
+
     # Proxy all API traffic to Node backend.
     # The /api prefix is stripped before forwarding (trailing slash on proxy_pass).
     # resolver + set $backend defers DNS lookup to request time so nginx -t passes

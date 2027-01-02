@@ -306,6 +306,11 @@ function dateRange(text) {
   return rangeIn(text);
 }
 
+/** The trip's printed date range as { start, end } ('YYYY-MM-DD'), whether or not a trip name is printed, else null. */
+export function tourRange(text) {
+  return dateRange(String(text ?? ''));
+}
+
 /**
  * A tour the model couldn't read, from its trip name and printed date range:
  * { name, start, end, destination } (dates 'YYYY-MM-DD', destination the

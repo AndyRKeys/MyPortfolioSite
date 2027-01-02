@@ -132,24 +132,43 @@ run_post_deploy_tests() {
 }
 
 # _trip_smoke_budget_s: the seconds check_trip_model_smoke allows the whole
-# exec: 3 emails × (2 × the model timeout + 45 s) + 30 s (container start-up),
-# at least 300. The model timeout is
-# TRIPS_OLLAMA_TIMEOUT_MS (exported from .env by load_env), 10000 to 600000,
-# else 60000, the same rule as ollamaSettings in utils/tripMailExtract.js
-# (the script itself allows each email 2 × the timeout + 45 s: a second
-# question for time-only legs, #768, and the 15 s PDF read of the e-ticket
-# case, #760).
+# exec (#776): (sum of the cases' calls) × the model timeout + 45 s × cases
+# + 30 s (container start-up), at least 300. The cases' calls are their
+# worst-case model calls (CASES in backend/scripts/tests/trip-model-smoke.js:
+# flight 4, hotel 4, e-ticket-pdf 4, tour-pdf 7, guesthouse 4, 23 in all);
+# the script allows each email calls × the timeout + 45 s (30 s slack and
+# the 15 s PDF read, #760). With the 60 s default: 23 × 60 + 5 × 45 + 30 =
+# 1635 s; the 300 s floor no longer binds (10 s gives 485). The model
+# timeout is the argument when given (the timeout in force, from
+# _trip_smoke_timeout_ms, #772), else TRIPS_OLLAMA_TIMEOUT_MS (exported from
+# .env by load_env); 10000 to 600000, else 60000, the same rule as
+# ollamaSettings in utils/tripMailExtract.js. Change the two counts with the cases.
+_TRIP_SMOKE_CALLS=23
+_TRIP_SMOKE_CASES=5
 _trip_smoke_budget_s() {
-  local ms="${TRIPS_OLLAMA_TIMEOUT_MS:-}" s
+  local ms="${1:-${TRIPS_OLLAMA_TIMEOUT_MS:-}}" s
   if ! [[ "$ms" =~ ^[0-9]+$ ]] || [ "${#ms}" -gt 7 ] || [ "$ms" -lt 10000 ] || [ "$ms" -gt 600000 ]; then ms=60000; fi
-  s=$(( 3 * (2 * (ms / 1000) + 45) + 30 ))
+  s=$(( _TRIP_SMOKE_CALLS * (ms / 1000) + 45 * _TRIP_SMOKE_CASES + 30 ))
   [ "$s" -lt 300 ] && s=300
   printf '%s\n' "$s"
 }
 
+# _trip_smoke_timeout_ms <backend_service>: the model timeout in force (#772):
+# the Settings page's saved one, else .env's, as the smoke script itself reads
+# it (its --timeout-ms prints `timeout_ms=N settings=saved|env`). Prints
+# "N settings" or nothing when the backend can't say (the caller then uses
+# .env's TRIPS_OLLAMA_TIMEOUT_MS). At most 60 s. Always returns 0.
+_trip_smoke_timeout_ms() {
+  local out
+  out=$(timeout 60 docker compose -f "$COMPOSE_FILE" exec -T "$1" node scripts/tests/trip-model-smoke.js --timeout-ms 2>/dev/null) || out=''
+  printf '%s\n' "$out" | sed -n 's/^timeout_ms=\([0-9]\{1,7\}\) settings=\(saved\|env\)$/\1 \2/p' | tail -1
+  return 0
+}
+
 # check_trip_model_smoke <backend_service>
-# Dev only, warning only (#731): the local model reads three made-up booking
-# emails (one with its flight only in a PDF, #760) through the real
+# Dev only, warning only (#731): the local model reads five made-up booking
+# emails (one with its flight only in a PDF, #760; a tour PDF and a
+# guesthouse in prose, #776) through the real
 # extractBookings (backend/scripts/tests/trip-model-smoke.js).
 # Its lines go to the deploy log; one [deploy:trip-model-smoke] line goes to the
 # report, and a miss or an unreachable Ollama adds a warning. Never rolls back,
@@ -160,12 +179,19 @@ check_trip_model_smoke() {
     dstatus trip-model-smoke engine=ollama status=skipped reason=skip-flag
     return 0
   fi
-  dsection "Trips model smoke check — the local model reads three test emails (warning only)"
+  dsection "Trips model smoke check — the local model reads five test emails (warning only)"
 
-  local out rc sline passed total reason misses limit
-  # 2 × the model timeout + 45 s an email inside the script; three times that
-  # plus 30 s here (at least 300 s) in case the exec itself hangs
-  limit=$(_trip_smoke_budget_s)
+  local out rc sline passed total reason misses limit inforce
+  # calls × the model timeout + 45 s an email inside the script; the sum of
+  # all five plus 30 s here (at least 300 s) in case the exec itself hangs.
+  # The timeout in force: the Settings page's if saved (#772), else .env's
+  inforce=$(_trip_smoke_timeout_ms "$1")
+  if [ -n "$inforce" ]; then
+    dinfo "Trips model timeout in force: ${inforce% *} ms (settings=${inforce#* })"
+  else
+    dinfo "Trips model timeout: the backend did not say — using .env's TRIPS_OLLAMA_TIMEOUT_MS"
+  fi
+  limit=$(_trip_smoke_budget_s "${inforce% *}")
   if out=$(timeout "$limit" docker compose -f "$COMPOSE_FILE" exec -T "$1" node scripts/tests/trip-model-smoke.js 2>&1); then rc=0; else rc=$?; fi
   printf '%s\n' "$out" | _log_cmd
   sline=$(printf '%s\n' "$out" | grep -E '^\[trip-model-smoke\] status=' | tail -1 || true)
@@ -184,7 +210,7 @@ check_trip_model_smoke() {
       dstatus trip-model-smoke engine=ollama status=skipped reason="${reason:-unavailable}"
       dwarn "Trips model smoke check not run: Ollama ${reason:-unavailable} (see RUNBOOK §16). Emailed bookings become plain drafts until it is back" ;;
     timeout)
-      dstatus trip-model-smoke engine=ollama status=warn passed="${passed:-0}" total="${total:-3}" reason=timeout
+      dstatus trip-model-smoke engine=ollama status=warn passed="${passed:-0}" total="${total:-$_TRIP_SMOKE_CASES}" reason=timeout
       dwarn "Trips model smoke check timed out after ${limit} s. The deploy stands; see RUNBOOK §16" ;;
     crash)
       dstatus trip-model-smoke engine=ollama status=warn reason=crash exit="$rc"
@@ -192,7 +218,7 @@ check_trip_model_smoke() {
     *)
       # field names only: the script never prints a value
       misses=$(printf '%s\n' "$out" | sed -n 's/^\[trip-model-smoke\] \([a-z-]*\) miss .*missing=\([^ ]*\).*/\1:\2/p' | paste -sd ' ' -)
-      dstatus trip-model-smoke engine=ollama status=warn passed="${passed:-0}" total="${total:-3}"
+      dstatus trip-model-smoke engine=ollama status=warn passed="${passed:-0}" total="${total:-$_TRIP_SMOKE_CASES}"
       dwarn "Trips model smoke check: the local model misread a test email (${misses:-no field named}). The deploy stands; see RUNBOOK §16" ;;
   esac
   return 0

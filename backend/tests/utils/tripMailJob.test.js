@@ -354,7 +354,11 @@ describe('runTripMailCheck — Graph and token failures', () => {
     expect(logged().match(/\[trips\/mail\] not configured/g)).toHaveLength(1);
     expect(logged()).toContain('reason=no-mail-read');
     expect(lastRunWrites(db)).toHaveLength(2);
-    expect(JSON.parse(lastRunWrites(db)[0][1][1])).toMatchObject({ result: 'not-configured', at: NOW.toISOString() });
+    expect(JSON.parse(lastRunWrites(db)[0][1][1])).toMatchObject({ result: 'not-configured' });
+    // the recorded time is the run's finish: at or just after its start
+    const at = Date.parse(JSON.parse(lastRunWrites(db)[0][1][1]).at);
+    expect(at).toBeGreaterThanOrEqual(NOW.getTime());
+    expect(at - NOW.getTime()).toBeLessThan(5_000);
   });
 
   it('a refused token (no Mail.Read consent) → not-configured once, not asked again', async () => {
@@ -512,6 +516,32 @@ describe('runTripMailCheck — Check now (#731)', () => {
     // The refused run wrote no last run of its own
     expect(lastRunWrites(db)).toHaveLength(1);
   });
+
+  it('the busy skip is logged at info, not warn: routine while a long run goes on', async () => {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const getToken = vi.fn(async () => { await gate; return 'tok'; });
+    const db = fakeDb();
+    const first = runTripMailCheck({ now: NOW, db, env: ENV, graph: { fetchImpl: graphFetch(), getToken } });
+    await runTripMailCheck({ now: NOW, db, env: ENV, graph: { fetchImpl: graphFetch(), getToken } });
+    release();
+    await first;
+    const [, info, warn] = spies;
+    expect(loggedText(info)).toContain('run skipped — the previous run is still going');
+    expect(loggedText(warn)).not.toContain('still going');
+  });
+
+  it('records the finish time as the run\'s at, so a long run doesn\'t leave Stats with a stale time', async () => {
+    let clock = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const RUN_MS = 25 * 60_000;
+    // the run takes 25 minutes (a slow token call stands in for slow model passes)
+    const getToken = vi.fn(async () => { clock += RUN_MS; return 'tok'; });
+    const db = fakeDb();
+    expect((await runTripMailCheck({ now: NOW, db, env: ENV, graph: { fetchImpl: graphFetch(), getToken } })).result).toBe('ok');
+    expect(JSON.parse(lastRunWrites(db).at(-1)[1][1]).at).toBe(new Date(NOW.getTime() + RUN_MS).toISOString());
+    expect(logged()).toMatch(new RegExp(`ms=${RUN_MS} result=ok`));
+  });
 });
 
 describe('runTripMailCheck — the test mail source is dev only', () => {
@@ -622,5 +652,54 @@ describe('startTripMailJob', () => {
     expect(scheduled[0].stop).toHaveBeenCalled();
     expect(scheduled[1].expr).toBe('*/5 * * * *');
     expect(scheduled[1].opts).toMatchObject({ name: 'trips-mail', noOverlap: true });
+  });
+});
+
+describe('runTripMailCheck — the Settings page\'s model settings (#772)', () => {
+  const DEV_ENV = { ...ENV, DEPLOY_ENV: 'dev', TRIPS_OLLAMA_TIMEOUT_MS: '60000', TRIPS_OLLAMA_CTX: '8192', TRIPS_OLLAMA_MODEL: 'env-model', OLLAMA_HOST: 'http://ollama.test:11434' };
+  const AUTH = [{ name: 'Authentication-Results', value: 'mx.microsoft.com 1; dmarc=pass action=none header.from=example.com' }];
+  const mail = () => ({
+    internetMessageId: '<settings-1@example.com>', receivedDateTime: '2099-03-01T09:00:00Z', from: 'owner@example.com',
+    subject: 'Your booking', text: 'Booking for a stay somewhere made up.', html: null, headers: AUTH,
+  });
+  // saves anything; the trips model settings read answers `saved`
+  function settingsDb(saved) {
+    const query = vi.fn(async (sql, params) => {
+      if (/FROM app_settings WHERE key = ANY/.test(sql) && params?.[0]?.includes('trips_ollama_timeout_ms')) {
+        return { rows: Object.entries(saved).map(([key, value]) => ({ key, value })) };
+      }
+      if (/INSERT INTO trip_bookings/.test(sql)) return { rows: [{ id: 'b1' }] };
+      if (/INSERT INTO trip_segments/.test(sql)) return { rows: [{ id: 's1' }] };
+      if (/INSERT INTO trip_mail_log/.test(sql)) return { rows: [{ id: 7 }] };
+      return { rows: [], rowCount: 0 };
+    });
+    return { query, connect: vi.fn(async () => ({ query, release: vi.fn() })) };
+  }
+  const run = (db) => runTripMailCheck({ now: NOW, env: DEV_ENV, db, source: fakeMailSource([mail()]), readSettings: async () => null, send: async () => ({}) });
+  const generateBodies = (fetchMock) => fetchMock.mock.calls.filter(([u]) => String(u).endsWith('/api/generate')).map(([, o]) => JSON.parse(o.body));
+
+  it('the saved model, window and timeout reach the model call, and the debug line says settings=saved', async () => {
+    const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ response: '{"bookings":[]}' }) }));
+    vi.stubGlobal('fetch', fetchMock);
+    const db = settingsDb({ trips_ollama_model: 'saved-model', trips_ollama_timeout_ms: '300000', trips_ollama_ctx: '16384' });
+    const r = await run(db);
+    vi.unstubAllGlobals();
+    expect(r.result).toBe('ok');
+    const bodies = generateBodies(fetchMock);
+    expect(bodies.length).toBeGreaterThan(0);
+    expect(bodies[0]).toMatchObject({ model: 'saved-model', options: { num_ctx: 16384 } });
+    expect(logged()).toContain('asking the local model — model=saved-model think=off timeout_ms=300000 ctx=16384 settings=saved');
+    // read once for the run, not once per model call
+    const reads = db.query.mock.calls.filter(([sql, p]) => /FROM app_settings WHERE key = ANY/.test(sql) && p?.[0]?.includes('trips_ollama_timeout_ms'));
+    expect(reads).toHaveLength(1);
+  });
+
+  it('nothing saved → the env values, settings=env', async () => {
+    const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ response: '{"bookings":[]}' }) }));
+    vi.stubGlobal('fetch', fetchMock);
+    await run(settingsDb({}));
+    vi.unstubAllGlobals();
+    expect(generateBodies(fetchMock)[0]).toMatchObject({ model: 'env-model', options: { num_ctx: 8192 } });
+    expect(logged()).toContain('model=env-model think=off timeout_ms=60000 ctx=8192 settings=env');
   });
 });

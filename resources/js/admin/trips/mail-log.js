@@ -5,7 +5,7 @@
 // goes in through el()/textContent.
 import { el } from '../../utils/dom.js';
 import { tripsApi, showError } from './api.js';
-import { mailBookingsText, mailCheckText, mailOutcome, mailReasonText, mailReceivedText, outlookLink } from './format.js';
+import { MAIL_WAIT_TEXT, mailBookingsText, mailCheckText, mailOutcome, mailReasonText, mailReceivedText, outlookLink } from './format.js';
 import { tripUrl } from './list.js';
 
 const byId = id => document.getElementById(id);
@@ -26,7 +26,8 @@ export function initMailLog({ onChecked } = {}) {
         alertBox.textContent = '';
     }
 
-    // 409 says why ("A check is already running"); a proxy timeout means the run goes on
+    // 409 says why ("A check is already running"); a proxy timeout means the run goes on.
+    // nginx waits up to 900 s on /api/trips/mail/ (#776), so a 502/504 is now rare
     function showMailError(err) {
         if (err.status === 502 || err.status === 504) {
             alertBox.textContent = SLOW;
@@ -109,7 +110,7 @@ export function initMailLog({ onChecked } = {}) {
     async function checkNow() {
         clearMessages();
         checkButton.disabled = true;
-        status.textContent = 'Checking…';
+        status.textContent = MAIL_WAIT_TEXT;
         try {
             status.textContent = mailCheckText(await tripsApi('POST', '/mail/check-now'));
         } catch (err) {
@@ -128,7 +129,7 @@ export function initMailLog({ onChecked } = {}) {
         if (!confirm(question)) return;
         clearMessages();
         button.disabled = true;
-        status.textContent = 'Reading it again…';
+        status.textContent = MAIL_WAIT_TEXT;
         try {
             const r = await tripsApi('POST', `/mail/log/${encodeURIComponent(row.id)}/reread`);
             status.textContent = r.result

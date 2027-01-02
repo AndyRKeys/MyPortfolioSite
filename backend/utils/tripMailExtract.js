@@ -14,9 +14,16 @@
  *      with its segments (a hotel and a car under two references are two
  *      bookings); one booking object, or one flat booking (one segment), is
  *      read too. Booking.com's printed fields win over its first segment;
- *   4. else a tour's trip name and dates as a `tour` booking with one
+ *   4. else (the model answered, but no booking) the focused passes (#776,
+ *      utils/tripMailPasses.js): the tour reader a day at a time, the flights
+ *      pass and the items pass, each only on its own signals (method passes);
+ *   5. else a tour's trip name and dates as a `tour` booking with one
  *      date-only stay, else type `other`, titled with the subject, at the
  *      received time, with the reference and forwarded sender the email prints.
+ * A model reading that holds a tour with fewer segments than the itinerary's
+ * days, or a flight leg with a stand-in date, no departure time or no code
+ * and a fallback zone, is improved by the same passes (the longer tour wins;
+ * only empty leg fields are filled).
  * Each segment is first read flat (its booking's fields with the segment's,
  * start_local as 'YYYY-MM-DD' or 'YYYY-MM-DDTHH:MM'), repaired and checked
  * as such, then split into the booking and its segment (bodyOf), and a
@@ -75,28 +82,29 @@ import { titleFromFields, flightLegsTitle, TITLE_MAX, isBookingSite } from './tr
 import { TRIP_NOTES_MAX } from './constants.js';
 import { forwardedSender, emailReference, emailFlightNumber, isFlightNumber, cleanFare, airlineCodeFor, senderAsProvider } from './tripMailFields.js';
 import { isAurigny, aurignyLegs, isBookingCom, bookingComStay, tourActivity } from './tripMailTemplates.js';
-import { scrubMarkers, textBudget, readerText, withoutHeaders } from './tripMailText.js';
+import {
+  scrubMarkers, textBudget, readerText, withoutHeaders, emailBlock, EMAIL_START, EMAIL_END, NONE_TITLE, NONE_ZONE, ZONE_REASONS,
+} from './tripMailText.js';
 import { pdfText } from './tripMailPdf.js';
 import { focusPdf } from './tripMailPdfFocus.js';
+import { runPasses, improveBookings } from './tripMailPasses.js';
 import {
   CreateBookingSchema, REVIEW_FLAGS_MAX, SEGMENTS_MAX, BOOKING_REVIEW_FIELDS, BOOKING_TYPES, SEGMENT_KINDS, flagFitsKind,
 } from '../middleware/validate.js';
 
 const LOG = '[trips/mail] extract —';
 export const OLLAMA_TIMEOUT_MS = 60_000;
-const OLLAMA_TIMEOUT_MIN_MS = 10_000;
-const OLLAMA_TIMEOUT_MAX_MS = 600_000;
+export const OLLAMA_TIMEOUT_MIN_MS = 10_000;
+export const OLLAMA_TIMEOUT_MAX_MS = 600_000;
 // The model's window in tokens (TRIPS_OLLAMA_CTX, sent as num_ctx)
 export const OLLAMA_CTX = 8192;
 export const OLLAMA_CTX_MIN = 4096;
 export const OLLAMA_CTX_MAX = 32768;
-const NONE_TITLE = 'Forwarded booking';
-const NONE_ZONE = 'Europe/London';
 // At most this many bookings from one email (markup groups, the model's list): the first, in the order they come
 export const BOOKINGS_MAX = 20;
 
-export const EMAIL_START = '<<<EMAIL_START>>>';
-export const EMAIL_END = '<<<EMAIL_END>>>';
+// The data block's marker lines (utils/tripMailText.js); re-exported for existing importers
+export { EMAIL_START, EMAIL_END };
 
 // ── Small helpers
 
@@ -651,12 +659,6 @@ export function emailBudget(env = process.env) {
   return textBudget(ollamaSettings(env).ctx, INSTRUCTIONS.length);
 }
 
-// The email as delimited data: markers scrubbed, cut at the budget
-function emailBlock({ subject, text, budget }) {
-  const email = `Subject: ${scrubMarkers(subject)}\n\n${scrubMarkers(text).slice(0, budget)}`;
-  return `${EMAIL_START}\n${email}\n${EMAIL_END}\n`;
-}
-
 // The fixed instructions, then the email as delimited data
 export function buildPrompt({ subject, text, budget = emailBudget() }) {
   return `${INSTRUCTIONS}\n\n${emailBlock({ subject, text, budget })}`;
@@ -681,6 +683,9 @@ const ctxWarned = new Set();       // each bad TRIPS_OLLAMA_CTX value is warned 
  * or not a whole number, is warned about once; empty is the default, quietly).
  * ctx: TRIPS_OLLAMA_CTX, the tokens the model reads at once, 4096 to 32768,
  * else 8192 (warned about once per bad value, the same way).
+ * The Settings page's saved values (#772, utils/tripsModelSettings.js) reach
+ * this through env: the mail check and the scripts lay them over env as
+ * TRIPS_OLLAMA_* once per run (tripsModelEnv), so env stays the one input.
  */
 export function ollamaSettings(env = process.env) {
   const raw = String(env.TRIPS_OLLAMA_TIMEOUT_MS ?? '').trim();
@@ -752,11 +757,14 @@ async function refusedThinking(res) {
 // the same request once more with think: false, and remembered (per model,
 // until a restart) so later emails skip straight to think: false; any other
 // error is thrown as before, never retried.
-// Logged at debug: the model's name, think, the timeout and the window only.
+// Logged at debug: the model's name, think, the timeout, the window and
+// where the settings came from (settings=saved|env) only.
 export async function askOllama(prompt, { env = process.env } = {}) {
   const { host, model, think: wanted, timeoutMs, ctx } = ollamaSettings(env);
   const think = wanted && !cannotThink.has(model);
-  logger.debug(`${LOG} asking the local model — model=${model} think=${think ? 'on' : 'off'} timeout_ms=${timeoutMs} ctx=${ctx}`);
+  // settings=saved: the Settings page's values (#772, utils/tripsModelSettings.js), laid over env by the caller
+  const from = env.TRIPS_OLLAMA_SETTINGS === 'saved' ? 'saved' : 'env';
+  logger.debug(`${LOG} asking the local model — model=${model} think=${think ? 'on' : 'off'} timeout_ms=${timeoutMs} ctx=${ctx} settings=${from}`);
   // think off by default: a thinking model (granite4.2) can reason for
   // minutes; TRIPS_OLLAMA_THINK=on trades that time for accuracy
   const body = { model, prompt, format: 'json', stream: false, think, options: { temperature: 0, num_ctx: ctx } };
@@ -904,10 +912,26 @@ function codeFromName(place, hint, modelCode, emailText, leg) {
 // Returns { sources: [start, end] (model, email, name, city or none),
 // legsSeen, ignored: legs whose model code wasn't used, mismatched: those
 // replaced, fromCity: legs whose code is the city's only airport }
-function reconcileCodes(b, subject, emailText) {
+function reconcileCodes(b, subject, emailText, blockRead = false) {
   const result = { sources: [], legsSeen: 0, ignored: [], mismatched: [], fromCity: [] };
   if (b.type !== 'flight' || (b.details !== undefined && !isObject(b.details))) return result;
   const details = { ...(b.details ?? {}) };
+  // a flight block's leg (utils/tripMailFlightBlocks.js) already chose each end's airport, at that
+  // end or in its column, or none (a city with several): kept as read, never an email code (codes=blocks)
+  // a code from the city's only airport or a short name (Heathrow) is a guess, flagged
+  // code-from-city as on the model path
+  if (blockRead) {
+    for (const [leg, key] of AIRPORT_LEGS) {
+      const code = lookupAirport(details[key]) ? airportCode(details[key]) : null;
+      const from = details[`${key}_from`];
+      delete details[`${key}_from`];
+      if (code) details[key] = code; else delete details[key];
+      if (code && (from === 'city' || from === 'alias')) result.fromCity.push(leg);
+      result.sources.push(code ? 'blocks' : 'none');
+    }
+    if (b.details !== undefined || Object.keys(details).length) b.details = details;
+    return result;
+  }
   const seen = String(emailText ?? '');
   const words = codeWords(subject, seen);
   const email = emailAirportCodes(subject, seen);
@@ -1069,7 +1093,8 @@ const ENDS = ['start', 'end'];
 // place left empty is removed. A city that is a country's name (and no other
 // or the same country is given) is kept as cityCountry, for when the city
 // matches nothing; a two-letter city is never read as a country code.
-function placeFacts(b) {
+// keepCity (a flight block's leg): the city stays on the place as well.
+function placeFacts(b, keepCity = false) {
   const facts = {};
   for (const end of ENDS) {
     const key = `${end}_place`;
@@ -1080,7 +1105,7 @@ function placeFacts(b) {
       city = typeof p.city === 'string' ? p.city.trim() : null;
       country = typeof p.country === 'string' ? p.country.trim() : null;
       const rest = { ...p };
-      delete rest.city;
+      if (!keepCity) delete rest.city;
       delete rest.country;
       // an alpha-3 country (LAO) is shown as its alpha-2 code (LA)
       const shown = country && /^[A-Z]{3}$/.test(country) ? countryCode(country) ?? country : country;
@@ -1266,14 +1291,14 @@ function applyStandIn(b, { neighbour, received }, receivedAt, dates) {
 
 // Picked model keys tidied, places read for zones, times normalised and
 // placed in zones, and the title tidied
-function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = null, legFill = null, standIn = null, sender = null } = {}) {
+function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = null, legFill = null, standIn = null, sender = null, blockRead = false } = {}) {
   const b = Object.fromEntries(BOOKING_KEYS.filter((k) => value[k] != null).map((k) => [k, value[k]]));
   tidyEmpty(b);
   const read = emailFields(b, subject, emailText, sender);
-  const codes = reconcileCodes(b, subject, emailText);
+  const codes = reconcileCodes(b, subject, emailText, blockRead);
   const placesFromTable = tablePlaces(b, codes);
   const airportsIgnored = codes.ignored;
-  const facts = placeFacts(b);
+  const facts = placeFacts(b, blockRead);
   applyAirports(b);
   const raw = { start_local: b.start_local, end_local: b.end_local };
   const offsets = {};
@@ -1324,9 +1349,6 @@ function normalised(value, subject, emailText, receivedAt, { printedOffsetTz = n
 
 // ── Review flags
 
-// A zone source the owner should check, and its reason. airport, city and
-// start (an end that takes the start's zone) are trusted: not flagged.
-const ZONE_REASONS = { fallback: 'zone-fallback', country: 'zone-country', model: 'zone-model', offset: 'zone-offset' };
 const LEG_KEYS = Object.fromEntries(AIRPORT_LEGS);
 
 const titleFlag = (title) => ({ field: 'title', reason: title === NONE_TITLE ? 'title-default' : 'title-subject' });
@@ -1577,10 +1599,10 @@ function joinReadings(results, { type, title, typeRepaired }, subject) {
 // keeps it beside that neighbour in time order (the same instant: the sort
 // is stable, so the listed order decides), else with the other stand-ins.
 // { tries, standIns } (how many were saved so).
-function readFlats(flats, subject, emailText, receivedAt, legDates, sender) {
+function readFlats(flats, subject, emailText, receivedAt, legDates, sender, blockRead = false) {
   const tries = flats.map((flat) => {
     const legFill = legDates?.fills.get(flat);
-    return { flat, legFill, result: fromValue(flat, subject, emailText, receivedAt, { legFill, sender }) };
+    return { flat, legFill, result: fromValue(flat, subject, emailText, receivedAt, { legFill, sender, blockRead }) };
   });
   const own = (t) => (t.result.booking && !t.standIn ? t.result.booking.segments[0] : null);
   let standIns = 0;
@@ -1591,7 +1613,7 @@ function readFlats(flats, subject, emailText, receivedAt, legDates, sender) {
     const after = tries.slice(i + 1).map(own).find(Boolean);
     const neighbour = before ? before.end_date ?? before.start_date : after?.start_date ?? null;
     const received = londonLocal(receivedAt).slice(0, 10);
-    const again = fromValue(t.flat, subject, emailText, receivedAt, { legFill: t.legFill, standIn: { neighbour, received }, sender });
+    const again = fromValue(t.flat, subject, emailText, receivedAt, { legFill: t.legFill, standIn: { neighbour, received }, sender, blockRead });
     if (!again.booking) return;
     const from = again.dates.standInFrom;
     const sortAt = from === 'neighbour' ? startInstant(before ?? after)
@@ -1614,7 +1636,7 @@ function readFlats(flats, subject, emailText, receivedAt, legDates, sender) {
 // standIns, typeRepaired, segmentDropped, capped, bookingsCapped }, or with
 // no valid booking the first failed reading's { reason, … } (else
 // model-no-booking), the counts and salvage (what the plain draft may keep: salvageOf).
-async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama, budget, modelText = emailText, sender = null } = {}) {
+async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama, budget, modelText = emailText, sender = null, blockRead = false } = {}) {
   let value;
   try {
     value = JSON.parse(raw);
@@ -1641,7 +1663,7 @@ async function fromModelOutput(raw, subject, emailText, receivedAt, { ollama, bu
   for (const read of kept) {
     const results = [];
     let dropped = read.dropped;
-    const flats = readFlats(read.flats, subject, emailText, receivedAt, legDates, sender);
+    const flats = readFlats(read.flats, subject, emailText, receivedAt, legDates, sender, blockRead);
     for (const { result } of flats.tries) {
       if (result.booking) results.push(result);
       else {
@@ -2014,11 +2036,20 @@ export function noneBooking(subject, receivedAt) {
  * (default true): false gives the model each PDF whole (the benchmark's --no-focus).
  * A plain draft (method none) keeps what the model read that passes the
  * checks (keepSalvage), flagged model-unchecked. At most BOOKINGS_MAX bookings, the first.
- * @returns {Promise<{ method: 'schema'|'template:aurigny'|'template:booking'|'template:tour'|'model'|'none', bookings: { booking: object, flags: { booking: object[], segments: object[][] } }[], marker: string }>}
+ * passes (default true): the focused passes (utils/tripMailPasses.js) when
+ * the model answered but its reading needs them, their part of the marker
+ * ' passes=… filled=N days=N days_read=N' before the counts; false gives
+ * PR 1's reading exactly (the benchmark's --reader single). now (default
+ * Date.now): the tour reader's clock, for its 600 s limit.
+ * The ollama seam is ollama(prompt, { ctx }): ctx, when given, is that
+ * call's window (the day questions' 4096); the default passes it to
+ * askOllama as TRIPS_OLLAMA_CTX.
+ * @returns {Promise<{ method: 'schema'|'template:aurigny'|'template:booking'|'template:tour'|'model'|'passes'|'none', bookings: { booking: object, flags: { booking: object[], segments: object[][] } }[], marker: string }>}
  */
-export async function extractBookings({ subject, html, text, receivedAt, pdfs = [] } = {}, { ollama, env = process.env, focus = true } = {}) {
-  // the model call uses the same env as the budget
-  ollama ??= async (prompt) => (await askOllama(prompt, { env })).response;
+export async function extractBookings({ subject, html, text, receivedAt, pdfs = [] } = {}, { ollama, env = process.env, focus = true, passes = true, now = Date.now } = {}) {
+  // the model call uses the same env as the budget; a pass's own window (the
+  // day questions' num_ctx) overrides TRIPS_OLLAMA_CTX for that call only
+  ollama ??= async (prompt, { ctx } = {}) => (await askOllama(prompt, { env: ctx ? { ...env, TRIPS_OLLAMA_CTX: String(ctx) } : env })).response;
   const budget = emailBudget(env);
   const bodyText = emailTextFor({ html, text });
   // the checks' text: with PDFs, the body and every PDF whole (each already
@@ -2057,6 +2088,23 @@ export async function extractBookings({ subject, html, text, receivedAt, pdfs = 
   let marker;
   let none;
   const one = (booking, flags) => [{ booking, flags }];
+  // the focused passes (#776, utils/tripMailPasses.js): the model path's own checks read their answers
+  const passContext = {
+    subject, bodyText: seen, emailText, modelText, pdfs, receivedAt, budget, provider: senderProvider, ollama, now,
+    readBookings: async (value, passOllama = ollama, { blockRead = false } = {}) => {
+      const read = await fromModelOutput(JSON.stringify(value), subject, emailText, receivedAt, { ollama: passOllama, budget, modelText, sender, blockRead });
+      return read.bookings ?? [];
+    },
+  };
+  // a bug in a pass never loses the draft: logged, and the reading goes on without it
+  const safely = async (run, fallback) => {
+    try {
+      return await run();
+    } catch (err) {
+      logger.warn(`${LOG} passes failed — err=${err?.name ?? 'Error'}`);
+      return fallback;
+    }
+  };
 
   if (isAurigny({ subject, text: seen, sender })) {
     const aurigny = fromAurigny(seen);
@@ -2112,21 +2160,56 @@ export async function extractBookings({ subject, html, text, receivedAt, pdfs = 
       result = { reason: `model-error err=${err?.name ?? 'Error'}` };
     }
     if (result.bookings) {
-      const { bookings, head } = result;
+      const { head } = result;
+      // a short tour or a flight leg with empty fields: the passes, filling only what's missing
+      const improved = passes
+        ? await safely(() => improveBookings(result.bookings, passContext), { bookings: result.bookings, note: '' })
+        : { bookings: result.bookings, note: '' };
+      const { bookings } = improved;
       // the first booking's type, then its earliest segment's reading;
       // airports_ignored: legs whose model code wasn't used (never the codes)
       const ignored = head.airportsIgnored?.length ? ` airports_ignored=${head.airportsIgnored.join(',')}` : '';
-      marker = `${LOG} method=model type=${bookings[0].booking.type}${airportNote(head.flat)}${ignored}${codesNote(head)}${readNote(head)}${repairNote(head)}${countNote(bookings, result)}${pdfNote}`;
+      marker = `${LOG} method=model type=${bookings[0].booking.type}${airportNote(head.flat)}${ignored}${codesNote(head)}${readNote(head)}${repairNote(head)}${improved.note}${countNote(bookings, result)}${pdfNote}`;
       logger.info(marker);
       return { method: 'model', bookings, marker };
     }
     const reason = result.fields ? `${result.reason} fields=${result.fields}` : result.reason;
     none = { reason, tail: repairNote(result), level: 'info', counts: result };
   }
+  // No booking read, or the single question failed (a timeout on a long
+  // email, which small questions can survive): the focused passes. The first
+  // pass call that throws stops the rest. None found: the tour fallback or
+  // plain draft as before. Found, but no tour among them: today's tour
+  // fallback, when the email gives one, is added beside them (tour_fallback=1).
+  let passNote = '';
+  if (passes) {
+    const found = await safely(() => runPasses(passContext), { bookings: [], note: '' });
+    passNote = found.note;
+    if (found.bookings.length) {
+      // no tour among them, but the email reads as a tour today: its tour draft beside them
+      // (several bookings keep no shared reference, as in runPasses)
+      let all = found.bookings;
+      let tourNote = '';
+      const fallbackTour = all.some((e) => e.booking.type === 'tour') ? null : fromTour(subject, emailText, senderProvider);
+      if (fallbackTour) {
+        all = [...all, { booking: fallbackTour.booking, flags: fallbackTour.flags }].map((entry) => {
+          if (entry.booking.reference === undefined) return entry;
+          const booking = { ...entry.booking };
+          delete booking.reference;
+          return { ...entry, booking };
+        });
+        tourNote = ' tour_fallback=1';
+      }
+      const bookings = all.slice(0, BOOKINGS_MAX);
+      marker = `${LOG} method=passes type=${bookings[0].booking.type} model=${none.reason.split(' ')[0]}${passNote}${tourNote}${countNote(bookings, { bookingsCapped: all.length - bookings.length })}${pdfNote}`;
+      logger.info(marker);
+      return { method: 'passes', bookings, marker };
+    }
+  }
   const tour = fromTour(subject, emailText, senderProvider);
   if (tour) {
     const bookings = one(tour.booking, tour.flags);
-    marker = `${LOG} method=template:tour type=tour ref=${tour.ref} zones=${tour.zone},${tour.zone} model=${none.reason.split(' ')[0]}${countNote(bookings, none.counts)}${pdfNote}`;
+    marker = `${LOG} method=template:tour type=tour ref=${tour.ref} zones=${tour.zone},${tour.zone} model=${none.reason.split(' ')[0]}${passNote}${countNote(bookings, none.counts)}${pdfNote}`;
     logger.info(marker);
     return { method: 'template:tour', bookings, marker };
   }
@@ -2140,7 +2223,7 @@ export async function extractBookings({ subject, html, text, receivedAt, pdfs = 
   flags.booking.push(...kept.map((field) => ({ field, reason: 'model-unchecked' })));
   const bookings = one(booking, flags);
   const keptNote = kept.length ? ` kept=${kept.join(',')}${kept.includes('notes') ? ` kept_lines=${none.counts.salvage.lines}` : ''}` : '';
-  marker = `${LOG} method=none reason=${none.reason} ref=${ref}${none.tail}${keptNote}${countNote(bookings, none.counts)}${pdfNote}`;
+  marker = `${LOG} method=none reason=${none.reason} ref=${ref}${none.tail}${keptNote}${passNote}${countNote(bookings, none.counts)}${pdfNote}`;
   logger[none.level](marker);
   return { method: 'none', bookings, marker };
 }

@@ -24,8 +24,12 @@
  *                 cleared with Looks right (the badge goes on Cancel), and fixed (I20 k); a
  *                 partly read email still saved, its guessed type and stand-in
  *                 date labelled in the form (I20 k2, #768); an email whose
- *                 booking is only in its PDF attachment (I20 o, #760); the
- *                 Forwarded emails log, Read again and Check now (I20 l).
+ *                 booking is only in its PDF attachment (I20 o, #760); a tour
+ *                 itinerary PDF read a day at a time (I20 p, #776); the
+ *                 Forwarded emails log, Read again and Check now (I20 l);
+ *                 Settings → Trips email reading: change the model timeout,
+ *                 save, reload, reset to the .env defaults (I21, #772; real
+ *                 only on dev with nothing saved, else answered in the page).
  *
  * Auth: mints a short-lived admin JWT from JWT_SECRET and injects it into
  * localStorage.adminToken — no passkey ceremony needed. This is a listed
@@ -3616,6 +3620,153 @@ try {
     }
   }
 
+  // ── I21 (#772): Settings → Trips email reading ─────────────────────────────
+  // The card shows the trips model settings as GET /api/trips/mail/settings
+  // answers them, the timeout in seconds; changing the timeout and saving
+  // sends only { timeout_ms }, the field then reads "Saved here", and Reset to
+  // .env defaults puts every field back to "From .env".
+  // The owner's saved settings are never touched. The save and the reset are
+  // real (mode "live", with a reload between them) only when the site says it
+  // is dev (env exactly 'dev') and nothing is saved before the step, so the
+  // reset leaves it as it was. In every other case (something saved, prod, an
+  // unknown env) the card's PUT and DELETE are answered here in the page
+  // (mode "in-page"), nothing is written, and the reload step is left out.
+  // The page goes to Settings before the first api() call: a new page is at
+  // about:blank, where a relative fetch('/api/…') throws (final review 2, C1).
+  // The model list is read live from Ollama: the step never changes the model.
+  console.log('\n🧠 I21 — Trips email reading settings');
+  {
+    const modelPage = await browser.newPage();
+    const modelErrors = [];
+    const sent = [];   // PUT/DELETE bodies from the page
+    let real = null;
+    let live = false;      // true only on dev with nothing saved: the save and reset go to the site
+    let leftSaved = false; // live mode saved the timeout and its own reset hasn't cleared it yet
+    const api = (method, path, body) => modelPage.evaluate(async ({ method, path, body, token }) => {
+      const res = await fetch(path, {
+        method, headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      let json = null;
+      try { json = await res.json(); } catch {}
+      return { status: res.status, json };
+    }, { method, path, body, token: testToken });
+    const readCard = () => modelPage.evaluate(() => ({
+      timeout: document.getElementById('trips-model-timeout')?.value ?? null,
+      ctx: document.getElementById('trips-model-ctx')?.value ?? null,
+      model: document.getElementById('trips-model-model')?.value ?? null,
+      think: document.getElementById('trips-model-think')?.checked ?? null,
+      timeoutHint: document.getElementById('trips-model-timeout-hint')?.textContent ?? '',
+      hints: ['model', 'think', 'timeout', 'ctx'].map((f) => document.getElementById(`trips-model-${f}-hint`)?.textContent ?? ''),
+      message: document.getElementById('trips-model-message')?.textContent ?? '',
+    }));
+    const openCard = async () => {
+      await modelPage.goto(`${baseUrl}/admin/settings.html`, { waitUntil: 'networkidle0', timeout: 20000 });
+      await modelPage.waitForFunction(() => !document.getElementById('trips-model-save-btn')?.disabled, { timeout: 15000 });
+    };
+    const mode = () => (live ? 'live' : 'in-page');
+    try {
+      await modelPage.setRequestInterception(true);
+      modelPage.on('request', (req) => {
+        const url = new URL(req.url());
+        if (url.pathname === '/api/debug/errors') return req.respond({ status: 204, body: '' });
+        if (url.pathname === '/api/trips/mail/settings' && (req.method() === 'PUT' || req.method() === 'DELETE')) {
+          sent.push(`${req.method()} ${req.postData() || ''}`);
+          // in-page unless live was decided: nothing reaches the site
+          if (!live) {
+            if (!real) return req.respond({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'E2E: settings not read yet' }) });
+            const answer = req.method() === 'PUT'
+              ? { ...real, ...JSON.parse(req.postData() || '{}'), source: { ...real.source, timeout_ms: 'saved' } }
+              : { ...real, ...real.defaults, source: { model: 'env', think: 'env', timeout_ms: 'env', ctx: 'env' } };
+            return req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(answer) });
+          }
+        }
+        req.continue();
+      });
+      modelPage.on('console', (msg) => { if (msg.type() === 'error') modelErrors.push(msg.text()); });
+      modelPage.on('pageerror', (err) => modelErrors.push(err.message));
+
+      // Settings first (see above): api() needs a page on the site's origin
+      await openCard();
+      const siteEnv = (await api('GET', '/api/deploy/status')).json?.env ?? null;
+      const got = await api('GET', '/api/trips/mail/settings');
+      real = got.json;
+      const nothingSaved = Boolean(real?.source) && ['model', 'think', 'timeout_ms', 'ctx'].every((f) => real.source[f] === 'env');
+      live = siteEnv === 'dev' && got.status === 200 && nothingSaved;
+      console.log(`   I21 mode: ${mode()} (env=${siteEnv ?? 'unknown'}, ${nothingSaved ? 'nothing saved' : 'settings saved or unread'})`);
+      const first = await readCard();
+      // (a) the card shows the values in force, the timeout in seconds, and each field's source
+      interact(`Trips model I21 (a) [${mode()}] — the card shows the settings in force (timeout in seconds) and each one's source`,
+        got.status === 200 && first.timeout === String(Math.round(real.timeout_ms / 1000)) && first.ctx === String(real.ctx)
+          && first.model === real.model && first.think === real.think
+          && first.hints.every((h) => /^(From \.env\.|Saved here \(\.env: )/.test(h)),
+        JSON.stringify({ status: got.status, first, real: real && { ...real, models: Array.isArray(real.models) ? real.models.length : real.models } }));
+
+      // (b) change the timeout (to 123 s, or 124 if that is what it is) and save: only { timeout_ms } is sent
+      const secs = Math.round(real.timeout_ms / 1000) === 123 ? 124 : 123;
+      const saved = modelPage.waitForResponse((res) => res.request().method() === 'PUT' && res.url().includes('/api/trips/mail/settings'), { timeout: 15000 });
+      await modelPage.evaluate((v) => {
+        const box = document.getElementById('trips-model-timeout');
+        box.value = String(v);
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+      }, secs);
+      await clickCentred(modelPage, '#trips-model-save-btn');
+      const putRes = await saved;
+      if (live && putRes.status() === 200) leftSaved = true;
+      await modelPage.waitForFunction(() => /^Saved: /.test(document.getElementById('trips-model-message')?.textContent ?? ''), { timeout: 15000 }).catch(() => {});
+      const after = await readCard();
+      interact(`Trips model I21 (b) [${mode()}] — a ${secs} s timeout sends only { timeout_ms: ${secs * 1000} } and reads "Saved here"`,
+        sent.length === 1 && sent[0] === `PUT ${JSON.stringify({ timeout_ms: secs * 1000 })}` && putRes.status() === 200
+          && after.timeout === String(secs) && after.timeoutHint.startsWith('Saved here') && after.message.startsWith('Saved: timeout'),
+        JSON.stringify({ sent, status: putRes.status(), after }));
+
+      // (c) a reload keeps it (live only: the real save)
+      if (live) {
+        await openCard();
+        const reloaded = await readCard();
+        const stored = (await api('GET', '/api/trips/mail/settings')).json;
+        interact('Trips model I21 (c) [live] — after a reload the saved timeout is kept',
+          reloaded.timeout === String(secs) && reloaded.timeoutHint.startsWith('Saved here') && stored?.timeout_ms === secs * 1000 && stored?.source?.timeout_ms === 'saved',
+          JSON.stringify({ reloaded, stored: stored && { timeout_ms: stored.timeout_ms, source: stored.source } }));
+      }
+
+      // (d) Reset to .env defaults: every field reads "From .env"
+      const reset = modelPage.waitForResponse((res) => res.request().method() === 'DELETE' && res.url().includes('/api/trips/mail/settings'), { timeout: 15000 });
+      await clickCentred(modelPage, '#trips-model-reset-btn');
+      const delRes = await reset;
+      if (delRes.status() === 200) leftSaved = false;
+      await modelPage.waitForFunction(() => /^Reset: /.test(document.getElementById('trips-model-message')?.textContent ?? ''), { timeout: 15000 }).catch(() => {});
+      const cleared = await readCard();
+      interact(`Trips model I21 (d) [${mode()}] — Reset to .env defaults: every field reads "From .env", the timeout the .env one`,
+        delRes.status() === 200 && cleared.hints.every((h) => h.startsWith('From .env.'))
+          && cleared.timeout === String(Math.round(real.defaults.timeout_ms / 1000)) && cleared.message.startsWith('Reset:'),
+        JSON.stringify({ status: delRes.status(), cleared }));
+
+      // (d2) live: the site really holds nothing saved again, as before the step
+      if (live) {
+        const after2 = await api('GET', '/api/trips/mail/settings');
+        interact('Trips model I21 (d2) [live] — after the reset nothing is saved, as before the step',
+          after2.status === 200 && ['model', 'think', 'timeout_ms', 'ctx'].every((f) => after2.json?.source?.[f] === 'env'),
+          JSON.stringify({ status: after2.status, source: after2.json?.source }));
+      }
+
+      interact(`Trips model I21 (e) [${mode()}] — no console errors on Settings`, modelErrors.length === 0, modelErrors.join('; '));
+    } catch (e) {
+      interact(`Trips model (I21) [${mode()}]`, false, e.message);
+    } finally {
+      // Live mode began with nothing saved, so clearing puts the site back as it was (no Ollama
+      // needed); only when the step failed after its save and before its own reset
+      try {
+        if (live && leftSaved) {
+          const cleared = await api('DELETE', '/api/trips/mail/settings');
+          interact('Trips model I21 [live] — the timeout this step saved is cleared again (nothing was saved before)',
+            cleared.status === 200, JSON.stringify({ status: cleared.status }));
+        }
+      } catch {}
+      await modelPage.close().catch(() => {});
+    }
+  }
+
   // ── I20 (j) (#731): an emailed booking becomes a draft, and is accepted ────
   // The mail check runs once here, in this process, against the site's own
   // database, with the test mail source (no mailbox) and a sender allowed only
@@ -3650,6 +3801,12 @@ try {
   // The draft (dated 2096, where no trip is, so unfiled) has the PDF's
   // made-up flight number. `finally` deletes it and its log row by id, and
   // any draft left from its message.
+  // (p) A made-up tour itinerary PDF (#776): four OCR-style 'DAY N' lines and
+  // a printed range in the body (2096, so unfiled). The single question's
+  // fixed reply reads nothing, so the tour reader asks one question a day
+  // (each with num_ctx 4096); the canned day replies name three towns, so
+  // the draft is one tour with three stays, not the one-stay fallback.
+  // `finally` deletes it and its log row by id, and any draft left from its message.
   // (l) Forwarded emails on the Trips page: the log lists (j)'s email, Read
   // again on it shows Queued, and Check now answers with a result line. (j)'s
   // fake message carries an Outlook link, so its row has "Open email ↗" (new
@@ -3684,12 +3841,28 @@ try {
     const pdfMessageId = `<e2e-pdf-${runId}@e2e.invalid>`;
     let pdfDraftId = null;
     let pdfLogId = null;
+    // (p): a made-up tour itinerary in a made-up PDF attachment
+    const tourMessageId = `<e2e-tour-${runId}@e2e.invalid>`;
+    let tourDraftId = null;
+    let tourLogId = null;
     const MAIL_LINK = `https://outlook.live.com/owa/?ItemID=E2E-${runId}&exvsurl=1&viewmodel=ReadMessageItem`;
     const BAD_LINK = `https://e2e.invalid/owa/?ItemID=E2E-${runId}`;
     let unfiledId = null;
     let unfiledLogId = null;
     const nominatimRequests = [];   // (k): every request to the Nominatim host
     const mailDialogs = [];         // (l): confirm() questions, in order
+    // (l): the status line while Check now or Read again waits (#776: PDFs and tours take minutes)
+    const MAIL_WAIT = 'Checking… this can take a few minutes for PDFs and tours';
+    // Records every text #trip-mail-status shows, so a waiting line that is
+    // replaced as soon as the reply lands is still seen
+    const watchMailStatus = () => mailPage.evaluate(() => {
+      window.__mailStatusSeen = [];
+      const line = document.getElementById('trip-mail-status');
+      window.__mailStatusObserver?.disconnect();
+      window.__mailStatusObserver = new MutationObserver(() => window.__mailStatusSeen.push(line.textContent));
+      window.__mailStatusObserver.observe(line, { childList: true, characterData: true, subtree: true });
+    });
+    const mailStatusSeen = () => mailPage.evaluate(() => window.__mailStatusSeen);
     const BLANK_TILE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
     let mailTripId = null;
     let mailLogId = null;
@@ -3995,6 +4168,36 @@ try {
         JSON.stringify({ imported: pdfRun.imported, outcome: pdfLog?.outcome, attachmentInPrompt: pdfPrompt.includes('=== Attachment 1'),
           type: pdfDraft?.type, flight: pdfDraft?.segments?.[0]?.details?.flight_number }));
 
+      // (p) A tour itinerary only in the PDF (#776): read a day at a time
+      const TOUR_TOWNS = ['Aaville', 'Aaville', 'Bbtown', 'Cctown'];
+      const tourPdf = e2ePdf(['E2E SAMPLE TOUR', 'DAY 1', 'Arrive in Aaville.', 'DAY 2', 'Walk around Aaville.',
+        'DAY 3', 'Drive to Bbtown.', 'DAY 4', 'Drive to Cctown.']);
+      const dayWindows = [];
+      const tourRun = await runTripMailCheck({
+        source: fakeMailSource([{ ...message, internetMessageId: tourMessageId, subject: 'E2E tour itinerary', html: null,
+          text: 'Trip: E2E Sample Tour\nDates: 3 Mar 2096 - 7 Mar 2096\nYour itinerary is attached.', webLink: BAD_LINK,
+          attachments: [{ name: 'e2e-tour.pdf', contentType: 'application/pdf', isInline: false, bytes: new Uint8Array(tourPdf) }] }]),
+        env: { DEPLOY_ENV: process.env.DEPLOY_ENV, TRIPS_ALLOWED_SENDERS: MAIL_SENDER },
+        send: async () => ({ status: 'skipped' }),
+        ollama: async (prompt, opts = {}) => {
+          if (!prompt.startsWith('You read one day')) return JSON.stringify({ bookings: [] });
+          dayWindows.push(opts.ctx);
+          const day = Number(/DAY (\d)/.exec(prompt.slice(prompt.indexOf('<<<EMAIL_START>>>')))?.[1] ?? 0);
+          const town = TOUR_TOWNS[day - 1];
+          return JSON.stringify(town ? { town, lines: [`Day in ${town}`], travel: [] } : {});
+        },
+      });
+      const tourLog = (await db.query('SELECT id, outcome, booking_id FROM trip_mail_log WHERE message_id = $1', [tourMessageId])).rows[0];
+      tourLogId = tourLog?.id ?? null;
+      tourDraftId = tourLog?.booking_id ?? null;
+      const tourDraft = (await api('GET', '/api/trips')).json?.drafts?.find((d) => d.id === tourDraftId);
+      const tourStays = (tourDraft?.segments ?? []).filter((s) => s.kind === 'stay').map((s) => [s.start_place_name ?? null, s.start_date, s.end_date]); // the API's flat place columns
+      interact('Trips mail I20 (p) — a tour itinerary PDF is read a day at a time: one tour draft with its three stays',
+        tourRun.imported === 1 && tourLog?.outcome === 'imported' && tourDraft?.type === 'tour'
+          && dayWindows.length === 4 && dayWindows.every((c) => c === 4096)
+          && JSON.stringify(tourStays) === JSON.stringify([['Hotel', '2096-03-03', '2096-03-05'], ['Hotel', '2096-03-05', '2096-03-06'], ['Hotel', '2096-03-06', '2096-03-07']]),
+        JSON.stringify({ imported: tourRun.imported, outcome: tourLog?.outcome, type: tourDraft?.type, dayWindows, stays: tourStays }));
+
       // (l) Forwarded emails: the log lists (j)'s email; Read again queues it (the
       // fake message isn't in the real mailbox, so the server's check leaves it
       // queued); Check now answers with a result line. Both run the server's
@@ -4033,24 +4236,51 @@ try {
       const dialogsBefore = mailDialogs.length;
       const reread = mailPage.waitForResponse((r) => r.request().method() === 'POST'
         && new URL(r.url()).pathname === `/api/trips/mail/log/${mailLogId}/reread`, { timeout: 60000 });
+      // after Read again the page reloads the drafts and the log (afterRun, mail-log.js); Check now is
+      // pressed only once that reload is done, so the list moving can't take the click elsewhere
+      const rereadReloaded = mailPage.waitForResponse((r) => r.request().method() === 'GET'
+        && new URL(r.url()).pathname === '/api/trips/mail/log', { timeout: 60000 });
+      await watchMailStatus();
       await mailPage.click(`${rowSel} .trip-mail-reread`);
+      const rereadStarted = Date.now();
       const rereadRes = await reread;
+      const rereadMs = Date.now() - rereadStarted;
       await mailPage.waitForFunction((sel) => document.querySelector(`${sel} .trip-mail-queued`)?.textContent === 'Queued', { timeout: 15000 }, rowSel);
+      await rereadReloaded;
+      const rereadSeen = await mailStatusSeen();
+      interact('Trips mail I20 (l) — while Read again waits, the status says PDFs and tours can take a few minutes (#776)',
+        rereadSeen.includes(MAIL_WAIT), JSON.stringify(rereadSeen));
       const queuedRow = (await db.query('SELECT outcome, booking_id FROM trip_mail_log WHERE id = $1', [mailLogId])).rows[0];
       const stillHeld = (await api('GET', `/api/trips/${mailTripId}`)).json?.bookings?.some((b) => b.title === MAIL_EVENT);
       interact('Trips mail I20 (l) — Read again asks first, then the row shows Queued; the old booking stays',
         [200, 202].includes(rereadRes.status()) && mailDialogs[dialogsBefore] === 'Read this email again? A new draft is added; the existing one stays.'
           && queuedRow?.outcome === 'requeued' && queuedRow?.booking_id === null && stillHeld === true,
-        JSON.stringify({ status: rereadRes.status(), dialog: mailDialogs[dialogsBefore], row: queuedRow, stillHeld }));
+        JSON.stringify({ status: rereadRes.status(), ms: rereadMs, dialog: mailDialogs[dialogsBefore], row: queuedRow, stillHeld }));
       const checked = mailPage.waitForResponse((r) => r.request().method() === 'POST'
         && new URL(r.url()).pathname === '/api/trips/mail/check-now', { timeout: 60000 });
-      await mailPage.click('#trip-mail-check');
-      const checkRes = await checked;
+      await watchMailStatus();
+      // if the answer never comes, say whether the request went out and how the page stood (#776 deploy)
+      const checkSent = [];
+      const onCheckRequest = (r) => { if (new URL(r.url()).pathname === '/api/trips/mail/check-now') checkSent.push(r.method()); };
+      mailPage.on('request', onCheckRequest);
+      const checkState = () => mailPage.evaluate(() => ({
+        disabled: document.getElementById('trip-mail-check')?.disabled ?? null,
+        status: document.getElementById('trip-mail-status')?.textContent ?? null,
+        alert: document.getElementById('trip-mail-alert')?.textContent ?? null,
+      })).catch(() => null);
+      // pressed on the element itself, not at screen coordinates a re-render could move
+      await mailPage.$eval('#trip-mail-check', (b) => b.click());
+      const checkRes = await checked.catch(async (e) => {
+        throw new Error(`${e.message} — check-now sent=${JSON.stringify(checkSent)} page=${JSON.stringify(await checkState())}`);
+      }).finally(() => mailPage.off('request', onCheckRequest));
       const checkBody = await checkRes.json().catch(() => ({}));
-      await mailPage.waitForFunction(() => {
+      await mailPage.waitForFunction((waiting) => {
         const line = document.getElementById('trip-mail-status').textContent;
-        return (line && line !== 'Checking…') || document.getElementById('trip-mail-alert').textContent;
-      }, { timeout: 15000 });
+        return (line && line !== waiting) || document.getElementById('trip-mail-alert').textContent;
+      }, { timeout: 15000 }, MAIL_WAIT);
+      const checkSeen = await mailStatusSeen();
+      interact('Trips mail I20 (l) — while Check now waits, the status says PDFs and tours can take a few minutes (#776)',
+        checkSeen.includes(MAIL_WAIT), JSON.stringify(checkSeen));
       const checkLine = await mailPage.$eval('#trip-mail-status', (p) => p.textContent);
       const checkAlert = await mailPage.$eval('#trip-mail-alert', (p) => p.textContent);
       interact('Trips mail I20 (l) — Check now answers with a result line (ok or not set up on dev; 409 while the timer runs)',
@@ -4076,15 +4306,18 @@ try {
         if (pdfDraftId) await api('DELETE', `/api/trips/bookings/${pdfDraftId}`);
       } catch {}
       try {
-        for (const id of [mailLogId, unfiledLogId, partlyLogId, pdfLogId].filter(Boolean)) {
+        if (tourDraftId) await api('DELETE', `/api/trips/bookings/${tourDraftId}`);
+      } catch {}
+      try {
+        for (const id of [mailLogId, unfiledLogId, partlyLogId, pdfLogId, tourLogId].filter(Boolean)) {
           if (!db) break;
           await db.query("DELETE FROM notification_sends WHERE kind = 'trip-mail' AND item_id = $1", [id]);
           await db.query('DELETE FROM trip_mail_log WHERE id = $1', [id]);
         }
       } catch {}
-      // (o)'s draft has a flight title, so the title sweep below misses it: by its message
+      // (o)'s and (p)'s drafts have flight and tour titles, so the title sweep below misses them: by their messages
       try {
-        if (db) await db.query("DELETE FROM trip_bookings WHERE source = 'email' AND status = 'draft' AND source_message_id = $1", [pdfMessageId]);
+        if (db) await db.query("DELETE FROM trip_bookings WHERE source = 'email' AND status = 'draft' AND source_message_id = ANY($1)", [[pdfMessageId, tourMessageId]]);
       } catch {}
       // A check that threw midway may leave E2E drafts unfiled (no id recorded):
       // sweep them by their title prefix, log rows (and their sends) first, as

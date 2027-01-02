@@ -4,7 +4,7 @@
  * Made-up layouts only (invented places, ZZ flight numbers, far-future dates).
  */
 import { describe, it, expect } from 'vitest';
-import { pdfBlocks, blockSignals, focusPdf, isKeptBlock } from '../../utils/tripMailPdfFocus.js';
+import { pdfBlocks, blockSignals, focusPdf, isKeptBlock, isDayBlock } from '../../utils/tripMailPdfFocus.js';
 import { pdfText } from '../../utils/tripMailPdf.js';
 
 const line = (text, heading = false, size = heading ? 1.6 : 1) => ({ text, size, heading });
@@ -187,5 +187,14 @@ describe('focusPdf', () => {
   it('a Day N line that is not a heading does not count', () => {
     const plain = pdfResult([[line('Day 1  walk'), line('Day 2  rest')], [line('Day 3  walk')]]);
     expect(focusPdf(plain).kept).toBe(0);
+  });
+});
+
+describe('isDayBlock', () => {
+  it('a block starting with a Day heading or an OCR\'d DAY N line; never a sentence', () => {
+    expect(isDayBlock({ page: 1, lines: [line('Day 3  Example Valley', true)] })).toBe(true);
+    expect(isDayBlock(block('DAY 4', 'Drive to Testford.'))).toBe(true);
+    expect(isDayBlock(block('Day 3 you ride to Testford.'))).toBe(false);
+    expect(isDayBlock({ page: 1, lines: [] })).toBe(false);
   });
 });

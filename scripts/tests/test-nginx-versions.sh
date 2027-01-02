@@ -6,6 +6,7 @@
 # Renders each real template with only the settings its compose file supplies,
 # runs nginx with it on local ports, and requests every page in the repo.
 # The prod template is also checked for its www → bare-address redirect (#608).
+# Each template is also checked for the trips mail location's 900 s wait (#776).
 #
 # Usage:  bash scripts/tests/test-nginx-versions.sh
 # Needs:  nginx, envsubst, openssl and curl (GitHub's Ubuntu runners have them).
@@ -54,6 +55,8 @@ test_template() {
     echo "include $WORK/site.conf; }"
   } > "$WORK/nginx.conf"
 
+  test_trips_mail_location "$ROOT/scripts/config/$template"
+
   if ! nginx -p "$WORK" -c "$WORK/nginx.conf" 2> "$WORK/start.log"; then
     fail "nginx starts: $(grep emerg "$WORK/start.log" | head -n 1)"; return
   fi
@@ -85,6 +88,45 @@ test_template() {
   test_service_worker "$scheme://localhost:$port" "$version"
   [ "$template" = nginx-portfolio.conf.template ] && test_www_redirect
   stop_nginx; sleep 1
+}
+
+# Trips mail (#776): Check now and Read again can read PDFs and tours for
+# minutes, so /api/trips/mail/ has its own location with 900 s timeouts, placed
+# above /api/ and otherwise a copy of it; /api/ keeps nginx's 60 s default.
+# block_of <template> <location line>: the block's lines, trimmed, timeouts dropped
+block_of() {
+  awk -v want="$2" '{line=$0; gsub(/^ +| +$/, "", line)}
+       line == want {on=1; next} on && line == "}" {exit}
+       on && line !~ /^proxy_(read|send)_timeout / {print line}' "$1"
+}
+test_trips_mail_location() {
+  local file="$1" mail_line api_line mail_body api_body mail_block api_block
+  mail_line=$(grep -n '^ *location \^~ /api/trips/mail/ *{' "$file" | head -n 1 | cut -d: -f1)
+  api_line=$(grep -n '^ *location \^~ /api/ *{' "$file" | head -n 1 | cut -d: -f1)
+  if [ -n "$mail_line" ] && [ -n "$api_line" ] && [ "$mail_line" -lt "$api_line" ]; then
+    pass "location ^~ /api/trips/mail/ comes before location ^~ /api/"
+  else
+    fail "location ^~ /api/trips/mail/ missing or not before /api/ (lines: ${mail_line:-none}, ${api_line:-none})"; return
+  fi
+  mail_body=$(awk -v s="$mail_line" 'NR > s && /^ *} *$/ {exit} NR > s' "$file")
+  api_body=$(awk -v s="$api_line" 'NR > s && /^ *} *$/ {exit} NR > s' "$file")
+  if grep -q '^ *proxy_read_timeout 900s;' <<< "$mail_body" && grep -q '^ *proxy_send_timeout 900s;' <<< "$mail_body"; then
+    pass "/api/trips/mail/ waits 900 s (proxy_read_timeout and proxy_send_timeout)"
+  else
+    fail "/api/trips/mail/ lacks proxy_read_timeout 900s / proxy_send_timeout 900s"
+  fi
+  mail_block=$(block_of "$file" 'location ^~ /api/trips/mail/ {')
+  api_block=$(block_of "$file" 'location ^~ /api/ {')
+  if [ -n "$api_block" ] && [ "$mail_block" = "$api_block" ]; then
+    pass "/api/trips/mail/ proxies exactly like /api/ apart from the timeouts"
+  else
+    fail "/api/trips/mail/ differs from /api/: $(diff <(echo "$api_block") <(echo "$mail_block") | grep '^[<>]' | tr '\n' ' ')"
+  fi
+  if ! grep -q 'timeout' <<< "$api_body"; then
+    pass "/api/ keeps nginx's default timeouts"
+  else
+    fail "/api/ sets its own timeout"
+  fi
 }
 
 # The web app manifest (#549): its own type, always revalidated, with the

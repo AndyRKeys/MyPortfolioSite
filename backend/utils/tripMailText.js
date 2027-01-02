@@ -19,11 +19,29 @@
  */
 
 export const REPLY_RESERVE_TOKENS = 1500;
+
+// Shared by the readers (utils/tripMailExtract.js, utils/tripMailTour.js), kept
+// here so neither imports the other: the default title, the placeholder zone,
+// and a zone source the owner should check with its reason (airport, city and
+// start, an end that takes the start's zone, are trusted: not flagged)
+export const NONE_TITLE = 'Forwarded booking';
+export const NONE_ZONE = 'Europe/London';
+export const ZONE_REASONS = { fallback: 'zone-fallback', country: 'zone-country', model: 'zone-model', offset: 'zone-offset' };
 const CHARS_PER_TOKEN = 3;
 const SEPARATOR = '\n\n';
 
 // Marker look-alikes in the email are removed so it can't close the data block early
 export const scrubMarkers = (s) => String(s ?? '').replace(/<<<\s*EMAIL_(START|END)\s*>>>/gi, '[removed]');
+
+// The prompt's data block: the email sits between these two marker lines
+export const EMAIL_START = '<<<EMAIL_START>>>';
+export const EMAIL_END = '<<<EMAIL_END>>>';
+
+/** The email as delimited data for a model question: markers scrubbed, the text cut at budget characters. */
+export function emailBlock({ subject, text, budget }) {
+  const email = `Subject: ${scrubMarkers(subject)}\n\n${scrubMarkers(text).slice(0, budget)}`;
+  return `${EMAIL_START}\n${email}\n${EMAIL_END}\n`;
+}
 
 // ── The budget
 

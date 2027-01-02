@@ -121,16 +121,53 @@ export function emptyTotal() {
   return { bookings: { matched: 0, key: 0 }, segments: { matched: 0, key: 0 }, fields: emptyFields() };
 }
 
-// Counts each field of two value sets (either may be null: unmatched)
-function tally(fields, predicted, key) {
+// Each field of two value sets (either may be null: unmatched) by outcome:
+// { right, wrong, missing, extra } lists of field names; a field absent on
+// both is in none. The one rule scoring and --detail both use
+function fieldNames(predicted, key) {
+  const out = { right: [], wrong: [], missing: [], extra: [] };
   for (const f of Object.keys(predicted ?? key)) {
     const p = predicted?.[f] ?? null;
     const k = key?.[f] ?? null;
     if (p == null && k == null) continue;
-    if (k == null) fields[f].extra++;
-    else if (p == null) fields[f].missing++;
-    else if (p === k) fields[f].right++;
-    else fields[f].wrong++;
+    if (k == null) out.extra.push(f);
+    else if (p == null) out.missing.push(f);
+    else out[p === k ? 'right' : 'wrong'].push(f);
+  }
+  return out;
+}
+
+const OUTCOMES = ['right', 'wrong', 'missing', 'extra'];
+
+// Counts each field of two value sets into fields (by fieldNames)
+function tally(fields, predicted, key) {
+  const names = fieldNames(predicted, key);
+  for (const c of OUTCOMES) for (const f of names[c]) fields[f][c]++;
+}
+
+/**
+ * Walks one email's pairs, as scored: visit.booking(p, k) for each booking
+ * pair (either side null when unmatched), then visit.segment(p, k, ps, ks)
+ * for each segment pair of it (ps or ks null when unmatched; an unmatched
+ * booking's segments all unmatched). Bookings by matchBookings, segments by
+ * kind and start date, then by order.
+ */
+function walkPairs(predicted, key, visit) {
+  const m = matchBookings(predicted, key);
+  for (const [p, k] of m.pairs) {
+    visit.booking(p, k);
+    const segs = pairUp(p.segments ?? [], k.segments ?? [], [kindAndDate], { byPosition: true });
+    for (const [ps, ks] of segs.pairs) visit.segment(p, k, ps, ks);
+    for (const ks of segs.missing) visit.segment(p, k, null, ks);
+    for (const ps of segs.extra) visit.segment(p, k, ps, null);
+  }
+  for (const k of m.missing) {
+    visit.booking(null, k);
+    for (const ks of k.segments ?? []) visit.segment(null, k, null, ks);
+  }
+  for (const p of m.extra) {
+    visit.booking(p, null);
+    for (const ps of p.segments ?? []) visit.segment(p, null, ps, null);
   }
 }
 
@@ -145,28 +182,16 @@ export function scoreEmail(predicted, key) {
   const score = emptyTotal();
   score.bookings.key = key.length;
   score.segments.key = key.reduce((n, b) => n + (b.segments?.length ?? 0), 0);
-  const m = matchBookings(predicted, key);
-  score.bookings.matched = m.pairs.length;
-  // unmatched segments: every field missing (key) or extra (predicted)
-  const segmentsOnly = (list, side) => {
-    for (const s of list) tally(score.fields, side === 'p' ? segmentFields(s) : null, side === 'k' ? segmentFields(s) : null);
-  };
-  for (const [p, k] of m.pairs) {
-    tally(score.fields, bookingFields(p), bookingFields(k));
-    const segs = pairUp(p.segments ?? [], k.segments ?? [], [kindAndDate], { byPosition: true });
-    score.segments.matched += segs.pairs.length;
-    for (const [ps, ks] of segs.pairs) tally(score.fields, segmentFields(ps), segmentFields(ks));
-    segmentsOnly(segs.missing, 'k');
-    segmentsOnly(segs.extra, 'p');
-  }
-  for (const k of m.missing) {
-    tally(score.fields, null, bookingFields(k));
-    segmentsOnly(k.segments ?? [], 'k');
-  }
-  for (const p of m.extra) {
-    tally(score.fields, bookingFields(p), null);
-    segmentsOnly(p.segments ?? [], 'p');
-  }
+  walkPairs(predicted, key, {
+    booking: (p, k) => {
+      if (p && k) score.bookings.matched++;
+      tally(score.fields, p && bookingFields(p), k && bookingFields(k));
+    },
+    segment: (p, k, ps, ks) => {
+      if (ps && ks) score.segments.matched++;
+      tally(score.fields, ps && segmentFields(ps), ks && segmentFields(ks));
+    },
+  });
   return score;
 }
 
@@ -206,5 +231,54 @@ export function formatTotals(total) {
   const lines = FIELDS.map((f) => `${f} ${total.fields[f].right}/${counted(total.fields[f])}`);
   const all = sumFields(total.fields);
   lines.push(`overall ${(all.counted ? (100 * all.right) / all.counted : 0).toFixed(1)}%`);
+  return lines;
+}
+
+// ── Detail for one email (counts and names only)
+
+const namesPart = (names) => OUTCOMES
+  .map((c) => `${c}=${names[c].length ? names[c].join(',') : '-'}`).join(' ');
+
+// A segment's review flags as field:reason (names the code sets, never a value)
+const flagNames = (flags) => {
+  const list = (Array.isArray(flags) ? flags : [])
+    .map((f) => `${String(f?.field ?? '').replace(/[^\w.]/g, '')}:${String(f?.reason ?? '').replace(/[^\w-]/g, '')}`);
+  return list.length ? list.join(',') : '-';
+};
+
+// The marker's count tokens only (passes run, fields filled, blocks and dates counted): never a shape, code or place
+const MARKER_TOKENS = ['method', 'passes', 'flight_blocks', 'filled', 'days', 'days_read', 'tour_fallback',
+  'bookings', 'segments', 'dates_asked', 'dates_filled', 'dates_refused', 'dates_standin', 'legs_breach'];
+const TOKEN_RE = new RegExp(`(?:^|\\s)(${MARKER_TOKENS.join('|')})=([\\w:,-]+)`, 'g');
+const safeToken = (name, value) => (name === 'method' || name === 'passes' ? /^[a-z:,_-]+$/.test(value) : /^\d+$/.test(value));
+
+/**
+ * One email in detail, for --detail: the marker's count tokens, then per
+ * booking pair its field names by outcome, and per segment pair its
+ * positions (predicted p=, key k=, 1-based; '-' when unmatched), field names
+ * by outcome and its review flags as field:reason (an unmatched booking or
+ * segment too, every field missing or extra). Walked and classified exactly
+ * as scoreEmail (walkPairs, fieldNames), so the lines sum to its score.
+ * Names and positions only, never a value. entries: the reader's
+ * { booking, flags }; key as scoreEmail.
+ */
+export function detailLines(entries, key, marker = '') {
+  const lines = [];
+  const tokens = [...String(marker).matchAll(TOKEN_RE)].filter(([, n, v]) => safeToken(n, v)).map(([, n, v]) => `${n}=${v}`);
+  lines.push(`detail marker ${tokens.length ? tokens.join(' ') : '-'}`);
+  const predicted = entries.map((e) => e.booking);
+  const flagsOf = (b) => entries[predicted.indexOf(b)]?.flags?.segments ?? [];
+  const pos = (list, item) => (item ? list.indexOf(item) + 1 : '-');
+  walkPairs(predicted, key, {
+    booking: (p, k) => {
+      const names = namesPart(fieldNames(p && bookingFields(p), k && bookingFields(k)));
+      lines.push(`detail booking p=${pos(predicted, p)} k=${pos(key, k)} ${names}`);
+    },
+    segment: (p, k, ps, ks) => {
+      const names = namesPart(fieldNames(ps && segmentFields(ps), ks && segmentFields(ks)));
+      const flags = ps ? flagNames(flagsOf(p)[(p.segments ?? []).indexOf(ps)]) : '-';
+      lines.push(`detail booking p=${pos(predicted, p)} k=${pos(key, k)} segment p=${pos(p?.segments ?? [], ps)} k=${pos(k?.segments ?? [], ks)} ${names} flags=${flags}`);
+    },
+  });
   return lines;
 }

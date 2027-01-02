@@ -7,7 +7,7 @@ import {
     mailCheckText, mailOutcome, mailReasonText, mailReceivedText, flagText, flagsByField, flagSummaryText, flagBadgeText, zoneKey,
     outlookLink, OUTLOOK_HOSTS, segmentRowTitle, stayPlace, tourDayText,
     flagsForSegment, flagCount, shiftPreview, placeFromSegment, placeColumns, bookingChanges, linesFromText, daysFromTexts,
-    mailBookingsText, SEGMENT_KINDS, BOOKING_TYPES, shiftedText, routeLines, segmentError, endBeforeStart, same,
+    mailBookingsText, MAIL_WAIT_TEXT, SEGMENT_KINDS, BOOKING_TYPES, shiftedText, routeLines, segmentError, endBeforeStart, same,
 } from '../../resources/js/admin/trips/format.js';
 import { OUTLOOK_HOSTS as SERVER_OUTLOOK_HOSTS } from '../../backend/utils/tripMailLink.js';
 import { bookingDayNumber, bookingLastDate, buildDays, dayBoxes, nightsCovered } from '../../resources/js/admin/trips/days.js';
@@ -186,6 +186,10 @@ test('mailCheckText says what Check now found, or why it could not look', () => 
     assert.equal(mailCheckText(counts({ result: 'failed', checked: 2, imported: 1 })), 'Checked 2: 1 imported. The check failed. Try again in a few minutes');
 });
 
+test('MAIL_WAIT_TEXT: Check now and Read again warn that PDFs and tours take minutes (#776)', () => {
+    assert.equal(MAIL_WAIT_TEXT, 'Checking… this can take a few minutes for PDFs and tours');
+});
+
 test('mailOutcome labels each log outcome with an activity-badge tone; requeued shows as Queued', () => {
     assert.deepEqual(mailOutcome('imported'), { label: 'Imported', tone: 'success' });
     assert.deepEqual(mailOutcome('unreadable'), { label: 'Unreadable', tone: 'warn' });
@@ -219,6 +223,7 @@ test('review flags: reason texts, grouped by field, summary and badge counts (#7
     assert.equal(flagText('date-missing'), 'Date missing: set it');
     assert.equal(flagText('type-guessed'), 'Type guessed from the segments: check it');
     assert.equal(flagText('model-unchecked'), 'Read by the model but not checked: check it');
+    assert.equal(flagText('layout-read'), "Read from the ticket's layout: check it");
     const flags = [
         { field: 'start_tz', reason: 'zone-country' }, { field: 'title', reason: 'title-subject' },
         { field: 'start_tz', reason: 'zone-model' }, { field: 'start_tz', reason: 'zone-country' },
